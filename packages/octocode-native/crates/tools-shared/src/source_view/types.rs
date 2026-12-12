@@ -42,12 +42,26 @@ pub struct Pagination {
     /// A byte page that finished an oversized line: the 0-based line the
     /// next page resumes line paging at, so only that line is byte-chunked.
     pub resume_line: Option<usize>,
-    /// A byte page of a selection (matches, ranges) placed in the source it
-    /// was selected from ([`super::pagination::Placement`]): the source byte
-    /// the page starts at and the source's size, which the wire states as a
-    /// plain read of the same file states its bytes. The page's own offsets,
-    /// and its continuation, stay the view's.
+    /// A byte page cut from part of the body its read selects (a streamed
+    /// window): the byte of that body the page starts at and the body's
+    /// size, which the wire states so every page of the read counts in one
+    /// coordinate. The page's own offsets, and its continuation, stay the
+    /// window's.
     pub placed: Option<(usize, usize)>,
+    /// A line page of a read that pages a line in bytes
+    /// ([`super::pagination::state_in_bytes`]): the same window in the bytes
+    /// that read's byte pages state, so every page of one read states one
+    /// unit and one total. Its continuation stays a line page's.
+    pub in_bytes: Option<ByteWindow>,
+}
+
+/// A window stated in bytes: where it starts, how many bytes it holds, and
+/// the size of the body it is cut from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ByteWindow {
+    pub offset: usize,
+    pub length: usize,
+    pub total: usize,
 }
 
 /// A source-line read of `ranges` derived from `q`: the extraction selectors,
@@ -99,12 +113,13 @@ pub enum PartialReason {
     ScanBudget,
 }
 
-/// A declaration a `block:true` read widened a hit to: its name, name line
+/// A declaration a `block:true` read widened a hit to: its name, kind, name line
 /// and last line, an lspSearch anchor without parsing the text.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeclaredBlock {
     pub symbol_name: String,
+    pub kind: String,
     pub line: usize,
     pub end_line: usize,
     /// The first line of the doc comment and attribute run the read shows

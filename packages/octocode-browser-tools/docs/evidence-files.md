@@ -51,13 +51,13 @@ Attach before the event being diagnosed (`MONITOR_URL`, `BODY_URL`, `SCRIPTS_URL
 1. **Locate artifacts**: Read `files` or query `/artifacts` on `evidence` (`{label, path}`).
 2. **Filter structured arrays (`query` row mode)**: Stream JSON arrays (`/log/entries`, `scripts.json`) or JSONL with `where` and optional `select` before paging. Offset indexes persist on disk and verify source SHA-256 on every page; oversized rows include a full-value continuation.
 3. **Slice text, binary, or JSON pointers (`query` window mode)**: Pass `offset` + `length` (`text`/`binary` use source bytes; `json` pointers stream a private normalized index in UTF-16 units without loading the whole value into memory). Pass returned continuations unchanged; changing filters starts a fresh query.
-4. **Search literal text**: Run Octocode `localSearch` (`includeHidden: true`, `includeIgnored: true`, `defaultExcludes: false`), then fetch narrow line ranges with `localFetch` (shell fallback: `rg -n -F` and `jq`).
+4. **Search literal text**: Run Octocode `localSearch` with `--hidden --no-ignore` in its `rgCommand` (`--no-ignore` also searches `node_modules`, `target` and other default-pruned folders), then fetch narrow line ranges with `localFetch` (shell fallback: `rg -n -F` and `jq`).
 
 ```sh
 npx -y @octocodeai/octocode-browser-tools /cli query --file '<returned-evidence-manifest>' --pointer /artifacts --where '[{"path":"/path","op":"contains","value":".har"}]' --json
 npx -y @octocodeai/octocode-browser-tools /cli query --file '<returned-har-path>' --pointer /log/entries --where '[{"path":"/response/status","op":"gte","value":400}]' --select '["/request/url","/response/status"]' --json
-npx -y @octocodeai/octocode-mcp localSearch '{"queries":[{"path":"<returned-capture-directory>","matchString":["<task-anchor>"],"view":"files","includeHidden":true,"includeIgnored":true,"defaultExcludes":false}]}'
-npx -y @octocodeai/octocode-mcp localSearch '{"queries":[{"path":"<observed-matching-file>","matchString":["<task-anchor>"],"contextLines":{"before":2,"after":2},"includeHidden":true,"includeIgnored":true,"defaultExcludes":false}]}'
+npx -y @octocodeai/octocode-mcp localSearch '{"queries":[{"rgCommand":"rg -l -F --hidden --no-ignore <task-anchor> <returned-capture-directory>"}]}'
+npx -y @octocodeai/octocode-mcp localSearch '{"queries":[{"rgCommand":"rg -C 2 -F --hidden --no-ignore <task-anchor> <observed-matching-file>"}]}'
 npx -y @octocodeai/octocode-mcp localFetch '{"queries":[{"path":"<observed-matching-file>","ranges":[{"startLine":1,"endLine":40}]}]}'
 ```
 

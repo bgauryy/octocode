@@ -13,11 +13,12 @@ fn instant(value: Option<String>) -> Option<String> {
 
 /// Lowercased query topics and keyword words: a row lists these topics first.
 pub(super) fn wanted_topics(query: &GhSearchRepoQuery) -> Vec<String> {
+    let keywords = super::keywords::parse(&super::access::keywords(query)).unwrap_or_default();
     super::access::filters(query)
         .into_iter()
         .flat_map(|filters| &filters.topics)
         .map(|topic| topic.to_lowercase())
-        .chain(super::access::keywords(query).iter().flat_map(|keyword| {
+        .chain(keywords.wanted().flat_map(|keyword| {
             let keyword = keyword.to_lowercase();
             let hyphenated = keyword.split_whitespace().collect::<Vec<_>>().join("-");
             keyword
@@ -56,8 +57,7 @@ fn stated_visibility(visibility: &str, private: Option<bool>) -> Option<&str> {
 /// language, license, dates, the description, forks, `visibility` when not
 /// public, its topics (query matches first), its homepage, open issue count
 /// and size. Every date is a whole timestamp: an owner listing is in push
-/// order to the second, while a search sorted by `updatedAt` keeps GitHub's
-/// own order, which need not follow either. What
+/// order to the second. What
 /// a default row keeps of it, and what a `fields` pick names back, is the
 /// caller's ([`super::LISTED_DETAIL`], [`super::EXACT_DETAIL`]).
 pub(super) fn repository_row(

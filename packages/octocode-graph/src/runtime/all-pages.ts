@@ -3,11 +3,11 @@
 // readResponse), concatenates each row's pages and merges every evidence list and cycle member list its `next.*`
 // names, checking each list against its stated count. The printed reply has no `next`: every row once, with the
 // fields of every page.
-import { isDeepStrictEqual } from 'node:util';
 import { isRecord } from './lib.ts';
 import { graphCall, readGraphs, RESPONSE_CHARS } from './graph-pages.ts';
 import type { GraphPage, ReadGraphOptions } from './graph-pages.ts';
-import type { ToolReply, ToolResult } from './tools.ts';
+import { joinEnvelope } from './tools.ts';
+import type { ToolResult } from './tools.ts';
 import type { GraphQueryQuery } from '../contract.generated.js';
 
 /** One query's answer: its index, the row fields its first page states (status, meta) and its joined data. */
@@ -24,33 +24,6 @@ export interface JoinedReply {
 
 /** An input the walk cannot start from: the CLI exits 2 on it, as for any other usage error. */
 export class AllPagesInputError extends Error {}
-
-// Envelope fields the joined reply leaves out: each page's rows and continuation, and `shared`, whose fields
-// readResponse already put into every row they describe.
-const PAGE_FIELDS = new Set([
-  'results',
-  'next',
-  'expiresAt',
-  'replayed',
-  'shared',
-]);
-
-// Every page's envelope: an array (warnings, hints, related) gains each item no earlier page stated; any other field
-// keeps the value the first page that states it gives.
-function envelopeOf(pages: readonly ToolReply[]) {
-  const out: Record<string, unknown> = {};
-  for (const page of pages)
-    for (const [key, value] of Object.entries(page)) {
-      if (PAGE_FIELDS.has(key)) continue;
-      const kept = out[key];
-      if (Array.isArray(kept) && Array.isArray(value)) {
-        for (const item of value)
-          if (!kept.some(seen => isDeepStrictEqual(seen, item)))
-            kept.push(item);
-      } else if (!Object.hasOwn(out, key)) out[key] = structuredClone(value);
-    }
-  return out;
-}
 
 /** Reads a fresh graphQuery envelope to its end: every page, fragment and evidence list, each row once. */
 export async function readAllPages(
@@ -84,7 +57,7 @@ export async function readAllPages(
       responseChars < 1)
   )
     throw new AllPagesInputError('responseChars must be a positive integer');
-  const pages: ToolReply[] = [];
+  const envelope: Record<string, unknown> = {};
   const heads = new Map<number, Record<string, unknown>>();
   // The fresh call's own pages come first, each naming the next until the last; evidence lists are read after them.
   let chain = true;
@@ -95,7 +68,7 @@ export async function readAllPages(
     verbatim: true,
     responseChars: responseChars ?? RESPONSE_CHARS,
     save: (_input, raw) => {
-      pages.push(raw);
+      joinEnvelope(envelope, raw);
       if (!chain) return;
       for (const result of raw.results ?? []) {
         const index = result.index ?? 0;
@@ -112,7 +85,7 @@ export async function readAllPages(
       ...heads.get(index),
       data,
     })),
-    ...envelopeOf(pages),
+    ...envelope,
   };
 }
 

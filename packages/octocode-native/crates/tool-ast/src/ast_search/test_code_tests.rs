@@ -1,4 +1,4 @@
-//! `testCode` on astSearch: matches and declarations on the kept side of
+//! `testCode` on structureSearch: matches and declarations on the kept side of
 //! the test-code line, test paths left unread, what was left out counted.
 use super::test_rows::run;
 use octocode_runtime_base::test_support::Fixture;

@@ -159,27 +159,24 @@ pub(super) async fn refs(
             Ok(None)
         }
     };
-    // The default branch's commit travels with the first page of an
-    // unfiltered listing that reads branches: the branch page may not hold
-    // it, and every default-branch read lands there. A tags-only listing and
-    // a later page spend no request on it.
-    let default_sha = async {
-        if pattern.is_some() || !wanted.branches || start > 0 {
-            return Ok(None);
-        }
-        // An empty repository has no commit: the listing stays whole.
-        provider
-            .transport
-            .commit_sha(owner, repo, "HEAD", context)
-            .await
-            .map_or(Ok(None), |sha| Ok::<_, ProviderError>(Some(sha)))
-    };
-    let (default_branch, branches, tags, default_sha) = tokio::try_join!(
+    let (default_branch, branches, tags) = tokio::try_join!(
         default_branch(provider, owner, repo, context),
         branches,
         tags,
-        default_sha,
     )?;
+    // The default branch's commit travels with the first page of an
+    // unfiltered listing that reads branches: the page may not list the
+    // default branch, and every default-branch read lands there. That
+    // listing read every branch whole with its head commit, so the default
+    // branch's commit is its row there and no request resolves `HEAD`; an
+    // unborn default branch (an empty repository) has no row, and the
+    // listing stays whole without it. A tags-only listing, a glob and a
+    // later page state none.
+    let default_sha = branches
+        .as_deref()
+        .filter(|_| pattern.is_none() && start == 0)
+        .and_then(|all| all.iter().find(|branch| branch.name == default_branch))
+        .map(|branch| branch.sha.clone());
     // The default-branch read named the canonical repository: leads use it,
     // and the tag order knows the repository's own tags by its name.
     let (renamed_warning, canonical) = crate::gh_shared::canonical_query(
@@ -387,17 +384,31 @@ impl RefPage<'_> {
             if let Some(sha) = self.default_sha {
                 value["defaultBranchSha"] = Value::from(sha);
             }
-            let mut summary = serde_json::Map::new();
-            if self.wanted.tags {
-                summary.insert("tagCount".into(), json!(self.lists.tag_count()));
+            // Each list's size is stated once: a listing that pages the refs
+            // of one list states it as `pagination.total`, and a list the
+            // first page shows empty states its zero as `[]`. Two lists paged
+            // together keep each size here (the page total is their sum).
+            let paged = (self.start + shown) < self.order.len();
+            let sizes = [
+                (self.wanted.tags, "tagCount", self.lists.tag_count()),
+                (
+                    self.wanted.branches,
+                    "branchCount",
+                    self.lists.branch_count(),
+                ),
+            ];
+            let summary = sizes
+                .into_iter()
+                .filter(|(wanted, _, count)| *wanted && *count > 0)
+                .map(|(_, key, count)| (key.to_owned(), json!(count)))
+                .collect::<serde_json::Map<_, _>>();
+            if !summary.is_empty() && !(paged && summary.len() == 1) {
+                value["summary"] = Value::Object(summary);
             }
-            if self.wanted.branches {
-                summary.insert("branchCount".into(), json!(self.lists.branch_count()));
-            }
-            value["summary"] = Value::Object(summary);
         }
         let end = (self.start + shown).min(self.order.len());
         let (mut tags, mut branches) = (Vec::new(), Vec::new());
+        let mut gone = Vec::new();
         for listed in &self.order[self.start..end] {
             match *listed {
                 Listed::Tag(at) => {
@@ -405,13 +416,13 @@ impl RefPage<'_> {
                         continue;
                     };
                     match self.commits {
-                        // A tag deleted since the list was read is no tag
-                        // of the repository.
-                        Some(commits) => {
-                            if let Some(Some(sha)) = commits.get(&tag.name) {
-                                tags.push(json!(named_ref(&tag.name, sha)));
-                            }
-                        }
+                        // A tag deleted since the list was read names no
+                        // commit to list. The sizes count it, so it is
+                        // named here.
+                        Some(commits) => match commits.get(&tag.name) {
+                            Some(Some(sha)) => tags.push(json!(named_ref(&tag.name, sha))),
+                            _ => gone.push(tag.name.as_str()),
+                        },
                         None => tags.push(json!(tag.name)),
                     }
                 }
@@ -437,6 +448,15 @@ impl RefPage<'_> {
         }
         if self.wanted.branches && (first || !branches.is_empty()) {
             value["branches"] = Value::Array(branches);
+        }
+        if !gone.is_empty() {
+            octocode_runtime_base::response::paging::push_warnings(
+                &mut value,
+                [format!(
+                    "Counted but not listed, since GitHub no longer has: {}.",
+                    gone.join(", ")
+                )],
+            );
         }
         if let Some(warning) = self.renamed_warning {
             push_warning_front(&mut value, warning.to_owned());

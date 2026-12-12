@@ -1,4 +1,4 @@
-//! Declaration rows for astSearch `symbols` and lspSearch `documentSymbols`.
+//! Declaration rows for structureSearch `symbols` and lspSearch `documentSymbols`.
 //!
 //! Structured content carries the outline in source order, one object per
 //! declaration (`symbolName`, `kind`, `line`, `endLine`, …). A declaration
@@ -16,20 +16,24 @@ mod hits;
 mod lines;
 mod tags;
 pub use hits::{hit_row, hit_rows, hit_text, tag_group_units};
-pub use lines::{outline_lines, outline_row, rows_of_lines};
+pub use lines::{BASES, outline_lines, outline_row, rows_of_lines};
 
 // Private identities survive paging and filtering without entering the public outline.
 pub const DECLARATION_INDEX: &str = "_declarationIndex";
 pub const PARENT_INDEX: &str = "_parentIndex";
 
 /// Public key order of a declaration (see [`declaration_rows`]).
-const DECLARATION_ORDER: [&str; 11] = [
+const DECLARATION_ORDER: [&str; 15] = [
     "symbolName",
     "kind",
     "line",
     "endLine",
     "exported",
     "exportedAs",
+    "modifiers",
+    BASES[0],
+    BASES[1],
+    BASES[2],
     "docStartLine",
     "startLine",
     "column",

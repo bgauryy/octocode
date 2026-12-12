@@ -1,5 +1,5 @@
 use super::sample::{placeholder, sample, sampled, schemas_at};
-use super::{ContractValidationError, ValidationIssue, query_label, sibling_requirement};
+use super::{ContractValidationError, ValidationIssue, query_label, sibling_requirement, switches};
 use serde_json::Value;
 
 /// Projects transport-neutral validation issues into the stable tool-error
@@ -243,7 +243,7 @@ fn moved_items_example(
 /// The owner and repository a row names in one value where the schema
 /// takes two: `"owner/repo"`, or a github.com URL, sent as `repo` or
 /// `owner`. `None` for a name alone or another host.
-fn named_repository(row: &serde_json::Map<String, Value>) -> Option<(String, String)> {
+pub(crate) fn named_repository(row: &serde_json::Map<String, Value>) -> Option<(String, String)> {
     let name = |text: &str| {
         !text.is_empty()
             && text
@@ -297,8 +297,8 @@ fn merged_state_example(tool: &str, sent: &Value, issue: &ValidationIssue) -> Op
 struct Renamed {
     /// The row's path (`queries`, `<n>`).
     row: Vec<String>,
-    /// The declared fields the renames supply.
-    fields: Vec<String>,
+    /// The declared fields the renames supply, by their path in the row.
+    places: Vec<Vec<String>>,
     /// The request of that row alone, each renamed field holding the value
     /// sent, as it is or in the one typed reading its schema gives
     /// ([`super::repair::lenient_value`]: the reading a declared field gets);
@@ -309,8 +309,8 @@ struct Renamed {
 impl Renamed {
     /// Whether a rename supplies the field at `path`.
     fn supplies(&self, path: &[String]) -> bool {
-        path.split_last()
-            .is_some_and(|(field, row)| row == self.row.as_slice() && self.fields.contains(field))
+        path.strip_prefix(self.row.as_slice())
+            .is_some_and(|place| self.places.iter().any(|supplied| supplied == place))
     }
 }
 
@@ -319,9 +319,12 @@ impl Renamed {
 /// repair.
 fn meant_field(message: &str) -> Option<&str> {
     let (_, after) = message.split_once("; use '")?;
-    after
-        .strip_suffix("'.")
-        .filter(|field| !field.contains('\''))
+    let (field, rest) = after.split_once('\'')?;
+    let one = rest == "."
+        || ["; it requires ", ": {", " ("]
+            .iter()
+            .any(|more| rest.starts_with(more));
+    one.then_some(field)
 }
 
 /// [`Renamed`] of the first rejected row of `sent`; `None` when none of its
@@ -334,12 +337,13 @@ fn renamed_row(tool_name: &str, error: &ContractValidationError, sent: &Value) -
         .get(queries)?
         .get(index.parse::<usize>().ok()?)?
         .as_object()?;
+    // Each rename: where the field was sent in the row, and the name meant.
     let renames = error
         .issues
         .iter()
         .filter(|issue| issue.rule_id == "schema.unknown-field")
         .filter_map(|issue| {
-            let [at, n, field] = issue.path.as_slice() else {
+            let [at, n, place @ ..] = issue.path.as_slice() else {
                 return None;
             };
             if at != queries || n != index {
@@ -354,7 +358,7 @@ fn renamed_row(tool_name: &str, error: &ContractValidationError, sent: &Value) -
                     request: sent,
                 },
             );
-            Some((field.as_str(), meant_field(&message)?.to_owned()))
+            Some((place.split_last()?, meant_field(&message)?.to_owned()))
         })
         .collect::<Vec<_>>();
     if renames.is_empty() {
@@ -362,61 +366,74 @@ fn renamed_row(tool_name: &str, error: &ContractValidationError, sent: &Value) -
     }
     let state = crate::id::ToolId::from_name(tool_name).map(crate::contracts::state_fields);
     // The call's brief and page position describe the call, not its form.
-    let mut shown = row
-        .iter()
-        .filter(|(field, _)| {
-            !crate::contracts::BRIEF_FIELDS.contains(&field.as_str())
-                && !state.is_some_and(|state| state.contains(*field))
-        })
-        .map(|(field, value)| (field.clone(), value.clone()))
-        .collect::<serde_json::Map<_, _>>();
+    let mut shown = Value::Object(
+        row.iter()
+            .filter(|(field, _)| {
+                !crate::contracts::BRIEF_FIELDS.contains(&field.as_str())
+                    && !state.is_some_and(|state| state.contains(*field))
+            })
+            .map(|(field, value)| (field.clone(), value.clone()))
+            .collect(),
+    );
     let mut carried = true;
-    for (field, meant) in &renames {
-        let Some(value) = row.get(*field) else {
-            continue;
-        };
-        // In place, so the row reads as it was sent.
-        let with = |shown: &serde_json::Map<String, Value>, value: &Value| {
-            shown
-                .iter()
-                .map(|(name, held)| {
-                    if name == field {
-                        (meant.clone(), value.clone())
-                    } else {
-                        (name.clone(), held.clone())
-                    }
-                })
-                .collect::<serde_json::Map<_, _>>()
-        };
-        let stands = |candidate: &serde_json::Map<String, Value>| match super::validate(
-            tool_name,
-            serde_json::json!({ "queries": [candidate] }),
-        ) {
-            Ok(_) => true,
-            Err(error) => !error
-                .issues
-                .iter()
-                .any(|issue| issue.path.get(2) == Some(meant)),
-        };
-        match readings(tool_name, meant, value)
-            .iter()
-            .map(|reading| with(&shown, reading))
-            .find(stands)
-        {
-            Some(next) => shown = next,
-            None => carried = false,
+    let mut places = Vec::new();
+    for ((field, holder), meant) in renames {
+        let place = [holder, std::slice::from_ref(&meant)].concat();
+        let at = crate::json_pointer::of(holder);
+        if let Some(value) = shown.pointer(&at).and_then(|held| held.get(field)).cloned() {
+            let stands = |candidate: &Value| match super::validate(
+                tool_name,
+                serde_json::json!({ "queries": [candidate] }),
+            ) {
+                Ok(_) => true,
+                Err(error) => !error.issues.iter().any(|issue| {
+                    issue
+                        .path
+                        .get(2..)
+                        .is_some_and(|path| path.starts_with(&place))
+                }),
+            };
+            let next = (!translated(field, &meant))
+                .then(|| readings(tool_name, &place, &value))
+                .into_iter()
+                .flatten()
+                .filter_map(|reading| renamed_at(&shown, &at, field, (&meant, reading)))
+                .find(stands);
+            match next {
+                Some(next) => shown = next,
+                None => carried = false,
+            }
         }
+        places.push(place);
     }
     Some(Renamed {
         row: vec![queries.clone(), index.clone()],
-        fields: renames.into_iter().map(|(_, meant)| meant).collect(),
+        places,
         request: carried.then(|| serde_json::json!({ "queries": [shown] })),
     })
 }
 
-/// `sent` as the row field `field` of `tool_name` may hold it: as it is,
-/// then in the one typed reading each schema of the field gives.
-fn readings(tool_name: &str, field: &str, sent: &Value) -> Vec<Value> {
+/// `row` with `field` of its object at `at` sent as `meant`, in its place, so
+/// the row reads as it was sent.
+fn renamed_at(row: &Value, at: &str, field: &str, (meant, value): (&str, Value)) -> Option<Value> {
+    let mut row = row.clone();
+    let held = row.pointer_mut(at)?.as_object_mut()?;
+    *held = std::mem::take(held)
+        .into_iter()
+        .map(|(name, held)| {
+            if name == field {
+                (meant.to_owned(), value.clone())
+            } else {
+                (name, held)
+            }
+        })
+        .collect();
+    Some(row)
+}
+
+/// `sent` as the field at `place` of a row of `tool_name` may hold it: as it
+/// is, then in the one typed reading each schema of the field gives.
+fn readings(tool_name: &str, place: &[String], sent: &Value) -> Vec<Value> {
     let mut readings = vec![sent.clone()];
     let Some(tool) = crate::id::ToolId::from_name(tool_name)
         .and_then(|id| crate::contracts::tool_contract(id).ok())
@@ -425,7 +442,7 @@ fn readings(tool_name: &str, field: &str, sent: &Value) -> Vec<Value> {
     };
     let schema = super::super::resolve_ref(&tool["querySchema"], &Value::Null);
     let defs = &schema["$defs"];
-    for schema in schemas_at(schema, defs, &[field.to_owned()]) {
+    for schema in schemas_at(schema, defs, place) {
         if let Some(read) = super::repair::lenient_value(schema, defs, sent)
             && !readings.contains(&read)
         {
@@ -434,6 +451,26 @@ fn readings(tool_name: &str, field: &str, sent: &Value) -> Vec<Value> {
     }
     readings
 }
+
+/// Whether the field at `place` of a row of `tool_name` takes `sent`, as it is
+/// or as it is read.
+fn takes_value(tool_name: &str, place: &[String], sent: &Value) -> bool {
+    let Some(tool) = crate::id::ToolId::from_name(tool_name)
+        .and_then(|id| crate::contracts::tool_contract(id).ok())
+    else {
+        return true;
+    };
+    let schema = super::super::resolve_ref(&tool["querySchema"], &Value::Null);
+    let schemas = schemas_at(schema, &schema["$defs"], place);
+    readings(tool_name, place, sent).iter().any(|reading| {
+        schemas
+            .iter()
+            .any(|field| super::repair::fits(schema, field, reading))
+    })
+}
+
+/// The row field that holds what narrows a search.
+const FILTERS: &str = "filters";
 
 /// The line a call reference starts with: one request the tool accepts.
 const EXAMPLE: &str = "Example: ";
@@ -518,6 +555,9 @@ fn call_reference(tool_name: &str, rejected: Option<&Rejected<'_>>) -> Vec<Strin
     if rejected.is_some_and(|rejected| !rejected.holds_mistyped(&example)) {
         return Vec::new();
     }
+    if row.is_some_and(|row| loses_a_filter(row, &example) || loses_its_command(tool_name, row)) {
+        return Vec::new();
+    }
     // A sample question in a form may illustrate its shape, but cannot
     // stand in for a named question the caller actually sent.
     if tool_name == "clasify"
@@ -539,6 +579,37 @@ fn call_reference(tool_name: &str, rejected: Option<&Rejected<'_>>) -> Vec<Strin
         "{EXAMPLE}{}",
         serde_json::json!({ "queries": [example] })
     )]
+}
+
+/// Whether `example` holds no filter for one `row` sent, under its name or as
+/// the flag its value names (`state: "merged"` as `isMerged: true`): without it
+/// the example would answer another question.
+fn loses_a_filter(row: &serde_json::Map<String, Value>, example: &Value) -> bool {
+    let none = serde_json::Map::new();
+    let sent = row.get(FILTERS).and_then(Value::as_object).unwrap_or(&none);
+    let shown = example[FILTERS].as_object().unwrap_or(&none);
+    let lost = sent.keys().filter(|name| !shown.contains_key(*name));
+    let flags = shown
+        .iter()
+        .filter(|(name, value)| !sent.contains_key(*name) && **value == Value::Bool(true));
+    lost.count() > flags.count()
+}
+
+/// Whether `row` sent a search command that does not read and that nothing
+/// rewrites ([`text_query::meant_text`](super::super::text_query::meant_text)):
+/// the example would state another search, where the cause names what to
+/// change in the one sent.
+fn loses_its_command(tool_name: &str, row: &serde_json::Map<String, Value>) -> bool {
+    use super::super::{rg_command, text_query};
+    let Some(tool) = crate::id::ToolId::from_name(tool_name) else {
+        return false;
+    };
+    let field = text_query::field(tool).filter(|field| *field == rg_command::FIELD);
+    field
+        .and_then(|field| row.get(field)?.as_str())
+        .is_some_and(|command| {
+            rg_command::decode(command).is_err() && text_query::meant_text(tool, row).is_none()
+        })
 }
 
 /// The line naming a required field the row never sent whose value `example`
@@ -790,8 +861,8 @@ fn relocated_row(tool_name: &str, rejected: &Rejected<'_>) -> Option<Value> {
 
 /// The rejected row under the selector values that admit every field its
 /// issues refuse ([`Rejected::switch`]), its brief and page position aside.
-/// A field the switched form refuses (a list's `sort` by `pushedAt` under
-/// a search) is left out while that leaves fewer issues; the fields the
+/// A field the switched form refuses (an issue search's `sort` under a
+/// commit search) is left out while that leaves fewer issues; the fields the
 /// switch is for always stay. `None` when no one switch admits them or the
 /// switched row stays refused.
 fn switched_row(tool_name: &str, rejected: &Rejected<'_>) -> Option<Value> {
@@ -1052,6 +1123,7 @@ fn in_row_terms(tool_name: &str, example: &Value, rejected: Option<&Rejected<'_>
             faulted,
             faults,
             meant,
+            formed,
             ..
         }),
         Some(fields),
@@ -1075,48 +1147,64 @@ fn in_row_terms(tool_name: &str, example: &Value, rejected: Option<&Rejected<'_>
             })
             .filter(|_| row.get(field).is_none() || faulted.contains(field))
             .map(|text| Value::String(text.clone()));
-        let candidates = derived.into_iter().chain(match row.get(field) {
-            Some(own) if !faulted.contains(field) => vec![own.clone()],
-            Some(own) => {
-                let inside = faults
-                    .iter()
-                    .filter(|fault| fault.first() == Some(field))
-                    .map(Vec::as_slice)
-                    .collect::<Vec<_>>();
-                // A value at fault as a whole shows a placeholder before
-                // core's example value, which beside the row's own values
-                // could name something that does not exist (core's owner
-                // with the row's repository). Where the field takes no
-                // placeholder (an object), the value sent in the shape the
-                // field takes stands in.
-                // An ordered pair sent out of order is shown in order, both
-                // bounds kept ([`in_order`]).
-                let mut candidates = in_order(tool_name, own, &inside)
-                    .into_iter()
-                    .collect::<Vec<_>>();
-                if !inside.iter().any(|fault| fault.len() == 1) {
-                    candidates.extend(sampled(tool_name, row, own, &inside));
+        // The tool's one text field shows the text the row means where its
+        // own does not read ([`text_query::meant_text`]).
+        let meant_text = crate::id::ToolId::from_name(tool_name)
+            .filter(|tool| super::super::text_query::field(*tool) == Some(field.as_str()))
+            .and_then(|tool| super::super::text_query::meant_text(tool, row));
+        let candidates = derived
+            .into_iter()
+            .chain(meant_text)
+            .chain(match row.get(field) {
+                Some(own) if !faulted.contains(field) => vec![own.clone()],
+                Some(own) => {
+                    let inside = faults
+                        .iter()
+                        .filter(|fault| fault.first() == Some(field))
+                        .map(Vec::as_slice)
+                        .collect::<Vec<_>>();
+                    // A value at fault as a whole shows a placeholder before
+                    // core's example value, which beside the row's own values
+                    // could name something that does not exist (core's owner
+                    // with the row's repository). Where the field takes no
+                    // placeholder (an object), the value sent in the shape the
+                    // field takes stands in.
+                    // An ordered pair sent out of order is shown in order, both
+                    // bounds kept ([`in_order`]).
+                    // A field refused only for its form keeps the value sent
+                    // in the form the example runs.
+                    let mut candidates = formed
+                        .contains(field)
+                        .then(|| own.clone())
+                        .into_iter()
+                        .collect::<Vec<_>>();
+                    candidates.extend(in_order(tool_name, own, &inside));
+                    // A list where the field takes one value holds the values
+                    // sent: the example shows the first the field takes.
+                    let listed = own.is_array() && !value.is_array();
+                    if listed || !inside.iter().any(|fault| fault.len() == 1) {
+                        candidates.extend(sampled(tool_name, row, own, &inside));
+                    }
+                    candidates.extend(without_faults(own, &inside));
+                    if candidates.is_empty() {
+                        candidates.extend(placeholder(field, value));
+                    }
+                    if candidates.is_empty() {
+                        candidates.extend(sampled(tool_name, row, own, &inside));
+                    }
+                    candidates
                 }
-                candidates.extend(without_faults(own, &inside));
-                if candidates.is_empty() {
-                    candidates.extend(placeholder(field, value));
+                // A row that sent inline source to a form that reads files
+                // names the file it means: left out, the walk's default root
+                // would read a whole repository.
+                None if field == "path" && row.contains_key("content") => {
+                    placeholder(field, value).into_iter().collect::<Vec<_>>()
                 }
-                if candidates.is_empty() {
-                    candidates.extend(sampled(tool_name, row, own, &inside));
-                }
-                candidates
-            }
-            // A row that sent inline source to a form that reads files
-            // names the file it means: left out, the walk's default root
-            // would read a whole repository.
-            None if field == "path" && row.contains_key("content") => {
-                placeholder(field, value).into_iter().collect::<Vec<_>>()
-            }
-            // Left out, then a placeholder where the request needs it.
-            None => std::iter::once(Value::Null)
-                .chain(placeholder(field, value))
-                .collect::<Vec<_>>(),
-        });
+                // Left out, then a placeholder where the request needs it.
+                None => std::iter::once(Value::Null)
+                    .chain(placeholder(field, value))
+                    .collect::<Vec<_>>(),
+            });
         for value in candidates {
             let mut candidate = shown.clone();
             if value.is_null() {
@@ -1127,21 +1215,6 @@ fn in_row_terms(tool_name: &str, example: &Value, rejected: Option<&Rejected<'_>
             if accepted(&candidate) {
                 shown = candidate;
                 break;
-            }
-        }
-    }
-    // Inline source sent to a form that reads files names the file it means
-    // even where the form's example sets no `path`: left out, the walk's
-    // default root would read a whole repository.
-    if row.contains_key("content")
-        && faulted.iter().any(|field| field == "content")
-        && !shown.contains_key("path")
-    {
-        let mut candidate = shown.clone();
-        if let Some(path) = placeholder("path", &Value::String(String::new())) {
-            candidate.insert("path".into(), path);
-            if accepted(&candidate) {
-                shown = candidate;
             }
         }
     }
@@ -1184,6 +1257,22 @@ fn in_row_terms(tool_name: &str, example: &Value, rejected: Option<&Rejected<'_>
             if accepted(&candidate) {
                 shown = candidate;
                 break;
+            }
+        }
+    }
+    // Inline source sent to a form that reads files names the file it means
+    // even where the form's example sets no `path`: left out, the walk's
+    // default root would read a whole repository.
+    if row.contains_key("content")
+        && faulted.iter().any(|field| field == "content")
+        && !shown.contains_key("content")
+        && !shown.contains_key("path")
+    {
+        let mut candidate = shown.clone();
+        if let Some(path) = placeholder("path", &Value::String(String::new())) {
+            candidate.insert("path".into(), path);
+            if accepted(&candidate) {
+                shown = candidate;
             }
         }
     }
@@ -1281,15 +1370,23 @@ fn nearest_form<'a>(
             .as_array()
             .is_some_and(|names| names.iter().any(|known| known == name))
     };
-    let operation = row
-        .and_then(|row| row.get("operation"))
-        .and_then(Value::as_str);
-    let of_operation = variants
+    // A list of operations names the first that is one.
+    let operations = match row.and_then(|row| row.get("operation")) {
+        Some(Value::Array(listed)) => listed.as_slice(),
+        Some(one) => std::slice::from_ref(one),
+        None => &[],
+    };
+    let of_operation = operations
         .iter()
-        .filter(|variant| {
-            operation.is_some_and(|operation| names(variant, "operations", operation))
+        .filter_map(Value::as_str)
+        .map(|operation| {
+            variants
+                .iter()
+                .filter(|variant| names(variant, "operations", operation))
+                .collect::<Vec<_>>()
         })
-        .collect::<Vec<_>>();
+        .find(|forms| !forms.is_empty())
+        .unwrap_or_default();
     let forms = if of_operation.is_empty() {
         variants.iter().collect()
     } else {
@@ -1341,6 +1438,10 @@ struct Rejected<'a> {
     /// the row's issues refuse, when each issue is such a field and one
     /// switch admits them all (`siblingSwitch`, set by union validation).
     switch: Option<&'a serde_json::Map<String, Value>>,
+    /// The fields refused only because another form takes them
+    /// (`siblingRequires`): their values are the caller's, and stand
+    /// wherever the example runs that form.
+    formed: Vec<String>,
 }
 
 impl Rejected<'_> {
@@ -1418,11 +1519,23 @@ fn sent_row<'a>(error: &'a ContractValidationError, sent: &'a Value) -> Option<R
     let mut missing = Vec::new();
     let mut mistyped = Vec::new();
     let mut switches = Vec::new();
+    let mut formed = Vec::new();
+    let mut misvalued = Vec::new();
     for issue in &error.issues {
         if let [queries, at, field, ..] = issue.path.as_slice()
             && queries == "queries"
             && at == index
         {
+            let of_another_form = issue.path.len() == 3
+                && issue
+                    .schema
+                    .as_ref()
+                    .is_some_and(|schema| schema.get("siblingRequires").is_some());
+            if of_another_form {
+                formed.push(field.clone());
+            } else {
+                misvalued.push(field.clone());
+            }
             switches.push(
                 issue
                     .schema
@@ -1454,6 +1567,7 @@ fn sent_row<'a>(error: &'a ContractValidationError, sent: &'a Value) -> Option<R
         .copied()
         .flatten()
         .filter(|first| switches.iter().all(|switch| *switch == Some(*first)));
+    formed.retain(|field| !misvalued.contains(field));
     Some(Rejected {
         row,
         index: index.clone(),
@@ -1463,6 +1577,7 @@ fn sent_row<'a>(error: &'a ContractValidationError, sent: &'a Value) -> Option<R
         missing,
         mistyped,
         switch,
+        formed,
     })
 }
 
@@ -1579,8 +1694,8 @@ pub(crate) const FOREIGN_WORDS: &[(&str, &[&str])] = &[
     ("commitSha", &["ref"]),
     ("glob", &["include"]),
     ("globs", &["include"]),
-    ("lang", &["fileType", "parser"]),
-    ("language", &["fileType", "parser"]),
+    ("lang", &["fileType", "parser", "extensions"]),
+    ("language", &["fileType", "parser", "extensions"]),
     ("file", &["path"]),
     ("filename", &["path"]),
     ("dir", &["path"]),
@@ -1592,11 +1707,15 @@ pub(crate) const FOREIGN_WORDS: &[(&str, &[&str])] = &[
     ("since", &["modifiedAt", "filters"]),
     ("until", &["modifiedAt", "filters"]),
     ("maxResults", &["limit"]),
+    ("limit", &["ranges"]),
     ("code", &["content"]),
     ("snippet", &["content"]),
     ("context", &["background", "contextLines"]),
     ("baseBranch", &["baseRef"]),
-    ("headBranch", &["headRef"]),
+    ("headBranch", &["headRef", "ref"]),
+    ("headRef", &["ref"]),
+    ("headSha", &["ref"]),
+    ("headCommitSha", &["ref"]),
     ("repository", &["repo"]),
 ];
 
@@ -1608,6 +1727,27 @@ const REGEX_FIELDS: &[&str] = &["nameRegex"];
 /// an include glob only when its value is a glob (holds `*` or `?`). Data
 /// only.
 const SHAPED_MEANINGS: &[(&str, &str)] = &[("pattern", "include")];
+
+/// Words whose value is another one in the field they mean, with what that
+/// field holds instead: a language is no file suffix. Data only.
+const TRANSLATED_WORDS: &[(&str, &str, &str)] = &[
+    ("lang", "extensions", "file suffixes: rs, not Rust"),
+    ("language", "extensions", "file suffixes: rs, not Rust"),
+];
+
+/// Whether `sent` means the field `meant` with another value
+/// ([`TRANSLATED_WORDS`]).
+fn translated(sent: &str, meant: &str) -> bool {
+    values_of(sent, meant).is_some()
+}
+
+/// What `meant` holds where `sent` is one of [`TRANSLATED_WORDS`] for it.
+fn values_of(sent: &str, meant: &str) -> Option<&'static str> {
+    TRANSLATED_WORDS
+        .iter()
+        .find(|(word, field, _)| *field == meant && super::repair::same_name(word, sent))
+        .map(|(_, _, values)| *values)
+}
 
 /// Whether `value` can stand in the declared field `meant` as it was sent: a
 /// regex field takes only a text that compiles.
@@ -1634,12 +1774,83 @@ fn foreign_word(sent: &str) -> &'static [&'static str] {
         .map_or(&[], |(_, meant)| meant)
 }
 
+/// The words for the two ends of a time range.
+const TIME_ENDS: [(&str, &str); 2] = [("since", "from"), ("until", "to")];
+
+/// The time ranges `holder` (`filters`) takes in the operation of `row`.
+fn time_ranges(
+    tool: crate::id::ToolId,
+    row: &Value,
+    holder: &str,
+) -> std::collections::BTreeSet<&'static str> {
+    let Ok(contract) = crate::contracts::tool_contract(tool) else {
+        return std::collections::BTreeSet::new();
+    };
+    let schema = super::super::resolve_ref(&contract["querySchema"], &Value::Null);
+    let defs = &schema["$defs"];
+    let at = |name: &str| [holder.to_owned(), name.to_owned()];
+    let holds_ends = |name: &str| {
+        schemas_at(schema, defs, &at(name)).iter().any(|range| {
+            let ends = super::super::property_order(range, defs);
+            TIME_ENDS.iter().all(|(_, end)| ends.contains(end))
+        })
+    };
+    schemas_at(schema, defs, &[holder.to_owned()])
+        .iter()
+        .flat_map(|holder| super::super::property_order(holder, defs))
+        .filter(|name| switches::takes(tool, row, &at(name)) && holds_ends(name))
+        .collect()
+}
+
+/// What `holder` (`filters`) holds for `sent`, one end of a time range under
+/// another tool's `word` for it (`since`): in the one range the row's
+/// operation takes there, or in one of the several it names.
+fn time_end(
+    tool: crate::id::ToolId,
+    row: &Value,
+    (word, sent): (&str, &Value),
+    holder: &str,
+) -> Option<String> {
+    let (_, end) = TIME_ENDS
+        .iter()
+        .find(|(known, _)| super::repair::same_name(known, word))?;
+    let bound = serde_json::json!({ *end: sent });
+    let ranges = time_ranges(tool, row, holder);
+    match ranges.iter().copied().collect::<Vec<_>>().as_slice() {
+        [] => None,
+        [range] => Some(serde_json::json!({ *range: bound }).to_string()),
+        several => Some(format!(
+            "{{\"<range>\":{bound}}} with <range> one of {}",
+            several.join(", ")
+        )),
+    }
+}
+
+/// The one time range the row's operation takes where the row sent another
+/// operation's (`createdAt` of a commit, which takes `committedAt`).
+fn own_range(
+    tool: Option<crate::id::ToolId>,
+    issue: &ValidationIssue,
+    request: &Value,
+) -> Option<&'static str> {
+    let [_, _, holder, _] = issue.path.as_slice() else {
+        return None;
+    };
+    let sent = request.pointer(&crate::json_pointer::of(&issue.path))?;
+    TIME_ENDS
+        .iter()
+        .any(|(_, end)| sent.get(end).is_some())
+        .then_some(())?;
+    let ranges = time_ranges(tool?, issue_row(issue, request)?, holder);
+    (ranges.len() == 1).then(|| ranges.first().copied())?
+}
+
 /// The one line an unknown field is refused with: where it goes (the form
 /// that declares it, beside `queries`, inside the rows, inside the row field
-/// that holds it, beside the row object it was sent in), else the declared field to use ([`FOREIGN_WORDS`], the
-/// nearest spelling, a name sharing its words), else the allowed fields. In
-/// a row without its selector, the fields of every form are the allowed
-/// ones.
+/// that holds it, beside the row object it was sent in), else the declared
+/// field to use ([`FOREIGN_WORDS`], the nearest spelling, a name sharing its
+/// words), else the allowed fields. In a row without its selector, the
+/// fields of every form are the allowed ones.
 fn unknown_field_message(
     tool_name: &str,
     issue: &ValidationIssue,
@@ -1656,6 +1867,7 @@ fn unknown_field_message(
         path => query_label(path),
     };
     let field = issue.path.last().map(String::as_str).unwrap_or("unknown");
+    let tool = crate::id::ToolId::from_name(tool_name);
     if let Some(alone) = misplaced_request_field(tool_name, issue) {
         return if alone {
             format!(
@@ -1693,8 +1905,26 @@ fn unknown_field_message(
                 "'{field}' is not allowed beside {alone}: send {{\"{alone}\":\"…\"}} alone, as the reply's next gives it; '{field}' requires {requires}, in a new request."
             );
         }
+        let fit = issue
+            .path
+            .get(2..)
+            .zip(tool.zip(issue_row(issue, request)))
+            .map(|(path, (tool, row))| switches::fit(tool, row, path));
+        let requires = match fit {
+            Some(switches::Fit::Needs(needs)) => needs.said(Some(&requires)),
+            Some(switches::Fit::Never { .. }) => {
+                return format!(
+                    "'{field}' is not allowed in this form of {query}: drop it; only {requires} takes it."
+                );
+            }
+            _ => requires,
+        };
+        let or = match own_range(tool, issue, request) {
+            Some(own) => format!("use '{own}'"),
+            None => "drop it".to_owned(),
+        };
         return format!(
-            "'{field}' is not allowed in this form of {query}; it requires {requires}.{}",
+            "'{field}' is not allowed in this form of {query}; it requires {requires}, or {or}.{}",
             other_form_hint(field)
         );
     }
@@ -1744,20 +1974,103 @@ fn unknown_field_message(
             .any(|name| name == field)
         && operation_takes(tool_name, operation, field)
     {
+        let place = [field.to_owned()];
+        let requires = needed_at(tool, issue, request, &place);
         return format!(
-            "'{field}' is a query field, not one of {query}: put it beside {holder} in queries[{index}]."
+            "'{field}' is a query field, not one of {query}: put it beside {holder} in queries[{index}]{requires}."
         );
     }
-    // A row field a caller authors, sent beside `queries`: it goes in the
-    // rows.
-    if let [_] = issue.path.as_slice()
-        && authored_row_fields(tool_name)
+    // A field of the rows a caller authors, or of an object they hold, sent
+    // beside `queries`: it goes in the rows.
+    if let ([_], Some(tool)) = (issue.path.as_slice(), tool) {
+        let declared = authored_row_fields(tool_name);
+        let places: Vec<Vec<String>> = if declared.iter().any(|name| name == field) {
+            vec![vec![field.to_owned()]]
+        } else {
+            owning_row_fields(tool_name, &declared, field)
+                .into_iter()
+                .map(|owner| vec![owner.to_owned(), field.to_owned()])
+                .collect()
+        };
+        let nearest = places
             .iter()
-            .any(|name| name == field)
-    {
-        return format!(
-            "'{field}' goes inside each query: {{\"queries\":[{{…,\"{field}\":\"…\"}}]}}."
-        );
+            .filter_map(|place| row_field_message(tool, field, place, request))
+            .min_by_key(|(distance, _)| *distance);
+        if let Some((_, line)) = nearest {
+            return line;
+        }
+        if !places.is_empty() {
+            return format!(
+                "'{field}' goes inside a query that takes it, and none sent does: drop it."
+            );
+        }
+    }
+    // The exact name of a field a row field declares (`rule.pattern`): the
+    // name itself says where it goes, before another tool's word for a
+    // field of this row.
+    let (owners, elsewhere): (Vec<_>, Vec<_>) = owning_row_fields(tool_name, &row_fields, field)
+        .into_iter()
+        .partition(|owner| {
+            let path = [(*owner).to_owned(), field.to_owned()];
+            let row = issue_row(issue, request);
+            tool.zip(row)
+                .is_none_or(|(tool, row)| switches::takes(tool, row, &path))
+        });
+    // The exact name in an object another operation's rows hold.
+    let other_operation = || {
+        elsewhere.iter().find_map(|owner| {
+            let place = [(*owner).to_owned(), field.to_owned()];
+            let requires = needed_at(tool, issue, request, &place);
+            let form = owner_form(tool_name, owner, field);
+            (!requires.is_empty()).then(|| {
+                format!(
+                    "'{field}' is a field of {owner}, as {owner}:{form}, not of {query}{requires}."
+                )
+            })
+        })
+    };
+    // Of this row's own objects, the ones it runs with the field in; else the
+    // first it runs with once something else changes; else, where none takes
+    // the value sent, the field meant is the other operation's.
+    let mut running = Vec::new();
+    let mut needing = None;
+    for owner in &owners {
+        let place = [(*owner).to_owned(), field.to_owned()];
+        match fit_at(tool, issue, request, &place) {
+            None | Some(switches::Fit::Runs) => running.push(*owner),
+            Some(switches::Fit::Needs(needs)) => {
+                needing.get_or_insert_with(|| (*owner, needs.said(None)));
+            }
+            Some(switches::Fit::Never { .. }) => {}
+        }
+    }
+    let (named, requires) = match needing {
+        _ if !running.is_empty() => (running, String::new()),
+        Some((owner, needs)) => (vec![owner], format!("; it requires {needs}, or drop it")),
+        None => {
+            if !owners.is_empty()
+                && let Some(message) = other_operation()
+            {
+                return message;
+            }
+            (owners, String::new())
+        }
+    };
+    match named.as_slice() {
+        [] => {}
+        [owner] => {
+            let form = owner_form(tool_name, owner, field);
+            return format!(
+                "'{field}' is a field of {owner}, not of {query}: send {owner}:{form}{requires}."
+            );
+        }
+        [rest @ .., last] => {
+            let form = owner_form(tool_name, last, field);
+            return format!(
+                "'{field}' is a field of {} or {last}, not of {query}: send it inside the one meant, as {last}:{form}.",
+                rest.join(", ")
+            );
+        }
     }
     // Another tool's word for a field this row declares: the first that
     // takes the value as sent (a glob is no `nameRegex`), else the first
@@ -1767,6 +2080,12 @@ fn unknown_field_message(
         .filter(|meant| candidates.contains(meant) && operation_takes(tool_name, operation, meant))
         .collect::<Vec<_>>();
     let sent_value = request.pointer(&crate::json_pointer::of(&issue.path));
+    if let [_, _, holder, _] = issue.path.as_slice()
+        && let Some((tool, row)) = tool.zip(issue_row(issue, request))
+        && let Some(end) = sent_value.and_then(|sent| time_end(tool, row, (field, sent), holder))
+    {
+        return format!("Unknown field '{field}' in {query}; use {end}.");
+    }
     let takes = |meant: &str| match sent_value {
         Some(value) => {
             fits(meant, value)
@@ -1780,12 +2099,40 @@ fn unknown_field_message(
         .find(|meant| takes(meant))
         .or_else(|| declared.iter().find(|meant| !shaped(field, meant)))
     {
-        return format!("Unknown field '{field}' in {query}; use '{meant}'.");
+        if let Some(end) = tool
+            .zip(issue_row(issue, request))
+            .zip(sent_value)
+            .and_then(|((tool, row), sent)| time_end(tool, row, (field, sent), meant))
+        {
+            return format!("Unknown field '{field}' in {query}; use '{meant}': {end}.");
+        }
+        let mut place = issue.path.get(2..).unwrap_or_default().to_vec();
+        place.pop();
+        place.push((**meant).to_owned());
+        let requires = needed_at(tool, issue, request, &place);
+        let values =
+            values_of(field, meant).map_or_else(String::new, |values| format!(" ({values})"));
+        return format!("Unknown field '{field}' in {query}; use '{meant}'{values}{requires}.");
+    }
+    if let Some(message) = other_operation() {
+        return message;
+    }
+    if let Some((owner, tool)) = elsewhere.first().zip(tool) {
+        let taking = switches::taking(tool, &[(*owner).to_owned(), field.to_owned()]);
+        return format!("'{field}' is a field of {owner} in {taking}, not of {query}: drop it.");
     }
     // The nearest spelling, else a declared field the sent name is part of
-    // or holds (`context` of `contextLines`).
-    let mut near = super::repair::nearest(field, candidates.iter().copied());
-    if near.is_empty() {
+    // or holds (`context` of `contextLines`). A name the tool declares
+    // elsewhere is spelled as it is meant.
+    let declared = authored_row_fields(tool_name);
+    let spelled = declared.iter().any(|name| name == field)
+        || !owning_row_fields(tool_name, &declared, field).is_empty();
+    let mut near = if spelled {
+        Vec::new()
+    } else {
+        super::repair::nearest(field, candidates.iter().copied())
+    };
+    if near.is_empty() && !spelled {
         near = super::repair::sharing_words(
             field,
             candidates
@@ -1793,6 +2140,21 @@ fn unknown_field_message(
                 .copied()
                 .filter(|name| operation_takes(tool_name, operation, name)),
         );
+    }
+    // Of several names as near, the ones that take the value sent.
+    if let ([_, _, ..], Some((_, holder)), Some(sent)) = (
+        near.as_slice(),
+        issue.path.get(2..).and_then(<[String]>::split_last),
+        sent_value,
+    ) {
+        let taking = near
+            .iter()
+            .copied()
+            .filter(|name| takes_value(tool_name, &[holder, &[(*name).to_owned()]].concat(), sent))
+            .collect::<Vec<_>>();
+        if !taking.is_empty() {
+            near = taking;
+        }
     }
     match near.as_slice() {
         [] => {}
@@ -1804,22 +2166,6 @@ fn unknown_field_message(
                 .collect::<Vec<_>>()
                 .join(", ");
             return format!("Unknown field '{field}' in {query}; use {rest} or '{last}'.");
-        }
-    }
-    match owning_row_fields(tool_name, &row_fields, field).as_slice() {
-        [] => {}
-        [owner] => {
-            let form = owner_form(tool_name, owner, field);
-            return format!(
-                "'{field}' is a field of {owner}, not of {query}: send {owner}:{form}."
-            );
-        }
-        [rest @ .., last] => {
-            let form = owner_form(tool_name, last, field);
-            return format!(
-                "'{field}' is a field of {} or {last}, not of {query}: send it inside the one meant, as {last}:{form}.",
-                rest.join(", ")
-            );
         }
     }
     if let [_, _, _] = issue.path.as_slice() {
@@ -1843,6 +2189,136 @@ fn unknown_field_message(
         "Unknown field '{field}' in {query}. Allowed fields: {}.",
         known.join(", ")
     )
+}
+
+/// The row `issue` is about (`queries.<n>.…`), when the request was sent.
+fn issue_row<'a>(issue: &ValidationIssue, sent: &'a Value) -> Option<&'a Value> {
+    let [queries, index, ..] = issue.path.as_slice() else {
+        return None;
+    };
+    (queries == "queries")
+        .then(|| sent["queries"].get(index.parse::<usize>().ok()?))
+        .flatten()
+        .filter(|row| row.is_object())
+}
+
+/// A field of the rows sent beside `queries`, at `place` within a row (its
+/// own name, or in the object that holds it): it goes inside the rows that
+/// take it, else inside the first with what else that row must change. Beside
+/// the line, how far the place is from running: not at all, by a change, or
+/// for its value. `None` when no change tried makes a row take it.
+fn row_field_message(
+    tool: crate::id::ToolId,
+    field: &str,
+    place: &[String],
+    request: &Value,
+) -> Option<(u8, String)> {
+    let rows = request["queries"].as_array().map_or(&[][..], Vec::as_slice);
+    let fits: Vec<(usize, switches::Fit)> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(index, row)| {
+            let mut row = row.as_object()?.clone();
+            let value = request[field].clone();
+            match place {
+                [owner, member] => {
+                    let held = row
+                        .entry(owner.clone())
+                        .or_insert_with(|| serde_json::json!({}));
+                    // Beside another kind of value the place is all there is
+                    // to say.
+                    held.as_object_mut()?.insert(member.clone(), value);
+                }
+                _ => {
+                    row.insert(field.to_owned(), value);
+                }
+            }
+            Some((index, switches::fit(tool, &Value::Object(row), place)))
+        })
+        .collect();
+    let taking: Vec<String> = fits
+        .iter()
+        .filter(|(_, fit)| matches!(fit, switches::Fit::Runs))
+        .map(|(index, _)| index.to_string())
+        .collect();
+    let goes = match place {
+        [owner, _] => {
+            let form = owner_form(tool.as_str(), owner, field);
+            format!("is a field of {owner}: send {owner}:{form}")
+        }
+        _ => "goes".to_owned(),
+    };
+    if !taking.is_empty() && taking.len() < fits.len() {
+        let line = format!(
+            "'{field}' {goes} inside the queries that take it: queries[{}].",
+            taking.join(",")
+        );
+        return Some((0, line));
+    }
+    let everywhere = || match place {
+        [_, _] => format!("'{field}' {goes} inside each query."),
+        _ => {
+            format!("'{field}' goes inside each query: {{\"queries\":[{{…,\"{field}\":\"…\"}}]}}.")
+        }
+    };
+    match fits.first().map(|(_, fit)| fit) {
+        Some(switches::Fit::Needs(needs)) => {
+            let needs = needs.said(None);
+            let line =
+                format!("'{field}' {goes} inside each query; it requires {needs}, or drop it.");
+            Some((1, line))
+        }
+        Some(switches::Fit::Never { taken: false }) => None,
+        Some(switches::Fit::Never { taken: true }) => Some((2, everywhere())),
+        _ => Some((0, everywhere())),
+    }
+}
+
+/// Whether the row `issue` is about runs with its unknown field at `place`
+/// instead.
+fn fit_at(
+    tool: Option<crate::id::ToolId>,
+    issue: &ValidationIssue,
+    request: &Value,
+    place: &[String],
+) -> Option<switches::Fit> {
+    let mut row = issue_row(issue, request)?.clone();
+    let (field, holder) = issue.path.get(2..)?.split_last()?;
+    let value = row
+        .pointer_mut(&crate::json_pointer::of(holder))?
+        .as_object_mut()?
+        .shift_remove(field)?;
+    if let [object, member] = place {
+        if row.get(object).is_none() {
+            row[object] = serde_json::json!({});
+        }
+        row[object].as_object_mut()?.insert(member.clone(), value);
+    } else {
+        if row
+            .pointer(&crate::json_pointer::of(holder))
+            .is_some_and(|holder| holder.as_object().is_some_and(serde_json::Map::is_empty))
+        {
+            row.as_object_mut()?.shift_remove(holder.first()?);
+        }
+        row[place.first()?] = value;
+    }
+    Some(switches::fit(tool?, &row, place))
+}
+
+/// What else that row must change there ([`fit_at`]), as a refusal adds it
+/// to the place; empty when it runs so, or no change tried makes it run.
+fn needed_at(
+    tool: Option<crate::id::ToolId>,
+    issue: &ValidationIssue,
+    request: &Value,
+    place: &[String],
+) -> String {
+    match fit_at(tool, issue, request, place) {
+        Some(switches::Fit::Needs(needs)) => {
+            format!("; it requires {}, or drop it", needs.said(None))
+        }
+        _ => String::new(),
+    }
 }
 
 /// The forms a value at `at` chose none of (`[["tool","query"],["url"]]`,
@@ -1871,7 +2347,7 @@ fn forms_clause(tool_name: &str, issue: &ValidationIssue, at: &[String]) -> Opti
 }
 
 /// Core's request examples of `tool_name`, one per form of its rows.
-fn core_examples(tool_name: &str) -> Vec<Value> {
+pub(super) fn core_examples(tool_name: &str) -> Vec<Value> {
     crate::contracts::cli_presentation()
         .ok()
         .and_then(|presentation| {
@@ -1949,6 +2425,10 @@ fn authored_row_fields(tool_name: &str) -> Vec<String> {
     let Some(tool) = crate::id::ToolId::from_name(tool_name) else {
         return Vec::new();
     };
+    // A tool that takes its query as one text: callers author that field.
+    if let Some(field) = crate::contracts::text_query::field(tool) {
+        return vec![field.to_owned()];
+    }
     let Ok(contract) = crate::contracts::tool_contract(tool) else {
         return Vec::new();
     };
@@ -1997,7 +2477,7 @@ fn partner_tools_declaring(tool_name: &str, field: &str) -> Vec<&'static str> {
 }
 
 /// The row fields (of any form) whose object value declares `field`, such as
-/// astSearch `rule` for `pattern`, or each of structureSearch's date ranges
+/// structureSearch `rule` for `pattern`, or each of structureSearch's date ranges
 /// for `from`: every one, so none is named as the only place it goes.
 fn owning_row_fields<'a>(tool_name: &str, row_fields: &'a [String], field: &str) -> Vec<&'a str> {
     let Some(contract) = crate::id::ToolId::from_name(tool_name)
@@ -2019,7 +2499,6 @@ fn owning_row_fields<'a>(tool_name: &str, row_fields: &'a [String], field: &str)
         .collect()
 }
 
-/// The row field `owner`'s object as a misplaced `field`'s hint shows it:
 /// What to send instead of a field whose form is the wrong one, when the
 /// call most likely meant a neighbouring form: `symbolFuzzy` searches the
 /// workspace by name, and a symbol of one known file is `symbolName` with
@@ -2033,6 +2512,7 @@ fn other_form_hint(field: &str) -> &'static str {
     }
 }
 
+/// The row field `owner`'s object as a misplaced `field`'s hint shows it:
 /// `field` with every member the object requires whatever its form, in
 /// declared order (`{"by":…,"order":…}` for a sort that requires `by`), so
 /// the form the hint names is one the tool accepts; an array field's

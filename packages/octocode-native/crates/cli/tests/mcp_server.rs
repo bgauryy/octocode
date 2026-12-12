@@ -80,25 +80,12 @@ fn serves_the_2025_era_over_stdio() {
     assert!(call["result"].get("structuredContent").is_none(), "{call}");
     assert!(serde_json::from_str::<Value>(text).unwrap().is_object());
 
-    let one_value = server.request(
-        "tools/call",
-        json_fixture(
-            r#"{
-                "name": "localSearch",
-                "arguments": {"queries": [{"path": ".", "matchString": "needle"}]}
-            }"#,
-        ),
-    );
-    assert_eq!(
-        one_value["result"]["isError"], false,
-        "one matcher has one reading: {one_value}"
-    );
     let invalid = server.request(
         "tools/call",
         json_fixture(
             r#"{
                 "name": "localSearch",
-                "arguments": {"queries": [{"path": ".", "needle": "needle"}]}
+                "arguments": {"queries": [{"rgCommand": "rg needle", "needle": "needle"}]}
             }"#,
         ),
     );
@@ -186,7 +173,7 @@ fn every_result_shape_sends_json_once_and_matches_cli() {
             r#"{
                 "name": "localSearch",
                 "arguments": {
-                    "queries": [{"path": "a.txt", "matchString": ["needle"]}],
+                    "queries": [{"rgCommand": "rg -i needle a.txt"}],
                     "responseChars": 900
                 }
             }"#,
@@ -357,7 +344,7 @@ fn the_tool_flow_is_readable_as_a_resource() {
     let templates = templates["result"]["resourceTemplates"]
         .as_array()
         .expect("templates");
-    let ast_uri = "octocode://contract/input/astSearch/{operation}";
+    let ast_uri = "octocode://contract/input/structureSearch/{operation}";
     assert!(
         templates
             .iter()
@@ -367,18 +354,35 @@ fn the_tool_flow_is_readable_as_a_resource() {
         "resources/read",
         json!({"uri":ast_uri.replace("{operation}", "match")}),
     );
-    let details: serde_json::Value = serde_json::from_str(
-        read["result"]["contents"][0]["text"]
-            .as_str()
-            .expect("operation resource"),
-    )
-    .expect("selected schema");
-    assert_eq!(
-        details["querySchema"]["properties"]["operation"]["enum"],
-        json!(["match"])
+    // The operation's row as an agent reads it: the stored lean-protocols
+    // signature after its legend, as text.
+    let content = &read["result"]["contents"][0];
+    let details = content["text"].as_str().expect("operation resource");
+    assert_eq!(content["mimeType"], "text/plain", "{read}");
+    let presentation = octocode_runtime_base::contracts::cli_presentation().expect("presentation");
+    let lean = &presentation["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .find(|tool| tool["name"] == "structureSearch")
+        .expect("structureSearch")["lean"]["selections"]["operation=match"];
+    assert!(
+        details.ends_with(&format!(
+            "\nLegend: {}\n{}",
+            lean["legend"].as_str().expect("legend"),
+            lean["signature"].as_str().expect("signature")
+        )),
+        "{details}"
+    );
+    assert!(serde_json::from_str::<serde_json::Value>(details).is_err());
+    assert!(
+        templates
+            .iter()
+            .all(|entry| entry["mimeType"] == "text/plain"),
+        "{templates:?}"
     );
     for uri in [
-        "octocode://contract/input/astSearch/unknown",
+        "octocode://contract/input/structureSearch/unknown",
         "octocode://contract/input/graphQuery/deps",
     ] {
         let read = server.request("resources/read", json!({"uri": uri}));
@@ -399,6 +403,25 @@ fn the_tool_flow_is_readable_as_a_resource() {
     assert!(
         !listed_uris.contains(&"octocode://contract/output/clasify"),
         "{listed}"
+    );
+    // The output resource is the text `schema <tool> --view output` prints.
+    let read = server.request(
+        "resources/read",
+        json!({"uri": "octocode://contract/output/localSearch"}),
+    );
+    let content = &read["result"]["contents"][0];
+    assert_eq!(content["mimeType"], "text/plain", "{read}");
+    let printed = workspace
+        .cli()
+        .args(["schema", "localSearch", "--view", "output"])
+        .output()
+        .expect("output view");
+    assert!(printed.status.success());
+    assert_eq!(
+        content["text"].as_str().expect("output resource"),
+        std::str::from_utf8(&printed.stdout)
+            .expect("UTF-8")
+            .trim_end()
     );
     let references = support::research_references();
     // Follow every sibling link from the tool flow: each must be listed and
@@ -483,7 +506,7 @@ fn a_rejected_call_leaves_the_server_serving() {
         json_fixture(
             r#"{
                 "name": "localSearch",
-                "arguments": [{"matchString": ["x"], "path": "."}]
+                "arguments": [{"rgCommand": "rg x"}]
             }"#,
         ),
     );

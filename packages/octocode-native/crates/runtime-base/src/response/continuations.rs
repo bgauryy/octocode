@@ -101,6 +101,7 @@ fn publish(
             ))
         };
     }
+    write_text_queries(call, target, related)?;
     let input = check(target, related, &call["input"])?;
     if related {
         return Ok(true);
@@ -109,6 +110,41 @@ fn publish(
         .ok_or_else(|| defect(&[], "Continuation storage failed; no handle was published."))?;
     call["input"] = serde_json::json!({"cursor":token});
     Ok(true)
+}
+
+/// Agents send a text-query tool's query as its text: a related call is
+/// published that way, and every nested tool query (a clasify source) is
+/// saved that way too, since that is how a caller writes it.
+fn write_text_queries(
+    call: &mut Value,
+    target: ToolId,
+    related: bool,
+) -> Result<(), ContractValidationError> {
+    contracts::text_query::write_calls(target, &mut call["input"], related)
+        .map_err(|message| defect(&["input"], &message))
+}
+
+/// Every call of `structured` written as [`finalize`] publishes it, without
+/// sealing anything: for a reply whose continuations are cursors already.
+pub fn write_published_text(
+    structured: &mut Value,
+    tool: ToolId,
+) -> Result<(), ContractValidationError> {
+    let mut positions = Vec::new();
+    visit_calls(tool, structured, &mut |_, path| {
+        positions.push(path.to_vec());
+    })?;
+    for path in positions {
+        let Some(call) = structured.pointer_mut(&crate::json_pointer::of(&path)) else {
+            continue;
+        };
+        let Some(target) = call["tool"].as_str().and_then(ToolId::from_name) else {
+            continue;
+        };
+        let related = call["kind"] == "related";
+        write_text_queries(call, target, related)?;
+    }
+    Ok(())
 }
 
 /// The contract check every call passes before it is published: a related

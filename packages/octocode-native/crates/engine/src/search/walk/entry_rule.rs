@@ -1,5 +1,5 @@
 //! The ignore and dot-entry rule a search applies itself, entry by entry,
-//! instead of inside the `ignore` walker. Shared by localSearch, astSearch and
+//! instead of inside the `ignore` walker. Shared by localSearch, structureSearch and
 //! structural search.
 
 use super::{DirRules, GlobalIgnore, IgnoreRules, ListedRules, Probe, UnreadableRule};

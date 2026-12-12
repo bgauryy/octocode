@@ -113,10 +113,10 @@ fn call_walk_stops_when_the_job_is_cancelled() {
     let line_index = SpanPositions::new(src);
     let mut calls = Vec::new();
     octocode_engine::deep_stack::run_as_cancelled_job(|| {
-        collect_program_calls(&parsed.program, &line_index, &mut calls, &mut Vec::new());
+        collect_program_calls(&parsed.program, &line_index, &mut calls);
     });
     assert!(calls.is_empty(), "cancelled walk must not descend");
-    collect_program_calls(&parsed.program, &line_index, &mut calls, &mut Vec::new());
+    collect_program_calls(&parsed.program, &line_index, &mut calls);
     assert_eq!(calls.len(), 3);
 }
 

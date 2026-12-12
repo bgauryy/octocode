@@ -340,45 +340,9 @@ fn as_lines(rows: Vec<Value>) -> Vec<Value> {
 }
 
 fn advisory_line(row: &Value) -> Option<String> {
-    let token = |text: &str| !text.chars().any(char::is_whitespace) && !text.ends_with(':');
     let fields = row.as_object()?;
     let id = fields.get("id")?.as_str()?;
-    if id.is_empty() || !token(id) {
-        return None;
-    }
-    let mut line = id.to_owned();
-    for (key, value) in fields {
-        if key == "id" || key == "summary" {
-            continue;
-        }
-        let text = match value {
-            Value::String(text) => text.clone(),
-            Value::Number(number) => number.to_string(),
-            Value::Bool(flag) => flag.to_string(),
-            Value::Array(items) => items
-                .iter()
-                .map(|item| item.as_str().filter(|item| !item.contains(',')))
-                .collect::<Option<Vec<_>>>()?
-                .join(","),
-            Value::Null | Value::Object(_) => return None,
-        };
-        if !token(&text) {
-            return None;
-        }
-        line.push(' ');
-        line.push_str(key);
-        line.push('=');
-        line.push_str(&text);
-    }
-    match fields.get("summary") {
-        None => {}
-        Some(Value::String(summary)) => {
-            line.push_str(": ");
-            line.push_str(summary);
-        }
-        Some(_) => return None,
-    }
-    Some(line)
+    octocode_runtime_base::response::token_line::token_line(id, fields, &["id"], "summary")
 }
 
 /// A summary's advisory rows as the objects they spell (test builds): each

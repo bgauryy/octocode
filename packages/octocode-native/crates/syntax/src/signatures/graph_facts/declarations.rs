@@ -285,6 +285,7 @@ pub(super) fn named_declaration(
                 try_type: returns.try_ty,
                 return_elements: returns.elements,
                 asynchronous: returns.asynchronous,
+                modifiers: super::modifiers::written(node, written),
                 function_typed,
                 params,
                 returns: returns_written,

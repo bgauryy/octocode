@@ -106,11 +106,11 @@ lists every Cargo dependency between them.
 | `crates/github` | GitHub protocol and transport, retries, `Partition` ([`lib.rs`](crates/github/src/lib.rs)) | `io`, `contract-base` |
 | `crates/runtime-base` (`octocode-runtime-base`) | The layers below the tools: config, credentials, contracts, availability, policy, security, responses (with `broaden`), retained work; the tools' shared test fixtures (`test_support`, feature `test-support`) | `io`, `contract-types`, `engine`, `security`, `github` |
 | `crates/providers` (`octocode-providers`) | The network providers: GitHub authentication, login and keychains, the classification provider, the shared HTTP clients, saved provider answers | `io`, `contract-types`, `engine`, `github`, `runtime-base` |
-| `crates/tools-shared` (`octocode-tools-shared`) | Logic two or more tool families use, in layers (`SHARED_LAYERS`): walks, bounded processes, import resolution, leads, clone scopes, the source view; the `read_view` fixture behind `test-support` | `io`, `contract-types`, `engine`, `syntax`, `security`, `github`, `runtime-base`, `providers` |
-| `crates/tool-ast` (`octocode-tool-ast`) | `astSearch` (`ast_search`) | `contract-types`, `engine`, `syntax`, `runtime-base`, `tools-shared` |
+| `crates/tools-shared` (`octocode-tools-shared`) | Logic two or more tool families use, in layers (`SHARED_LAYERS`): walks, bounded processes, import resolution, leads, clone scopes, the source view, structureSearch's split into its two engines (`structure_rows`); the `read_view` fixture behind `test-support` | `io`, `contract-types`, `engine`, `syntax`, `security`, `github`, `runtime-base`, `providers` |
+| `crates/tool-ast` (`octocode-tool-ast`) | `structureSearch` `match`, `syntaxTree` and `symbols` (`ast_search`) | `contract-types`, `engine`, `syntax`, `runtime-base`, `tools-shared` |
 | `crates/tool-clasify` (`octocode-tool-clasify`) | `clasify`, its evaluator and row selection (`judgment`, `selection`), and the source capture it judges (`source_capture`, `source_sections`) | `io`, `contract-types`, `engine`, `github`, `runtime-base`, `providers`, `tools-shared` |
 | `crates/tool-graph` (`octocode-tool-graph`) | `graphBuild` and `graphQuery` (`ast_graph`) and the persisted code graph | `io`, `contract-types`, `engine`, `syntax`, `security`, `lsp`, `runtime-base`, `tools-shared` |
-| `crates/tool-local` (`octocode-tool-local`) | `localSearch`, `structureSearch` and `localFetch` (`local_search`, `structure_search`, `local_fetch`), and the streamed large-source judgment (`large_source`) | `io`, `contract-types`, `engine`, `syntax`, `security`, `runtime-base`, `tools-shared` |
+| `crates/tool-local` (`octocode-tool-local`) | `localSearch`, `structureSearch` `tree` and `files`, and `localFetch` (`local_search`, `structure_search`, `local_fetch`), and the streamed large-source judgment (`large_source`) | `io`, `contract-types`, `engine`, `syntax`, `security`, `runtime-base`, `tools-shared` |
 | `crates/tool-lsp` (`octocode-tool-lsp`) | `lspSearch` (`lsp_search`) and the editor lock files (`editor_lock`) | `io`, `contract-types`, `engine`, `syntax`, `security`, `lsp`, `runtime-base`, `tools-shared` |
 | `crates/tool-packages` (`octocode-tool-packages`) | `securityCheck` and `artifactSearch`, with the package-registry providers they read (`artifact`) | `io`, `contract-types`, `engine`, `github`, `runtime-base`, `providers` |
 | `crates/test-support` | Test fixtures no release build links: the wiremock mounts (`mock_http`), the conformance grammar, `TmpDir` and thread CPU time; a dev-dependency only | `engine`, `syntax` |
@@ -149,9 +149,9 @@ npx @octocodeai/octocode-mcp schema ghSearchHistory --view query --select operat
 
 # local tools (paths relative to packages/octocode-native)
 npx @octocodeai/octocode-mcp localFetch '{"queries":[{"path":"crates/cli/src/main.rs","ranges":[{"startLine":1,"endLine":50}]}]}'
-npx @octocodeai/octocode-mcp localSearch '{"queries":[{"matchString":["ToolRuntime"],"path":"crates/","view":"content"}]}'
-npx @octocodeai/octocode-mcp astSearch '{"queries":[{"operation":"match","path":"crates/","parser":"rust","rule":{"pattern":"async fn $NAME($$$ARGS) -> $T { $$$BODY }"}}]}'
-npx @octocodeai/octocode-mcp localSearch '{"queries":[{"path":"crates/cli/src/cli.rs","matchString":["dispatch(command"]}]}'
+npx @octocodeai/octocode-mcp localSearch '{"queries":[{"rgCommand":"rg ToolRuntime crates/"}]}'
+npx @octocodeai/octocode-mcp structureSearch '{"queries":[{"operation":"match","path":"crates/","parser":"rust","rule":{"pattern":"async fn $NAME($$$ARGS) -> $T { $$$BODY }"}}]}'
+npx @octocodeai/octocode-mcp localSearch '{"queries":[{"rgCommand":"rg -F dispatch(command crates/cli/src/cli.rs"}]}'
 # For a definition lookup, pass a returned path and line with symbolName "dispatch" to lspSearch.
 
 # GitHub and packages
@@ -177,7 +177,7 @@ stdout by its status, page state, warnings, hints and runnable continuation comm
 counters and `related[]` leads are `# ` notes on stderr (`crates/cli/src/cli/lines.rs`), and so is progress when
 stderr is a terminal. A call
 rejected before it runs prints on stdout as a failed row does. `--json`
-prints JSON, indented on a terminal. `octocode-mcp schema` lists the CLI tools available with the current configuration. On MCP the local tools, `ghCloneRepo` and `securityCheck` are opt-ins (`OCTOCODE_ENABLE_LOCAL`, `OCTOCODE_ENABLE_CLONE`, `OCTOCODE_ENABLE_SECURITY`), unless `OCTOCODE_TOOLS_PRESET` (`full`, `local`, `github`) picks the set and overrides them. Native `graphBuild` and `graphQuery` run only through the `octocode-graph` CLI; `octocode-graph mcp` serves the separate saved-graph tools, including `build_graph` and `query_graph`. `clasify` requires a provider key on both interfaces. See the [availability matrix](../../docs/CONFIGURATION.md#tool-availability-cli-and-mcp).
+prints JSON, indented on a terminal. `octocode-mcp schema` lists the CLI tools available with the current configuration; its views print each schema as a lean-protocols signature after the legend of its notation, and `--json` prints the JSON Schema form for programs. On MCP the local tools, `ghCloneRepo` and `securityCheck` are opt-ins (`OCTOCODE_ENABLE_LOCAL`, `OCTOCODE_ENABLE_CLONE`, `OCTOCODE_ENABLE_SECURITY`), unless `OCTOCODE_TOOLS_PRESET` (`full`, `local`, `github`) picks the set and overrides them. Native `graphBuild` and `graphQuery` run only through the `octocode-graph` CLI; `octocode-graph mcp` serves the separate saved-graph tools, including `build_graph` and `query_graph`. `clasify` requires a provider key on both interfaces. See the [availability matrix](../../docs/CONFIGURATION.md#tool-availability-cli-and-mcp).
 
 | Command | What it does |
 |---|---|

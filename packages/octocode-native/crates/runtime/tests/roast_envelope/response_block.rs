@@ -62,7 +62,7 @@ async fn a_walk_states_no_hasmore_and_replayed_only_when_true() {
     let live = pages(
         &workspace,
         "localSearch",
-        json!({"queries":[{"path":text,"matchString":["needle"]}],"responseChars":1500}),
+        json!({"queries":[{"rgCommand": format!("rg -i needle '{}'", text.display())}],"responseChars":1500}),
     )
     .await;
     for page in &live {

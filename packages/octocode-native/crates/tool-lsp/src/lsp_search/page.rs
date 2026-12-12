@@ -112,7 +112,7 @@ pub(super) async fn execute_page(
         }
     }
     // Boxed: the ladder's future is large, and this one holds it.
-    let (answered, about) = server_text::naming_files(Box::pin(run_page(
+    let answered = Box::pin(run_page(
         &query,
         path.clone(),
         cancel,
@@ -120,18 +120,13 @@ pub(super) async fn execute_page(
         paths,
         execution_config,
         response_window,
-    )))
+    ))
     .await;
-    // Whichever rung answered, what a server wrote in the row is judged here
-    // with the files it is about, before the row leaves for the output gate.
-    let security = &execution_config.security;
+    // Whichever rung answered, the row is finished here: its served forms,
+    // coverage and level.
     match answered {
         Ok(mut row) | Err(Exit::Row(mut row)) => {
-            let judged = Box::pin(server_text::judge(
-                &mut row, &path, about, paths, security, cancel,
-            ))
-            .await?;
-            render::served_forms(&mut row, &judged);
+            render::served_forms(&mut row);
             failure::stamp_coverage(&mut row);
             level::stamp(&mut row);
             level::omit_healthy_receipt(&mut row);
@@ -140,10 +135,6 @@ pub(super) async fn execute_page(
         }
         Err(Exit::Failed(failure)) if failure.lexical_fallback => {
             let mut row = failure.row(&query, lsp_search_query::path(&query).unwrap_or_default());
-            Box::pin(server_text::judge(
-                &mut row, &path, about, paths, security, cancel,
-            ))
-            .await?;
             failure::stamp_coverage(&mut row);
             level::stamp(&mut row);
             level::omit_healthy_receipt(&mut row);
@@ -231,7 +222,7 @@ pub(super) async fn run_target(
     // text is sent in didOpen, resolves the anchor, and serves same-file
     // context windows; a bad document or anchor costs no server start.
     // One request reads each file once, however many responses name it and
-    // whatever reads it (snippets, resolvers, judges, digests).
+    // whatever reads it (snippets, resolvers, digests).
     let snippet_policy = snippet_policy(paths).shared_reads();
     let mut sources = SourceCache::new(paths);
     sources.share_reads_with(&snippet_policy);

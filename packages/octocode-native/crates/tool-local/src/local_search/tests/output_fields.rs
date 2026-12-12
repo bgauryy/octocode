@@ -114,12 +114,10 @@ fn every_emitted_local_search_field_is_declared() {
     let queries = [
         serde_json::json!({"matchString": ["beacon"]}),
         serde_json::json!({"matchString": ["beacon"], "contextLines": {"before": 1, "after": 1}}),
-        serde_json::json!({"matchString": ["beacon"], "view": "matchOnly", "unique": "count"}),
+        serde_json::json!({"matchString": ["beacon"], "view": "matchOnly"}),
         serde_json::json!({"matchString": ["beacon", "here"], "view": "countLines"}),
         serde_json::json!({"matchString": ["beacon", "here"], "view": "countMatches"}),
         serde_json::json!({"matchString": ["beacon"], "view": "files"}),
-        serde_json::json!({"matchString": ["beacon"], "keyPath": "name"}),
-        serde_json::json!({"matchString": ["beacon"], "limit": 1}),
     ];
     // Each body's files as the response publishes them: a `{dir, files}`
     // group the tool emits is a folder group (`{"<dir>/": [entries]}`).

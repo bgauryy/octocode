@@ -80,19 +80,19 @@ impl RepoPage {
                 .build();
         }
         if self.archive_filtered > 0 {
-            use octocode_contract_types::GitHubArchive;
+            use octocode_contract_types::KeptRepositories;
             let archive = super::access::archive(query);
             let (mode, one, many) = match archive {
-                GitHubArchive::Only => (
+                KeptRepositories::Only => (
                     "only",
                     "non-archived repository",
                     "non-archived repositories",
                 ),
-                GitHubArchive::Exclude => {
+                KeptRepositories::Exclude => {
                     ("exclude", "archived repository", "archived repositories")
                 }
                 // Nothing is filtered when archived rows are included.
-                GitHubArchive::Include => ("include", "repository", "repositories"),
+                KeptRepositories::Include => ("include", "repository", "repositories"),
             };
             push_warnings(
                 value,

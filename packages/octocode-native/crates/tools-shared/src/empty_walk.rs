@@ -7,6 +7,7 @@
 use octocode_engine::error::Error;
 use octocode_engine::search::walk::{GlobalIgnore, Prune, walk_builder_under};
 use octocode_engine::types::IgnorePolicy;
+use octocode_runtime_base::id::ToolId;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -30,12 +31,19 @@ impl Cause {
         }
     }
 
-    /// The query field that lifts this cause, and its value.
-    pub fn flag(self) -> (&'static str, Value) {
+    /// The field of `tool`'s query that lifts this cause, and its value. A
+    /// tool without `defaultExcludes` keeps its default prune while it
+    /// keeps ignore rules, so `includeIgnored` lifts both, as ripgrep's
+    /// `--no-ignore` does.
+    pub fn flag(self, tool: ToolId) -> (&'static str, Value) {
         match self {
-            Self::Ignored => ("includeIgnored", json!(true)),
+            Self::DefaultExcluded
+                if octocode_runtime_base::contracts::query_declares(tool, "defaultExcludes") =>
+            {
+                ("defaultExcludes", json!(false))
+            }
+            Self::Ignored | Self::DefaultExcluded => ("includeIgnored", json!(true)),
             Self::Hidden => ("includeHidden", json!(true)),
-            Self::DefaultExcluded => ("defaultExcludes", json!(false)),
         }
     }
 }
@@ -122,13 +130,12 @@ impl Globs<'_> {
     }
 }
 
-/// Sets the lifting flag of each of `causes` on a lead query that spells walk
-/// flags like the contract does (`includeIgnored`, `includeHidden`,
-/// `defaultExcludes`), and nothing else.
-pub fn lift(query: &mut Value, causes: &[Cause]) {
+/// Sets the lifting flag of each of `causes` on a lead query of `tool`
+/// ([`Cause::flag`]), and nothing else.
+pub fn lift(tool: ToolId, query: &mut Value, causes: &[Cause]) {
     if let Some(fields) = query.as_object_mut() {
         for cause in causes {
-            let (field, value) = cause.flag();
+            let (field, value) = cause.flag(tool);
             fields.insert(field.to_owned(), value);
         }
     }

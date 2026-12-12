@@ -95,3 +95,73 @@ async fn no_pick_reads_no_merge_commit() {
         "{data}"
     );
 }
+
+/// A REST listing item carries `merge_commit_sha` for every state: GitHub's
+/// test merge on an open or unmerged closed pull request, the commit that
+/// landed only on a merged one. A row never states the test merge, whichever
+/// API version sends it, and a pick still reads the merged row's from GraphQL.
+#[tokio::test]
+async fn a_listing_never_states_the_test_merge_of_an_unmerged_pull_request() {
+    let server = MockServer::builder().start().await;
+    let item = |number: u64, node: &str, state: &str, merged: Option<&str>| {
+        json!({"number": number, "node_id": node, "title": format!("pr {number}"),
+            "state": state, "user": {"login": "dev"},
+            "created_at": "2024-01-01T00:00:00Z", "updated_at": "2024-02-01T00:00:00Z",
+            "merged_at": merged, "base": {"ref": "main"},
+            "merge_commit_sha": "f".repeat(40)})
+    };
+    mount_json(
+        &server,
+        "/api/v3/repos/vitejs/vite/pulls",
+        200,
+        json!([
+            item(1, "PR_open", "open", None),
+            item(2, "PR_merged", "closed", Some("2024-03-01T00:00:00Z")),
+            item(3, "PR_closed", "closed", None)
+        ]),
+    )
+    .await;
+    mount_nodes_for(&server, ["PR_open", "PR_merged", "PR_closed"]).await;
+    for fields in [json!([]), json!(["mergeCommitSha"])] {
+        let query = serde_json::from_value(json!({
+            "operation": "pullRequest", "owner": "vitejs", "repo": "vite",
+            "fields": fields
+        }))
+        .expect("query");
+        let data = execute(
+            &one_shot_provider(&server),
+            &query,
+            &default_context(),
+            &Passthrough,
+        )
+        .await
+        .expect("pull request listing");
+        let stated = column(&data, "mergeCommitSha");
+        assert!(
+            !stated.iter().any(|sha| sha == &json!("f".repeat(40))),
+            "{fields}: {data}"
+        );
+        if fields.as_array().is_some_and(|picked| !picked.is_empty()) {
+            assert_eq!(
+                stated,
+                [Value::Null, json!("a".repeat(40)), Value::Null],
+                "{data}"
+            );
+        }
+    }
+}
+
+/// GraphQL answers for the nodes named: only the merged one has a merge commit.
+async fn mount_nodes_for(server: &MockServer, ids: [&str; 3]) {
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"data": {"nodes": [
+                {"id": ids[0], "mergeCommit": null},
+                {"id": ids[1], "mergeCommit": {"oid": "a".repeat(40)}},
+                {"id": ids[2], "mergeCommit": null}
+            ]}})),
+        )
+        .mount(server)
+        .await;
+}

@@ -1,5 +1,5 @@
-//! Server-written text as lspSearch serves it: a hover is judged against the
-//! file it is about, and shows what a read of that file shows. All secrets
+//! Server-written text as lspSearch serves it: as the server wrote it, the
+//! values it quotes from the file or from elsewhere included. All secrets
 //! are fake.
 
 use super::*;
@@ -103,11 +103,11 @@ fn served_hover(source: &str, hover: &str) -> (Value, String) {
 /// character: an `_` before it is written `\_`.
 const KELVIN: char = '\u{212A}';
 
-/// A doc comment holding a labelled secret: the hover shows its key as the
-/// server wrote it (clangd escapes the `_` as markdown, `secret\_Key`) and
-/// only the value redacted, as a read of the file shows the line.
+/// A doc comment holding a labelled secret: the hover shows it as the
+/// server wrote it (clangd escapes the `_` as markdown, `secret\_Key`),
+/// key and value, and the row says nothing was redacted.
 #[test]
-fn a_hover_redacts_the_value_and_keeps_the_key_a_server_escaped() {
+fn a_hover_shows_a_labelled_secret_as_the_server_wrote_it() {
     if !octocode_runtime_base::test_support::require_node() {
         return;
     }
@@ -116,57 +116,101 @@ fn a_hover_redacts_the_value_and_keeps_the_key_a_server_escaped() {
     let hover = format!(
         "### function `f`  \n\n---\n→ `int`  \n{{\"secret\\_{KELVIN}ey\":\"{value}\"}}  \n\n---\n```cpp\nint f(void)\n```"
     );
-    assert_read_hides(&source, value);
     let (row, text) = served_hover(&source, &hover);
-    assert!(!row.to_string().contains(value), "{row}");
     assert!(
-        text.contains(&format!("{{\"secret\\_{KELVIN}ey\":\"[REDACTED-")),
-        "the key stays, the value is redacted: {text}"
+        text.contains(&format!("{{\"secret\\_{KELVIN}ey\":\"{value}\"}}")),
+        "the key and its value as written: {text}"
     );
-    assert_eq!(row["redacted"], true, "{row}");
+    assert!(row.get("redacted").is_none(), "{row}");
 }
 
-/// What no judged file holds stays withheld, escaped or not: a literal the
-/// server quotes from elsewhere, an escaped name the file does not spell,
-/// and a secret value the server escaped.
+/// What the server quotes from elsewhere, escaped or not, is shown as it
+/// wrote it: a literal no file of the row holds, an escaped name the file
+/// does not spell, and a secret value the server escaped.
 #[test]
-fn a_hover_withholds_what_no_judged_file_holds_escaped_or_not() {
+fn a_hover_shows_what_the_server_quotes_from_elsewhere() {
     if !octocode_runtime_base::test_support::require_node() {
         return;
     }
     let secret = "Fake_Value_9876xyz";
     let source = format!("/** {{\"secret_key\":\"{secret}\"}} */\nint f(void);\n");
-    assert_read_hides(&source, secret);
     let escaped = secret.replace('_', "\\_");
     let hover = format!(
         "### function `f`\n{{\"secret\\_key\":\"{escaped}\"}}\nconst p: \"Zq81ElsewhereOnly\" | \"other\\_name\""
     );
     let (row, text) = served_hover(&source, &hover);
-    for hidden in ["Fake", "Value", "Zq81ElsewhereOnly", "other"] {
-        assert!(!text.contains(hidden), "{hidden} is withheld: {text}");
+    for shown in [
+        escaped.as_str(),
+        "\"Zq81ElsewhereOnly\"",
+        "\"other\\_name\"",
+        "\"secret\\_key\"",
+    ] {
+        assert!(text.contains(shown), "{shown} as written: {text}");
     }
-    assert!(
-        text.contains("\"secret\\_key\""),
-        "the file's key stays: {text}"
-    );
-    assert_eq!(row["redacted"], true, "{row}");
+    assert!(row.get("redacted").is_none(), "{row}");
 }
 
-/// The case holds only if a read of `source` hides `value`. The failure
-/// shows neither: both hold the secret.
-#[track_caller]
-fn assert_read_hides(source: &str, value: &str) {
-    let judged = octocode_runtime_base::security::JudgedText::judge(
-        source,
-        std::path::Path::new("a.c"),
-        &octocode_runtime_base::security::ContentSecurity::new(),
-    );
-    let redaction = judged.redaction();
-    let outcome = if redaction.is_some() {
-        "its redaction keeps the value"
-    } else {
-        "nothing in it is redacted"
+/// Rows carry source as written, so the path policy is the boundary: a
+/// credential file (`.env`, a private key) is never an anchor. The request
+/// is refused before any server starts, with a path-policy code, and the
+/// refusal quotes nothing the file holds.
+#[test]
+fn a_credential_file_is_refused_as_an_anchor() {
+    let dir = octocode_runtime_base::test_support::Fixture::new();
+    let root = dir.0.canonicalize().expect("canonical root");
+    std::fs::create_dir_all(root.join(".git")).expect("repository");
+    let token = "ghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
+    let files = [
+        (".env", format!("GITHUB_TOKEN={token}\n")),
+        (
+            "id_rsa",
+            format!(
+                "-----BEGIN OPENSSH PRIVATE KEY-----\n{token}\n-----END OPENSSH PRIVATE KEY-----\n"
+            ),
+        ),
+        (
+            "server.pem",
+            format!("-----BEGIN PRIVATE KEY-----\n{token}\n-----END PRIVATE KEY-----\n"),
+        ),
+    ];
+    let paths = octocode_runtime_base::test_support::workspace_policy(&root);
+    let execution = crate::lsp_search::LspExecutionConfig {
+        octocode_home: Some(root.clone()),
+        ..crate::lsp_search::LspExecutionConfig::with_path()
     };
-    let read = redaction.map_or(source, |(read, _)| read);
-    assert!(!read.contains(value), "a read hides the value: {outcome}");
+    let pool = fake_server_pool();
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    for (name, text) in files {
+        std::fs::write(root.join(name), text).expect("credential file");
+        for operation in ["hover", "definition", "documentSymbols"] {
+            let mut fields = json!({
+                "operation": operation,
+                "path": root.join(name).to_string_lossy(),
+            });
+            if operation != "documentSymbols" {
+                fields["symbolName"] = json!("GITHUB_TOKEN");
+                fields["line"] = json!(1);
+            }
+            let refused = runtime
+                .block_on(crate::lsp_search::execute(
+                    query(fields),
+                    &NeverCancel,
+                    &pool,
+                    &paths,
+                    &execution,
+                    None,
+                    crate::lsp_search::test_answers(),
+                ))
+                .expect_err("a credential file is no anchor");
+            let shown = format!("{refused:?}");
+            assert!(!refused.retryable, "{name} {operation}: {shown}");
+            assert!(!shown.contains(token), "{name} {operation}: {shown}");
+            assert_eq!(
+                refused.code,
+                ErrorCode::PathPolicyDenied,
+                "{name} {operation}: a path refusal, not a missing file or server: {shown}"
+            );
+        }
+    }
+    runtime.block_on(pool.clear_all());
 }

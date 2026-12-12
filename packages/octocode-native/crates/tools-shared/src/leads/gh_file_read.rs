@@ -32,6 +32,11 @@ impl Terms {
     }
 }
 
+/// `engine` as a lead states it: literal text is what an unsent one means.
+pub fn named_engine(engine: RegexEngine) -> Option<RegexEngine> {
+    (engine != RegexEngine::Literal).then_some(engine)
+}
+
 /// A ghGetFileContent read of `target` for `terms`, `context` lines around
 /// each match (unset: the contract's), whole declarations with `block`.
 pub fn match_read(
@@ -56,7 +61,7 @@ pub fn match_read(
             ranges: Vec::new(),
             read_progress: None,
             ref_: target.reference.map(TryInto::try_into).transpose().ok()?,
-            regex_engine: terms.regex_engine,
+            regex_engine: named_engine(terms.regex_engine),
             repo: target.repo.try_into().ok()?,
             view: None,
         }

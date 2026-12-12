@@ -15,7 +15,6 @@ fn files_options(root: &TmpDir) -> StructuralSearchFilesOptions {
         max_files: Some(10),
         skip_files: None,
         max_file_bytes: None,
-        judge: None,
         global_ignore: Default::default(),
         kept: None,
     }
@@ -68,7 +67,7 @@ fn search_files_admits_sources_by_the_one_text_rule() {
         Some("target($X)"),
         None,
         wide.source_sha256.as_deref().expect("digest"),
-        (1 << 20, None),
+        1 << 20,
         &|| false,
     )
     .expect("rebuilt");
@@ -181,7 +180,6 @@ fn search_files_prefilter_read_feeds_the_parse_and_keeps_skip_reasons() {
         max_files: Some(10),
         skip_files: None,
         max_file_bytes,
-        judge: None,
         global_ignore: Default::default(),
         kept: None,
     };
@@ -260,7 +258,6 @@ fn search_files_separates_unsupported_from_prefilter_skips() {
         max_files: Some(10),
         skip_files: None,
         max_file_bytes: None,
-        judge: None,
         global_ignore: Default::default(),
         kept: None,
     })
@@ -351,7 +348,7 @@ fn a_rebuild_refuses_an_entry_swapped_for_a_link() {
         Some("target($X)"),
         None,
         &octocode_engine::digest::sha256(source),
-        (1 << 20, None),
+        1 << 20,
         &|| false,
     )
     .expect("rebuilt");

@@ -13,7 +13,7 @@ Use the repository’s vocabulary and model the boundary being investigated. Unm
 | Kind | What proves it | Octocode lane |
 |---|---|---|
 | `import` | the graph records file:line | graphQuery `path` (`target` to `to`) for a specific chain |
-| `call` | a call site of the target's entry symbol | `lspSearch callers` on the entry; `astSearch` for the call shape |
+| `call` | a call site of the target's entry symbol | `lspSearch callers` on the entry; `structureSearch match` for the call shape |
 | `spawn` / `stdio` | `spawn`, `exec`, `Command::new`, binary path resolution | `localSearch` for the spawn call, then `localFetch` of the argv build |
 | `ffi` | `#[napi]`, `wasm_bindgen`, `pyo3`, `.node` require or dlopen | `localSearch` + `lspSearch definition` of the loader |
 | `http` / `rpc` | base URL plus the client call; for servers, route registration | `localSearch` for host or route, `lspSearch references` of the client |

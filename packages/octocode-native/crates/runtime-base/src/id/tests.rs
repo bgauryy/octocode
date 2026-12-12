@@ -77,24 +77,33 @@ fn identity_and_policy_match_the_embedded_contract() {
 /// the request.
 #[test]
 fn a_listing_never_drops_the_path_its_entries_are_named_from() {
-    for tool in [ToolId::StructureSearch, ToolId::GhStructure] {
-        assert_eq!(tool.echo_query_field("path"), None, "{tool:?}");
+    assert_eq!(ToolId::GhStructure.echo_query_field("path", None), None);
+    for operation in ["tree", "files"] {
+        assert_eq!(
+            ToolId::StructureSearch.echo_query_field("path", Some(operation)),
+            None,
+            "{operation}"
+        );
     }
-    for (tool, field) in [
-        (ToolId::LspSearch, "path"),
-        (ToolId::GhStructure, "owner"),
-        (ToolId::GhStructure, "repo"),
-        (ToolId::GhSearchRepo, "owner"),
-        (ToolId::GhGetFileContent, "path"),
+    for (tool, field, operation) in [
+        (ToolId::LspSearch, "path", None),
+        (ToolId::GhStructure, "owner", None),
+        (ToolId::GhStructure, "repo", None),
+        (ToolId::GhSearchRepo, "owner", None),
+        (ToolId::GhGetFileContent, "path", None),
+        // A code-shape row's path only repeats its request's.
+        (ToolId::StructureSearch, "path", Some("match")),
+        (ToolId::StructureSearch, "path", Some("symbols")),
+        (ToolId::StructureSearch, "path", Some("syntaxTree")),
     ] {
         assert_eq!(
-            tool.echo_query_field(field),
+            tool.echo_query_field(field, operation),
             Some(field),
-            "{tool:?} {field}"
+            "{tool:?} {field} {operation:?}"
         );
     }
     assert_eq!(
-        ToolId::StructureSearch.echo_query_field("commitSha"),
+        ToolId::StructureSearch.echo_query_field("commitSha", Some("tree")),
         Some("commitSha")
     );
 }

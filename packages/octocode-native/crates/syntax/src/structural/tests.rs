@@ -82,7 +82,6 @@ fn review_file_options(
         max_files: Some(limit),
         skip_files: None,
         max_file_bytes: None,
-        judge: None,
         global_ignore: Default::default(),
         kept: None,
     }
@@ -101,7 +100,6 @@ fn scan_options(root: &std::path::Path, skip: u32) -> StructuralSearchFilesOptio
         max_files: None,
         skip_files: Some(skip),
         max_file_bytes: None,
-        judge: None,
         global_ignore: Default::default(),
         kept: None,
     }

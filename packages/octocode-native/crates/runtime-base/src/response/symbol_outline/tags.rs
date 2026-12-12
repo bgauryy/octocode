@@ -68,7 +68,7 @@ pub(super) fn positions_of(text: &str) -> Option<Value> {
 
 /// Whether `text` can stand in a place: no tag separator, no ` at `, no
 /// parenthesis, no line break.
-fn placeable(text: &str) -> bool {
+pub(super) fn placeable(text: &str) -> bool {
     !text.is_empty()
         && !text.contains(", ")
         && !text.contains(" at ")

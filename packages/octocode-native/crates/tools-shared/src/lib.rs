@@ -32,6 +32,7 @@ pub mod root_read;
 pub mod same_line;
 pub mod source;
 pub mod source_view;
+pub mod structure_rows;
 pub mod test_code;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

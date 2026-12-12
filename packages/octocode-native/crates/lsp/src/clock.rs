@@ -82,6 +82,14 @@ impl LspClock {
             .unwrap_or(now)
     }
 
+    /// Whole milliseconds left until `deadline`, rounded up: a wait of that
+    /// many ends at `deadline` or later, never just before it, so whoever
+    /// reads the clock next finds the deadline passed. Zero once it has.
+    pub(crate) fn millis_until(&self, deadline: Instant) -> u64 {
+        let left = deadline.saturating_duration_since(self.now());
+        u64::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX)
+    }
+
     /// Completes at `deadline`, at once if it has passed.
     pub(crate) fn sleep_until(&self, deadline: Instant) -> Wake {
         self.0.sleep_until(deadline)

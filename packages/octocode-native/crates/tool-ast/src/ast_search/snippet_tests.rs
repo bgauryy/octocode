@@ -6,7 +6,7 @@ use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::test_support::{Fixture, checks};
 use serde_json::{Value, json};
 
-/// A credential-shaped token: what a read of a file redacts.
+/// A credential-shaped token (fake).
 fn token() -> String {
     format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8")
 }
@@ -99,7 +99,7 @@ fn a_snippet_match_is_the_match_of_a_file_with_that_text() {
         assert!(groups[0].get("path").is_none(), "{of_code}");
         assert_no_walk_facts(&of_code);
     }
-    for view in ["files", "countMatches"] {
+    for view in ["paths", "countMatches"] {
         let (of_file, of_code) = both(
             source,
             json!({"operation":"match","rule":{"pattern":"foo($A)"},"view":view}),
@@ -176,10 +176,11 @@ fn an_invalid_rule_fails_on_a_snippet_as_on_a_file() {
     assert!(of_code.calls.is_none(), "a snippet has no file to lead to");
 }
 
-/// What a read of a file hides, a snippet's rows hide the same way, and
-/// every position counts the shown text.
+/// A snippet's rows show a secret-shaped value as the rows of a file with
+/// the same text do: as written, at the same positions. What of a snippet
+/// the tool receives is the runtime input gate's decision, not this tool's.
 #[test]
-fn a_secret_in_a_snippet_is_shown_as_a_read_of_a_file_shows_it() {
+fn a_secret_in_a_snippet_is_shown_as_a_file_with_that_text_shows_it() {
     let token = token();
     let source = format!("const key = \"{token}\";\nuse(key, \"{token}\");\n");
     let (tree_of_file, tree_of_code) = both(&source, json!({"operation":"syntaxTree"}));
@@ -201,7 +202,7 @@ fn a_secret_in_a_snippet_is_shown_as_a_read_of_a_file_shows_it() {
                 "{of_code}"
             );
             assert_eq!(matches(&of_code), matches(&of_file));
-            assert!(!of_code.to_string().contains(&token), "{of_code}");
+            assert!(of_code.to_string().contains(&token), "{of_code}");
         }
     }
 }
@@ -217,10 +218,13 @@ fn a_paged_snippet_lists_the_rows_of_the_paged_file() {
     let file = root.write("a.ts", &source);
     let walk = |row: Value, rows_of: fn(&Value) -> Vec<String>| {
         let mut pages = Vec::new();
-        checks::walker::walk("astSearch", json!({"queries":[row]}), |call| {
+        checks::walker::walk("structureSearch", json!({"queries":[row]}), |call| {
             let out = run_window(&root.0, call.clone(), 2_000).expect("page");
             let walked = checks::Page {
-                output: octocode_runtime_base::test_support::published(ToolId::AstSearch, &out),
+                output: octocode_runtime_base::test_support::published(
+                    ToolId::StructureSearch,
+                    &out,
+                ),
                 rows: rows_of(&out),
             };
             pages.push(out);
@@ -269,7 +273,7 @@ fn a_paged_snippet_lists_the_rows_of_the_paged_file() {
 fn a_snippet_never_reads_a_file_named_like_its_group() {
     let root = Fixture::new();
     root.write(super::source::INLINE_NAME, "other(9); other(8)\n");
-    let (paths, security) = octocode_runtime_base::test_support::simple_policy(&root.0);
+    let (paths, _) = octocode_runtime_base::test_support::simple_policy(&root.0);
     let _in_root = &paths;
     let out = execute_row(
         json!({
@@ -279,7 +283,6 @@ fn a_snippet_never_reads_a_file_named_like_its_group() {
             "rule":{"pattern":"foo($A)"}
         }),
         &paths,
-        &security,
         &octocode_runtime_base::execution::cancel::NeverCancel,
     )
     .expect("row");

@@ -102,11 +102,16 @@ pub(super) fn shape_file_page(
     out["sectionPagination"][Axis::Files.key()] = page;
     let mut without_match = None;
     if first_page(query) {
-        if !gh_get_history_item_query::include_patterns(query).is_empty()
-            && in_scope > 0
+        if let Some(filters) = scope_filters(
+            !gh_get_history_item_query::include_patterns(query).is_empty(),
+            !gh_get_history_item_query::file_status(query).is_empty(),
+        ) && in_scope > 0
             && in_scope < loaded
         {
-            push_warnings(out, [super::filter::include_kept_warning(in_scope, loaded)]);
+            push_warnings(
+                out,
+                [super::filter::scope_kept_warning(filters, in_scope, loaded)],
+            );
         }
         if match_removed_all && gh_get_history_item_query::match_strings(query).is_some() {
             push_warnings(out, [super::filter::match_removed_all_warning(in_scope)]);
@@ -230,6 +235,17 @@ pub(super) fn first_page(query: &HistoryItemRequest) -> bool {
         && gh_get_history_item_query::char_offset(query).is_none_or(|offset| offset == 0)
 }
 
+/// The filters a file scope holds, as the warnings name them; `None` when it
+/// holds none.
+fn scope_filters(include: bool, status: bool) -> Option<&'static str> {
+    match (include, status) {
+        (true, false) => Some("include"),
+        (true, true) => Some("include and fileStatus"),
+        (false, true) => Some("fileStatus"),
+        (false, false) => None,
+    }
+}
+
 /// A scope that matched none of the listed changed files, named by the
 /// filters it holds: `include matched 0 of N changed files`, with up to
 /// [`NEAREST_DIRS`] changed directories, closest to the scope first: most
@@ -251,24 +267,22 @@ pub(super) fn empty_scope_warning(
     } else {
         format!("at least {}", files.len())
     };
-    let filters = match (scope.paths.is_some(), scope.status.is_empty()) {
-        (true, true) => "include",
-        (true, false) => "include and fileStatus",
-        (false, _) => {
-            let mut statuses: Vec<&str> = Vec::new();
-            for status in files
-                .iter()
-                .map(|file| str_at(file, "/status").unwrap_or(""))
-            {
-                if !statuses.contains(&status) {
-                    statuses.push(status);
-                }
+    let Some(filters @ ("include" | "include and fileStatus")) =
+        scope_filters(scope.paths.is_some(), !scope.status.is_empty())
+    else {
+        let mut statuses: Vec<&str> = Vec::new();
+        for status in files
+            .iter()
+            .map(|file| str_at(file, "/status").unwrap_or(""))
+        {
+            if !statuses.contains(&status) {
+                statuses.push(status);
             }
-            return Some(format!(
-                "fileStatus matched 0 of {count} changed files; their statuses: {}.",
-                statuses.join(", ")
-            ));
         }
+        return Some(format!(
+            "fileStatus matched 0 of {count} changed files; their statuses: {}.",
+            statuses.join(", ")
+        ));
     };
     let target = gh_get_history_item_query::include_patterns(query)
         .into_iter()

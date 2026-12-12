@@ -1,24 +1,27 @@
 # Results index
 
-The version timeline of Octocode's benchmark and the index of recorded rounds for **`@octocodeai/octocode-mcp`**. Prior `v20` measurements were removed and replaced by the latest local release build (`20.4.0+8cb37349`) evaluated against the reused `v19.1.0` and read-only `gh` CLI `2.96.0` baselines. Raw session transcripts live outside the repository (`~/octocode-bench-20261210/`). New rounds follow [METHOD.md](../METHOD.md) and [TESTING_ENV.md](../TESTING_ENV.md).
+The version timeline of Octocode's benchmark and the index of recorded rounds for **`@octocodeai/octocode-mcp`**. New rounds follow [METHOD.md](../METHOD.md) and [TESTING_ENV.md](../TESTING_ENV.md).
 
 ## Version timeline
 
 Newest first.
 
-| Version | Date | Build & Host | Round | Headline |
+| Version | Date | Compared with | Round | Headline |
 |---|---|---|---|---|
-| **`@octocodeai/octocode-mcp` `20.4.0`** (local release build) | `2026-12-10` | Local release `20.4.0+8cb37349` (native SHA-256 `e88722bb…b203a`, Claude Code `2.1.341`) vs reused `octocode-mcp@19.1.0` (`89d8d7b1…5574`) and read-only `gh` CLI `2.96.0` (Claude Code `2.1.339`); 1-by-1 (`jobs: 1`), warm cached MCP schemas (`0` cold), fresh blind Opus 5.5 (`first` + `swap`) | **[3-Way Comparison & Question Ledger](rounds/20.4.0-2026-12-10/COMPARISON.md)** · **[Release Scorecard](rounds/20.4.0-2026-12-10/SCORECARD.md)** | **E2E:** `36 / 36` cases (`426 / 426` checks, `0` failed, `0` unverified) across CLI + MCP; `27 / 27` skills `OK` (`0` errors, `0` warnings). **All 68 questions (`v20.4.0` 12 tools vs `v19.1.0` 8 tools):** blind quality **`9.76` vs `8.55`** (`60/68` tens, `23W–44T–1L`; **`310` right, `0` wrong, `0` unsupported** vs `256` right, `11` wrong; `33/43` vs `16/43` all-right answers, `$0.146` vs `$0.178`/all-right), `1.4%` vs `20.9%` failed calls. **Local disk (30 questions):** **perfect `10.00 / 10` (`30/30` tens, `0` wrong)** vs `9.32`, **`0.0%` (`0/95`) vs `35.6%` (`48/135`) failed calls**, `3.5x` faster median tool latency (`0.30s` vs `1.05s`), faster wall time (`554s` vs `598s`), and lower cost (`$1.77` vs `$1.94`, `0.88x`). **3-Way GitHub (30 questions):** **`9.85` vs `gh` `8.58` vs `v19` `7.68`** (`12W–16T–0L` vs `gh`, `19W–10T–0L` vs `v19`, `0` losses; **`267` right & `0` wrong** vs `gh` `237`/`3` and `v19` `220`/`5`); `github` 6-tool preset scored **`9.90 / 10`** across all 34 GitHub + workflow questions with **`0.5%` (`1/204`)** failed calls vs `gh`'s `12.8%`. *(Cost/turn ratios across `2.1.341` vs `2.1.339` are not directly comparable.)* |
+| **`@octocodeai/octocode-mcp` `20.4.0`** | `2026-12-12` | `octocode-mcp@19.1.0` and `gh` CLI, side by side | **[Comparison](rounds/20.4.0-2026-12-12/COMPARISON.md)** | 10 GitHub questions, one pass. **Quality about equal:** v20 9.0, v19 9.1, `gh` 9.1; v20 lost one question to both and beat v19 on one. **Cost:** v20 $0.46, v19 $0.56, `gh` **$0.38** (v20 0.82× v19, 1.23× `gh` per question). The model thought about 95% less than on `2026-12-10`, so costs of the two rounds are not comparable. Against the `2026-12-10` build: first-call prompt 23,277 → 21,564 tokens, 0 evidence lost over 325 replayed calls. |
+| **`@octocodeai/octocode-mcp` `20.4.0`** | `2026-12-10` | `octocode-mcp@19.1.0` and `gh` CLI, same host (Claude Code `2.1.341`) | **[Comparison](rounds/20.4.0-2026-12-10/COMPARISON.md)** · **[Scorecard](rounds/20.4.0-2026-12-10/SCORECARD.md)** | No arm won a question; v20 stated 0 wrong facts. **Quality, all three judged together (34):** v20 **9.71**, `gh` 9.69, v19 9.60; **all 68, v20 vs v19:** **9.85** vs 9.79. **30 GitHub:** `github` preset **$3.53** vs `gh` $3.73 and v19 $6.11; 142 model calls vs 173 and 188; 167 tool calls with 0 failed vs 327 with 11. **30 local:** **$1.69** vs v19 $5.99, 0 of 89 failed calls vs 53 of 271, 0.19 s median tool call vs 4.76 s. `gh` counts fewer total tokens (2.95M vs 3.49M) only through cheaper cache re-reads of its one-tool prefix; a second run vs the same `gh` answers gave 0.95× cost, 0.84× model calls, 0.52× tool calls. `clasify`: 0 calls when offered, 1 in 34 questions when instructed; quality tied. **Execution:** startup 599 → 106 ms as installed, memory at rest 80 → 27 MB, `lspSearch` references 1.6 → 0.6 s and 737 → 206 MB ([execution benchmark](rounds/20.4.0-2026-12-10/EXECUTION.md)). |
 
 ## Per-question baselines (tracked)
 
 | File | What it holds |
 |---|---|
-| [baselines/github30.md](baselines/github30.md) | Per-question GitHub metrics across local `v20.4.0` (12 tools), `v20.4.0` (`github` 6-tool preset), reused `v19.1.0` (8 tools), and read-only `gh` CLI `2.96.0` |
-| [baselines/local-core30.md](baselines/local-core30.md) | Per-question local-disk metrics comparing local `v20.4.0` (12 tools) and reused `v19.1.0` (8 tools) on pinned clones |
-| [baselines/engine-v19-vs-v20.md](baselines/engine-v19-vs-v20.md) | Per-tool engine cost, published `v19.1.0` vs local `v20.4.0+49f2e3c1` (release binary `56037cda…`): retired instructions, peak memory, wall time and reply size for a first call and a repeat call of every shared tool, plus MCP startup (`483 → 32 ms`) |
+| [baselines/github30.md](baselines/github30.md) | Per-question GitHub score, model calls, tokens and cost for v20 (`github` preset), v20 (12 tools), `gh` CLI and v19, same host |
+| [baselines/local-core30.md](baselines/local-core30.md) | Per-question local score, model calls, failed calls, tokens and cost for v20 (12 tools) and v19, same host |
 | [baselines/release-notes-v18-v20.md](baselines/release-notes-v18-v20.md) | Tool rename map across major versions (`v18` / `v19` → `v20`) |
+
+The server's cost per tool call, v19 → v20, is in [V20.md](../../../docs/V20.md#cost-per-tool-call).
 
 ## Rounds (tracked)
 
-- **[`20.4.0` (local release) — 3-way comparison against `v19.1.0` and `gh` CLI (`2026-12-10`)](rounds/20.4.0-2026-12-10/COMPARISON.md)** and **[Release Scorecard](rounds/20.4.0-2026-12-10/SCORECARD.md)**: local release build `20.4.0+8cb37349` verified across all 17 tools, configurations, security rules, workflows, and isolated 1-by-1 agent benchmarks with prompt-cached MCP schema accounting.
+- **[`20.4.0` against `v19.1.0` and `gh` CLI, 10 GitHub questions side by side (`2026-12-12`)](rounds/20.4.0-2026-12-12/COMPARISON.md)**: per-question quality and cost, what cost v20, why the result differs from `2026-12-10`, and the two v20 builds compared without a model.
+- **[`20.4.0` comparison against `v19.1.0` and `gh` CLI (`2026-12-10`)](rounds/20.4.0-2026-12-10/COMPARISON.md)**, **[execution benchmark](rounds/20.4.0-2026-12-10/EXECUTION.md)**, **[localSearch vs rg](rounds/20.4.0-2026-12-10/LOCALSEARCH-VS-RG.md)** and **[scorecard](rounds/20.4.0-2026-12-10/SCORECARD.md)**: answer quality, reliability, speed, tokens and cost, why `gh` counts fewer tokens, `clasify` rounds, the token-reduction candidate, server cost per call, and end-to-end checks.

@@ -153,30 +153,30 @@ async fn an_owner_wide_capped_search_leads_to_the_owners_repositories() {
     assert!(!leads.contains("\"list\""), "{one_repo}");
 }
 
-/// A merged multi-`extensions` page is page N of each extension's own
+/// A merged multi-`matchString` page is page N of each term's own
 /// search of `floor(limit / k)` files, so the window is that search's: its
 /// last whole page is the last, and the page after repairs to it. The error
 /// states the caller's `limit` and the merged reachable total (every
 /// search's), as page 1 does, never the per-search size.
 #[tokio::test]
-async fn a_multi_extension_window_is_each_searchs_own() {
+async fn a_merged_window_is_each_searchs_own() {
     use crate::gh_shared::SearchWindow;
     let server = MockServer::builder().start().await;
     let matched = 5000;
     mount_counted_search(&server, matched).await;
     let provider = one_shot_provider(&server);
-    let extensions = ["rs", "ts", "go"];
+    let terms = ["rsNeedle", "tsNeedle", "goNeedle"];
     let at = |page: usize| -> GhSearchCodeQuery {
         serde_json::from_value(json!({
-            "owner":"a","repo":"b","keywords":["needle"],"extensions":extensions,
+            "owner":"a","repo":"b","keywords":["needle"],"matchString":terms,
             "page":page,"fields":["path"]
         }))
         .expect("query")
     };
     let limit = octocode_engine::num::saturating_usize(at(1).limit.get());
-    let per_search = limit / extensions.len();
+    let per_search = limit / terms.len();
     let last = SearchWindow::PageEnd.last_page(per_search);
-    let reachable = extensions.len() * SearchWindow::PageEnd.reach(matched, per_search).total;
+    let reachable = terms.len() * SearchWindow::PageEnd.reach(matched, per_search).total;
     let context = default_context();
     let page = execute(
         &provider,
@@ -368,11 +368,11 @@ fn merged_pages_list_every_github_page_once_and_fill_each_page() {
     }
 }
 
-/// A multi-extension walk rechecks page-one totals on each independent
-/// request, then fills later pages from live extensions:100 `.ts` files and
-/// no `.rs` produce25 +50 +25 files, every file once.
+/// A merged walk rechecks page-one totals on each independent request, then
+/// fills later pages from the searches that still have files: 100 files of
+/// one term and none of the other make 25 + 50 + 25, every file once.
 #[tokio::test]
-async fn a_multi_extension_walk_skips_exhausted_searches_and_fills_its_pages() {
+async fn a_merged_walk_skips_exhausted_searches_and_fills_its_pages() {
     let server = MockServer::builder().start().await;
     let items = (0..100)
         .map(|index| {
@@ -383,19 +383,13 @@ async fn a_multi_extension_walk_skips_exhausted_searches_and_fills_its_pages() {
         .collect::<Vec<_>>();
     Mock::given(method("GET"))
         .and(path("/api/v3/search/code"))
-        .and(wiremock::matchers::query_param_contains(
-            "q",
-            "extension:ts",
-        ))
+        .and(wiremock::matchers::query_param_contains("q", "tsNeedle"))
         .respond_with(octocode_test_support::mock_http::SearchIndex(items))
         .mount(&server)
         .await;
     Mock::given(method("GET"))
         .and(path("/api/v3/search/code"))
-        .and(wiremock::matchers::query_param_contains(
-            "q",
-            "extension:rs",
-        ))
+        .and(wiremock::matchers::query_param_contains("q", "rsNeedle"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json_fixture(
             r#"{"total_count": 0, "incomplete_results": false, "items": []}"#,
         )))
@@ -408,7 +402,7 @@ async fn a_multi_extension_walk_skips_exhausted_searches_and_fills_its_pages() {
     for page in 1.. {
         let query: GhSearchCodeQuery = serde_json::from_value(json!({
             "owner":"a","repo":"b","keywords":["needle"],"matchIn":["path"],
-            "extensions":["ts","rs"],"page":page
+            "matchString":["tsNeedle","rsNeedle"],"page":page
         }))
         .expect("query");
         let out = execute(
@@ -437,7 +431,7 @@ async fn a_multi_extension_walk_skips_exhausted_searches_and_fills_its_pages() {
     assert_eq!(
         requests.len(),
         9,
-        "six .ts reads and three page-one .rs probes"
+        "six reads of one term and three page-one probes of the other"
     );
     for request in requests.iter().filter(|request| {
         request

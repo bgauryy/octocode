@@ -109,7 +109,7 @@ async fn cache_off_keeps_no_reuse_files_where_caching_on_does() {
             let outcome = call(
                 &runtime,
                 "localSearch",
-                json!({"path": workspace.workspace, "matchString": ["cache_off_probe_token"]}),
+                json!({"rgCommand": format!("rg -i cache_off_probe_token '{}'", workspace.workspace.display())}),
             )
             .await
             .unwrap();

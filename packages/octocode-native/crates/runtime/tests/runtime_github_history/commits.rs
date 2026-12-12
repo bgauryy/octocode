@@ -232,7 +232,7 @@ async fn commit_patch_view_numbers_both_sides_and_reads_each_side() {
     .expect("commit patches");
     let data = row_data(&outcome);
     assert_eq!(
-        data["files"][0]["patch"], "@@ -40,3 +60,4 @@ fn f\n60\t a\n41\t-b\n61\t+c\n62\t+d\n63\t e",
+        data["files"][0]["patch"], "@@ -40,3 +60,4 @@ fn f\n60  a\n41 -b\n61 +c\n62 +d\n63  e",
         "{data}"
     );
     use base64::Engine as _;

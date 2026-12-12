@@ -75,7 +75,7 @@ it('retains typed literal fields when the enforcement IR omits implied types', (
   expect(defs.AstParser.type).toBe('string');
   const filters = defs.GhSearchRepoQuerySearch.properties.filters;
   expect(filters.properties.isSponsorable).toMatchObject({ type: 'boolean', const: true });
-  const stopBy = defs.AstSearchRule.properties.stopBy.anyOf;
+  const stopBy = defs.AstRule.properties.stopBy.anyOf;
   expect(stopBy.find((branch: any) => branch.enum)).toMatchObject({
     type: 'string', enum: ['neighbor', 'end'],
   });

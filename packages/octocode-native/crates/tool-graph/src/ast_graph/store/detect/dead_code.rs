@@ -18,6 +18,75 @@ fn subject_keys(subject: &str, root: &str) -> [String; 2] {
     [path_stem_key(dir, &stem), stem]
 }
 
+/// The folder keys a computed path's static prefix may hit to load `subject`
+/// ([`super::mention_tokens::is_folder_key`]): `./`, `../` per ancestor, each
+/// folder name above it (a prefix in a loading statement) and each run of its
+/// folders as written (`=a/b/`, or `=^a/b/` for a prefix that climbs).
+fn folder_keys(subject: &str) -> Vec<String> {
+    let mut folders = subject.split('/').collect::<Vec<_>>();
+    folders.pop();
+    let mut keys = vec!["./".to_owned()];
+    keys.extend((1..=folders.len()).map(|up| "../".repeat(up)));
+    keys.extend(folders.iter().map(|name| format!("{name}/")));
+    for from in 0..folders.len() {
+        for to in from + 1..=folders.len() {
+            let run = folders[from..to].join("/");
+            keys.push(format!("={run}/"));
+            keys.push(format!("=^{run}/"));
+        }
+    }
+    keys
+}
+
+/// Whether a computed path's prefix `key` ([`folder_keys`]) in `file` names a
+/// folder holding `subject`. A key naming a folder (`plugins/`) matches by
+/// that folder's name; `./` and `../` are `file`'s own folder and its
+/// ancestors; `=a/b/` resolves from `file`'s folder or the project root, and
+/// `=^a/b/` from an ancestor of `file`'s folder.
+fn prefix_loads(key: &str, file: &str, subject: &str) -> bool {
+    let folder = file.rsplit_once('/').map_or("", |(head, _)| head);
+    let under = |at: &str| at.is_empty() || subject.starts_with(&format!("{at}/"));
+    let parts = folder
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>();
+    if let Some(path) = key.strip_prefix("=^") {
+        return (1..=parts.len()).any(|up| {
+            under(
+                &[&parts[..parts.len() - up], &[path.trim_end_matches('/')]]
+                    .concat()
+                    .join("/"),
+            )
+        });
+    }
+    if let Some(path) = key.strip_prefix('=') {
+        let path = path.trim_end_matches('/');
+        return under(path) || under(&[&parts[..], &[path]].concat().join("/"));
+    }
+    if key.starts_with("../") {
+        let up = key.matches("../").count();
+        return up <= parts.len() && under(&parts[..parts.len() - up].join("/"));
+    }
+    if key == "./" {
+        return under(folder);
+    }
+    subject.rsplit_once('/').is_some_and(|(head, _)| {
+        head.split('/')
+            .any(|name| key.strip_suffix('/') == Some(name))
+    })
+}
+
+/// The `file:line` sites of computed paths that may load `subject`
+/// ([`prefix_loads`]). A site in `subject` itself loads nothing new.
+fn computed_prefix_sites(hits: &MentionHits, subject: &str) -> Vec<String> {
+    merged(folder_keys(subject).iter().map(|key| {
+        mentions_outside(&hits.stems, key, subject)
+            .into_iter()
+            .filter(|site| prefix_loads(key, mention_file(site), subject))
+            .collect()
+    }))
+}
+
 /// The file of a `file:line` mention.
 fn mention_file(mention: &str) -> &str {
     mention.rsplit_once(':').map_or(mention, |(file, _)| file)
@@ -72,12 +141,21 @@ fn tier_mentioned_file(v: &View, hits: &MentionHits, root: &str, finding: &mut F
     .into_iter()
     .filter(|mention| !explained(v, &finding.subject, mention, test_only))
     .collect::<Vec<_>>();
-    if !mentions.is_empty() {
+    let computed = computed_prefix_sites(hits, &finding.subject);
+    if !mentions.is_empty() || !computed.is_empty() {
         finding.tier = 60;
-        finding.evidence["mentionedIn"] = json!(mentions);
-        finding.controls.push(
-            "its path is mentioned in text (string, config, or script): likely loaded dynamically",
-        );
+        if !mentions.is_empty() {
+            finding.controls.push(
+                "its path is mentioned in text (string, config, or script): likely loaded dynamically",
+            );
+        }
+        if !computed.is_empty() {
+            finding.evidence["computedPrefixIn"] = json!(computed);
+            finding.controls.push(
+                "a computed import (`require('./dir/' + n)`) names a folder holding it: it may load it",
+            );
+        }
+        finding.evidence["mentionedIn"] = json!(merged([mentions, computed]));
     } else if finding.evidence["orphan"] == true && hits.unread.is_empty() {
         finding.tier = 100;
     }
@@ -123,6 +201,7 @@ pub(super) fn tier_dead_code(
         match finding.detector {
             "unreachable-file" | "test-only" => {
                 stems.extend(subject_keys(&finding.subject, &root_name));
+                stems.extend(folder_keys(&finding.subject));
             }
             "unused-export" | "export-only-local" => {
                 // Every name, short ones too: tier 90 claims no code or

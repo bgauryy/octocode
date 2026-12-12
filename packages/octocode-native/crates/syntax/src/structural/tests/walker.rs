@@ -25,7 +25,6 @@ fn search_files_supports_recursive_glob_includes() {
         max_files: Some(50),
         skip_files: None,
         max_file_bytes: None,
-        judge: None,
         global_ignore: Default::default(),
         kept: None,
     })
@@ -63,7 +62,6 @@ fn search_files_honors_dot_ignore_files() {
         max_files: Some(50),
         skip_files: None,
         max_file_bytes: None,
-        judge: None,
         global_ignore: Default::default(),
         kept: None,
     })
@@ -95,7 +93,6 @@ fn search_files_prefilters_rule_by_inner_pattern() {
         max_files: Some(50),
         skip_files: None,
         max_file_bytes: None,
-        judge: None,
         global_ignore: Default::default(),
         kept: None,
     })
@@ -125,7 +122,6 @@ fn search_files_operator_only_pattern_parses_every_candidate() {
         max_files: Some(50),
         skip_files: None,
         max_file_bytes: None,
-        judge: None,
         global_ignore: Default::default(),
         kept: None,
     })
@@ -155,7 +151,6 @@ fn operator_spacing_does_not_split_directory_and_file_results() {
             max_files: Some(50),
             skip_files: None,
             max_file_bytes: None,
-            judge: None,
             global_ignore: Default::default(),
             kept: None,
         })
@@ -252,7 +247,6 @@ fn structural_files_honor_scope_options() {
             max_files: Some(50),
             skip_files: None,
             max_file_bytes: None,
-            judge: None,
             global_ignore: Default::default(),
             kept: None,
         };
@@ -293,7 +287,6 @@ fn structural_anchor_prefilter_prunes_beyond_max_depth_before_search() {
         max_files: Some(10),
         skip_files: None,
         max_file_bytes: None,
-        judge: None,
         global_ignore: Default::default(),
         kept: None,
     })
@@ -346,7 +339,6 @@ fn admit_sees_listing_types_and_a_candidate_swapped_for_a_link_is_not_read() {
             max_files: Some(10),
             skip_files: None,
             max_file_bytes: None,
-            judge: None,
             global_ignore: Default::default(),
             kept: None,
         },

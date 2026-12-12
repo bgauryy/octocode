@@ -6,7 +6,7 @@ Load when choosing a first tool call, enabling an optional tool, or adding a pro
 
 | Task | Start here |
 |---|---|
-| Read local code | Find paths with `structureSearch` or `localSearch` and read with `localFetch`. Use `astSearch` for syntax and `lspSearch` for callers or definitions. |
+| Read local code | Find paths with `structureSearch` or `localSearch` and read with `localFetch`. Use `structureSearch` `match` for syntax and `lspSearch` for callers or definitions. |
 | Read GitHub code or history | Locate the repository with `ghSearchRepo`, find files with `ghStructure` or `ghSearchCode`, then use `ghGetFileContent`. For history, use `ghSearchHistory` then `ghGetHistoryItem`. |
 | Check a dependency | Take the version from the lockfile, look it up with `artifactSearch` and check known advisories with `securityCheck`. |
 | Explore dependencies locally | `ghCloneRepo` creates a checkout. `graphBuild` then `graphQuery` give dependency paths, cycles and change impact within an available graph scope; both come from the separate graph package (`npx -y @octocodeai/octocode-graph graphBuild`), not from `octocode-mcp`. |

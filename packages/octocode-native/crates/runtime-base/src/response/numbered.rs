@@ -278,6 +278,12 @@ pub const EMPTY_LINE: &str = "\n";
 /// reader states the line ending once). The key is never published.
 pub const CRLF: &str = "crlf";
 
+/// Whether `record` is the marker of bytes a window left out, or a source
+/// line that reads as one: content holding it is published without numbers.
+pub fn omits_bytes(record: &str) -> bool {
+    record.starts_with("... [") && record.contains(" omitted] ...")
+}
+
 /// Walk `content` as the numbered rows of `ranges`,
 /// handing each published row to `emit`. `None` when the content does not
 /// map onto the ranges.
@@ -326,7 +332,7 @@ fn walk_rows<'a>(
         for line in start..=end {
             let record = *records.get(index)?;
             // A byte-window marker is not a source line.
-            if record.starts_with("... [") && record.contains(" omitted] ...") {
+            if omits_bytes(record) {
                 return None;
             }
             let interior = line != start && line != end;

@@ -112,7 +112,7 @@ ${arch('linux', 'intel')}
   test do
     assert_match "${NATIVE_BINARY} #{version}", shell_output("#{bin}/${NATIVE_BINARY} --version")
     (testpath/"notes.txt").write "alpha\\nneedle beta\\n"
-    query = '{"queries":[{"path":"notes.txt","matchString":["needle b[a-z]+"],"regexEngine":"rust"}]}'
+    query = '{"queries":[{"rgCommand":"rg \\"needle b[a-z]+\\" notes.txt"}]}'
     assert_match '"2:needle beta"', shell_output("#{bin}/${NATIVE_BINARY} localSearch '#{query}' --json")
   end
 end

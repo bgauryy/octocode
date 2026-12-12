@@ -81,7 +81,7 @@ fn validate_tool_query(
     ) else {
         return Ok(());
     };
-    let Err(error) = super::super::validate_query(tool, query.clone()) else {
+    let Err(error) = super::super::validate_written_query(tool, query.clone()) else {
         return Ok(());
     };
     if error.is_contract_error() {

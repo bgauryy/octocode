@@ -49,3 +49,32 @@ fn a_duration_resolves_against_one_now_and_a_date_time_stays() {
         ("2026-10-01T00:00:00Z".to_owned(), false)
     );
 }
+
+/// A bound the calendar lacks is refused, never left out: without it the
+/// listing would hold every file and read as filtered.
+#[test]
+fn a_bound_that_names_no_instant_is_refused() {
+    let resolve = |range: serde_json::Value| {
+        let query = serde_json::json!({"operation": "files", "path": ".", "modifiedAt": range});
+        resolve_query(
+            &serde_json::from_value(query).expect("query"),
+            1_800_000_000,
+        )
+    };
+    for (bound, value) in [
+        ("from", "2026-02-30T00:00:00Z"),
+        ("to", "2026-13-01T00:00:00Z"),
+        ("to", "2026-01-01T25:00:00Z"),
+    ] {
+        let refused = resolve(serde_json::json!({ bound: value })).expect_err(value);
+        assert!(
+            refused.message.contains(&format!("modifiedAt.{bound}"))
+                && refused.message.contains(value),
+            "{}",
+            refused.message
+        );
+    }
+    let day =
+        serde_json::json!({"from": "2024-02-29T00:00:00Z", "to": "2024-02-29T23:59:59.999999999Z"});
+    assert!(resolve(day).expect("a leap day").1.is_none());
+}

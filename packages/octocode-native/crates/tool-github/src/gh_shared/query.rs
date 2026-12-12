@@ -21,6 +21,17 @@ impl SearchTerms {
         )
     }
 
+    /// Terms starting with keywords already in the form their search takes
+    /// ([`super::keywords::Keywords`]).
+    pub(crate) fn of(keywords: String) -> Self {
+        Self(
+            Some(keywords)
+                .filter(|terms| !terms.is_empty())
+                .into_iter()
+                .collect(),
+        )
+    }
+
     /// `repo:owner/repo` when both are named, else `user:owner`.
     pub fn scope(&mut self, owner: Option<&str>, repo: Option<&str>) {
         match (owner, repo) {

@@ -17,7 +17,9 @@ use costs::{Listed, PageCosts, RowName};
 use entries::fits_whole;
 #[cfg(test)]
 use entries::listed_file_chars;
-pub(super) use entries::{file_pagination, row_chars, row_chars_with_value};
+#[cfg(test)]
+use entries::row_chars;
+pub(super) use entries::{file_pagination, minified, row_chars_with_value};
 use octocode_contract_types::LocalSearchQuery;
 use octocode_engine::num::saturating_u32;
 use octocode_engine::types::SearchContext;
@@ -69,27 +71,24 @@ impl ListedPrice {
         file: &octocode_engine::types::TextSearchFile,
         view: View,
     ) -> usize {
-        use octocode_engine::json_size::string_body_units;
         use octocode_runtime_base::response::groups::{Order, folder_header_chars, split};
-        let item = costs.listed(file, view);
-        self.flat = self.flat.saturating_add(item);
+        let shown = costs.shown_path(file);
+        self.flat = self.flat.saturating_add(costs.listed(file, view, &shown));
         let Some(order) = self.order else {
             return self.flat;
         };
-        let shown = costs.shown_path(file);
         let (dir, name) = split(&shown);
-        // A grouped file is its name (a string), or `{name, …}` with its
-        // counts, the path's chars replaced by the name's.
-        let grouped_item = match view {
-            View::Files | View::FilesWithout => string_body_units(name) + 3,
-            _ => (item + string_body_units(name)).saturating_sub(string_body_units(&shown)),
-        };
+        // A grouped file is published as its name, with its counts.
+        let grouped_item = costs.listed(file, view, name);
         let opens = match order {
             Order::Merged => self.seen.insert(dir.to_owned()),
             Order::Runs => self.last.as_deref() != Some(dir),
         };
         if opens {
-            self.grouped = self.grouped.saturating_add(folder_header_chars(dir));
+            // The header's comma is the one its last member carries.
+            self.grouped = self
+                .grouped
+                .saturating_add(folder_header_chars(dir).saturating_sub(1));
         }
         self.last = Some(dir.to_owned());
         self.grouped = self.grouped.saturating_add(grouped_item);
@@ -149,10 +148,7 @@ pub(super) fn page_fill(
     let mut costs = PageCosts::new(query, paths, output_root);
     let view = local_search_query::view(query);
     let list = list_view(view);
-    let limit = local_search_query::limit(query)
-        .unwrap_or(usize::MAX)
-        .max(1);
-    let (mut used, mut entries, mut first) = (0usize, 0usize, true);
+    let (mut used, mut first) = (0usize, true);
     let mut listed = ListedPrice::new(query);
     move |file| {
         let skipped = if std::mem::take(&mut first) {
@@ -162,23 +158,21 @@ pub(super) fn page_fill(
         };
         let (chars, count) = if list {
             let total = listed.add(&costs, file, view);
-            let chars = total.saturating_sub(used);
-            (chars, 1)
+            (total.saturating_sub(used), 1)
         } else {
             // The file whole: one that does not fit ends the page inside it,
             // where the cut charges its `pagination`.
             let rows = &file.matches[skipped..];
             (
                 costs.file(file)
-                    + rows.iter().map(|row| costs.row(row)).sum::<usize>()
-                    + streamed_names(&mut costs, &mut price, file, rows),
+                    + costs.rows_from(file, skipped)
+                    + streamed_names(&mut costs, &mut price, file, (skipped, rows)),
                 rows.len().max(1),
             )
         };
-        let past = used.saturating_add(chars) > budget || entries.saturating_add(count) > limit;
+        let past = used.saturating_add(chars) > budget;
         let overflows = past && (used > 0 || count > 1);
         used = used.saturating_add(chars);
-        entries = entries.saturating_add(count);
         overflows
     }
 }
@@ -191,7 +185,7 @@ fn streamed_names(
     costs: &mut PageCosts,
     price: &mut StreamPricer,
     file: &octocode_engine::types::TextSearchFile,
-    rows: &[octocode_engine::types::TextSearchMatch],
+    (skipped, rows): (usize, &[octocode_engine::types::TextSearchMatch]),
 ) -> usize {
     // The one file being priced, under a key no cut index takes.
     const PRICED: usize = usize::MAX;
@@ -204,9 +198,12 @@ fn streamed_names(
     costs.owners.insert(PRICED, price(file));
     // The file's entry on this page lists each declaration once.
     let mut listed = Listed::default();
+    // A row that joins the one before it states no name.
     let chars = rows
         .iter()
-        .map(|row| listed.charge(costs.name(PRICED, file, row)))
+        .enumerate()
+        .filter(|(at, _)| *at == 0 || !costs.joins(file, skipped + at))
+        .map(|(at, _)| listed.charge(costs.name(PRICED, file, skipped + at)))
         .sum();
     costs.owners.remove(&PRICED);
     chars
@@ -216,7 +213,8 @@ fn streamed_names(
 /// page showed, hold a page at `budget`: their entries and rows, priced
 /// without the names (which only add), pass the budget or reach `limit`
 /// rows, so the page's cut ends inside them. A continuation of a stored
-/// scan reads its files until they do ([`super::page_view::PageView::stored_window`]).
+/// scan reads its files until they do ([`super::page_view::PageView::stored_window`]);
+/// a file given in several frames, one after the other, is one entry.
 pub(super) fn page_holds(
     query: &LocalSearchQuery,
     paths: &PathPolicy,
@@ -224,16 +222,21 @@ pub(super) fn page_holds(
     budget: usize,
 ) -> impl FnMut(&octocode_engine::types::TextSearchFile, usize) -> bool + use<> {
     let costs = PageCosts::new(query, paths, output_root);
-    let limit = local_search_query::limit(query)
-        .unwrap_or(usize::MAX)
-        .max(1);
-    let (mut used, mut rows) = (0usize, 0usize);
+    let mut used = 0usize;
+    let mut entry: Option<String> = None;
     move |file, shown| {
-        used = used.saturating_add(costs.file(file));
-        for row in file.matches.iter().skip(shown) {
-            used = used.saturating_add(costs.row(row));
-            rows += 1;
-            if used > budget || rows >= limit {
+        if entry.as_deref() != Some(file.path.as_str()) {
+            used = used.saturating_add(costs.file(file));
+            entry = Some(file.path.clone());
+        }
+        for row in shown..file.matches.len() {
+            let joined = row > shown && costs.joins(file, row);
+            used = used.saturating_add(costs.row_at(file, row).saturating_sub(if joined {
+                costs::JOINED_ROW_SAVES
+            } else {
+                0
+            }));
+            if used > budget {
                 return true;
             }
         }
@@ -330,13 +333,8 @@ impl Layout {
         // A name costs at least nothing: a result that does not fit whole
         // without its names never shows whole, and one that may is priced
         // whole (it is at most one page of files).
-        // A `limit` below the result's rows pages it, however small it is.
-        let within_limit = local_search_query::limit(query).is_none_or(|limit| hits_total <= limit);
-        let show_all = !list
-            && within_limit
-            && walking.ended
-            && fits_whole(&parsed.files, page_budget, &costs, true)
-            && {
+        let show_all =
+            !list && walking.ended && fits_whole(&parsed.files, page_budget, &costs, true) && {
                 if priced_names {
                     let all = (0..parsed.files.len()).collect::<Vec<_>>();
                     pricing.price(&parsed.files, all)?;
@@ -350,7 +348,6 @@ impl Layout {
         } else {
             let pricing = priced_names.then_some(pricing);
             Self::stream(
-                query,
                 &parsed.files,
                 show_all,
                 page_budget,
@@ -427,7 +424,6 @@ impl Layout {
     /// files, so a later page fills as the first does. The page and whether
     /// rows of `files` remain past it.
     fn stream(
-        query: &LocalSearchQuery,
         files: &[octocode_engine::types::TextSearchFile],
         show_all: bool,
         page_budget: usize,
@@ -441,15 +437,12 @@ impl Layout {
                 files,
                 usize::MAX,
                 show_all,
-                (page_budget, local_search_query::limit(query)),
+                page_budget,
                 StreamCosts {
                     file: &|file| costs.file(file),
-                    row: &|row| costs.row(row),
-                    name: &|index, row| match costs.name(
-                        index,
-                        &files[index],
-                        &files[index].matches[row],
-                    ) {
+                    row: &|file, row| costs.row_at(file, row),
+                    joins: &|file, row| costs.joins(file, row),
+                    name: &|index, row| match costs.name(index, &files[index], row) {
                         RowName::Reserved if free => RowName::None,
                         name => name,
                     },
@@ -495,7 +488,7 @@ impl Layout {
     }
 
     /// A list page: the files from `start` on that fit the budget (at least
-    /// one) and `limit`, and whether files remain past them.
+    /// one), and whether files remain past them.
     fn list_stream(
         query: &LocalSearchQuery,
         files: &[octocode_engine::types::TextSearchFile],
@@ -504,15 +497,12 @@ impl Layout {
         start: usize,
     ) -> (PageRows, bool) {
         let view = local_search_query::view(query);
-        let limit = local_search_query::limit(query)
-            .unwrap_or(usize::MAX)
-            .max(1);
         let start = start.min(files.len());
         let mut listed = ListedPrice::new(query);
         let mut end = start;
         while let Some(file) = files.get(end) {
             let used = listed.add(costs, file, view);
-            if end > start && (used > page_budget || end - start >= limit) {
+            if end > start && used > page_budget {
                 break;
             }
             end += 1;

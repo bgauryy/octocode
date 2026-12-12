@@ -66,7 +66,13 @@ async fn pr_inventory_carries_the_identity_header_and_its_own_next_steps_only() 
     let row = &data["pullRequests"][0];
     // A section read keeps what names the PR and the commits code is read at
     // (a merged one's state as its `mergedAt`).
-    for kept in ["number", "headCommitSha", "mergeCommitSha"] {
+    for kept in [
+        "number",
+        "title",
+        "author",
+        "headCommitSha",
+        "mergeCommitSha",
+    ] {
         assert!(row.get(kept).is_some(), "{kept} missing: {row}");
     }
     assert!(
@@ -76,7 +82,7 @@ async fn pr_inventory_carries_the_identity_header_and_its_own_next_steps_only() 
     // The first page of a file inventory states how many files it lists.
     assert_eq!(row["changedFileCount"], 250, "{row}");
     // The rest of the header is the summary read's.
-    for summary_only in ["title", "author", "additions", "labels", "createdAt"] {
+    for summary_only in ["additions", "labels", "createdAt"] {
         assert!(row.get(summary_only).is_none(), "{summary_only}: {row}");
     }
     // One page holds the whole inventory: it states no block, and the

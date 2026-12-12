@@ -237,7 +237,7 @@ fn shared_execution_hint(code: ErrorCode) -> Option<&'static str> {
 fn source_hint(code: ErrorCode) -> Option<&'static str> {
     Some(match code {
         ErrorCode::BinaryFileUnsupported => {
-            "Use a reader for this file format or inspect its metadata with structureSearch; text and AST tools cannot read binary content."
+            "Use a reader for this file format or inspect its metadata with structureSearch files; text and syntax-tree reads cannot read binary content."
         }
         ErrorCode::FileAccessFailed | ErrorCode::FileReadFailed => {
             "Verify the exact path, read permissions and text encoding; retry only after correcting the cause."

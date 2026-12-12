@@ -18,7 +18,6 @@ impl ToolOutputOf for ToolId {
         match self {
             Self::LocalSearch => &octocode_tool_local::local_search::Output,
             Self::LocalFetch => &octocode_tool_local::local_fetch::Output,
-            Self::AstSearch => &octocode_tool_ast::ast_search::Output,
             Self::LspSearch => &octocode_tool_lsp::lsp_search::Output,
             Self::GhSearchRepo => &octocode_tool_github::gh_search_repo::Output,
             Self::GhSearchCode => &octocode_tool_github::gh_search_code::Output,
@@ -27,7 +26,9 @@ impl ToolOutputOf for ToolId {
             Self::GhStructure => &octocode_tool_github::gh_structure::Output,
             Self::GraphBuild | Self::GraphQuery => &octocode_tool_graph::ast_graph::Output,
             Self::SecurityCheck => &octocode_tool_packages::security_check::Output,
-            Self::StructureSearch => &octocode_tool_local::structure_search::Output,
+            // Listings own no hooks; the code-shape operations' hooks are
+            // keyed by error codes listings never raise.
+            Self::StructureSearch => &octocode_tool_ast::ast_search::Output,
             Self::GhSearchHistory => &octocode_tool_github::gh_search_history::Output,
             Self::ArtifactSearch => &octocode_tool_packages::artifact_search::Output,
             Self::GhCloneRepo | Self::Clasify => &SharedOutput,

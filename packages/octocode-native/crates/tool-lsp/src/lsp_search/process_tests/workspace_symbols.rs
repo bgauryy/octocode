@@ -493,6 +493,51 @@ fn members_past_the_bound_are_named_in_a_partial_row() {
     assert_eq!(filed(&row).len(), 1, "{row}");
 }
 
+/// A file search answers for the project of its own file, not for the
+/// project of whichever document an earlier call left open: the server
+/// scopes `workspace/symbol` by the first document it holds open, so the
+/// search opens its file alone and waits for its project first.
+#[test]
+fn a_file_search_is_scoped_to_its_own_file_after_an_earlier_call_opened_another() {
+    if !require_node() {
+        return;
+    }
+    let (_dir, root, _script) = fixture();
+    let execution = monorepo(&root, 3);
+    let runtime = tokio::runtime::Runtime::new().expect("rt");
+    let rows = runtime.block_on(async {
+        let paths = octocode_runtime_base::test_support::workspace_policy(&root);
+        let pool = LspClientPool::new(LspPoolOptions::default());
+        let mut rows = Vec::new();
+        for wire in [
+            json!({"operation":"hover","symbolName":"Target","line":1,
+                "path": root.join("packages/m00/src/m.ts").to_string_lossy()}),
+            json!({"operation":"workspaceSymbol","symbolName":"Target",
+                "path": root.join("packages/m01/src/b.ts").to_string_lossy()}),
+        ] {
+            rows.push(
+                crate::lsp_search::execute(
+                    serde_json::from_value(wire).expect("query"),
+                    &NeverCancel,
+                    &pool,
+                    &paths,
+                    &execution,
+                    None,
+                    crate::lsp_search::test_answers(),
+                )
+                .await
+                .expect("row"),
+            );
+        }
+        pool.clear_all().await;
+        rows
+    });
+    let row = &rows[1];
+    assert!(row.get("errorCode").is_none(), "{row}");
+    assert_eq!(filed(row).len(), 1, "{row}");
+    assert!(row.get("partialReasons").is_none(), "{row}");
+}
+
 /// A served workspaceSymbol row's symbols, each with the file it is filed
 /// under (`files[].matches`).
 fn filed(row: &Value) -> Vec<(String, Value)> {

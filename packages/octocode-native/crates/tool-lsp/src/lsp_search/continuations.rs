@@ -1,15 +1,14 @@
 //! Provider evidence retained only for explicitly emitted LSP continuations.
 //!
-//! Answers are retained as the output gate leaves them
-//! ([`ContentSecurity::seal_output`]): a later page renders from them and
-//! passes the same gate, a fixed point, so its rows equal a whole pass while
-//! no credential a server returned (hover text, symbol details) reaches the
-//! store. Data a later page sends back to the server (hierarchy items,
-//! opaque `data`, URIs) must stay byte-exact: where the gate rewrites it
-//! (a JDT handle spells `key="L…"`), the store keeps the gated bytes and
-//! the server's own bytes stay in this process only ([`Held`]), so a page
-//! read after a restart restarts instead of sending the server a rewritten
-//! item. No continuation is refused for it.
+//! A later page renders from the server's answers as written, as the first
+//! page did, so its rows equal a whole pass. The store keeps the answers as
+//! the output gate leaves them ([`ContentSecurity::seal_output`]), so no
+//! credential a server returned (hover text, symbol details) reaches it:
+//! where the gate rewrote a value, the server's own bytes stay in this
+//! process only ([`Held`]) and are put back when a page opens. Data a later
+//! page sends back to the server (hierarchy items, opaque `data`, URIs)
+//! stays byte-exact the same way. A page read after a restart, whose held
+//! bytes are gone, restarts instead of showing or sending a rewritten value.
 //!
 //! A page's gated answers are one blob stored under its content digest, once
 //! however many continuations (and later pages) read it; each continuation
@@ -35,8 +34,8 @@ struct Selected {
     /// for them, so two answers that gate alike but differ in held bytes are
     /// two blobs.
     answers: String,
-    /// JSON pointers (into `answers`) of the protocol values the gate
-    /// rewrote: `answers` holds them gated; their server bytes are [`Held`].
+    /// JSON pointers (into `answers`) of the values the gate rewrote:
+    /// `answers` holds them gated; their server bytes are [`Held`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     held: Vec<String>,
 }
@@ -49,9 +48,9 @@ enum Stored {
     Answers(ProviderAnswers),
 }
 
-/// The server's bytes of the protocol values a [`Selected`] holds gated,
-/// by pointer, in this process only: they go back to the server and are
-/// never shown, and no store writes them.
+/// The server's bytes of the values a [`Selected`] holds gated, by
+/// pointer, in this process only: a page shows them and sends them back to
+/// the server as written, and no store writes them.
 type Held = Vec<(String, Value)>;
 
 /// What [`ContinuationAnswers::open`] restored: the answers the page starts
@@ -376,9 +375,9 @@ fn encode_failure() -> LspFailure {
 }
 
 /// `answers` through the output gate, with the server's bytes of each
-/// protocol value the gate rewrote (see [`protocol_rewrites`]). A gate that
-/// changed the answer's shape (a key) leaves nothing to restore by pointer:
-/// no continuation is issued.
+/// value the gate rewrote (see [`rewrites`]). A gate that changed the
+/// answer's shape (a key) leaves nothing to restore by pointer: no
+/// continuation is issued.
 fn sealed(answers: &ProviderAnswers) -> Result<(ProviderAnswers, Held), LspFailure> {
     let raw = serde_json::to_value(answers).map_err(|_| encode_failure())?;
     let clean = ContentSecurity::new()
@@ -389,7 +388,7 @@ fn sealed(answers: &ProviderAnswers) -> Result<(ProviderAnswers, Held), LspFailu
         return Ok((answers.clone(), Held::new()));
     }
     let mut held = Held::new();
-    if !protocol_rewrites(&raw, &clean, false, &mut String::new(), &mut held) {
+    if !rewrites(&raw, &clean, &mut String::new(), &mut held) {
         return Err(failure(
             ErrorCode::ContentSecurityLimit,
             "The output gate changed the shape of the language server's answer, so it cannot be retained and no continuation was issued. Request a narrower answer (a smaller line window, another anchor or operation) that fits one page.",
@@ -409,29 +408,19 @@ fn restore(answers: &ProviderAnswers, held: &Held) -> Result<ProviderAnswers, Ls
 }
 
 /// Collect into `held`, by JSON pointer, the server's bytes of every value
-/// the gate rewrote inside a URI, opaque `data`, or a hierarchy item (an
-/// object with `uri` and `selectionRange`, which incoming/outgoing and
-/// super/subtype requests send back whole). `false` when `clean` differs
-/// from `raw` in shape: an object key or an array length.
-fn protocol_rewrites(
-    raw: &Value,
-    clean: &Value,
-    protocol: bool,
-    pointer: &mut String,
-    held: &mut Held,
-) -> bool {
+/// the gate rewrote. `false` when `clean` differs from `raw` in shape: an
+/// object key or an array length.
+fn rewrites(raw: &Value, clean: &Value, pointer: &mut String, held: &mut Held) -> bool {
     match (raw, clean) {
         (Value::Object(raw), Value::Object(clean)) => {
             if raw.len() != clean.len() || raw.keys().any(|key| !clean.contains_key(key)) {
                 return false;
             }
-            let item = protocol || (raw.contains_key("uri") && raw.contains_key("selectionRange"));
             raw.iter().all(|(key, value)| {
-                let protocol = item || matches!(key.as_str(), "data" | "uri" | "targetUri");
                 let at = pointer.len();
                 pointer.push('/');
                 pointer.push_str(&octocode_runtime_base::json_pointer::escape(key));
-                let same_shape = protocol_rewrites(value, &clean[key], protocol, pointer, held);
+                let same_shape = rewrites(value, &clean[key], pointer, held);
                 #[cfg_attr(
                     octocode_clippy_ratchet,
                     expect(
@@ -455,7 +444,7 @@ fn protocol_rewrites(
                         let at = pointer.len();
                         pointer.push('/');
                         pointer.push_str(&index.to_string());
-                        let same_shape = protocol_rewrites(raw, clean, protocol, pointer, held);
+                        let same_shape = rewrites(raw, clean, pointer, held);
                         #[cfg_attr(
                             octocode_clippy_ratchet,
                             expect(
@@ -470,7 +459,7 @@ fn protocol_rewrites(
                     })
         }
         (raw, clean) => {
-            if protocol && raw != clean {
+            if raw != clean {
                 held.push((pointer.clone(), raw.clone()));
             }
             true

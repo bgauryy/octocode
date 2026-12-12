@@ -17,7 +17,7 @@ The graph-facts scan (`syntax/src/fact_scan/`) crosses the Rust package boundary
 2. `build_graph` (`ast_graph/graph.rs`) scans a `GraphScan` (root, exclude globs, file bound, language globs, Cargo linking) under the one default prune every local tool walks by (`policy/prune.rs`), records each directory that prune left out as a `default-excluded` diagnostic, and links each file's imports, re-exports, calls and paths into a `BuiltGraph`.
 3. `tables::project` turns it into `GraphTables`, preserving occurrence witnesses before topology deduplication. After encoding, ingest checks recorded source identities and resolution inputs again before atomic publication. These checks detect observed mutations; they do not make a mutable working tree an atomic repository revision.
 
-The graph is syntax evidence: `astSearch`, `graphBuild` and `graphQuery` start no language server, and run no repository code unless the user opted in to the SCIP tier below. Callers confirm identity with explicit `lspSearch` calls, which keeps syntax candidates distinct from semantic claims.
+The graph is syntax evidence: `structureSearch`, `graphBuild` and `graphQuery` start no language server, and run no repository code unless the user opted in to the SCIP tier below. Callers confirm identity with explicit `lspSearch` calls, which keeps syntax candidates distinct from semantic claims.
 
 ### Opt-in SCIP tier (Rust)
 
@@ -316,7 +316,7 @@ query fields to a cursor request. If a cursor expires, rerun the original query
 with its returned graph ID to preserve snapshot identity. For a new investigation, reuse a suitable
 snapshot and check freshness before rebuilding. Choose a scope that contains
 both ends of the relationships being investigated. Use `localSearch` or
-`astSearch` for one-off lookups; a snapshot pays off across repeated questions.
+`structureSearch` `match` for one-off lookups; a snapshot pays off across repeated questions.
 Future parsers belong to the Rust [grammar registry](SUPPORTED_LANGUAGES_AND_FEATURES.md#language-matrix)
 and core parser contract, so Octocode Code needs no grammar-specific change.
 
@@ -905,8 +905,9 @@ nested function, class or import), module-level variables, and JS/TS files
 read by the tree-sitter fallback lane keep the name-based link.
 
 oxc owns JS/TS. A file it cannot parse keeps its facts through the tree-sitter
-lane (partial facts beat none), and says so: `scan.parserFallback` lists each
-`file` with its `producer`, and a `parser-fallback` diagnostic gives oxc's error.
+lane (partial facts beat none), and says so: `scan.parserFallback` counts the
+files per `producer`; a `parser-fallback` diagnostic per file names it and gives
+oxc's error.
 That lane reads what the tree settles: a `type` token (`type-import`,
 `type-named-reexport`), re-exports, a written `export`, and module-level `const`,
 `let`, `var` and arrow functions. It makes no load claim otherwise: value imports

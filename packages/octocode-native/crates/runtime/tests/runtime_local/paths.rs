@@ -105,11 +105,15 @@ async fn local_evidence_paths_name_one_stated_root_on_both_channels() {
             ("structureSearch", json!({"operation":"files","path":scope})),
             (
                 "localSearch",
-                json!({"path":scope,"matchString":["evidence"]}),
+                json!({"rgCommand": format!("rg -i evidence '{}'", scope.display())}),
             ),
-            ("astSearch", json!({"operation":"symbols","path":scope})),
+            (
+                "structureSearch",
+                json!({"operation":"symbols","path":scope}),
+            ),
             ("localFetch", json!({"path":scope.join("lib.rs")})),
         ] {
+            let listing = query["operation"] == "files";
             let input = json!({"queries":[query]});
             let cli = invoke(&runtime, Channel::Cli, tool, input.clone()).await;
             let mcp = invoke(&runtime, Channel::Mcp, tool, input).await;
@@ -133,7 +137,7 @@ async fn local_evidence_paths_name_one_stated_root_on_both_channels() {
                 // A listing names no entry from a `path` of its own: it
                 // states none, and every entry is a row path under the
                 // listed folder (outside the workspace, from the row's root).
-                "structureSearch" => {
+                "structureSearch" if listing => {
                     assert!(data.get("path").is_none(), "{data}");
                     for path in crate::support::listed_paths(data) {
                         assert!(
@@ -295,7 +299,7 @@ async fn rows_join_their_stated_root_and_emitted_calls_run_unchanged() {
         for (tool, query) in [
             (
                 "localSearch",
-                json!({"path":source,"matchString":["evidence"],"limit":1}),
+                json!({"rgCommand": format!("rg -i evidence '{}'", source.display())}),
             ),
             (
                 "structureSearch",
@@ -303,7 +307,7 @@ async fn rows_join_their_stated_root_and_emitted_calls_run_unchanged() {
             ),
             (
                 "localSearch",
-                json!({"path":source,"matchString":["absent_term_zz"]}),
+                json!({"rgCommand": format!("rg -i absent_term_zz '{}'", source.display())}),
             ),
             ("localFetch", json!({"path":source.join("missing.rs")})),
         ] {
@@ -315,7 +319,11 @@ async fn rows_join_their_stated_root_and_emitted_calls_run_unchanged() {
             for call in emitted_calls(&output) {
                 let target = call["tool"].as_str().expect("call tool");
                 if !inside {
-                    for row in call["input"]["queries"].as_array().into_iter().flatten() {
+                    let run = octocode_runtime_base::contracts::input_as_run(
+                        target,
+                        call["input"].clone(),
+                    );
+                    for row in run["queries"].as_array().into_iter().flatten() {
                         if let Some(path) = row["path"].as_str() {
                             assert!(std::path::Path::new(path).is_absolute(), "{call}");
                         }

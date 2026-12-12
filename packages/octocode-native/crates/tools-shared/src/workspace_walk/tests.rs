@@ -24,7 +24,7 @@ fn snapshot_replays_across_different_include_globs_and_invalidates_on_fs_or_igno
     let rs_include = vec!["*.rs".to_owned()];
     let ts_include = vec!["*.ts".to_owned()];
 
-    // First consumer (e.g., localSearch / astSearch on *.rs) walks once.
+    // First consumer (e.g., localSearch / structureSearch on *.rs) walks once.
     let first = obtain_snapshot(
         &root,
         &paths,

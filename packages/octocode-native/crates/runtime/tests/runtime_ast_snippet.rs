@@ -1,15 +1,16 @@
-//! astSearch on inline source (`code` with `parser`) through the real
+//! structureSearch on inline source (`code` with `parser`) through the real
 //! admission, on the CLI and MCP channels: the rows a file with that text
-//! gives, the refusals that name their fix, a credential redacted in place
-//! instead of refused, and pages that continue from the saved row alone.
+//! gives, the refusals that name their fix, a credential redacted in place by
+//! the input gate instead of refused, and pages that continue from the saved
+//! row alone.
 use crate::support::{self, Run as _, Workspace};
 use octocode_contract_types::ErrorCode;
 use octocode_native::runtime::ToolRuntime;
 use octocode_runtime_base::id::ToolId;
 use serde_json::{Value, json};
 
-/// A credential-shaped token: what a read of a file redacts and the input
-/// gate refuses in a caller's own words.
+/// A credential-shaped token (fake): what a read of a file redacts and the
+/// input gate refuses in a caller's own words.
 fn token() -> String {
     format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8")
 }
@@ -17,7 +18,7 @@ fn token() -> String {
 /// The published bound of `content`, in characters.
 fn code_limit() -> usize {
     let limit = octocode_runtime_base::contracts::query_schema_number(
-        ToolId::AstSearch,
+        ToolId::StructureSearch,
         None,
         "content",
         "maxLength",
@@ -36,9 +37,13 @@ fn snippet(content: &str, row: Value) -> Value {
 /// The first row's data of `row` asked on the CLI channel and on the MCP
 /// channel, which must agree.
 async fn data(runtime: &ToolRuntime, row: Value) -> Value {
-    let cli = support::run(runtime, "astSearch", row.clone()).await;
+    let cli = support::run(runtime, "structureSearch", row.clone()).await;
     let mcp = runtime
-        .run_mcp("mcp".into(), "astSearch".into(), support::envelope(row))
+        .run_mcp(
+            "mcp".into(),
+            "structureSearch".into(),
+            support::envelope(row),
+        )
         .await
         .expect("mcp call");
     assert_ne!(mcp["isError"], true, "{mcp}");
@@ -52,7 +57,7 @@ async fn data(runtime: &ToolRuntime, row: Value) -> Value {
 async fn refusal(runtime: &ToolRuntime, row: Value) -> String {
     let input = support::envelope(row);
     let error = runtime
-        .run("refused".into(), "astSearch".into(), input.clone())
+        .run("refused".into(), "structureSearch".into(), input.clone())
         .await
         .expect_err("the row must not run");
     assert_eq!(error.code, ErrorCode::InvalidInput, "{error:?}");
@@ -61,7 +66,7 @@ async fn refusal(runtime: &ToolRuntime, row: Value) -> String {
         .expect("error text")
         .to_owned();
     let mcp = runtime
-        .run_mcp("refused-mcp".into(), "astSearch".into(), input)
+        .run_mcp("refused-mcp".into(), "structureSearch".into(), input)
         .await
         .expect("MCP reports the refusal in band");
     assert_eq!(mcp["isError"], true, "{mcp}");
@@ -162,7 +167,7 @@ async fn a_snippet_row_that_cannot_run_is_refused_naming_its_fix() {
 
     // A walk field has no effect on one source: the row runs as without it,
     // and a warning names the dropped field.
-    let plain = support::run(&runtime, "astSearch", row()).await;
+    let plain = support::run(&runtime, "structureSearch", row()).await;
     for (field, value) in [
         ("exclude", json!(["a"])),
         ("include", json!(["*.ts"])),
@@ -176,7 +181,7 @@ async fn a_snippet_row_that_cannot_run_is_refused_naming_its_fix() {
     ] {
         let mut walked = row();
         walked[field] = value;
-        let ran = support::run(&runtime, "astSearch", walked).await;
+        let ran = support::run(&runtime, "structureSearch", walked).await;
         assert_eq!(ran.data(), plain.data(), "{field}");
         let said = ran.structured_content["warnings"]
             .as_array()
@@ -189,13 +194,16 @@ async fn a_snippet_row_that_cannot_run_is_refused_naming_its_fix() {
         assert!(said, "{field}: {}", ran.structured_content);
     }
 
-    let symbols = snippet("foo(1)", json!({"operation":"symbols"}));
-    let text = refusal(&runtime, symbols).await;
-    assert!(text.contains("content"), "{text}");
+    // The operation named is the one the row runs with as it stands: a match
+    // takes content too, but needs a rule.
+    let mut symbols = snippet("foo(1)", json!({"operation":"symbols"}));
+    let text = refusal(&runtime, symbols.clone()).await;
     assert!(
-        text.contains("match") && text.contains("syntaxTree"),
-        "the refusal names the operations that take content: {text}"
+        text.contains("'content'") && text.contains(r#"operation:"syntaxTree""#),
+        "{text}"
     );
+    symbols["operation"] = json!("syntaxTree");
+    data(&runtime, symbols).await;
 
     // A tree needs one source; a match that names none walks the workspace.
     let neither = refusal(&runtime, json!({"operation":"syntaxTree"})).await;
@@ -235,14 +243,22 @@ async fn a_snippet_is_bounded_by_its_published_limit_not_a_query_strings() {
 }
 
 /// A credential in a snippet does not refuse the row, as it would in a
-/// pattern: it is redacted before the parse, so the rows are those of a file
-/// with that text as a read shows it, and no channel repeats the credential.
+/// pattern: the input gate redacts it before the tool receives it, so the
+/// rows are those of a file with that text as a read shows it, and no
+/// channel repeats the credential. A file with the credential itself is
+/// served as written (docs/SECURITY.md "Source as written").
 #[tokio::test]
 async fn a_credential_in_a_snippet_is_redacted_not_refused() {
     let workspace = Workspace::new();
     let token = token();
     let source = format!("const key = \"{token}\";\nuse(key, \"{token}\");\n");
-    let file = workspace.write("src/a.ts", &source);
+    let shown = octocode_runtime_base::security::ContentSecurity::new()
+        .sanitize_text(&source, None)
+        .content
+        .into_owned();
+    assert!(!shown.contains(&token), "{shown}");
+    let file = workspace.write("src/a.ts", &shown);
+    let written = workspace.write("src/written.ts", &source);
     let runtime = workspace.runtime(&[]);
     for row in [
         json!({"operation":"syntaxTree"}),
@@ -252,6 +268,10 @@ async fn a_credential_in_a_snippet_is_redacted_not_refused() {
         let of_code = data(&runtime, snippet(&source, row.clone())).await;
         let of_file = data(&runtime, support::query_path(&file, row.clone())).await;
         assert!(!of_code.to_string().contains(&token), "{of_code}");
+        if row["operation"] == "match" {
+            let as_written = data(&runtime, support::query_path(&written, row.clone())).await;
+            assert!(as_written.to_string().contains(&token), "{as_written}");
+        }
         for rows in ["nodes", "files"] {
             let rows_of = |data: &Value| match rows {
                 "files" => data["files"][0]["matches"].clone(),
@@ -262,7 +282,7 @@ async fn a_credential_in_a_snippet_is_redacted_not_refused() {
         let mcp = runtime
             .run_mcp(
                 "secret".into(),
-                "astSearch".into(),
+                "structureSearch".into(),
                 support::envelope(snippet(&source, row)),
             )
             .await
@@ -285,7 +305,9 @@ async fn a_credential_in_a_snippet_is_redacted_not_refused() {
 
 /// A snippet answer over one page continues by cursor alone: the saved row
 /// holds the snippet (as shown), so no page re-sends it, every row is listed
-/// once, and the rows are the paged file's.
+/// once, and the rows are those of a file holding the snippet as the input
+/// gate shows it (a file is served as written, docs/SECURITY.md "Source as
+/// written").
 #[tokio::test]
 async fn a_paged_snippet_continues_by_cursor_and_lists_the_file_rows() {
     let workspace = Workspace::new();
@@ -301,7 +323,12 @@ async fn a_paged_snippet_continues_by_cursor_and_lists_the_file_rows() {
         })
         .collect::<String>();
     assert!(source.chars().count() <= code_limit());
-    let file = workspace.write("src/a.ts", &source);
+    let shown = octocode_runtime_base::security::ContentSecurity::new()
+        .sanitize_text(&source, None)
+        .content
+        .into_owned();
+    assert!(!shown.contains(&token), "the snippet holds a credential");
+    let file = workspace.write("src/a.ts", &shown);
     let runtime = workspace.runtime(&[]);
     let nodes = |output: &Value| {
         output["results"][0]["data"]["nodes"]
@@ -332,7 +359,7 @@ async fn a_paged_snippet_continues_by_cursor_and_lists_the_file_rows() {
     ] {
         let of_code = support::walk(
             &runtime,
-            "astSearch",
+            "structureSearch",
             json!({"queries":[snippet(&source, row.clone())]}),
             rows_of,
         )
@@ -351,7 +378,7 @@ async fn a_paged_snippet_continues_by_cursor_and_lists_the_file_rows() {
         }
         let of_file = support::walk(
             &runtime,
-            "astSearch",
+            "structureSearch",
             json!({"queries":[support::query_path(&file, row.clone())]}),
             rows_of,
         )

@@ -16,7 +16,23 @@ pub struct CodeSearchRequest {
     pub query: String,
     pub page: usize,
     pub per_page: usize,
+    pub spelling: Spelling,
 }
+
+/// The order a code search's terms are sent in. GitHub's answer does not
+/// depend on it, save that now and then it answers one spelling with nothing,
+/// complete, where the other finds the file: seen live on microsoft/vscode,
+/// where the same spelling stayed empty for hours.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Spelling {
+    /// The one order every spelling of a search is sent in
+    /// ([`canonical_terms`](crate::canonical_terms)).
+    #[default]
+    First,
+    /// The reverse ([`respelled_terms`](crate::respelled_terms)).
+    Second,
+}
+
 #[derive(Clone, Debug)]
 pub struct RepositorySearchRequest {
     pub query: String,

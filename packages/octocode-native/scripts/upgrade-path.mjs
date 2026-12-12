@@ -157,6 +157,7 @@ function mcpCommand(command, args, extraEnv = {}) {
 /** A local tool call that works on every contract era: the first argument shape the server accepts. */
 async function mcpLocalSearch(session) {
   const shapes = [
+    { rgCommand: `rg helper '${workspace}'` },
     { path: workspace, matchString: ['helper'] },
     { path: workspace, matchString: 'helper' },
     { path: workspace, operation: 'text', searchText: 'helper' },
@@ -206,11 +207,11 @@ function toolCall(bin, tool, query, cwd = workspace) {
   return exec(bin, [tool, '--input', file], { cwd });
 }
 
-/** `localSearch` across contract eras: matchString as an array (20.2+) or a string (older). */
+/** `localSearch` across contract eras: one rgCommand (current), matchString as an array (20.2+) or a string (older). */
 function cliLocalSearch(bin) {
   let result;
-  for (const matchString of [['helper'], 'helper']) {
-    result = toolCall(bin, 'localSearch', { queries: [{ path: workspace, matchString }] });
+  for (const query of [{ rgCommand: `rg helper '${workspace}'` }, { path: workspace, matchString: ['helper'] }, { path: workspace, matchString: 'helper' }]) {
+    result = toolCall(bin, 'localSearch', { queries: [query] });
     if (result.status === 0 && result.stdout.includes('util.ts')) return { ok: true, result };
   }
   return { ok: false, result };

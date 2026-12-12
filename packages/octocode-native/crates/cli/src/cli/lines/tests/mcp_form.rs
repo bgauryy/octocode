@@ -264,6 +264,61 @@ fn a_declaring_hit_states_the_declaration_it_declares() {
     }
 }
 
+/// A row that only calls something declares nothing: where its line opens
+/// several declarations, or another row shows the same line, only an index
+/// says what a row declares. What no row claims still prints.
+#[test]
+fn a_row_on_a_crowded_line_claims_no_declaration_it_does_not_name() {
+    let result = json!({"results": [{"index": 0, "data": {"files": [
+        {
+            "path": "min.js",
+            "declarations": ["1:function alpha", "1:function beta"],
+            "matches": [
+                "1:function alpha(){ (declares 0, col 10)",
+                "1:return NEEDLE()} (in 1, col 6051)"
+            ]
+        },
+        {
+            "path": "k.ts",
+            "declarations": ["2:class K", "2:method run"],
+            "matches": ["2:class K { run() { return NEEDLE; } } (in 1)"]
+        },
+        {
+            "path": "one.js",
+            "declarations": ["3-9:function gamma"],
+            "matches": [
+                "3:NEEDLE(); (col 1)",
+                "3:function gamma(){ (declares 0, col 900)"
+            ]
+        }
+    ]}}]});
+    for form in [Form::TERMINAL, Form::MCP] {
+        let text = render_as(ToolId::LocalSearch, &result, &json!({}), None, form).expect("lines");
+        let row = |needle: &str| {
+            text.out
+                .lines()
+                .find(|line| line.contains(needle))
+                .unwrap_or_else(|| panic!("{needle} in\n{}", text.out))
+        };
+        assert!(
+            row("function alpha(){").contains("declares 1:function alpha"),
+            "{}",
+            text.out
+        );
+        for calls in ["return NEEDLE()}", "class K {", "3:NEEDLE();"] {
+            assert!(!row(calls).contains("declares"), "{calls}\n{}", text.out);
+        }
+        assert!(
+            row("function gamma(){").contains("declares 3-9:function gamma"),
+            "{}",
+            text.out
+        );
+        // Held by nothing a row names, and still told.
+        assert!(text.out.contains("2:class K"), "{}", text.out);
+        assert_eq!(text.out.matches("2:class K").count(), 1 + 1, "{}", text.out);
+    }
+}
+
 /// L12: a later part of a file names its declarations by index alone (an
 /// earlier part stated them): the index too is stated once per run.
 #[test]

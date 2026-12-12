@@ -6,9 +6,10 @@
   "author": "Guy Bary <bgauryy@octocodeai.com>",
   "bugs": "https://github.com/bgauryy/octocode/issues",
   "dependencies": {
-    "@octocodeai/octocode-core": "21.7.0"
+    "@octocodeai/octocode-core": "21.8.0"
   },
   "devDependencies": {
+    "@octocodeai/octocode-lean-protocols": "workspace:*",
     "@types/node": "^24.19.2",
     "@vitest/coverage-v8": "^5.1.2",
     "ajv": "^8.20.0",

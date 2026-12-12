@@ -171,3 +171,55 @@ fn a_nameless_declaration_leaves_no_empty_name_slot() {
     let strings = lines.into_iter().map(Value::from).collect::<Vec<_>>();
     assert_eq!(rows_of_lines(&strings), Some(rows));
 }
+
+/// A declaration's written modifiers and the types its header names are
+/// tags of their own, after its export and before its parent, and read back.
+#[test]
+fn modifiers_and_base_types_are_tags_that_read_back() {
+    let rows = vec![
+        json!({"symbolName": "Dog", "kind": "class", "line": 1, "endLine": 9, "exported": true,
+            "modifiers": ["abstract"], "extends": ["Animal"], "implements": ["Pet", "ns.Named"],
+            "members": [
+                {"symbolName": "load", "kind": "method", "line": 3, "modifiers": ["static", "async"]},
+                {"symbolName": "age", "kind": "method", "line": 4, "modifiers": ["getter"]},
+            ]}),
+        json!({"symbolName": "Server", "kind": "struct", "line": 12, "embeds": ["http.Server"]}),
+        // A base no tag can state whole stays in `more`.
+        json!({"symbolName": "Odd", "kind": "class", "line": 20, "extends": ["Mix(A, B)"]}),
+    ];
+    let lines = outline_lines(&rows);
+    assert_eq!(
+        lines[0],
+        "1-9:class Dog (exported, abstract, extends Animal, implements Pet|ns.Named)"
+    );
+    assert_eq!(lines[1], "3:  method load (static, async)");
+    assert_eq!(lines[2], "4:  method age (getter)");
+    assert_eq!(lines[3], "12:struct Server (embeds http.Server)");
+    assert!(lines[4].contains("more {"), "{}", lines[4]);
+    let strings = lines.into_iter().map(Value::from).collect::<Vec<_>>();
+    assert_eq!(rows_of_lines(&strings), Some(rows));
+}
+
+/// A name that itself ends like a tag group (`loads (async)`) reads back as
+/// the name, not as the facts its words would state.
+#[test]
+fn a_name_that_ends_like_a_tag_group_stays_the_name() {
+    for name in [
+        "loads (async)",
+        "saves (exported)",
+        "runs (static, async)",
+        "handles (async work)",
+        "sorts (start 2)",
+        "reads more {x} (async)",
+    ] {
+        for row in [
+            json!({"symbolName": name, "kind": "function", "line": 5}),
+            json!({"symbolName": name, "kind": "function", "line": 5, "modifiers": ["async"]}),
+            json!({"symbolName": name, "kind": "function", "line": 5, "modifiers": ["async"],
+                "note": "ends (exported)"}),
+        ] {
+            let lines = outline_lines(std::slice::from_ref(&row));
+            assert_eq!(outline_row(&lines[0]), Some((0, row)), "{}", lines[0]);
+        }
+    }
+}

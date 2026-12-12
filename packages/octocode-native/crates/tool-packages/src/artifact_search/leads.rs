@@ -40,8 +40,11 @@ pub(super) fn label_release_source(artifact: &mut ArtifactItem, exact: bool) {
         Some("registryRef")
     };
     // The verified tag is stated only for the verification it proves, and
-    // only when `ref` is not already that tag.
-    if artifact.verification != Some("tag") || artifact.release_tag == artifact.source_ref {
+    // only when it is neither `ref` nor spelled as the version itself.
+    if artifact.verification != Some("tag")
+        || artifact.release_tag == artifact.source_ref
+        || artifact.release_tag == artifact.version
+    {
         artifact.release_tag = None;
     }
 }

@@ -23,7 +23,6 @@ use octocode_engine::search::text_search::{
 use octocode_engine::types::{SearchSort, TextSearchFile, TextSearchOptions};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
-use octocode_runtime_base::policy::prune::DefaultsFlag;
 use octocode_runtime_base::response::result::ToolError;
 use std::sync::Arc;
 
@@ -288,7 +287,7 @@ pub(super) fn scan_stream(
     let resume = resume_of(build, query)?;
     let root = std::path::PathBuf::from(&options.path);
     if options.walk_snapshot.is_none() && root.is_dir() && resume.anchor == Anchor::START {
-        let default_excludes = local_search_query::default_excludes(query).defaults();
+        let default_excludes = local_search_query::default_excludes(query);
         let include = options.include.as_deref().unwrap_or_default();
         options.walk_snapshot = if resume.from == 0
             && resume.start_row == 0
@@ -318,7 +317,7 @@ pub(super) fn scan_stream(
         octocode_runtime_base::policy::discovery::WalkAdmission::search(
             paths.clone(),
             root.clone(),
-            local_search_query::default_excludes(query).defaults(),
+            local_search_query::default_excludes(query),
             options.include.as_deref().unwrap_or_default(),
         ),
     );
@@ -463,7 +462,7 @@ fn stream_preparer(
     ),
     prepared: crate::local_search::verify::PreparedOutlines,
 ) -> Option<octocode_engine::search::text_search::Prepare> {
-    if local_search_query::view(query) != local_search_query::View::Content {
+    if !local_search_query::names_rows(query) {
         return None;
     }
     let (paths, output_root) = (paths.clone(), output_root.to_path_buf());

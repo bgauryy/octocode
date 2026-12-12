@@ -300,3 +300,86 @@ fn lpt_schedules_tail_large_file_in_first_wave_and_preserves_exact_walk_order() 
     .expect("snapshot path search");
     assert_eq!(format!("{snap_sorted:?}"), format!("{live:?}"));
 }
+
+/// Every file a search reads is reported to its filter with the stamp it was
+/// read at, by a live walk, a snapshot walk and a stream, files with no hit
+/// too: a caller proves the scan by these stamps instead of stating each
+/// file again.
+#[test]
+fn every_searched_file_is_reported_with_the_stamp_it_was_read_at() {
+    use crate::search::text_search::{Anchor, Stream, Streaming, search_stream};
+    use crate::stamp::SourceStamp;
+    use std::collections::BTreeMap;
+    #[derive(Default)]
+    struct Stamped(Mutex<BTreeMap<PathBuf, SourceStamp>>);
+    impl TextSearchPathFilter for Stamped {
+        fn allows(&self, _: &Path, _: bool) -> bool {
+            true
+        }
+        fn searched(&self, path: &Path, stamp: SourceStamp) {
+            self.0
+                .lock()
+                .expect("lock")
+                .insert(path.to_path_buf(), stamp);
+        }
+    }
+    let root = TmpDir::new();
+    let mut steps = vec![SnapshotStep::Entry {
+        rel_path: "".into(),
+        depth: 0,
+        file_type: std::fs::metadata(&root.0).ok().map(|m| m.file_type()),
+    }];
+    let mut expected = BTreeMap::new();
+    for idx in 0..12 {
+        let name = format!("f{idx:02}.txt");
+        root.write(&name, if idx % 3 == 0 { "none\n" } else { "needle\n" });
+        let path = root.0.join(&name);
+        let meta = std::fs::symlink_metadata(&path).expect("meta");
+        expected.insert(path, SourceStamp::of(&meta).expect("stamp"));
+        steps.push(SnapshotStep::Entry {
+            rel_path: name.into_boxed_str(),
+            depth: 1,
+            file_type: Some(meta.file_type()),
+        });
+    }
+    let snapshot = Arc::new(WalkSnapshot {
+        root: PathBuf::from(root.path()),
+        steps: steps.into_boxed_slice(),
+        dirs: vec![PathBuf::from(root.path())].into_boxed_slice(),
+        unreadable_ignore_files: Vec::new().into_boxed_slice(),
+    });
+    let live = TextSearchOptions {
+        path: root.path(),
+        pattern: "needle".to_owned(),
+        ..Default::default()
+    };
+    let snapshotted = TextSearchOptions {
+        walk_snapshot: Some(snapshot),
+        ..live.clone()
+    };
+    for (case, opts) in [("live", &live), ("snapshot", &snapshotted)] {
+        let reported = Arc::new(Stamped::default());
+        search_cancellable(opts.clone(), reported.clone(), &|| false).expect("search");
+        assert_eq!(*reported.0.lock().expect("lock"), expected, "{case}");
+    }
+    let reported = Arc::new(Stamped::default());
+    let streamed = search_stream(
+        TextSearchOptions {
+            sort: SearchSort::Traversal,
+            ..live
+        },
+        reported.clone(),
+        &|| false,
+        Stream {
+            bind: String::new(),
+            from: 0,
+            pin: None,
+            anchor: Anchor::START,
+            enough: Box::new(|_| false),
+            prepare: None,
+        },
+    )
+    .expect("stream");
+    assert!(matches!(streamed, Streaming::Streamed(_)));
+    assert_eq!(*reported.0.lock().expect("lock"), expected, "stream");
+}

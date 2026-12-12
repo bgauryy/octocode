@@ -8,7 +8,9 @@
 //! complete live answer is kept on disk under a key naming all it depends
 //! on. A later request whose server is not ready answers from it at once,
 //! with a warning saying so, and starts that server in the background
-//! ([`super::prewarm`]). A ready server always answers live.
+//! ([`super::prewarm`]). A ready server always answers live: one with no work
+//! open, or one that waited out the load of the request's file, whatever
+//! work it began since ([`server_ready`]).
 //!
 //! The key never names a language, so every server, built in or from
 //! `lsp-servers.json`, is served alike:
@@ -136,8 +138,8 @@ impl SavedSymbols {
         Some(Arc::unwrap_or_clone(saved.value))
     }
 
-    /// Keep `saved` under `key`; false when nothing was kept. The answer
-    /// passes the redaction gate first ([`redacted`]). A key already stored
+    /// Keep `saved` under `key`; false when nothing was kept. An answer the
+    /// gate would change is not kept ([`gate_keeps`]). A key already stored
     /// is only counted as used: it names all the answer depends on (the
     /// server build and options, the text or the workspace fingerprint), so
     /// the stored entry is this answer and is not encoded or written again.
@@ -178,7 +180,10 @@ impl SavedSymbols {
         if store.refresh(&key.0) {
             return true;
         }
-        let saved = redacted(saved());
+        let saved = saved();
+        if !gate_keeps(&saved) {
+            return false;
+        }
         let bytes = octocode_engine::json_size::bytes(&saved).unwrap_or(usize::MAX);
         store
             .put_confirmed(key.0.clone(), saved, bytes, UNUSED_RETENTION)
@@ -197,24 +202,34 @@ pub(super) struct Saved {
     pub(super) capped_at: Option<(usize, String)>,
 }
 
-/// `saved` with every string the server answered (a symbol's name and
-/// detail, a location, the cap's advice) as a kept leaf shows it
-/// ([`ContentSecurity::sanitize_stored_leaf`](octocode_runtime_base::security::ContentSecurity::sanitize_stored_leaf)):
-/// a secret a server quotes (a constant's initializer in its detail) never
-/// reaches the disk. A hit renders through the live path, whose output gate
-/// would hide the same text, so a reply shows what the live answer shows.
-fn redacted(mut saved: Saved) -> Saved {
-    let security = octocode_runtime_base::security::ContentSecurity::new();
-    let mut judge = |text: &str, _: Option<&str>| {
-        Ok::<_, std::convert::Infallible>(security.sanitize_stored_leaf(text, None))
-    };
-    let _ = octocode_runtime_base::security::sanitize_json(&mut saved.answer, &mut judge);
-    if let Some((_, advice)) = saved.capped_at.as_mut()
-        && let Some(clean) = security.sanitize_stored_leaf(advice, None)
-    {
-        *advice = clean;
+/// Whether the output gate would leave every string of `saved` (a key, a
+/// symbol's name and detail, a location, the cap's advice) as the server
+/// wrote it ([`ContentSecurity::sanitize_stored_leaf`](octocode_runtime_base::security::ContentSecurity::sanitize_stored_leaf)).
+/// An answer it would change (a constant's initializer holding a secret) is
+/// not kept: no credential a server quotes reaches the disk, and a hit is
+/// the answer as written, as the live answer is shown.
+fn gate_keeps(saved: &Saved) -> bool {
+    fn written(value: &Value, unchanged: &impl Fn(&str) -> bool) -> bool {
+        match value {
+            Value::String(text) => unchanged(text),
+            Value::Array(items) => items.iter().all(|item| written(item, unchanged)),
+            Value::Object(fields) => fields
+                .iter()
+                .all(|(key, field)| unchanged(key) && written(field, unchanged)),
+            _ => true,
+        }
     }
-    saved
+    let security = octocode_runtime_base::security::ContentSecurity::new();
+    let unchanged = |text: &str| {
+        security
+            .sanitize_stored_leaf(text, None)
+            .is_none_or(|clean| clean == text)
+    };
+    written(&saved.answer, &unchanged)
+        && saved
+            .capped_at
+            .as_ref()
+            .is_none_or(|(_, advice)| unchanged(advice))
 }
 
 /// Whether `row` is a complete answer: not partial, not an error.
@@ -285,6 +300,8 @@ struct Keyed {
 pub(super) struct Lookup {
     pending: Option<tokio::task::JoinHandle<Option<Keyed>>>,
     keyed: Option<Keyed>,
+    /// The request's file; `None` for a directory (workspace symbols).
+    file: Option<String>,
     /// Stops the key's walk once the request no longer needs it.
     stop: Arc<AtomicBool>,
 }
@@ -389,6 +406,7 @@ impl Lookup {
                 work,
             ))),
             keyed: None,
+            file: (!target.root_only).then(|| target.path.clone()),
             stop,
         })
     }
@@ -405,7 +423,7 @@ impl Lookup {
     }
 
     /// The saved answer of this request, when `config`'s server is not ready
-    /// in `pool` and one is saved.
+    /// in `pool` for its file and one is saved.
     pub(super) async fn saved(
         &mut self,
         store: &SavedSymbols,
@@ -413,7 +431,7 @@ impl Lookup {
         config: &LspLanguageServerConfig,
         cancel: &dyn CancellationCheck,
     ) -> Result<Option<Saved>, LspFailure> {
-        if server_ready(pool, config).await {
+        if server_ready(pool, config, self.file.as_deref()).await {
             return Ok(None);
         }
         Ok(self
@@ -473,14 +491,27 @@ fn no_symbols(answer: &Value) -> bool {
 }
 
 /// Whether `pool` holds a started server for `config` that is ready to
-/// answer: alive, past any readiness timeout, and with no work open.
-async fn server_ready(pool: &LspClientPool, config: &LspLanguageServerConfig) -> bool {
+/// answer a request on `file` (none: a directory): alive, past any readiness
+/// timeout, and owing no load: no work open, or `file` open with the load
+/// its open started waited out ([`NativeLspClient::has_loaded_document`]),
+/// as the live path then pays no wait. Work such a server begins later
+/// (rust-analyzer's indexing and check phases after its first answers) is
+/// no load of `file`: what answers a request does not depend on when that
+/// work begins.
+///
+/// [`NativeLspClient::has_loaded_document`]: octocode_lsp::client::NativeLspClient::has_loaded_document
+async fn server_ready(
+    pool: &LspClientPool,
+    config: &LspLanguageServerConfig,
+    file: Option<&str>,
+) -> bool {
     let Ok(Some(client)) = pool.started(config).await else {
         return false;
     };
     client.is_alive().await
         && client.readiness() != Some(Readiness::Timeout)
-        && client.answer_state().is_some()
+        && (client.answer_state().is_some()
+            || file.is_some_and(|file| client.has_loaded_document(file)))
 }
 
 /// What a saved answer's row is built from: the request's own state, as

@@ -77,18 +77,20 @@ function rsFiles(path) {
 
 /**
  * The native module of `tool` under `crates`: `<crate>/src/<snake>` (its folder and its `.rs` root, either may be
- * alone), else the `src` of the one crate whose manifest description names the tool (graphBuild and graphQuery
- * share tool-graph's). `{path, files}` with absolute paths, or null.
+ * alone), plus the `src` of every other crate whose manifest description names the tool (structureSearch's
+ * code-shape engine, tool-ast). Without such a module, the `src` of the one crate whose description names the tool
+ * (graphBuild and graphQuery share tool-graph's). `{path, files}` with absolute paths, or null.
  */
 export function moduleOf(crates, tool) {
   const dirs = readdirSync(crates).filter(dir => existsSync(join(crates, dir, 'Cargo.toml'))).toSorted();
+  const names = new RegExp(`\\b${tool}\\b`);
+  const named = dirs.filter(dir => names.test(/^description = "(.*)"$/m.exec(readFileSync(join(crates, dir, 'Cargo.toml'), 'utf8'))?.[1] ?? ''));
   for (const dir of dirs) {
     const base = join(crates, dir, 'src', snake(tool));
     const files = [base, `${base}.rs`].filter(existsSync);
-    if (files.length) return { path: existsSync(base) ? base : `${base}.rs`, files };
+    const engines = named.filter(other => other !== dir).map(other => join(crates, other, 'src'));
+    if (files.length) return { path: existsSync(base) ? base : `${base}.rs`, files: [...files, ...engines] };
   }
-  const names = new RegExp(`\\b${tool}\\b`);
-  const named = dirs.filter(dir => names.test(/^description = "(.*)"$/m.exec(readFileSync(join(crates, dir, 'Cargo.toml'), 'utf8'))?.[1] ?? ''));
   return named.length === 1 ? { path: join(crates, named[0], 'src'), files: [join(crates, named[0], 'src')] } : null;
 }
 
@@ -171,8 +173,10 @@ export function inventory(root, wanted = []) {
     if (pres) {
       const presQuery = pres.views?.query?.querySchema;
       if (presQuery) leafFields(presQuery, presQuery, '', fieldMap, new Set(), true);
+      // The row an agent sends: a field only it declares (localSearch's `rgCommand`, the one
+      // command its internal query is read from) is listed too.
       const mcpQuery = pres.mcp?.inputSchema?.properties?.queries?.items;
-      if (mcpQuery) leafFields(mcpQuery, pres.mcp.inputSchema, '', fieldMap, new Set(), true);
+      if (mcpQuery) leafFields(mcpQuery, pres.mcp.inputSchema, '', fieldMap, new Set(), false);
       for (const sel of Object.values(pres.selections ?? {})) {
         if (sel?.querySchema) leafFields(sel.querySchema, sel.querySchema, '', fieldMap, new Set(), true);
       }

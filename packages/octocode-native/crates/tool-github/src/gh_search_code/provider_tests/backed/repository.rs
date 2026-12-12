@@ -81,7 +81,7 @@ async fn renamed_repository_is_followed_with_every_filter() {
         .filter(|q| q.contains("repo:c/d"))
         .collect::<Vec<_>>();
     assert_eq!(searched.len(), 1, "{searched:?}");
-    for filter in ["extension:rs", "path:src", "needle"] {
+    for filter in ["extension:rs", r#"path:"src""#, "needle"] {
         assert!(searched[0].contains(filter), "{filter}: {searched:?}");
     }
 }

@@ -291,7 +291,6 @@ fn only_an_explicit_max_files_caps_the_file_walk() {
         max_files,
         skip_files: None,
         max_file_bytes: None,
-        judge: None,
         global_ignore: Default::default(),
         kept: None,
     };

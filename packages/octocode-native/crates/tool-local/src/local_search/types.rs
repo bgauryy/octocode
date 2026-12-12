@@ -55,8 +55,6 @@ pub struct SearchMatch {
     /// looked up. Never shown.
     #[serde(skip)]
     pub match_spans: Vec<(u32, u32)>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub count: Option<u32>,
     /// The declaration around this hit in the file's `declarations`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enclosing: Option<Owners>,
@@ -70,6 +68,9 @@ pub struct SearchMatch {
 /// The declarations a hit row declares among its file's `declarations`: one
 /// index, or, for a merged window with several declaring hits, one index
 /// per declaring hit, in order (each declaration's `line` is its hit line).
+/// `Each` of one index says the hit's row does not tell which declaration it
+/// is (its line opens others, or the row shows a part of it): the response
+/// stage then publishes the index and keeps the declaration's name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum Declared {
@@ -157,9 +158,6 @@ pub struct SearchFile {
     /// order.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub sorted_at: Option<SortedAt>,
-    /// `view: "relevance"`: the file's score and each word's share of it.
-    #[serde(flatten, skip_serializing_if = "Option::is_none")]
-    pub ranked: Option<Ranked>,
     /// JSON and TOML files: each hit line's key path (`matchKeys`).
     #[serde(
         rename = "matchKeys",
@@ -193,14 +191,6 @@ pub struct SearchFile {
     /// read of it ends. Never serialized.
     #[serde(skip)]
     pub(crate) lines: Option<u32>,
-}
-
-/// A ranked file's BM25 score (`score`) and each question word's share of it
-/// (`terms`, in question order), to three decimals.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Ranked {
-    pub score: f64,
-    pub terms: serde_json::Map<String, serde_json::Value>,
 }
 
 /// A file's time under the key its sort ranked it by: one member, the key

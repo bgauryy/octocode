@@ -3,7 +3,7 @@
 //! answer; stderr carries the rest as `# key: value` notes. No field is
 //! dropped.
 //!
-//! A row's content: `localSearch`, `astSearch`, `lspSearch` and
+//! A row's content: `localSearch`, `structureSearch`, `lspSearch` and
 //! `ghSearchCode` print the line formats of rg and ast-grep, a file's rows
 //! under its path once (`path`, then `line:text` hits and `line-text` context,
 //! `--` between groups; `line: kind name` declarations), a lone row as
@@ -171,14 +171,42 @@ pub(super) fn render_as(
     } else {
         rounded(display)
     };
+    // A row reads its own query (context lines, operation), whichever rows
+    // share its page; a bare cursor names none, so it reads that.
+    let asked_by = |row: &Map<String, Value>| {
+        row.get("index")
+            .and_then(Value::as_u64)
+            .and_then(|index| query["queries"].get(usize::try_from(index).ok()?))
+            .map_or_else(|| query.clone(), |asked| json!({"queries": [asked]}))
+    };
+    // What the response states once for its rows (`shared.data`) holds for
+    // each of them, its operation included.
+    let shared = display
+        .pointer("/shared/data")
+        .and_then(Value::as_object)
+        .cloned();
+    let listing_row = |row: &Map<String, Value>| {
+        let data = row.get("data").and_then(Value::as_object);
+        listing::is_listing_row(
+            tool,
+            &asked_by(row),
+            data.unwrap_or(&Map::new()),
+            shared.as_ref(),
+        )
+    };
     hit_objects(tool, &mut display);
     hits::folder_groups(&mut display);
     hits::summary_objects(
         tool,
-        query
-            .pointer("/queries/0/view")
-            .or_else(|| query.get("view"))
-            .and_then(Value::as_str),
+        &|row| {
+            let asked = asked_by(row);
+            asked
+                .pointer("/queries/0/view")
+                .or_else(|| asked.get("view"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        },
+        &listing_row,
         &mut display,
     );
     let rows = display.get("results")?.as_array()?;
@@ -189,14 +217,6 @@ pub(super) fn render_as(
     let mut out = Vec::new();
     let mut notes = Vec::new();
     let no_fields = Map::new();
-    // A row reads its own query (context lines, operation), whichever rows
-    // share its page; a bare cursor names none, so it reads that.
-    let asked_by = |row: &Map<String, Value>| {
-        row.get("index")
-            .and_then(Value::as_u64)
-            .and_then(|index| query["queries"].get(usize::try_from(index).ok()?))
-            .map_or_else(|| query.clone(), |asked| json!({"queries": [asked]}))
-    };
     // What the response states once for every row (`shared.data`, the
     // reading rule's step after a row's own data) prints once, first. What
     // it says of the answer being whole, and how to read it, prints where a
@@ -219,8 +239,8 @@ pub(super) fn render_as(
             out.push(format!("## {label}"));
         }
         let asked = asked_by(&row);
-        let mut text =
-            render_data(tool, &row, &asked).unwrap_or_else(|| outline::generic(&row, &asked));
+        let mut text = render_data(tool, &row, &asked, listing_row(&row))
+            .unwrap_or_else(|| outline::generic(&row, &asked));
         let (commands, leads) = follow::notes_of(&calls, Some(position));
         let prefix = if batch {
             format!("# {label} ")
@@ -302,27 +322,54 @@ fn rounded(value: Value) -> Value {
 }
 
 /// An `lspSearch` answer's location rows, each with its path: `matches`, or
-/// the `files[].matches` a location answer groups them in. Call rows (their
-/// `sites`) and the files view (no `line`) print as their own shapes.
-fn location_rows(data: &Map<String, Value>) -> Option<Vec<Value>> {
+/// the `files[].matches` a location answer groups them in, each hit holding
+/// the file's declaration it names or opens ([`with_declarations`]), as a
+/// localSearch hit does; a declaration no hit claims rides its file's last
+/// row. What a file states beside its hits (its `worktree`, the `source` all
+/// its matches share) comes with its path. Call rows (their `sites`) and the
+/// files view (no `line`) print as their own shapes.
+fn location_rows(data: &Map<String, Value>) -> Option<(Vec<Value>, listing::FileNotes)> {
+    let mut notes = listing::FileNotes::new();
     if let Some(Value::Array(matches)) = data.get("matches") {
-        return Some(matches.clone());
+        return Some((matches.clone(), notes));
     }
     let files = data.get("files")?.as_array()?;
     let mut rows = Vec::new();
     for file in files {
         let path = file.get("path")?;
-        for row in file.get("matches")?.as_array()? {
+        let mut stated = file.as_object()?.clone();
+        stated.retain(|key, _| !matches!(key.as_str(), "path" | "matches" | "declarations"));
+        if !stated.is_empty() {
+            notes.insert(path.as_str()?.to_owned(), stated);
+        }
+        let matches = file.get("matches")?.as_array()?;
+        for row in matches {
             row.get("line")?;
             if row.get("sites").is_some() {
                 return None;
             }
+        }
+        let (Value::Array(matches), leftover) = with_declarations(
+            Value::Array(matches.clone()),
+            file.get("declarations"),
+            None,
+        ) else {
+            return None;
+        };
+        let first = rows.len();
+        for row in matches {
             let mut row = row.as_object()?.clone();
             row.insert("path".into(), path.clone());
             rows.push(Value::Object(row));
         }
+        let has_rows = rows.len() > first;
+        if let (Some(leftover), Some(Value::Object(last)), true) =
+            (leftover, rows.last_mut(), has_rows)
+        {
+            last.insert("declarations".into(), leftover);
+        }
     }
-    Some(rows)
+    Some((rows, notes))
 }
 
 /// `matches` with each hit's `enclosing` and `declaration` replaced by the
@@ -383,10 +430,16 @@ fn with_declarations(
     (Value::Array(rows), leftover)
 }
 
-/// A row in its line format: a listing of any tool, or the hits, sites and
-/// declarations of a search tool. `None` for a failed row and for any shape
-/// without one, which print as `key: value` text.
-fn render_data(tool: ToolId, row: &Map<String, Value>, query: &Value) -> Option<Row> {
+/// A row in its line format: a listing of any tool (`listing_row`,
+/// [`listing::is_listing_row`]), or the hits, sites and declarations of a
+/// search tool. `None` for a failed row and for any shape without one, which
+/// print as `key: value` text.
+fn render_data(
+    tool: ToolId,
+    row: &Map<String, Value>,
+    query: &Value,
+    listing_row: bool,
+) -> Option<Row> {
     if row.get("status").and_then(Value::as_str) == Some("error") {
         return None;
     }
@@ -396,7 +449,7 @@ fn render_data(tool: ToolId, row: &Map<String, Value>, query: &Value) -> Option<
     // The directory a row's printed paths share prints once, first, and
     // the paths relative to it: hits, a listing's groups and its flat rows.
     let mut relative = data.clone();
-    let listed = listing::lists_flat_rows(tool, &relative);
+    let listed = listing::lists_flat_rows(listing_row, &relative);
     let root = once::relative_paths(&mut relative, listed);
     if listed && listing(&relative, &mut body).is_some() {
         let mut rest = relative;
@@ -407,8 +460,9 @@ fn render_data(tool: ToolId, row: &Map<String, Value>, query: &Value) -> Option<
     }
     if !matches!(
         tool,
-        ToolId::LocalSearch | ToolId::AstSearch | ToolId::LspSearch | ToolId::GhSearchCode
+        ToolId::LocalSearch | ToolId::StructureSearch | ToolId::LspSearch | ToolId::GhSearchCode
     ) || (tool == ToolId::LocalSearch && query.get("cursor").is_some())
+        || listing_row
     {
         return None;
     }
@@ -419,15 +473,15 @@ fn render_data(tool: ToolId, row: &Map<String, Value>, query: &Value) -> Option<
     };
     let mut rest = data.clone();
     if tool == ToolId::LspSearch
-        && let Some(matches) = location_rows(data)
+        && let Some((matches, stated)) = location_rows(data)
     {
         let symbol = query["queries"][0]["symbolName"].as_str();
-        locations(&matches, symbol, &mut body, &mut marks)?;
+        locations(&matches, stated, symbol, &mut body, &mut marks)?;
         rest.shift_remove("matches");
         rest.shift_remove("files");
         return Some(rooted(tail(query, row, rest, marks, body)));
     }
-    // A single-file outline (`astSearch symbols`, `lspSearch
+    // A single-file outline (`structureSearch symbols`, `lspSearch
     // documentSymbols`): the row names its path only when the tool changed it.
     if let (Some(Value::Array(symbols)), Some(path)) = (
         data.get("symbols"),
@@ -451,7 +505,7 @@ fn render_data(tool: ToolId, row: &Map<String, Value>, query: &Value) -> Option<
     let term = (tool == ToolId::LocalSearch)
         .then(|| one_term(query))
         .flatten();
-    if let Some(mut counts) = table::count_table(&files) {
+    if let Some(mut counts) = table::count_table(&files).or_else(|| table::grouped_table(&files)) {
         body.append(&mut counts);
     } else {
         for file in &files {
@@ -488,7 +542,7 @@ fn with_term(mut matches: Option<Value>, term: Option<&str>) -> Option<Value> {
 /// One file of a search result: its hits, declarations or sites under its
 /// path, or the path alone; its other fields follow the path in `[ … ]`.
 /// `term` is the value a localSearch span without one holds ([`one_term`]).
-/// An `astSearch` group of the request's inline `code` names no path: its
+/// An `structureSearch` group of the request's inline `code` names no path: its
 /// hits print as `line:text` under no heading.
 fn file_rows(
     tool: ToolId,
@@ -498,7 +552,7 @@ fn file_rows(
 ) -> Option<()> {
     let path = match file.get("path") {
         Some(path) => path.as_str()?,
-        None if tool == ToolId::AstSearch => "",
+        None if tool == ToolId::StructureSearch => "",
         None => return None,
     };
     let mut rest = file.clone();

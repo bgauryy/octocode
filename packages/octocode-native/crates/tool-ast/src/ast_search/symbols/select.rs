@@ -3,7 +3,7 @@ use super::left_out::{KindsLeftOut, Suppressed};
 use super::names::{NameFilter, names_match, row_names};
 use super::outline::{Outline, OutlineFile};
 use super::rows::row_sizes;
-use octocode_contract_types::AstSearchQuerySymbols;
+use octocode_contract_types::StructureSearchQuerySymbols;
 use octocode_engine::graph::{GraphFactCode, GraphFactDiagnostic};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::response::result::ToolError;
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 /// Applies the kind and name filters to an outline and pins the result.
 pub(super) fn select(
-    q: &AstSearchQuerySymbols,
+    q: &StructureSearchQuerySymbols,
     canonical: &std::path::Path,
     outline: Outline,
     row_paths: crate::ast_search::RowPaths<'_>,
@@ -28,6 +28,7 @@ pub(super) fn select(
         mut diagnostics,
         walk_skips,
         walk_errors,
+        unread_extensions,
         test_code_excluded,
         test_code_unread,
     } = outline;
@@ -92,20 +93,15 @@ pub(super) fn select(
         .unwrap_or_default();
     place_notes(per_row_path, &candidates.notes, row_paths, &mut diagnostics);
     let recovered = candidates.recovered;
-    let mut name_columns = Vec::new();
     let mut declarations = candidates
         .rows
         .into_iter()
-        .zip(candidates.name_columns)
         .zip(kept_rows)
-        .filter_map(|((mut row, column), kept)| {
+        .filter_map(|(mut row, kept)| {
             if !per_row_path && let Some(fields) = row.as_object_mut() {
                 fields.remove("path");
             }
-            kept.then(|| {
-                name_columns.push(column);
-                row
-            })
+            kept.then_some(row)
         })
         .collect::<Vec<_>>();
     for row in &mut declarations {
@@ -113,11 +109,7 @@ pub(super) fn select(
             fields.remove("typeName");
         }
     }
-    let below = super::depth::bound(
-        ast_search_query_symbols::max_depth(q),
-        &mut declarations,
-        &mut name_columns,
-    );
+    let below = super::depth::bound(ast_search_query_symbols::max_depth(q), &mut declarations);
     // Hashed as it serializes: built into one `Value` first, it would copy every
     // row of the outline to hash it.
     let snapshot = octocode_runtime_base::digest::json_sha256(&(
@@ -128,6 +120,7 @@ pub(super) fn select(
         ast_search_query_symbols::kinds(q),
         ast_search_query_symbols::exclude(q),
         ast_search_query_symbols::include(q),
+        ast_search_query_symbols::extensions(q).names(),
         ast_search_query_symbols::scan_offset(q),
         &q.test_code,
         &declarations,
@@ -147,7 +140,6 @@ pub(super) fn select(
         path: canonical.to_string_lossy().into_owned(),
         snapshot,
         declarations,
-        name_columns,
         spans,
         sizes,
         below,
@@ -169,6 +161,7 @@ pub(super) fn select(
         kinds_left_out,
         unmatched_terms,
         directory: per_row_path,
+        unread_extensions,
         test_code_excluded,
         test_code_unread,
         walk_errors,
@@ -203,8 +196,6 @@ fn paged_spans(
 /// notes.
 struct Candidates {
     rows: Vec<Value>,
-    /// The name column of each of `rows`.
-    name_columns: Vec<u32>,
     /// Rows of other kinds whose name equals a `symbolFilter.terms` entry.
     off_kind: Vec<Value>,
     /// Per file: (path, its notes).
@@ -216,7 +207,6 @@ struct Candidates {
 fn kind_candidates(files: Vec<OutlineFile>) -> Candidates {
     let mut candidates = Candidates {
         rows: vec![],
-        name_columns: vec![],
         off_kind: vec![],
         notes: vec![],
         recovered: false,
@@ -226,7 +216,6 @@ fn kind_candidates(files: Vec<OutlineFile>) -> Candidates {
             .notes
             .iter()
             .any(|note| note.code == GraphFactCode::RecoveredParse);
-        candidates.name_columns.extend(file.name_columns);
         for (rows, into) in [
             (file.rows, &mut candidates.rows),
             (file.off_kind, &mut candidates.off_kind),
@@ -246,7 +235,7 @@ fn kind_candidates(files: Vec<OutlineFile>) -> Candidates {
 /// name makes that term exact even when its kind is later excluded.
 /// Explicit exact and substring modes retain their requested behavior.
 fn settled_filter<'a>(
-    q: &AstSearchQuerySymbols,
+    q: &StructureSearchQuerySymbols,
     rows: impl Iterator<Item = &'a Value>,
 ) -> Option<NameFilter> {
     let mut filter = ast_search_query_symbols::name_filter(q)?;
@@ -293,8 +282,18 @@ fn place_notes(
         message: String::new(),
         line: None,
     });
+    // A single file's notes carry no `path` (the reply hoists it), so its
+    // one error line sits on the note itself.
+    let lone_line = (!per_row_path)
+        .then(|| lines.values().next().copied())
+        .flatten();
     let place = |row: &mut Value| {
-        if let Some(line) = row["path"].as_str().and_then(|path| lines.get(path)) {
+        let line = row["path"]
+            .as_str()
+            .and_then(|path| lines.get(path))
+            .copied()
+            .or(lone_line);
+        if let Some(line) = line {
             row["line"] = json!(line);
         }
     };
@@ -311,7 +310,13 @@ fn place_notes(
             continue;
         }
         place(row);
-        for file in row["files"].as_array_mut().into_iter().flatten() {
+        // `get_mut`: indexing a missing key for mutation would write `null`.
+        for file in row
+            .get_mut("files")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
             place(file);
         }
     }
@@ -348,7 +353,7 @@ fn outline_note(note: &GraphFactDiagnostic) -> String {
 
 /// A text search for the `symbolFilter.terms` values under the outlined path: the
 /// completion when a recovered parse or a skipped file may hide one.
-fn text_search_lead(q: &AstSearchQuerySymbols, canonical: &std::path::Path) -> Option<Value> {
+fn text_search_lead(q: &StructureSearchQuerySymbols, canonical: &std::path::Path) -> Option<Value> {
     let filter = ast_search_query_symbols::name_filter(q)?;
     let names: Vec<&str> = filter
         .entries
@@ -373,10 +378,6 @@ pub(crate) struct SymbolSet {
     pub(super) path: String,
     pub(super) snapshot: String,
     pub(super) declarations: Vec<Value>,
-    /// The 1-based column each of `declarations` was named at on its `line`:
-    /// a page hands its rows' to the judging of their names
-    /// ([`super::super::judged_rows::NamePlaces`]).
-    pub(super) name_columns: Vec<u32>,
     /// One range of `declarations` per top-level row, the unit of a page.
     pub(super) spans: Vec<std::ops::Range<usize>>,
     /// What each top-level row adds to its page ([`row_sizes`]): these depend
@@ -409,6 +410,8 @@ pub(crate) struct SymbolSet {
     /// A directory outline: rows group under their files, and the outlined
     /// directory (the query's own path) is not restated.
     pub(super) directory: bool,
+    /// The query's `extensions` no file was outlined by.
+    pub(super) unread_extensions: std::collections::BTreeSet<String>,
     /// What a `testCode` scope left out.
     pub(super) test_code_excluded: octocode_engine::types::TestCodeExcluded,
     /// The files a `testCode` scope's verdict needed and could not read.
@@ -425,9 +428,9 @@ impl SymbolSet {
         Self {
             text_search: None,
             path,
+            unread_extensions: Default::default(),
             snapshot: "s".to_owned(),
             declarations: Vec::new(),
-            name_columns: Vec::new(),
             spans: Vec::new(),
             sizes: Vec::new(),
             below: None,

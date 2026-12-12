@@ -41,10 +41,13 @@ use super::{ContentRequest, GitHubProvider, is_full_sha};
 use crate::{ProviderError, ProviderErrorKind, RequestContext, ResponsePage};
 
 /// Files one GraphQL request names (their folders ride along): a page's
-/// worth, so each answer stays a few megabytes at most (GitHub's blob text
-/// is at most 512,000 bytes; a larger one comes back `isTruncated` and its
-/// read asks REST).
+/// worth, so each answer stays a few megabytes at most
+/// ([`BLOB_TEXT_BYTES`] each).
 pub const FILES_PER_REQUEST: usize = 10;
+
+/// The most bytes of a blob GitHub's GraphQL serves as `text`: a larger
+/// blob comes back cut there and `isTruncated`, so its read asks REST.
+pub const BLOB_TEXT_BYTES: usize = 512_000;
 
 /// The git modes of a regular file: plain and executable.
 const REGULAR_MODES: [u32; 2] = [0o100_644, 0o100_755];
@@ -128,6 +131,31 @@ pub struct ReadAhead {
     /// but whose answer named no commit: GraphQL failed them (or the ref
     /// names none), so asking it again for the same files is futile.
     pub unanswered: Vec<usize>,
+    /// The files the answer spoke for ([`Self::spoke_for`]).
+    files: Vec<AnsweredFile>,
+}
+
+/// A file a read ahead at a ref answered, with its folder: its group, its
+/// path and the commit (a full, lowercase SHA) the answer states it is of.
+#[derive(Debug)]
+struct AnsweredFile {
+    group: usize,
+    path: String,
+    commit: String,
+}
+
+impl ReadAhead {
+    /// Whether the answer spoke for `path` of the `group` (its index in the
+    /// call) at `commit`: what it did not keep of it (missing, binary, cut, a
+    /// link) it would answer the same again there. An answer of another
+    /// commit, or one with an error on the file or its folder other than
+    /// GitHub's not-found, did not.
+    #[must_use]
+    pub fn spoke_for(&self, group: usize, path: &str, commit: &str) -> bool {
+        self.files.iter().any(|file| {
+            file.group == group && file.path == path && file.commit.eq_ignore_ascii_case(commit)
+        })
+    }
 }
 
 /// Where a group's files are read.
@@ -147,8 +175,15 @@ struct Group<'a> {
     paths: &'a [String],
 }
 
-/// The groups read at a ref whose answer named their commit.
-type Answered = std::sync::Mutex<std::collections::BTreeSet<usize>>;
+/// What the answers to groups read at a ref stated.
+#[derive(Default)]
+struct Stated {
+    /// The groups whose answer named their commit.
+    groups: std::collections::BTreeSet<usize>,
+    files: Vec<AnsweredFile>,
+}
+
+type Answered = std::sync::Mutex<Stated>;
 
 /// One file a request names: its group and path.
 struct Wanted<'a> {
@@ -401,13 +436,22 @@ impl GitHubProvider {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let asked = wanted.iter().map(|file| file.group);
         let mut unanswered = asked
-            .filter(|group| !answered.contains(group))
+            .filter(|group| !answered.groups.contains(group))
             .map(|group| origins[group])
             .collect::<Vec<_>>();
         unanswered.dedup();
+        let files = answered
+            .files
+            .into_iter()
+            .map(|file| AnsweredFile {
+                group: origins[file.group],
+                ..file
+            })
+            .collect();
         ReadAhead {
             refused,
             unanswered,
+            files,
         }
     }
 
@@ -503,7 +547,12 @@ impl GitHubProvider {
         // object: `["r0", "c0", "f3"]`, or the commit itself, `["r0", "c0"]`);
         // an error anywhere else leaves nothing of the answer trusted.
         let mut failed = std::collections::BTreeSet::new();
+        // Of those, the objects an error left unanswered. Through a ref,
+        // GitHub answers a path the commit lacks with `NOT_FOUND` on the
+        // object itself: nothing to keep, yet an answer.
+        let mut unanswered = std::collections::BTreeSet::new();
         for error in &page.errors {
+            let missing = error.error_type.as_deref() == Some("NOT_FOUND") && error.path.len() == 3;
             let mut names = error
                 .path
                 .iter()
@@ -528,7 +577,11 @@ impl GitHubProvider {
                     failed.insert((*repository).to_owned());
                 }
                 Some([repository, object]) if repository.starts_with('r') => {
-                    failed.insert(format!("{repository}/{object}"));
+                    let object = format!("{repository}/{object}");
+                    if !missing {
+                        unanswered.insert(object.clone());
+                    }
+                    failed.insert(object);
                 }
                 _ => return None,
             }
@@ -549,18 +602,36 @@ impl GitHubProvider {
                     .map(str::to_ascii_lowercase),
             })
             .collect::<Vec<_>>();
-        answered
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend(
-                commits
-                    .iter()
-                    .enumerate()
-                    .filter(|(group, commit)| {
-                        commit.is_some() && matches!(groups[*group].at, At::Ref(_))
-                    })
-                    .map(|(group, _)| group),
-            );
+        {
+            let mut stated = answered
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (group, commit) in commits.iter().enumerate() {
+                let (Some(commit), At::Ref(_)) = (commit, groups[group].at) else {
+                    continue;
+                };
+                stated.groups.insert(group);
+                let repository = format!("r{group}");
+                let erred = |alias: String| unanswered.contains(&format!("{repository}/{alias}"));
+                if failed.contains(&repository) {
+                    continue;
+                }
+                for (at, file) in files.iter().enumerate() {
+                    let folder = (group, split_parent(file.path).0);
+                    let folder = folders.iter().position(|known| *known == folder);
+                    if file.group == group
+                        && !erred(format!("f{at}"))
+                        && folder.is_some_and(|folder| !erred(format!("d{folder}")))
+                    {
+                        stated.files.push(AnsweredFile {
+                            group,
+                            commit: commit.clone(),
+                            path: file.path.to_owned(),
+                        });
+                    }
+                }
+            }
+        }
         let mut object = |group: usize, alias: &str| -> Option<Value> {
             let repository = format!("r{group}");
             if failed.contains(&repository) || failed.contains(&format!("{repository}/{alias}")) {

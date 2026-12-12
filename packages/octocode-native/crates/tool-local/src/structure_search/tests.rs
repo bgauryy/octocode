@@ -1,4 +1,4 @@
-use super::{StructureSearchQuery, execute_structure};
+use super::execute_structure;
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::execution::cancel::NeverCancel;
 use octocode_runtime_base::response::result::ToolError;
@@ -72,7 +72,7 @@ fn execute_row(
         octocode_runtime_base::id::ToolId::StructureSearch,
         &row,
     );
-    let query: StructureSearchQuery =
+    let query: octocode_tools_shared::structure_rows::ListingRow =
         serde_json::from_value(row).expect("typed structureSearch row");
     execute_structure(&query, paths, security, cancellation, None)
 }
@@ -83,7 +83,8 @@ fn run_budget(root: &std::path::Path, query: Value, budget: usize) -> Result<Val
         octocode_runtime_base::id::ToolId::StructureSearch,
         &query,
     );
-    let query: StructureSearchQuery = serde_json::from_value(row).expect("typed row");
+    let query: octocode_tools_shared::structure_rows::ListingRow =
+        serde_json::from_value(row).expect("typed row");
     execute_structure(&query, &paths, &security, &NeverCancel, Some(budget))
 }
 
@@ -141,12 +142,15 @@ fn skipped_recovery(out: &Value) -> Value {
     let causes = [Cause::Ignored, Cause::Hidden, Cause::DefaultExcluded]
         .into_iter()
         .filter(|cause| {
-            let (field, value) = cause.flag();
+            let (field, value) = cause.flag(octocode_runtime_base::id::ToolId::StructureSearch);
             call[field] == value
         })
         .collect::<Vec<_>>();
-    let said = octocode_tools_shared::leads::skipped::unsearched(&causes)
-        .unwrap_or_else(|| panic!("the call lifts a cause: {out}"));
+    let said = octocode_tools_shared::leads::skipped::unsearched(
+        octocode_runtime_base::id::ToolId::StructureSearch,
+        &causes,
+    )
+    .unwrap_or_else(|| panic!("the call lifts a cause: {out}"));
     assert!(said.text.contains("skippedPaths"), "{}", said.text);
     assert_eq!(out["hints"], json!([said.text]), "{out}");
     assert!(out.get("warnings").is_none(), "{out}");

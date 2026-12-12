@@ -106,7 +106,8 @@ fn declarations_and_listings_print_one_line_each() {
             ]
         }"#,
     );
-    let lines = render(ToolId::AstSearch, &symbols, &json!({}), None).expect("lines");
+    let symbols_asked = json!({"queries": [{"operation": "symbols"}]});
+    let lines = render(ToolId::StructureSearch, &symbols, &symbols_asked, None).expect("lines");
     assert_eq!(
         lines.out,
         "a.rs\n31: function render  [31-113 docStartLine 29]\n34: impl Visit  [34-43]\n37:   method fresh  [exported true]"
@@ -142,8 +143,11 @@ fn declarations_and_listings_print_one_line_each() {
             ]
         }"#,
     );
-    for tool in [ToolId::AstSearch, ToolId::LspSearch] {
-        let lines = render(tool, &file, &json!({}), None).expect("lines");
+    for (tool, asked) in [
+        (ToolId::StructureSearch, symbols_asked.clone()),
+        (ToolId::LspSearch, json!({})),
+    ] {
+        let lines = render(tool, &file, &asked, None).expect("lines");
         assert_eq!(
             lines.out,
             "a.rs\n9: constant PREFIX\n94: impl Cursor  [94-162]\n115:   method encode  [115-124]"
@@ -782,7 +786,7 @@ fn an_outline_of_line_first_strings_prints_each_row_as_stated() {
     );
     let output = json!({"results": [{"index": 0, "data": {"files": [{"path": "src/pager.rs", "symbols": lines}]}}]});
     let query = json!({"queries": [{"path": "src", "operation": "symbols"}]});
-    let printed = render(ToolId::AstSearch, &output, &query, None).expect("lines");
+    let printed = render(ToolId::StructureSearch, &output, &query, None).expect("lines");
     let mut rows = printed.out.lines();
     assert_eq!(rows.next(), Some("src/pager.rs"), "{}", printed.out);
     for line in &lines {
@@ -1040,6 +1044,112 @@ fn a_flat_row_with_no_listed_path_prints_as_stated() {
                 .any(|line| line.trim_start().trim_start_matches("- ") == row),
             "{row}: {}",
             lines.out
+        );
+    }
+}
+
+/// A structureSearch page read through a bare cursor prints as the page of
+/// its request does: a code-shape row states its operation (`data`, or
+/// `shared.data` when the page's rows share it), a listing row states none.
+/// A match page that states no count (a scan window its page filled, as
+/// paths or counts), rows whose shared facts the response states once, and
+/// an empty match print as match rows, never as a listing.
+#[test]
+fn a_bare_cursor_page_prints_each_row_by_the_operation_it_states() {
+    let cursor = json!({"cursor": "cursor2.page"});
+    let counts = json!({"operation": "match", "path": "src", "view": "countMatches",
+        "rule": {"kind": "function_item"}});
+    let cases = [
+        (
+            json!({"results": [{"index": 0, "data": {"operation": "match",
+                "pagination": {"offset": 2, "countScope": "loaded"},
+                "files": ["src/a.rs (3)", "src/b.rs (1)"]}}]}),
+            json!({"queries": [counts]}),
+        ),
+        (
+            json!({"shared": {"data": {"operation": "match"}},
+            "results": [
+                {"index": 0, "data": {"files": ["src/a.rs (2)"]}},
+                {"index": 1, "data": {"files": ["lib/b.rs (2)"]}}
+            ]}),
+            json!({"queries": [counts, counts]}),
+        ),
+        (
+            json!({"results": [{"index": 0, "status": "empty",
+                "data": {"operation": "match", "files": []}}]}),
+            json!({"queries": [{"operation": "match", "content": "fn a() {}",
+                "parser": "rust", "rule": {"kind": "struct_item"}}]}),
+        ),
+        (
+            json!({"results": [{"index": 0, "data": {"files": ["src/a.rs", "src/b.rs"]}}]}),
+            json!({"queries": [{"operation": "files", "path": "src"}]}),
+        ),
+    ];
+    for (page, asked) in cases {
+        let bare = render(ToolId::StructureSearch, &page, &cursor, None).expect("bare");
+        let known = render(ToolId::StructureSearch, &page, &asked, None).expect("asked");
+        assert_eq!(bare.out, known.out, "{page}");
+        assert_eq!(bare.notes, known.notes, "{page}");
+        // A match row's counts print by their field, never as the summary
+        // text a listing row would print; no row prints its empty list as a
+        // field.
+        let counted = page.to_string().contains("rs (");
+        assert_eq!(bare.out.contains("matchCount"), counted, "{}", bare.out);
+        assert!(!bare.out.contains("rs ("), "{}", bare.out);
+        assert!(!bare.out.contains("files: []"), "{}", bare.out);
+    }
+}
+
+/// A count or files view that groups files by folder prints each folder
+/// once with its files under it, never as `dir:` blocks: a files view as a
+/// listing (a file alone in its folder, a flat row beside the groups, as one
+/// `dir/name` line); one whose entries state counts, lines or both as one
+/// table naming those fields once, each file after its own.
+#[test]
+fn a_grouped_file_view_prints_each_folder_once() {
+    let local = |command: &str| (ToolId::LocalSearch, json!({"rgCommand": command}));
+    let references = (
+        ToolId::LspSearch,
+        json!({"operation": "references", "path": "src/a.rs", "symbolName": "a", "view": "files"}),
+    );
+    for ((tool, asked), files, want) in [
+        // A file with two references on one line states its count; the files
+        // beside it hold one a line, as many as the lines they list.
+        (
+            references.clone(),
+            json!([{"src/deep/dir/": ["a.rs (2, lines 7)", "b.rs (lines 3|5)"]}, "lib/one.rs (lines 4)"]),
+            "files[]: matchCount matchedLines name\nsrc/deep/dir/\n  2 7 a.rs\n  2 3,5 b.rs\n1 4 lib/one.rs",
+        ),
+        (
+            local("rg -c x ."),
+            json!([{"src/deep/dir/": ["a.rs (1)", "b.rs (2)"]}, "lib/one.rs (4)"]),
+            "files[]: matchedLineCount name\nsrc/deep/dir/\n  1 a.rs\n  2 b.rs\n4 lib/one.rs",
+        ),
+        (
+            local("rg -c -e x -e y ."),
+            json!([{"src/deep/dir/": ["a.rs (2, terms 1|1)", "b c.rs (3, terms 0|3)"]},
+                   "lib/one.rs (4, terms 4|0)"]),
+            "files[]: matchedLineCount termCounts name\nsrc/deep/dir/\n  2 1,1 a.rs\n  3 0,3 b c.rs\n4 4,0 lib/one.rs",
+        ),
+        (
+            references,
+            json!([{"src/deep/dir/": ["a.rs (lines 7|9)", "b.rs (lines 3)"]}, "lib/one.rs (lines 4)"]),
+            "files[]: matchedLines name\nsrc/deep/dir/\n  7,9 a.rs\n  3 b.rs\n4 lib/one.rs",
+        ),
+        (
+            local("rg -l x ."),
+            json!([{"src/deep/dir/": ["a.rs", "b.rs"]}, "lib/one.rs"]),
+            "src/deep/dir/\n  a.rs\n  b.rs\nlib/one.rs",
+        ),
+    ] {
+        let result = json!({"results":[{"index":0,"data":{"matchedFiles":3,"files":files}}]});
+        let out = render(tool, &result, &json!({"queries": [asked]}), None)
+            .expect("lines")
+            .out;
+        assert!(out.contains(want), "{asked}:\n{out}");
+        assert!(
+            !out.contains("dir:") && !out.contains("- path:"),
+            "{asked}:\n{out}"
         );
     }
 }

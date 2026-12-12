@@ -100,23 +100,6 @@ fn a_placeholder_is_matched_only_where_the_source_spells_it() {
 }
 
 #[test]
-fn file_terms_never_find_a_placeholder() {
-    let files = files();
-    let with = run(
-        &files,
-        json!({"matchString": ["fn "], "fileHas": ["REDACTED"], "view": "files"}),
-        SourceLimits::REAL,
-    );
-    assert_eq!(listed(&with), vec!["spelled.rs"], "{with}");
-    let without = run(
-        &files,
-        json!({"matchString": ["fn "], "fileLacks": ["REDACTED"], "view": "files"}),
-        SourceLimits::REAL,
-    );
-    assert_eq!(listed(&without), vec!["masked.rs"], "{without}");
-}
-
-#[test]
 fn a_match_beside_a_placeholder_is_the_sources() {
     let files = files();
     for (pattern, regex) in [
@@ -217,7 +200,7 @@ fn a_masked_value_finds_nothing_and_the_empty_row_says_masked_secrets_are_not_se
             "{pattern}: {rows}"
         );
         let hint = rows["hints"][0].as_str().unwrap_or_default().to_owned();
-        assert!(hint.contains("caseMode"), "{pattern}: {rows}");
+        assert!(hint.contains("-i"), "{pattern}: {rows}");
         assert!(hint.contains("maskedSpans"), "{pattern}: {rows}");
         assert!(!hint.contains("absence is proven"), "{pattern}: {rows}");
         let related = rows["related"].as_array().map(Vec::len);
@@ -431,4 +414,37 @@ fn a_miss_beside_skipped_paths_claims_no_absence_in_them() {
     assert!(hint.contains("maskedSpans"), "{partial}");
     assert!(hint.contains("skippedPaths"), "{partial}");
     assert!(!hint.contains("proven"), "{partial}");
+}
+
+/// A search for what a pattern does not match counts a masked value as not
+/// matching it, which the row says when it lists rows: the masked line, or the
+/// file whose only match sits in one, is counted without the pattern.
+#[test]
+fn a_negated_search_over_masked_text_says_a_masked_match_counts_as_none() {
+    let files = files();
+    for fields in [
+        json!({"matchString": ["tokenType"], "invertMatch": true}),
+        json!({"matchString": ["ghp_"], "view": "filesWithout"}),
+    ] {
+        let rows = run(&files, fields.clone(), SourceLimits::REAL);
+        assert!(!listed(&rows).is_empty(), "{fields}: {rows}");
+        let warnings = rows["warnings"].to_string();
+        assert!(warnings.contains("maskedSpans"), "{fields}: {rows}");
+        assert!(warnings.contains("without it"), "{fields}: {rows}");
+    }
+    let plain = run(
+        &files,
+        json!({"matchString": ["spelled"], "invertMatch": true}),
+        SourceLimits::REAL,
+    );
+    assert!(
+        plain["warnings"].to_string().contains("without it"),
+        "{plain}"
+    );
+    let positive = run(
+        &files,
+        json!({"matchString": ["tokenType"]}),
+        SourceLimits::REAL,
+    );
+    assert!(!positive.to_string().contains("without it"), "{positive}");
 }

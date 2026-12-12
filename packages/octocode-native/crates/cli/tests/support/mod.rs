@@ -7,7 +7,7 @@
 #[path = "../../../runtime/tests/support/mod.rs"]
 mod runtime_fixture;
 pub(crate) use runtime_fixture::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod persistent_cli;
@@ -27,7 +27,12 @@ impl Workspace {
     /// (`storage.mode = memory`), so no test leaves a warm server behind;
     /// Persistent tests use `persistent_cli` to own and stop their servers.
     pub(crate) fn cli(&self) -> Command {
-        let mut command = Command::new(cli_executable());
+        self.cli_running(&cli_executable())
+    }
+
+    /// [`Self::cli`], run from the file `executable`.
+    fn cli_running(&self, executable: &Path) -> Command {
+        let mut command = Command::new(executable);
         command
             .current_dir(&self.workspace)
             .env_clear()
@@ -57,8 +62,7 @@ impl Workspace {
 
 /// The research skill's reference files, the sources of the served references.
 pub(crate) fn research_references() -> PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../../skills/octocode-research/references")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../skills/octocode-research/references")
 }
 
 /// The tool-flow guide as served, from the skill files: `tool-flow.md`, then

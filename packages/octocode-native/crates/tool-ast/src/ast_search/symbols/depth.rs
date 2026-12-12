@@ -19,24 +19,63 @@ pub(crate) struct Below {
     pub(super) rows: usize,
 }
 
-/// Lays `declarations` (with their `name_columns`) out for `max_depth`
-/// levels: the rows within it in source order, then the rows below it in
-/// source order, each row at the last level within it counting the rows
-/// below it. `None`, with nothing moved, when no bound is asked or no row
-/// lies below it.
-pub(super) fn bound(
-    max_depth: Option<usize>,
-    declarations: &mut Vec<serde_json::Value>,
-    name_columns: &mut Vec<u32>,
-) -> Option<Below> {
-    let bound = max_depth?.max(1);
-    let enclosing = enclosing_rows(declarations);
-    // A parent precedes its members, so its depth is known first.
-    let mut depths = Vec::with_capacity(enclosing.len());
+/// The private field a row carries from the outline's own nesting: how
+/// deep the declaration sits among every declaration of its file, before
+/// `symbolKinds` or `symbolFilter` leave any out ([`stamp_depths`]).
+const DEPTH: &str = "_depth";
+
+/// Writes each row's nesting depth in the unfiltered outline onto it.
+pub(super) fn stamp_depths(rows: &mut [serde_json::Value]) {
+    let enclosing = enclosing_rows(rows);
+    let mut depths: Vec<usize> = Vec::with_capacity(enclosing.len());
     for parent in &enclosing {
         let depth = parent
             .and_then(|parent| depths.get(parent).copied())
-            .map_or(0, |depth: usize| depth + 1);
+            .map_or(0, |depth| depth + 1);
+        depths.push(depth);
+    }
+    for (row, depth) in rows.iter_mut().zip(depths) {
+        row[DEPTH] = json!(depth);
+    }
+}
+
+/// Lays `declarations` out for `max_depth`
+/// levels: the rows within it in source order, then the rows below it in
+/// source order, each row at the last level within it counting the rows
+/// below it. `None`, with nothing moved, when no bound is asked or no row
+/// lies below it. A row's depth is its place in the source outline
+/// ([`stamp_depths`]), so a nested function whose enclosing method a
+/// `symbolKinds` filter drops stays below the bound. The depth stamp
+/// leaves every row.
+pub(super) fn bound(
+    max_depth: Option<usize>,
+    declarations: &mut Vec<serde_json::Value>,
+) -> Option<Below> {
+    let below = bound_rows(max_depth, declarations);
+    for row in declarations.iter_mut() {
+        if let Some(fields) = row.as_object_mut() {
+            fields.shift_remove(DEPTH);
+        }
+    }
+    below
+}
+
+fn bound_rows(
+    max_depth: Option<usize>,
+    declarations: &mut Vec<serde_json::Value>,
+) -> Option<Below> {
+    let bound = max_depth?.max(1);
+    let enclosing = enclosing_rows(declarations);
+    // A parent precedes its members, so its depth is known first; a row
+    // stamped before filtering keeps its source depth.
+    let mut depths: Vec<usize> = Vec::with_capacity(enclosing.len());
+    for (row, parent) in declarations.iter().zip(&enclosing) {
+        let depth = match row[DEPTH].as_u64() {
+            Some(stamped) => usize::try_from(stamped).unwrap_or(usize::MAX),
+            None => parent
+                .and_then(|parent| depths.get(parent).copied())
+                .map_or(0, |depth| depth + 1),
+        };
         depths.push(depth);
     }
     if depths.iter().all(|depth| *depth < bound) {
@@ -79,10 +118,6 @@ pub(super) fn bound(
             }
             Some(row)
         })
-        .collect();
-    *name_columns = order
-        .iter()
-        .filter_map(|&at| name_columns.get(at).copied())
         .collect();
     Some(Below {
         start,

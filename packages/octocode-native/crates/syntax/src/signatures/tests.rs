@@ -42,6 +42,7 @@ fn extract(content: &str, path: &str) -> Option<String> {
 mod digests;
 mod facts;
 mod flow_js;
+mod modifiers;
 mod outline;
 mod owners;
 mod ranges;

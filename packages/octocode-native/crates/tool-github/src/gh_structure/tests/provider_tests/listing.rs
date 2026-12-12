@@ -171,12 +171,9 @@ async fn a_truncated_tree_lists_plainly_once_and_states_its_counts_unknown() {
             json!([".clang-format (24301)", "Makefile (9)", "arch/", "kernel/"]),
             "{data}"
         );
-        assert!(
-            data["warnings"]
-                .to_string()
-                .contains("2 folder(s) state no (n)"),
-            "{data}"
-        );
+        // A folder without a count is one no read covered: the entry says so
+        // by stating none, and the page adds nothing.
+        assert!(data.get("warnings").is_none(), "{data}");
     }
     assert_eq!(recursive().await, 0, "no read for counts");
     let mut deep = row.clone();
@@ -852,10 +849,5 @@ async fn a_folder_walk_states_the_count_of_every_folder_it_read_whole() {
     let paths = listed_paths(&data);
     assert!(paths.contains(&"docs/ (0)".to_owned()), "{data}");
     assert!(paths.contains(&"src/deep/".to_owned()), "{data}");
-    assert!(
-        data["warnings"]
-            .to_string()
-            .contains("1 folder(s) state no (n)"),
-        "{data}"
-    );
+    assert!(data.get("warnings").is_none(), "{data}");
 }

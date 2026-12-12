@@ -49,6 +49,7 @@ async fn seventh_page_of_thirty(server: &MockServer) -> crate::HistoryPage {
         .search_issues(
             &HistoryRequest {
                 query: "repo:o/r".into(),
+                advanced: false,
                 page: 7,
                 per_page: 30,
                 sort: None,

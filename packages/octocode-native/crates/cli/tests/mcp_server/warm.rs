@@ -93,7 +93,7 @@ fn a_warm_mcp_call_answers_the_bytes_of_an_in_process_call() {
         json_fixture(
             r#"{
                 "name": "localSearch",
-                "arguments": {"queries": [{"matchString": ["needle"], "path": "."}]}
+                "arguments": {"queries": [{"rgCommand": "rg -i needle"}]}
             }"#,
         )
     };
@@ -140,7 +140,7 @@ fn mcp_policy_holds_on_the_server_the_cli_shares() {
         .env("DISABLE_TOOLS", "localSearch")
         .args([
             "localSearch",
-            r#"{"queries":[{"matchString":["needle"],"path":"."}]}"#,
+            r#"{"queries":[{"rgCommand":"rg -i needle"}]}"#,
             "--json",
         ])
         .output()

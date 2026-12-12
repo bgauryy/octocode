@@ -329,15 +329,6 @@ fn listed_page(listed: &ListedPage<'_>, page: &ListingPage<'_>) -> Result<Value,
     {
         octocode_runtime_base::response::paging::push_warnings(&mut value, [note]);
     }
-    let uncounted = uncounted_folders(page.entries, &counts);
-    if uncounted > 0 {
-        octocode_runtime_base::response::paging::push_warnings(
-            &mut value,
-            [format!(
-                "{uncounted} folder(s) state no (n): a count is stated only where a read already covered it."
-            )],
-        );
-    }
     // A rank over a walk that missed entries is a rank of what it listed.
     if ranked && (traversal.contents_limit || traversal.missed()) {
         octocode_runtime_base::response::paging::push_warnings(

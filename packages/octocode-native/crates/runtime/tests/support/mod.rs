@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 // The contract, lead and page-walk checks the unit tests use: one copy, by path.
+use octocode_runtime_base::contracts::text_query::read_query;
 use octocode_runtime_base::contracts::{partial_reasons, validate, validate_output};
+use octocode_runtime_base::id::ToolId;
 #[path = "../../../runtime-base/src/test_support/checks.rs"]
 #[expect(dead_code, reason = "the unit tests use the rest of the shared checks")]
 pub mod checks;

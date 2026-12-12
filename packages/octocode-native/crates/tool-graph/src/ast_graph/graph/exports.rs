@@ -1,6 +1,7 @@
 //! `FileLink`: exports, calls, path specifiers and CommonJS requires.
 use super::super::edges::{RECOVERED_NAMED_REEXPORT, RECOVERED_STAR_REEXPORT};
 use super::*;
+use super::super::edges::DYNAMIC_IMPORT;
 use octocode_engine::graph::{COMMONJS_WHOLE_EXPORT, UNKNOWN_LOAD};
 
 impl FileLink<'_, '_> {
@@ -91,30 +92,24 @@ impl FileLink<'_, '_> {
         self.facts.reexports.extend(forwarded);
     }
 
+    /// Links one `import(..)` of the path `spec`.
+    fn dynamic_import(&mut self, spec: &str, line: u32) {
+        let target = self.resolve(spec, None, "*");
+        let external = self.record(line, spec, &target, false, DYNAMIC_IMPORT);
+        self.package_load(external, spec, line, DYNAMIC_IMPORT);
+        if let Some(t) = target {
+            self.edge(&t, DYNAMIC_IMPORT, line);
+            self.node.dynamic_only.insert(t.clone());
+            self.b.namespace_targets.insert(t);
+        }
+    }
+
     pub(super) fn call(&mut self, mut c: octocode_engine::graph::GraphFactCall) {
         if self.lang == Linker::Rust {
             c.callee = rust_without_generic_arguments(&c.callee);
         }
-        if c.kind == "dynamic-import" {
-            let target = self.resolve(&c.callee, None, "*");
-            let external = self.record(
-                c.line,
-                &c.callee,
-                &target,
-                false,
-                super::super::edges::DYNAMIC_IMPORT,
-            );
-            self.package_load(
-                external,
-                &c.callee,
-                c.line,
-                super::super::edges::DYNAMIC_IMPORT,
-            );
-            if let Some(t) = target {
-                self.edge(&t, super::super::edges::DYNAMIC_IMPORT, c.line);
-                self.node.dynamic_only.insert(t.clone());
-                self.b.namespace_targets.insert(t);
-            }
+        if c.kind == DYNAMIC_IMPORT {
+            self.dynamic_import(&c.callee, c.line);
             return;
         }
         let target = (self.lang == Linker::Rust)
@@ -293,7 +288,13 @@ impl FileLink<'_, '_> {
     }
 
     pub(super) fn common_js(&mut self, c: octocode_engine::graph::GraphFactCommonJs) {
+        let dynamic = c.kind == DYNAMIC_IMPORT;
         let Some(spec) = c.specifier else {
+            let load = if dynamic {
+                "Dynamic import"
+            } else {
+                "CommonJS require"
+            };
             let reason = c.reason.as_deref().unwrap_or("missing-native-provenance");
             self.b
                 .count_import(ImportOutcome::Unsupported, &self.file, c.line, reason);
@@ -301,10 +302,14 @@ impl FileLink<'_, '_> {
                 self.file.clone(),
                 Some(c.line),
                 DiagnosticCode::UnsupportedLinking,
-                format!("CommonJS require cannot be linked ({reason})."),
+                format!("{load} cannot be linked ({reason})."),
             ));
             return;
         };
+        if dynamic {
+            self.dynamic_import(&spec, c.line);
+            return;
+        }
         let target = self.resolve(&spec, None, "*");
         let kind = if c.binding == "create-require" {
             "create-require"

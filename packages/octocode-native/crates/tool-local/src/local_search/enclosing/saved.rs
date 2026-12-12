@@ -25,16 +25,9 @@ const NAMESPACE: &str = "structural-outlines";
 /// its text saves it again.
 const UNUSED_RETENTION: CacheClass = octocode_runtime_base::cache::UNUSED_ANSWER_RETENTION;
 
-/// Namespace of the source-free word counts a relevance ranking keeps
-/// ([`crate::local_search::executor::WordCounts`]).
-const COUNTS_NAMESPACE: &str = "relevance-counts";
-
-/// The store of source-free outlines, and of the word counts a relevance
-/// ranking keeps of the unredacted texts it counted (counts and line
-/// numbers only).
+/// The store of source-free outlines.
 pub struct SavedOutlines {
     store: Store<Compact, CompressedCodec>,
-    counts: Store<crate::local_search::executor::WordCounts, CompressedCodec>,
     /// The build whose grammars and extractors made the outlines.
     build: &'static str,
 }
@@ -74,44 +67,8 @@ impl SavedOutlines {
     pub fn new(dir: PathBuf, build: &'static str) -> Self {
         let budget = Directory::StructuralOutlines.budget();
         Self {
-            store: Store::new(budget.clone(), Some(dir.clone())),
-            counts: Store::new(budget, Some(dir)),
+            store: Store::new(budget, Some(dir)),
             build,
-        }
-    }
-
-    /// The word counts kept under `key` (a digest, never a word or a path
-    /// in the clear on disk: see [`Self::counts_key`]).
-    pub(crate) fn load_counts(
-        &self,
-        key: &str,
-    ) -> Option<std::sync::Arc<crate::local_search::executor::WordCounts>> {
-        Some(self.counts.get(&self.counts_key(key))?.value)
-    }
-
-    /// Keep `counts` under `key`.
-    pub(crate) fn save_counts(
-        &self,
-        key: &str,
-        counts: &crate::local_search::executor::WordCounts,
-    ) {
-        self.counts.put_confirmed(
-            self.counts_key(key),
-            counts.clone(),
-            std::mem::size_of_val(counts)
-                + counts.counts.len() * std::mem::size_of::<u32>()
-                + counts.lines.len() * std::mem::size_of::<(u32, u64, u64)>(),
-            UNUSED_RETENTION,
-        );
-    }
-
-    /// The store key of a count's `key`: its digest, so the path and the
-    /// question's words it names never reach the disk.
-    fn counts_key(&self, key: &str) -> CacheKey {
-        CacheKey {
-            namespace: COUNTS_NAMESPACE.to_owned(),
-            scope: self.build.to_owned(),
-            resource: hex::encode(octocode_engine::digest::sha256_digest(key.as_bytes())),
         }
     }
 
@@ -148,11 +105,12 @@ impl SavedOutlines {
             })
             .collect::<Option<Vec<_>>>()?
             .into_boxed_slice();
-        Some(Outline {
+        Some(Outline::new(
+            source,
             declarations,
-            sections: kept.value.sections,
-            whole: true,
-        })
+            kept.value.sections,
+            true,
+        ))
     }
 
     /// Keep `outline`, the whole outline of `source` read from `path`,
@@ -211,7 +169,7 @@ impl Compact {
 
 /// The byte where each 1-based line of `source` starts, at index line − 1:
 /// the lines hit positions count bytes on.
-fn line_starts(source: &str) -> Vec<usize> {
+pub(super) fn line_starts(source: &str) -> Vec<usize> {
     std::iter::once(0)
         .chain(memchr::memchr_iter(b'\n', source.as_bytes()).map(|newline| newline + 1))
         .collect()

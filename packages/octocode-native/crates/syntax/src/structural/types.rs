@@ -122,11 +122,43 @@ pub enum StructuralDemand<'a> {
 #[derive(Clone, Copy)]
 pub struct PagedWindow<'a> {
     pub price: &'a (dyn Fn(&StructuralDetailedMatch) -> u32 + Sync),
+    /// What naming each match adds to its page: called once per file with
+    /// matches, beside its prices, so the page starts are cut as the pages
+    /// are published ([`StructuralSearchDetailedFileResult::names`]).
+    pub names: &'a MatchNames<'a>,
     pub page_starts: &'a PageStarts<'a>,
     /// The window before ended inside candidate `skip_files - 1`: this
     /// window evaluates it again, first.
     pub resumes_inside: bool,
 }
+
+/// What a page adds for one match beside its price, as the caller
+/// publishes it ([`PagedWindow::names`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MatchName {
+    /// The declaration the match sits in, by its index in its file's
+    /// outline; `None` when it sits in none.
+    pub owner: Option<u32>,
+    /// What listing that declaration adds to a page the first time one of
+    /// its matches is shown there.
+    pub listed: u32,
+    /// What stating the match's start column adds to its row.
+    pub column: u32,
+}
+
+/// A file a paged window names the matches of ([`MatchNames`]): its path,
+/// the extension it was parsed as, its text as its matches were read, and
+/// each match's start (1-based line, 0-based UTF-16 column) in match order.
+pub struct NamedFile<'s> {
+    pub path: &'s str,
+    pub extension: &'s str,
+    pub text: &'s str,
+    pub starts: &'s [(u32, u32)],
+}
+
+/// [`PagedWindow::names`]: one [`MatchName`] per start of the file, in
+/// order. Called in the scan's parallel file workers.
+pub type MatchNames<'a> = dyn Fn(&NamedFile<'_>) -> Vec<MatchName> + Sync + 'a;
 
 /// Where the caller's pages start among the files a
 /// [`StructuralDemand::Paged`] window evaluated: called once per chunk,
@@ -197,9 +229,6 @@ pub struct StructuralSearchFilesOptions {
     /// `max_files`.
     pub skip_files: Option<u32>,
     pub max_file_bytes: Option<u32>,
-    /// The text each source is matched as, in place of its admitted text
-    /// ([`TextJudge`]); `None` matches every source as admitted.
-    pub judge: Option<TextJudge>,
     /// The global ignore rules of the call, which the walk applies per
     /// repository.
     pub global_ignore: octocode_engine::search::walk::GlobalIgnore,
@@ -207,27 +236,6 @@ pub struct StructuralSearchFilesOptions {
     /// demand's price is a function of the match and this key alone. `None`
     /// keeps nothing.
     pub kept: Option<String>,
-}
-
-/// What a structural search hides of a source whose admitted text is
-/// `text`: each byte range of `text` its judge hides, with the text a read
-/// shows there (empty: nothing hidden). The source is matched as the text a
-/// read shows ([`octocode_engine::text::analysis::AdmittedSource::judged`]), so a
-/// node's lines, columns and byte ranges count that text, as a read of it
-/// does, and a match, a count, a `regex`, `range`, `follows` or `precedes`
-/// decision, a digest or a byte range never reads a byte a read withholds,
-/// nor its length.
-pub type JudgeText =
-    dyn Fn(&std::path::Path, &str) -> Vec<(std::ops::Range<usize>, String)> + Send + Sync;
-
-/// A shared [`JudgeText`].
-#[derive(Clone)]
-pub struct TextJudge(pub Arc<JudgeText>);
-
-impl std::fmt::Debug for TextJudge {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("TextJudge")
-    }
 }
 
 /// A macro body whose re-parse could not read a node the query matched
@@ -262,6 +270,9 @@ pub struct StructuralSearchDetailedFileResult {
     pub language_id: Option<String>,
     pub skipped_reason: Option<String>,
     pub matches: FileMatches,
+    /// One per priced match, in its order, when a [`PagedWindow`] named them
+    /// ([`PagedWindow::names`]); else empty.
+    pub names: Vec<MatchName>,
     /// The file parsed with recovered syntax that could hide a match: its
     /// matches may be incomplete.
     pub recovered: bool,

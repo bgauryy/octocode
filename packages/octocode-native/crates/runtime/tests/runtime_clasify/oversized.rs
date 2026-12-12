@@ -5,10 +5,11 @@
 //! units judged yes. No request is larger than the window: a source is
 //! never uploaded whole to be refused.
 
-use super::{clasify, noul, question_text};
+use super::{clasify, noul, part_line, question_text};
 use crate::support::{Workspace, clasify_runtime};
 use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -508,17 +509,15 @@ async fn an_oversized_source_is_judged_part_by_part_out_of_the_box() {
     assert_eq!(parts.len() as u64 + quiet, total, "{out}");
     let holding = parts
         .iter()
-        .filter(|part| {
-            let lines = &part["target"]["lines"];
-            let (start, end) = (
-                lines["startLine"].as_u64().unwrap() as usize,
-                lines["endLine"].as_u64().unwrap() as usize,
-            );
-            (start..=end).contains(&planted)
-        })
+        .map(part_line)
+        .filter(|(start, end, _)| (*start..=*end).contains(&(planted as u64)))
         .collect::<Vec<_>>();
     assert_eq!(holding.len(), 1, "one part holds the planted line: {out}");
-    assert_eq!(holding[0]["answers"]["socket"]["noul"], 0.96, "{out}");
+    assert_eq!(
+        holding[0].2,
+        BTreeMap::from([("socket".to_owned(), 0.96)]),
+        "{out}"
+    );
     // The parts ride packed: fewer requests than parts, every one counted.
     let requests = server.received_requests().await.unwrap().len() as u64;
     let calls = |data: &Value| data["usage"]["calls"].as_u64().expect("calls");

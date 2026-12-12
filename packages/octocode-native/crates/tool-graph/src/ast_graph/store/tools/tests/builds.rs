@@ -331,7 +331,7 @@ fn a_build_of_only_skipped_files_says_why_it_is_empty() {
 }
 
 /// A build names the files of its scope that no graph grammar parses, as
-/// astSearch names the ones no AST grammar does: every one of them when the
+/// structureSearch names the ones no AST grammar does: every one of them when the
 /// build holds no file, and beside parsed files the ones of no known type by
 /// name and the rest as a count per type. Script-bearing markup is read by
 /// the build, so it is not among them.

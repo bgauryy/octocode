@@ -140,13 +140,10 @@ async fn pr_views_are_verbatim_by_default() {
         .expect("big");
     assert_eq!(raw_patch(whole), big, "{whole}");
     assert!(
-        whole.starts_with("@@ -1,121 +1,121 @@ fn cache()\n1\t ctx 1\n"),
+        whole.starts_with("@@ -1,121 +1,121 @@ fn cache()\n1  ctx 1\n"),
         "{whole}"
     );
-    assert!(
-        whole.contains("\n61\t-old\n61\t+new\n62\t ctx 1\n"),
-        "{whole}"
-    );
+    assert!(whole.contains("\n61 -old\n61 +new\n62  ctx 1\n"), "{whole}");
     assert!(data["next"]["readUntrimmed"].is_null(), "{data}");
     assert!(data["next"]["readRawBody"].is_null(), "{data}");
     assert_eq!(
@@ -211,7 +208,8 @@ async fn merged_pr_rows_keep_merge_state_on_every_read() {
             "{label}: {row}"
         );
         // The summary is the whole header; a section read names the pull
-        // request and its commits, and leaves the rest to the summary.
+        // request (number, title, author) and its commits, and leaves the
+        // rest to the summary.
         assert_eq!(row["mergedAt"], "2024-01-03T00:00:00Z", "{label}: {row}");
         if full_header {
             assert_eq!(row["baseRef"], "main", "{label}: {row}");
@@ -221,7 +219,10 @@ async fn merged_pr_rows_keep_merge_state_on_every_read() {
                 "{label}: {row}"
             );
         } else {
-            for summary_only in ["baseRef", "labels", "title", "author"] {
+            for named in ["title", "author"] {
+                assert!(row.get(named).is_some(), "{label}: {row}");
+            }
+            for summary_only in ["baseRef", "labels"] {
                 assert!(row.get(summary_only).is_none(), "{label}: {row}");
             }
         }

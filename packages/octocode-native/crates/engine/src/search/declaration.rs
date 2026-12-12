@@ -69,6 +69,32 @@ pub fn declares_name(line: &str, name: &str) -> bool {
         })
 }
 
+/// Whether `line`, which opens the one declaration `name`, says by itself
+/// which of its words that is: the word its head introduces
+/// (`pub fn name(`, `class Name extends Base`), or the only identifier it
+/// holds (`name() {`, `# A title`). `impl Trait for Name`, `typedef struct Tag
+/// Name;` and `export { other as name }` spell the name beside another word
+/// the declaration could be.
+pub fn tells_name(line: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let indent = line.len() - line.trim_ascii_start().len();
+    let introduced = introduced_at(line.as_bytes(), indent)
+        .and_then(|(start, end)| line.get(start..end))
+        .and_then(|word| {
+            let end = word
+                .find(|c: char| !crate::text::is_ident_char(c))
+                .unwrap_or(word.len());
+            word.get(..end)
+        });
+    introduced == Some(name)
+        || line.split_once(name).is_some_and(|(before, after)| {
+            !before.contains(crate::text::is_ident_char)
+                && !after.contains(crate::text::is_ident_char)
+        })
+}
+
 /// Words that may precede a declaration keyword, or its name (`let mut x`).
 const DECLARATION_MODIFIERS: &[&[u8]] = &[
     b"pub",
@@ -104,6 +130,13 @@ const DECLARATION_MODIFIERS: &[&[u8]] = &[
 /// a Go method `func (r *T) name`, or a C-family member led by modifiers and a
 /// type (`public static <T> T name(`, `private final long name =`).
 pub(crate) fn declares_at(line: &[u8], indent: usize, first_match: usize) -> bool {
+    introduced_at(line, indent).is_some_and(|(start, end)| (start..end).contains(&first_match))
+}
+
+/// Where the name the declaration opening at `indent` introduces sits: the
+/// word after a keyword, or the identifier opening the word after modifiers
+/// and a type. `None` when the words there declare nothing.
+fn introduced_at(line: &[u8], indent: usize) -> Option<(usize, usize)> {
     let words = Words { line, at: indent };
     let mut lead = Lead::Start;
     // `<K, V>` type parameters and `(r *T)` receivers span several words.
@@ -121,8 +154,8 @@ pub(crate) fn declares_at(line: &[u8], indent: usize, first_match: usize) -> boo
             Lead::Keyword { func: true } if word.starts_with(b"(") => {
                 group = (!word.ends_with(b")")).then_some(b')');
             }
-            Lead::Keyword { .. } => return (start..end).contains(&first_match),
-            Lead::Typed => return (start..start + ident_len(word)).contains(&first_match),
+            Lead::Keyword { .. } => return Some((start, end)),
+            Lead::Typed => return Some((start, start + ident_len(word))),
             Lead::Start | Lead::Modified => {
                 // `pub(crate)` and `pub(super)` are the `pub` modifier.
                 let bare = word.split(|byte| *byte == b'(').next().unwrap_or(word);
@@ -133,20 +166,20 @@ pub(crate) fn declares_at(line: &[u8], indent: usize, first_match: usize) -> boo
                 } else if DECLARATION_MODIFIERS.contains(&bare) || is_annotation(word) {
                     lead = Lead::Modified;
                 } else if lead == Lead::Start {
-                    return false;
+                    return None;
                 } else if word.starts_with(b"<") {
                     group = (!word.ends_with(b">")).then_some(b'>');
                 } else if ident_len(word) == 0 || STATEMENT_WORDS.contains(&bare) {
-                    return false;
+                    return None;
                 } else if names_here(line, start, word) {
-                    return (start..start + ident_len(word)).contains(&first_match);
+                    return Some((start, start + ident_len(word)));
                 } else {
                     lead = Lead::Typed;
                 }
             }
         }
     }
-    false
+    None
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

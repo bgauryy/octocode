@@ -417,15 +417,15 @@ impl DomainDispatcher {
         };
         // `lsp.prewarm` warms the file a row names, as an editor starts a
         // server when a file of its language opens: `all` for every local
-        // tool, `targeted` for a read or search (localSearch, localFetch,
-        // astSearch) once the session called lspSearch. Both also warm the
+        // tool, `targeted` for a read or search (localSearch, localFetch, a
+        // structureSearch code-shape row) once the session called lspSearch. Both also warm the
         // server of a project manifest any local row names (a
         // structureSearch listing's `Cargo.toml`), and the file of the
         // lspSearch call the settled response serves
         // ([`Self::warm_served_leads`]). The prewarm gate decides
         // (`prewarm::open`, `HostLifetime::OneCall`).
         let prewarm = self.config.resolved.lsp.prewarm;
-        let prewarm_query = warms_named_file(prewarm, tool).then_some(query);
+        let prewarm_query = warms_named_file(prewarm, tool, query).then_some(query);
         // The row already runs on a blocking or scoped worker thread inside
         // the runtime context ([`Self::execute`]): no further thread hop.
         let discovery = self.lsp_execution_config.discovery();
@@ -538,15 +538,22 @@ impl DomainDispatcher {
     }
 }
 
-/// Whether `prewarm` starts the server of the file a `tool` row names.
-fn warms_named_file(prewarm: octocode_runtime_base::config::LspPrewarm, tool: ToolId) -> bool {
+/// Whether `prewarm` starts the server of the file a `tool` row names:
+/// under `targeted`, a row that reads or searches source (a structureSearch
+/// code-shape row, not its listing of names).
+fn warms_named_file(
+    prewarm: octocode_runtime_base::config::LspPrewarm,
+    tool: ToolId,
+    row: &Value,
+) -> bool {
     use octocode_runtime_base::config::LspPrewarm;
     match prewarm {
         LspPrewarm::Off => false,
-        LspPrewarm::Targeted => matches!(
-            tool,
-            ToolId::LocalSearch | ToolId::LocalFetch | ToolId::AstSearch
-        ),
+        LspPrewarm::Targeted => match tool {
+            ToolId::LocalSearch | ToolId::LocalFetch => true,
+            ToolId::StructureSearch => !matches!(row["operation"].as_str(), Some("tree" | "files")),
+            _ => false,
+        },
         LspPrewarm::All => true,
     }
 }
@@ -603,15 +610,15 @@ mod within_request_tests;
 
 /// The one page budget of a local row, whichever local tool it is: the
 /// window its own pages fill (`None` when the runtime has no window). A tool
-/// whose pages continue by offset (contract `rowPageWindow`: localFetch,
-/// graphQuery, structureSearch) fits the row's share of the response page,
-/// the caller's `responseChars` or the automatic
+/// whose pages continue by offset (its contract policy states
+/// `rowPageWindow`, the one list of them) fits the row's share of the
+/// response page, the caller's `responseChars` or the automatic
 /// ([`ExecutionContext::row_page_chars`], see `response::read_share`), and
-/// each row continues by its own `next` offset, whatever window reads it. The
-/// others (localSearch, astSearch, lspSearch) number pages cut over a
-/// snapshot that binds the cut, so they keep the automatic window every call
-/// of a walk shares: a share moves with the batch (its rows, the envelope
-/// beside them) and would restart their walks.
+/// each row continues by its own `next` offset, whatever window reads it. A
+/// local tool without it (lspSearch) numbers pages cut over a snapshot that
+/// binds the cut, so it keeps the automatic window every call of a walk
+/// shares: a share moves with the batch (its rows, the envelope beside them)
+/// and would restart its walks.
 fn local_response_window(
     tool: ToolId,
     context: &ExecutionContext,

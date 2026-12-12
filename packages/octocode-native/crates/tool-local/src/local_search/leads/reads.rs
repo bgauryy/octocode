@@ -1,41 +1,48 @@
 //! Full-line reads for match windows and the binaries a walk skipped.
 use super::*;
-use octocode_runtime_base::contracts::batch_limit;
-use octocode_runtime_base::id::{MAX_INPUT_ARRAY_ITEMS, ToolId, numbered};
 use std::collections::BTreeSet;
 
-/// Read only lines clipped to match windows. Several windows on the same
-/// line share one range, and ranges in one file share a query.
-pub(in crate::local_search) fn add_window_reads(row: &mut LocalSearchResult) {
-    let mut queries = Vec::new();
-    for file in &row.files {
-        let lines = file
-            .matches
-            .iter()
-            .flatten()
-            .filter_map(|hit| hit.window_start.map(|_| hit.line))
-            .collect::<BTreeSet<_>>();
-        let ranges = lines
-            .into_iter()
-            .map(|line| json!({"startLine": line, "endLine": line}))
-            .collect::<Vec<_>>();
-        queries.extend(
-            ranges
-                .chunks(MAX_INPUT_ARRAY_ITEMS)
-                .map(|ranges| json!({"path": file.path, "ranges": ranges})),
-        );
-    }
-    if queries.is_empty() {
+/// Read only lines clipped to match windows: each windowed hit's line is
+/// one range of the shared window reads
+/// ([`octocode_tools_shared::leads::window_reads`]), which join the
+/// windows of one line and share a query per file. A windowed row holds none
+/// of the `context` lines asked around its hit: its range holds them, and the
+/// row says so.
+pub(in crate::local_search) fn add_window_reads(
+    row: &mut LocalSearchResult,
+    context: octocode_engine::types::SearchContext,
+) {
+    let files = row
+        .files
+        .iter()
+        .map(|file| {
+            let lines = file
+                .matches
+                .iter()
+                .flatten()
+                .filter(|hit| hit.window_start.is_some())
+                .map(|hit| {
+                    let first = hit.line.saturating_sub(context.before).max(1);
+                    (first, hit.line.saturating_add(context.after))
+                })
+                .collect::<BTreeSet<_>>();
+            (file.path.clone(), lines)
+        })
+        .filter(|(_, lines)| !lines.is_empty())
+        .collect::<Vec<_>>();
+    let reads = octocode_tools_shared::leads::window_reads::window_reads(files);
+    if reads.is_empty() {
         return;
     }
-    let tool = ToolId::LocalFetch;
-    let limit = batch_limit(tool).unwrap_or(queries.len());
+    if context.before > 0 || context.after > 0 {
+        row.warnings.push(
+            "A hit on a long line shows part of that line and none of its context lines: the localFetch call here reads both."
+                .to_owned(),
+        );
+    }
     let calls = row.next.get_or_insert_with(|| json!({}));
-    for (index, batch) in queries.chunks(limit).enumerate() {
-        calls[numbered("readWindow", index)] =
-            Continuation::related_input(tool, json!({"queries": batch}))
-                .required()
-                .build();
+    for (channel, call) in reads {
+        calls[channel] = call;
     }
 }
 

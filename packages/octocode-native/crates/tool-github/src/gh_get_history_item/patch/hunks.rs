@@ -172,19 +172,21 @@ pub(in crate::gh_get_history_item) fn hunk_side(
 
 /// What ends a patch line's number: a patch keeps its own gutter (its `+`,
 /// `-` or space sign follows it), apart from the `:`/`-` marks of numbered
-/// source rows.
-pub(super) const PATCH_GUTTER: char = '\t';
+/// source rows. A space, which a published page never escapes (a tab costs
+/// JSON two characters).
+pub(super) const PATCH_GUTTER: char = ' ';
 
 /// Number a unified diff on the side of each line's sign, `cat -n`-like:
-/// each kept or added line opens with its new-file line number and a tab
-/// (`86\t ctx`, `87\t+added`), each removed line with its old-file line
-/// number (`85\t-removed`), and a `\ No newline` marker with a bare tab.
-/// So `+`/` ` numbers are ranges at the change's commit and `-` numbers are
-/// ranges at its parent. `@@ -a,b +c,d @@ heading` lines stay as GitHub sent
-/// them (the heading is the enclosing symbol). Text that does not open with
-/// a hunk header (empty, or already a line-filtered `+N:` view) is returned
-/// unchanged. Removing the gutter (up to the first tab of each non-header
-/// line) restores the raw patch.
+/// each kept or added line opens with its new-file line number and a space
+/// (`86  ctx`, `87 +added`), each removed line with its old-file line
+/// number (`85 -removed`); a `\ No newline` marker has no number and stays
+/// as GitHub sent it. So `+`/` ` numbers are ranges at the change's commit
+/// and `-` numbers are ranges at its parent. `@@ -a,b +c,d @@ heading` lines
+/// stay as GitHub sent them (the heading is the enclosing symbol). Text that
+/// does not open with a hunk header (empty, or already a line-filtered `+N:`
+/// view) is returned unchanged. Removing the gutter (the leading digits and
+/// the space after them, on each non-header line) restores the raw patch: a
+/// diff line never opens with a digit.
 pub(super) fn number_patch(patch: &str) -> String {
     if !patch.starts_with("@@") {
         return patch.to_owned();
@@ -200,7 +202,10 @@ pub(super) fn number_patch(patch: &str) -> String {
             continue;
         }
         match line.as_bytes().first() {
-            Some(b'\\') => {}
+            Some(b'\\') => {
+                out.push_str(line);
+                continue;
+            }
             Some(b'-') => {
                 out.push_str(&old.to_string());
                 old += 1;

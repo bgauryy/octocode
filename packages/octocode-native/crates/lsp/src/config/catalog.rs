@@ -370,6 +370,15 @@ const INSTALL_HINTS: &[(&str, &str)] = &[
     ),
 ];
 
+/// Whether a server failure `reason` comes from a server that was launched
+/// (its `initialize` was not answered, or its connection closed): such a
+/// server is installed, and its own words (`server stderr: …`) say what to
+/// run, so an install hint does not fit it.
+#[must_use]
+pub fn failure_after_launch(reason: &str) -> bool {
+    reason.contains("LSP request ") || reason.contains("LSP connection ")
+}
+
 /// How to install a built-in server that was not found: a managed server
 /// (clangd, rust-analyzer) installs through octocode, any other built-in
 /// through `INSTALL_HINTS`. `None` for a command with no built-in route.

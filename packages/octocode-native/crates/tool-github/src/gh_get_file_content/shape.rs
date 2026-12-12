@@ -6,7 +6,7 @@ use octocode_contract_types::{ErrorCode, LocalFetchQuery};
 use octocode_github::ProviderError;
 use octocode_runtime_base::security::scan::ContentScan;
 use octocode_tools_shared::source_view::local_query::local_query;
-use octocode_tools_shared::source_view::{ReadStatus, process_fetched_content};
+use octocode_tools_shared::source_view::{ReadStatus, process_fetched_content_with};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -18,6 +18,9 @@ pub(super) struct Fetched {
     /// The path a symlink at the read path resolved to: the file whose
     /// bytes these are, so its name picks the scan rules.
     pub(super) symlink_target: Option<String>,
+    /// Whether an entry of a literal `matchString` no line holds as text
+    /// may read as the regex it holds.
+    pub(super) fallback: octocode_tools_shared::source_view::RegexFallback,
 }
 
 /// One fetched body as the read's row: the shared extraction, a missed
@@ -130,18 +133,23 @@ fn shape_beside(
         file_lines: None,
         local_file: false,
     };
-    let mut content = process_fetched_content(
+    let scan_path = Path::new(scan_name);
+    let provider_path = scan_path.file_name().map_or_else(
+        || ".".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let mut content = process_fetched_content_with(
         local,
         &acquired.bytes,
-        Path::new(scan_name),
+        (scan_path, &provider_path),
         &facts,
         security,
         cancel,
+        &fetched.fallback,
     );
     let shared = published(&content);
     let match_not_found = settle_status(&mut content, query, &acquired.bytes)?;
     let missed = missed_entries(&mut content, local, match_not_found);
-    state_count_once(&mut content);
     let listed = missed.as_ref().map_or(0, |missed| {
         octocode_engine::json_size::utf16_units(&json!({ "matchNotFound": missed }))
             .unwrap_or(0)
@@ -248,33 +256,6 @@ fn missed_entries(
     Some(unmatched)
 }
 
-/// `selectedMatchCount` counts occurrences; the page's `"<line>:"` rows
-/// count its hit lines. A first page whose rows show every hit, one
-/// occurrence each, states the count by its rows: the field is left out.
-/// A view with its own gutter (an outline, minified text) or a byte page
-/// keeps it.
-fn state_count_once(content: &mut octocode_tools_shared::source_view::LocalFetchResult) {
-    if content.view.is_some() || content.source_line_ranges.is_empty() {
-        return;
-    }
-    let mut shown = content
-        .matched_lines
-        .iter()
-        .copied()
-        .filter(|line| {
-            content
-                .source_line_ranges
-                .iter()
-                .any(|range| (range.start..=range.end).contains(line))
-        })
-        .collect::<Vec<_>>();
-    shown.sort_unstable();
-    shown.dedup();
-    if content.selected_match_count == Some(shown.len()) && !shown.is_empty() {
-        content.selected_match_count = None;
-    }
-}
-
 /// The read's leads: its own pages as GitHub reads at the read commit, a
 /// missed match's search of the repository (unless the file itself can
 /// still answer), and the last-window repair of ranges past the file end.
@@ -323,10 +304,7 @@ fn read_leads(
         && let Some(lead) = last_window_repair(
             query,
             local,
-            octocode_engine::text::decode(&acquired.bytes)
-                .text
-                .lines()
-                .count(),
+            &octocode_engine::text::decode(&acquired.bytes).text,
             &acquired.resolved_ref,
         )
         && let Some(calls) = next.get_or_insert_with(|| json!({})).as_object_mut()

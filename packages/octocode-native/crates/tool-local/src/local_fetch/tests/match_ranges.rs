@@ -104,6 +104,76 @@ fn ranges_past_the_file_end_lead_to_the_last_window() {
     );
 }
 
+/// A request past the end of a file larger than one page repairs to a
+/// bounded read of the file's end, never to the whole file: the repair ends
+/// at the file's last line, holds what one page holds, and its walk reaches
+/// that line within the page it asked for (an open-ended range, or one wider
+/// than a page, is the last page; a narrower one keeps its width). The error
+/// states the file's line count.
+#[test]
+fn a_range_past_the_end_of_a_large_file_repairs_to_its_last_page() {
+    let t = Fixture::new();
+    let total = 20_000;
+    let source: String = (1..=total)
+        .map(|n| format!("line number {n} with some padding text here\n"))
+        .collect();
+    let p = t.write("big.txt", &source);
+    let paths = Paths(t.0.clone());
+    for (window, asked) in [
+        (None, serde_json::json!([{"startLine": 999_999}])),
+        (Some(8_000), serde_json::json!([{"startLine": 999_999}])),
+        (
+            None,
+            serde_json::json!([{"startLine": 300_000, "endLine": 900_000}]),
+        ),
+        (
+            None,
+            serde_json::json!([{"startLine": 30_000, "endLine": 30_004}]),
+        ),
+    ] {
+        let req = qj(&p, serde_json::json!({"ranges": asked}));
+        let past = execute_local_fetch(&req, &paths, &Safe, &NeverCancel, window, false);
+        assert!(
+            past.error
+                .as_deref()
+                .is_some_and(|error| error.contains(&format!("{total} lines"))),
+            "{past:?}"
+        );
+        let repair = past
+            .next
+            .as_ref()
+            .and_then(|next| next.repair.as_ref())
+            .expect("repair lead");
+        let [span] = &local_fetch_query::line_ranges(&repair.query)[..] else {
+            panic!("one range: {repair:?}");
+        };
+        assert_eq!(
+            span.end, total,
+            "the repair ends at the last line: {span:?}"
+        );
+        let mut query = repair.query.clone();
+        let mut pages = 0;
+        let last = loop {
+            let read = execute_local_fetch(&query, &paths, &Safe, &NeverCancel, window, false);
+            assert!(read.error.is_none(), "{read:?}");
+            pages += 1;
+            match read.next.clone().and_then(|next| next.continue_window) {
+                Some(next) => query = next.query,
+                None => break read,
+            }
+        };
+        assert!(
+            pages <= 2,
+            "{asked}: the repair is about one page, read in {pages} pages: {span:?}"
+        );
+        assert_eq!(
+            last.source_line_ranges.last().map(|range| range.end),
+            Some(total),
+            "{asked}: the repair reaches the file's last line"
+        );
+    }
+}
+
 #[test]
 fn match_ranges_multiline_hits_must_fit_inside_one_requested_region() {
     let fixture = Fixture::new();

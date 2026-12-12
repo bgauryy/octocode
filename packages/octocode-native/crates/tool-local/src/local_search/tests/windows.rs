@@ -96,16 +96,7 @@ fn a_paused_pcre2_search_lists_the_same_pages_in_the_same_order_whatever_the_clo
         json_fixture(
             r#"{
                 "matchString": ["fo(?=o)"],
-                "regexEngine": "pcre2",
-                "limit": 4,
-                "sort": {"by": "matchCount", "order": "desc"}
-            }"#,
-        ),
-        json_fixture(
-            r#"{
-                "matchString": ["fo(?=o)"],
-                "regexEngine": "pcre2",
-                "limit": 4
+                "regexEngine": "pcre2"
             }"#,
         ),
         json_fixture(
@@ -113,7 +104,6 @@ fn a_paused_pcre2_search_lists_the_same_pages_in_the_same_order_whatever_the_clo
                 "matchString": ["fo(?=o)"],
                 "regexEngine": "pcre2",
                 "view": "countMatches",
-                "limit": 3,
                 "sort": {"by": "path", "order": "desc"}
             }"#,
         ),
@@ -150,7 +140,7 @@ fn the_window_that_ends_a_paused_search_has_the_unpaused_snapshot() {
     let (policy, security) = policy_for(root.path());
     let start = ls_query(
         json!({"path": root.path().to_string_lossy(), "matchString": ["fo(?=o)"],
-               "regexEngine": "pcre2", "limit": 4}),
+               "regexEngine": "pcre2"}),
         None,
     );
     let whole = search_in(&start, &policy, &security, None).expect("unpaused");

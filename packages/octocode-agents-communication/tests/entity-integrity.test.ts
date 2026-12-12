@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { binary, jsonCall, tempWorkspace } from './helpers.ts';
 
 function fixture(t: Parameters<typeof tempWorkspace>[0]) {
-  const workspace = tempWorkspace(t, 'communication-entities-'), database = join(workspace, 'mail.sqlite');
+  const workspace = tempWorkspace(t, 'communication-entities-', { real: true }), database = join(workspace, 'mail.sqlite');
   const call = jsonCall(binary, workspace, database);
   const identity = call('join', { name: 'known-agent', vendor: 'provider', vendorSession: 'native-id' });
   const db = new DatabaseSync(database, { enableForeignKeyConstraints: true });

@@ -12,7 +12,7 @@ Before deleting either copy, verify the availability check that caused it.
 
 | Signal | Check / action |
 |---|---|
-| Self-contained algorithm (distance, parser, retry, deep-clone, date math), no imports: `astSearch` the body | a dependency or internal module provides it. |
+| Self-contained algorithm (distance, parser, retry, deep-clone, date math), no imports: `structureSearch` `match` on the body | a dependency or internal module provides it. |
 | Same names exported to disjoint consumers: graphQuery `dependents` of the file after `graphBuild` (else `lspSearch` references) | `lspSearch` references prove which is live. |
 | New file, zero dependents, few outgoing calls (graph rows are leads; confirm with `lspSearch` references): graphQuery `dependents` + `issues` with `detectors: ["unreachable-file","unused-export"]` (else `lspSearch` + `localSearch`) | unreferenced, not only new. |
 | Parallel variants of one rule (validation, formatting, auth check): `localSearch` its literals | compare their meanings and consumers before choosing a canonical owner. |

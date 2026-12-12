@@ -30,7 +30,7 @@ fn a_match_inside_a_binary_header_yields_no_row_and_no_read() {
 }
 
 /// A binary file named alone searched nothing: refused as
-/// `binaryFileUnsupported` (as astSearch and localFetch refuse it), never
+/// `binaryFileUnsupported` (as structureSearch and localFetch refuse it), never
 /// an empty row that reads as absence.
 #[test]
 fn a_binary_file_named_alone_is_refused_not_empty() {

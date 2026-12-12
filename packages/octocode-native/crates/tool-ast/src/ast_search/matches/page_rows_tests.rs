@@ -3,7 +3,6 @@
 //! long as the stored scan's proof holds.
 use super::page_rows::rebuilds;
 use super::*;
-use octocode_runtime_base::security::ContentSecurity;
 use octocode_runtime_base::test_support::{Fixture, simple_policy};
 use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
@@ -14,13 +13,12 @@ fn source() -> String {
         .collect()
 }
 
-fn run(row: &Value, paths: &PathPolicy, security: &ContentSecurity) -> Value {
+fn run(row: &Value, paths: &PathPolicy) -> Value {
     let query = serde_json::from_value(row.clone()).expect("canonical match");
     super::super::execute_ast(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         &query,
         paths,
-        security,
         &octocode_runtime_base::execution::cancel::NeverCancel,
         Some(1),
     )
@@ -42,13 +40,13 @@ fn next_of(out: &Value) -> Option<Value> {
 }
 
 /// Every page of `row`'s result, each scanned afresh when `fresh`.
-fn walk(row: &Value, paths: &PathPolicy, security: &ContentSecurity, fresh: bool) -> Vec<String> {
+fn walk(row: &Value, paths: &PathPolicy, fresh: bool) -> Vec<String> {
     let (mut pages, mut call) = (Vec::new(), Some(row.clone()));
     while let Some(row) = call {
         if fresh && let Some(snapshot) = row["snapshot"].as_str() {
             SCANS.evict(snapshot);
         }
-        let out = run(&row, paths, security);
+        let out = run(&row, paths);
         call = next_of(&out);
         pages.push(serde_json::to_string(&out).expect("page"));
         assert!(pages.len() < 200, "the walk ends");
@@ -68,15 +66,15 @@ fn match_pages_of_one_file_cut_from_its_kept_rows() {
         let root = Fixture::new();
         let file = root.0.join("source.ts");
         std::fs::write(&file, source()).expect("source");
-        let (paths, security) = simple_policy(&root.0);
+        let (paths, _) = simple_policy(&root.0);
         octocode_engine::stamp::settle_written_so_far();
         let row = first_row(&root.0, extra.clone());
         let file = file.canonicalize().expect("canonical");
-        let kept = walk(&row, &paths, &security, false);
+        let kept = walk(&row, &paths, false);
         assert!(kept.len() > 2, "{extra}: {} pages", kept.len());
         let scanned = rebuilds(&file);
         assert_eq!(scanned, 1, "{extra}: {} pages", kept.len());
-        let fresh = walk(&row, &paths, &security, true);
+        let fresh = walk(&row, &paths, true);
         assert_eq!(rebuilds(&file), scanned + kept.len(), "{extra}");
         assert_eq!(kept, fresh, "{extra}");
     }
@@ -90,11 +88,11 @@ fn an_edit_between_match_pages_restarts() {
         let root = Fixture::new();
         let file = root.0.join("source.ts");
         std::fs::write(&file, source()).expect("source");
-        let (paths, security) = simple_policy(&root.0);
+        let (paths, _) = simple_policy(&root.0);
         octocode_engine::stamp::settle_written_so_far();
-        let first = run(&first_row(&root.0, json!({})), &paths, &security);
+        let first = run(&first_row(&root.0, json!({})), &paths);
         let next = next_of(&first).expect("a second page");
-        let second = run(&next, &paths, &security);
+        let second = run(&next, &paths);
         let third = next_of(&second).expect("a third page");
         let modified = std::fs::metadata(&file)
             .expect("metadata")
@@ -109,7 +107,7 @@ fn an_edit_between_match_pages_restarts() {
                 .set_times(std::fs::FileTimes::new().set_modified(modified))
                 .expect("restore mtime");
         }
-        let page = run(&third, &paths, &security);
+        let page = run(&third, &paths);
         assert_eq!(
             page["errorCode"], "staleSnapshot",
             "restore {restore}: {page}"
@@ -124,19 +122,19 @@ fn a_test_code_scope_keeps_its_rows_too() {
     let root = Fixture::new();
     let file = root.0.join("source.ts");
     std::fs::write(&file, source()).expect("source");
-    let (paths, security) = simple_policy(&root.0);
+    let (paths, _) = simple_policy(&root.0);
     octocode_engine::stamp::settle_written_so_far();
     let row = first_row(&root.0, json_fixture(r#"{"testCode": "exclude"}"#));
-    let pages = walk(&row, &paths, &security, false);
+    let pages = walk(&row, &paths, false);
     assert!(pages.len() > 2, "{} pages", pages.len());
     assert_eq!(rebuilds(&file.canonicalize().expect("canonical")), 1);
 }
 
-/// A file's key blocks and whole-file secret lines are judged over its whole
-/// text on every page ([`crate::ast_search::judged_rows`]), and a page
-/// shows what judging it afresh shows.
+/// Every page of one file shows its text as written, a key block (fake)
+/// included, and a page copied from a stored scan shows what computing it
+/// afresh shows.
 #[test]
-fn match_pages_of_one_file_judge_its_text_once() {
+fn match_pages_of_one_file_show_its_text_as_written() {
     let body = "Qx7Zk2Vb9Ls4Tm6Yp1Wn8Rd3Hc5Gj0Fa7Eu2Si9Oq4Lk6Xv1Bz3Nm8Pt5Dy";
     let root = Fixture::new();
     let file = root.0.join("source.ts");
@@ -144,12 +142,13 @@ fn match_pages_of_one_file_judge_its_text_once() {
         "target(\"-----BEGIN RSA PRIVATE KEY-----\\n\" +\n  \"{body}\\n\" +\n  \"-----END RSA PRIVATE KEY-----\");\n"
     );
     std::fs::write(&file, source() + &key).expect("source");
-    let (paths, security) = simple_policy(&root.0);
+    let (paths, _) = simple_policy(&root.0);
     octocode_engine::stamp::settle_written_so_far();
-    let row = first_row(&root.0, json!({}));
-    let kept = walk(&row, &paths, &security, false);
+    // Whole matches: a lean row shows a multi-line match's header only.
+    let row = first_row(&root.0, json!({"includeCaptures": true}));
+    let kept = walk(&row, &paths, false);
     assert!(kept.len() > 2, "{} pages", kept.len());
     let shown = kept.concat();
-    assert!(!shown.contains(body), "{shown}");
-    assert_eq!(walk(&row, &paths, &security, true), kept);
+    assert!(shown.contains(body), "{shown}");
+    assert_eq!(walk(&row, &paths, true), kept);
 }

@@ -90,7 +90,7 @@ fn redacted_value_is_redacted_wherever_it_recurs() {
         "block": format!("-----BEGIN KEY-----\n{body}\n-----END KEY-----"),
         "metavarRanges": {"V": [{"text": format!("\"{secret}\"")}], "W": [other]},
         "elsewhere": format!("line: {body}"),
-        "next": {"tool": "astSearch", "query": {"pattern": secret}}
+        "next": {"tool": "structureSearch", "query": {"pattern": secret}}
     });
     let mut detector = |text: &str, _: Option<&str>| -> Result<String, ()> {
         Ok(text
@@ -111,7 +111,7 @@ fn redacted_value_is_redacted_wherever_it_recurs() {
         "\"[REDACTED-ENVVARSECRETS]\""
     );
     assert_eq!(value["metavarRanges"]["W"][0], "[REDACTED-OTHER]");
-    assert_eq!(value["next"]["tool"], "astSearch");
+    assert_eq!(value["next"]["tool"], "structureSearch");
 }
 
 #[test]

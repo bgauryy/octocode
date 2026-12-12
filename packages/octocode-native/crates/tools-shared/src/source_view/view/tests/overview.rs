@@ -43,6 +43,36 @@ fn symbols_of(source: &str, path: &str) -> String {
         .expect("outline")
 }
 
+/// The rows of outline `rows` page 1 (`text`, from line 1) does not show
+/// whole: a row whose span (`A-B:`, or an import run's `(lines A-B)`) ends
+/// after page 1's last complete line; every row when none would stay.
+fn past_page(rows: &str, text: &str) -> String {
+    let shown = text.matches('\n').count() as u64;
+    let end = |row: &str| {
+        let (start, end, body) =
+            octocode_runtime_base::response::numbered::span_row(row).expect("an outline row");
+        let run = body
+            .strip_suffix(')')
+            .and_then(|body| body.rsplit_once(" (lines "))
+            .and_then(|(_, span)| span.split_once('-'))
+            .and_then(|(_, last)| last.parse().ok());
+        end.or(run).unwrap_or(start)
+    };
+    let past = rows
+        .lines()
+        .filter(|row| end(row) > shown)
+        .collect::<Vec<_>>();
+    assert!(
+        past.len() < rows.lines().count(),
+        "page 1 shows a declaration whole: {text}"
+    );
+    if past.is_empty() {
+        rows.to_owned()
+    } else {
+        past.join("\n")
+    }
+}
+
 /// `count` functions of `body` lines each: a source whose outline is a
 /// few rows of a long text.
 fn long_bodies(count: usize, body: usize) -> String {
@@ -116,8 +146,8 @@ fn a_whole_read_leads_within_its_first_page_and_page_one_holds_line_one() {
                     .as_deref()
                     .and_then(|outline| outline.split_once('\n'))
                     .map(|(_, rows)| rows),
-                Some(symbols_of(&source, "/fixture/app.ts").as_str()),
-                "the whole outline is the symbols view's"
+                Some(past_page(&symbols_of(&source, "/fixture/app.ts"), text).as_str()),
+                "the outline is the symbols view's, less what page 1 shows whole"
             ),
             // A file past the parse budget has no outline to offer.
             _ if lines > 10_000 => {}

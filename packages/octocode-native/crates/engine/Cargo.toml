@@ -28,7 +28,6 @@ workspace = true
 [dependencies]
 octocode-io = { path = "../io" }
 octocode-security = { path = "../security" }
-aho-corasick = "1"
 grep-matcher = "0.1.9"
 grep-pcre2 = "0.1.10"
 grep-regex = "0.1.14"

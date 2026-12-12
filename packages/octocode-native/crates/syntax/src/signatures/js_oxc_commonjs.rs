@@ -21,30 +21,58 @@ pub(super) use exports::{DefinedExport, collect_common_js_exports, may_contain_e
 /// candidates. Escaped identifiers and sufficiently long escaped strings are
 /// conservatively retained for AST decoding and binding checks.
 pub(super) fn may_contain_loader(tokens: &[oxc_parser::Token], source: &str) -> bool {
-    tokens.iter().any(|token| {
-        let kind = token.kind();
-        if kind != oxc_parser::Kind::Ident
-            && kind != oxc_parser::Kind::Require
-            && kind != oxc_parser::Kind::Str
-        {
-            return false;
-        }
-        let Some(text) = source.get(token.start() as usize..token.end() as usize) else {
-            return false;
-        };
-        if kind != oxc_parser::Kind::Str {
-            token.escaped() || matches!(text, "require" | "createRequire")
-        } else {
-            // An escaped literal spelling a seven-character loader name needs
-            // at least nine source bytes, including its two quote delimiters.
-            (token.escaped() && text.len() >= 9)
-                || matches!(
-                    text,
-                    "'require'" | "\"require\"" | "'createRequire'" | "\"createRequire\""
-                )
-        }
-    })
+    // `import(expr)`: a literal specifier is already a call fact.
+    let computed_import = tokens.windows(3).any(|window| {
+        window[0].kind() == oxc_parser::Kind::Import
+            && window[1].kind() == oxc_parser::Kind::LParen
+            && window[2].kind() != oxc_parser::Kind::Str
+    });
+    computed_import
+        || tokens.iter().any(|token| {
+            let kind = token.kind();
+            if kind != oxc_parser::Kind::Ident
+                && kind != oxc_parser::Kind::Require
+                && kind != oxc_parser::Kind::Str
+            {
+                return false;
+            }
+            let Some(text) = source.get(token.start() as usize..token.end() as usize) else {
+                return false;
+            };
+            if kind != oxc_parser::Kind::Str {
+                token.escaped() || matches!(text, "require" | "createRequire")
+            } else {
+                // An escaped literal spelling a seven-character loader name needs
+                // at least nine source bytes, including its two quote delimiters.
+                (token.escaped() && text.len() >= 9)
+                    || matches!(
+                        text,
+                        "'require'" | "\"require\"" | "'createRequire'" | "\"createRequire\""
+                    )
+            }
+        })
 }
+
+/// The path `argument` holds: a string, a template with no substitution, or
+/// an unwritten `const` bound to a string. `None` for one built at run time.
+fn constant_specifier(
+    scoping: &Scoping,
+    constants: &HashMap<SymbolId, String>,
+    argument: &Expression,
+) -> Option<String> {
+    match inner(argument) {
+        Expression::StringLiteral(literal) => Some(literal.value.as_str().to_owned()),
+        Expression::TemplateLiteral(template) => {
+            template.single_quasi().map(|text| text.as_str().to_owned())
+        }
+        Expression::Identifier(identifier) => {
+            reference_symbol(scoping, identifier).and_then(|symbol| constants.get(&symbol).cloned())
+        }
+        _ => None,
+    }
+}
+
+const NON_LITERAL: &str = "non-literal-specifier";
 
 /// The load sites of a module: every load with the module-scope names it
 /// binds, and the index of each proven load (a trusted loader and a literal
@@ -243,7 +271,8 @@ fn collect_loader_constants(
 }
 
 /// Pass 4: one fact per call through an unshadowed `require`,
-/// `module.require`, or a `createRequire` loader, and the index of each
+/// `module.require`, or a `createRequire` loader, and per `import(..)` whose
+/// path is no string literal (that one is a call fact), and the index of each
 /// admitted load (a trusted loader and a literal specifier) by call span.
 fn collect_load_sites(
     semantic: &Semantic<'_>,
@@ -274,6 +303,20 @@ fn collect_load_sites(
     let mut loads = Vec::new();
     let mut admitted = HashMap::new();
     for node in semantic.nodes().iter() {
+        if let AstKind::ImportExpression(import) = node.kind()
+            && !matches!(inner(&import.source), Expression::StringLiteral(_))
+        {
+            let specifier = constant_specifier(scoping, constants, &import.source);
+            loads.push(GraphFactCommonJs {
+                reason: specifier.is_none().then(|| NON_LITERAL.to_owned()),
+                specifier,
+                line: li.range(import.span).start.line + 1,
+                kind: "dynamic-import".to_owned(),
+                binding: "import".to_owned(),
+                bindings: Vec::new(),
+            });
+            continue;
+        }
         let AstKind::CallExpression(call) = node.kind() else {
             continue;
         };
@@ -307,17 +350,11 @@ fn collect_load_sites(
         let specifier = if loader_reason.is_none() && !call.optional && call.arguments.len() == 1 {
             call.arguments[0]
                 .as_expression()
-                .and_then(|argument| match inner(argument) {
-                    Expression::StringLiteral(literal) => Some(literal.value.as_str().to_owned()),
-                    Expression::Identifier(identifier) => reference_symbol(scoping, identifier)
-                        .and_then(|symbol| constants.get(&symbol).cloned()),
-                    _ => None,
-                })
+                .and_then(|argument| constant_specifier(scoping, constants, argument))
         } else {
             None
         };
-        let reason =
-            loader_reason.or_else(|| specifier.is_none().then_some("non-literal-specifier"));
+        let reason = loader_reason.or_else(|| specifier.is_none().then_some(NON_LITERAL));
         if reason.is_none() {
             admitted.insert(call.span, loads.len());
         }

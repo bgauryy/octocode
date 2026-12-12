@@ -22,7 +22,7 @@ async fn local_search_counts_are_match_line_and_file_counts() {
         &runtime,
         "localSearch",
         // The page counters are a stats extra.
-        json_fixture(r#"{"path": ".", "matchString": ["needle"]}"#),
+        json!({"rgCommand": "rg -i needle"}),
     )
     .await;
     // The totals are flat on the row (no `stats` object, no `fileCount`: the
@@ -45,13 +45,7 @@ async fn local_search_counts_are_match_line_and_file_counts() {
     let merged = support::run(
         &runtime,
         "localSearch",
-        json_fixture(
-            r#"{
-                "path": "a.txt",
-                "matchString": ["needle"],
-                "contextLines": {"before": 2, "after": 2}
-            }"#,
-        ),
+        json!({"rgCommand": "rg -i -B 2 -A 2 needle a.txt"}),
     )
     .await;
     let row = &merged.hit_data()["files"][0]["matches"][0];
@@ -71,7 +65,7 @@ async fn ast_tools_count_matches_as_match_count() {
     let runtime = beta_runtime(&workspace);
     let search = support::run(
         &runtime,
-        "astSearch",
+        "structureSearch",
         // A complete page drops its stats; the stats extra keeps them.
         json_fixture(
             r#"{
@@ -105,13 +99,7 @@ async fn every_column_is_one_based() {
     let spans = support::run(
         &runtime,
         "localSearch",
-        json_fixture(
-            r#"{
-                "path": "x.rs",
-                "matchString": ["a()"],
-                "view": "matchOnly"
-            }"#,
-        ),
+        json!({"rgCommand": "rg -o -F -i 'a()' x.rs"}),
     )
     .await;
     let rows = &spans.hit_data()["files"][0]["matches"];
@@ -119,7 +107,7 @@ async fn every_column_is_one_based() {
     assert_eq!(rows[1]["column"], 10, "{}", spans.structured_content);
     let matched = support::run(
         &runtime,
-        "astSearch",
+        "structureSearch",
         json_fixture(
             r#"{
                 "operation": "match",
@@ -135,14 +123,14 @@ async fn every_column_is_one_based() {
     assert_eq!(row["column"], 10, "{}", matched.structured_content);
     let tree = support::run(
         &runtime,
-        "astSearch",
+        "structureSearch",
         json_fixture(r#"{"operation": "syntaxTree", "path": "x.rs"}"#),
     )
     .await;
     // `function_item` spans line 1 from character 1 to the end (exclusive 10).
     assert_eq!(
         tree.data()["nodes"][1],
-        "1 function_item 1:1-1:10 ^0",
+        "1 function_item 1:1-10 ^0",
         "{}",
         tree.structured_content
     );

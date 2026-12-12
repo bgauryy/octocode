@@ -142,13 +142,10 @@ pub(super) fn walk_exactly_once_with(
         let text = read.content.clone().expect("content");
         assert!(!text.is_empty(), "every page makes progress: {page:?}");
         let mark = placed.len();
-        // A selection's byte page names source bytes (its offset and its gap
-        // markers alike): one line's shift from the view's.
-        let shift = page.placed.map_or(0, |(source, _)| source - page.offset);
-        for (at, piece) in
-            octocode_tools_shared::source_view::pagination::placed_pieces(at + shift, &text)
+        // A selection's byte page names the bytes it selects (its offset and
+        // its gap markers alike).
+        for (at, piece) in octocode_tools_shared::source_view::pagination::placed_pieces(at, &text)
         {
-            let at = at - shift;
             assert_eq!(
                 view.get(at..at + piece.len()),
                 Some(piece),
@@ -299,6 +296,7 @@ mod read_facts;
 mod redacted_windows;
 mod redaction;
 mod regex_dialects;
+mod regex_reading;
 mod source;
 mod stale_cursors;
 mod streamed;

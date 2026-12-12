@@ -11,9 +11,10 @@ use failures::{
     aggregate_allowed_literals, missing_literal, mixed_forms, name_missing_alternatives,
     only_missing, required_alternatives, score, selected_failures, widen_literal_issues,
 };
+pub(super) use selectors::render_selector;
 use selectors::{
     annotate_forbidden_fields, annotate_missing_selector, annotate_sibling_selectors,
-    render_selector, selector_literals, selectors_accept, sibling_selector_values, sibling_switch,
+    selector_literals, selectors_accept, sibling_selector_values, sibling_switch, sibling_switches,
 };
 use serde_json::Value;
 use siblings::{

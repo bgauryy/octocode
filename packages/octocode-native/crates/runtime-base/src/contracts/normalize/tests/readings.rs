@@ -249,6 +249,245 @@ fn a_missing_required_member_is_refused_not_filled_from_the_default() {
     assert!(accepted <= checked, "{accepted} of {checked}");
 }
 
+/// A command that names several paths searches each, as rg does: one query per
+/// path, in their order, with what the row holds beside its command, and said.
+#[test]
+fn a_command_of_several_paths_is_one_query_per_path() {
+    let sent = json!({"queries": [
+        {"rgCommand": "rg x a"},
+        {"rgCommand": "rg -l -g '*.rs' -e 'y z' -e w b 'c d' e.rs", "minify": true},
+        {"rgCommand": "rg x f"},
+    ]});
+    let (read, said) = normalized_input("localSearch", sent);
+    assert_eq!(read["queries"][0], json!({"rgCommand": "rg x a"}));
+    assert_eq!(read["queries"].as_array().expect("rows").len(), 5, "{read}");
+    assert_eq!(read["queries"][4], json!({"rgCommand": "rg x f"}));
+    for (row, path) in [(1, "b"), (2, "c d"), (3, "e.rs")] {
+        let row = &read["queries"][row];
+        assert_eq!(row["minify"], true);
+        let one = crate::contracts::rg_command::decode(row["rgCommand"].as_str().expect("text"))
+            .expect("it reads");
+        assert_eq!(one["path"], path);
+        assert_eq!(one["matchString"], json!(["y z", "w"]));
+        assert_eq!(one["include"], json!(["*.rs"]));
+        assert_eq!(one["view"], "files");
+    }
+    assert_eq!(
+        said,
+        [
+            "read a command of 3 paths as one query per path, queries[1] to queries[3]; the query sent after it is queries[4]"
+        ]
+    );
+    prepare_rows("localSearch", read).expect("every row runs");
+}
+
+/// A command no path can run (a pattern that does not compile or needs
+/// `-U`, a type ripgrep does not know) stays one query: its one refusal
+/// answers it, not the same one per path. The query after it still runs.
+#[test]
+fn a_command_no_path_can_run_is_one_query() {
+    for flags in [
+        "'foo('",
+        "-P '(?<x'",
+        "-t nosuchtype foo",
+        "'a\\nb'",
+        "-e ok -e 'foo('",
+    ] {
+        let sent = json!({"queries": [
+            {"rgCommand": format!("rg {flags} a b c")},
+            {"rgCommand": "rg x f"},
+        ]});
+        let (read, said) = normalized_input("localSearch", sent);
+        let rows = read["queries"].as_array().expect("rows");
+        assert_eq!(rows.len(), 2, "{flags}: {read}");
+        assert_eq!(rows[1], json!({"rgCommand": "rg x f"}));
+        assert!(said.is_empty(), "{flags}: {said:?}");
+    }
+}
+
+/// One count of context lines is that many on each side (rg's `-C 2`), in
+/// every tool that takes the field; a count no side takes stays refused.
+#[test]
+fn one_count_of_context_lines_is_both_sides() {
+    for (tool, row) in [
+        ("localFetch", json!({"path": "a.rs", "matchString": ["x"]})),
+        (
+            "ghGetFileContent",
+            json!({"owner": "o", "repo": "r", "path": "a.rs", "matchString": ["x"]}),
+        ),
+    ] {
+        let sent = |lines: Value| {
+            let mut row = row.clone();
+            row["contextLines"] = lines;
+            json!({"queries": [row]})
+        };
+        let (read, said) = normalized_input(tool, sent(json!(2)));
+        assert_eq!(
+            read["queries"][0]["contextLines"],
+            json!({"before": 2, "after": 2}),
+            "{tool}"
+        );
+        assert!(said.is_empty(), "{tool}: {said:?}");
+        prepare_rows(tool, read).expect("it runs");
+        for refused in [json!(-1), json!(1_000_000)] {
+            let (read, _) = normalized_input(tool, sent(refused.clone()));
+            let runs = prepare_rows(tool, read).is_ok_and(|rows| rows.iter().all(Result::is_ok));
+            assert!(!runs, "{tool}: {refused}");
+        }
+    }
+}
+
+/// A lone value where an object is declared is the one field it fills: a
+/// rule's text is its pattern, a sort key its `by`. A value that fits no
+/// field stays refused.
+#[test]
+fn a_lone_value_is_the_object_field_it_fills() {
+    let read = |row: Value| {
+        let (read, _) = normalized_input("structureSearch", json!({"queries": [row]}));
+        let runs = prepare_rows("structureSearch", read.clone()).is_ok_and(|rows| rows[0].is_ok());
+        (read["queries"][0].clone(), runs)
+    };
+    let (row, runs) = read(json!({"operation": "match", "path": "src", "rule": "f($$$)"}));
+    assert_eq!(row["rule"], json!({"pattern": "f($$$)"}));
+    assert!(runs, "{row}");
+    let (row, runs) = read(json!({"operation": "files", "path": "src", "sort": "bytes"}));
+    assert_eq!(row["sort"], json!({"by": "bytes"}));
+    assert!(runs, "{row}");
+    let (row, runs) = read(json!({"operation": "files", "path": "src", "sort": "sideways"}));
+    assert!(!runs, "{row}");
+    let sent = json!({"queries": [{"operation": "search", "keywords": ["x"], "sort": "stars"}]});
+    let (read, _) = normalized_input("ghSearchRepo", sent);
+    assert_eq!(read["queries"][0]["sort"], json!({"by": "stars"}));
+}
+
+/// A range as GitHub's search writes it is its two ends, a plain date the day
+/// it names; a text with no one reading stays refused.
+#[test]
+fn a_range_as_github_writes_it_is_its_two_ends() {
+    let read = |tool: &str, row: Value| {
+        let (read, said) = normalized_input(tool, json!({"queries": [row]}));
+        let runs = prepare_rows(tool, read.clone()).is_ok_and(|rows| rows[0].is_ok());
+        (read["queries"][0]["filters"].clone(), runs, said)
+    };
+    let (filters, runs, said) = read(
+        "ghSearchRepo",
+        json!({"operation": "search", "keywords": ["x"],
+               "filters": {"stars": ">500", "forks": "10..50", "pushedAt": ">=2025-01-01"}}),
+    );
+    assert_eq!(filters["stars"], json!({"min": 501}));
+    assert_eq!(filters["forks"], json!({"min": 10, "max": 50}));
+    assert_eq!(filters["pushedAt"], json!({"from": "2025-01-01T00:00:00Z"}));
+    assert!(runs, "{filters} {said:?}");
+    let (filters, runs, _) = read(
+        "ghSearchRepo",
+        json!({"operation": "search", "keywords": ["x"], "filters": {"stars": "lots"}}),
+    );
+    assert!(!runs, "{filters}");
+}
+
+/// A repository named in one value is the row's `owner` and `repo`, on every
+/// tool that takes both; a row that names two stays refused.
+#[test]
+fn a_repository_named_in_one_value_is_its_owner_and_name() {
+    let read = |tool: &str, row: Value| {
+        let (read, said) = normalized_input(tool, json!({"queries": [row]}));
+        let runs = prepare_rows(tool, read.clone()).is_ok_and(|rows| rows[0].is_ok());
+        assert!(said.is_empty(), "{tool}: {said:?}");
+        (read["queries"][0].clone(), runs)
+    };
+    for (tool, rest) in [
+        ("ghSearchCode", json!({"keywords": ["x"]})),
+        ("ghStructure", json!({})),
+        ("ghGetFileContent", json!({"path": "a.rs"})),
+        ("ghSearchHistory", json!({"operation": "commit"})),
+        (
+            "ghGetHistoryItem",
+            json!({"operation": "commit", "ref": "v1"}),
+        ),
+        ("ghSearchRepo", json!({"operation": "get"})),
+        ("ghCloneRepo", json!({})),
+    ] {
+        for named in [
+            json!({"repo": "o/r"}),
+            json!({"owner": "O", "repo": "o/r"}),
+            json!({"owner": "o/r"}),
+            json!({"repo": "https://github.com/o/r"}),
+        ] {
+            let mut row = rest.clone();
+            for (field, value) in named.as_object().expect("fields") {
+                row[field] = value.clone();
+            }
+            let (read, runs) = read(tool, row);
+            assert_eq!((&read["owner"], &read["repo"]), (&json!("o"), &json!("r")));
+            assert!(runs, "{tool}: {read}");
+        }
+        let mut row = rest.clone();
+        row["owner"] = json!("someone");
+        row["repo"] = json!("o/r");
+        let (read, runs) = read(tool, row);
+        assert!(!runs && read["owner"] == "someone", "{tool}: {read}");
+    }
+}
+
+/// A cap on each file's hits (`-m 2`) is left out and said: a reply holds
+/// every hit and pages it by size, so nothing the caller asked is missing.
+#[test]
+fn a_capped_command_runs_without_its_cap_and_says_so() {
+    let sent = json!({"queries": [{"rgCommand": "rg x a"}, {"rgCommand": "rg -n -m 2 x b"}]});
+    let (read, said) = normalized_input("localSearch", sent);
+    assert_eq!(read["queries"][1], json!({"rgCommand": "rg x b"}));
+    let [said] = said.as_slice() else {
+        panic!("one warning: {said:?}");
+    };
+    assert!(said.contains("queries[1]") && said.contains("-m"), "{said}");
+    prepare_rows("localSearch", read).expect("every row runs");
+}
+
+/// A path named twice is one search: rg's second answer repeats the first.
+#[test]
+fn a_path_named_twice_is_searched_once() {
+    for (paths, searched) in [
+        ("docs docs/", vec!["docs"]),
+        ("./src lib src", vec!["./src", "lib"]),
+    ] {
+        let sent = json!({"queries": [{"rgCommand": format!("rg x {paths}")}]});
+        let (read, _) = normalized_input("localSearch", sent);
+        let rows = read["queries"].as_array().expect("rows");
+        let read: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                let text = row["rgCommand"].as_str().expect("text");
+                crate::contracts::rg_command::decode(text).expect("it reads")["path"].clone()
+            })
+            .collect();
+        assert_eq!(read, searched, "{paths}");
+    }
+}
+
+/// A call takes so many queries: paths past that are refused with the limit,
+/// and none of them is left out unsaid.
+#[test]
+fn a_command_of_more_paths_than_a_call_takes_queries_is_refused_with_the_limit() {
+    let limit = crate::contracts::schema_facts::batch_limit(ToolId::LocalSearch).expect("limit");
+    for (paths, runs) in [(limit, true), (limit + 1, false)] {
+        let named = (0..paths).map(|n| format!(" p{n}")).collect::<String>();
+        let sent = json!({"queries": [{"rgCommand": format!("rg x{named}")}]});
+        let (read, said) = normalized_input("localSearch", sent.clone());
+        assert_eq!(said.is_empty(), !runs, "{said:?}");
+        assert_eq!(read == sent, !runs);
+        match prepare_rows("localSearch", read) {
+            Ok(rows) => assert!(runs && rows.len() == paths),
+            Err(error) => {
+                let message = &error.issues[0].message;
+                assert!(
+                    !runs && message.contains(&format!("at most {limit} queries")),
+                    "{message}"
+                );
+            }
+        }
+    }
+}
+
 /// One warning per call: a reading is said once for the rows that share it,
 /// and a value read from its JSON text is named, not quoted.
 #[test]
@@ -312,6 +551,36 @@ fn a_pair_reads_as_the_ordered_object() {
         json!({"queries": [{"path": "a.rs", "matchString": ["x"], "contextLines": [2, 4]}]});
     let (input, _) = normalized_readings("localFetch", context.clone());
     assert_eq!(input, context, "contextLines declares no order");
+}
+
+/// One range's two ends sent as the list itself, and the `A-B` span a reply
+/// row opens with, read as that range; two numbers that do not ascend are
+/// no range.
+#[test]
+fn the_ends_of_one_range_read_as_that_range() {
+    let sent = |ranges: serde_json::Value| json!({"queries": [{"path": "a.rs", "ranges": ranges}]});
+    for spelling in [
+        json!([130, 137]),
+        json!("[130,137]"),
+        json!(["130-137"]),
+        json!("130-137"),
+    ] {
+        let (input, notes) = normalized_readings("localFetch", sent(spelling.clone()));
+        assert_eq!(
+            input["queries"][0]["ranges"],
+            json!([{"startLine": 130, "endLine": 137}]),
+            "{spelling}"
+        );
+        assert!(
+            notes.iter().any(|note| note.contains("ranges")),
+            "{spelling}: {notes:?}"
+        );
+    }
+    let descending = sent(json!([137, 130]));
+    assert_eq!(
+        normalized_readings("localFetch", descending.clone()).0,
+        descending
+    );
 }
 
 /// A regex item that compiles only with an unpaired bracket read as text is
@@ -490,7 +759,7 @@ fn a_bare_rows_unknown_field_is_refused_in_the_row() {
     let shown = crate::contracts::format_input_error("ghGetFileContent", &error, &Value::Null);
     let line = shown["error"].as_str().unwrap_or_default();
     assert!(
-        line.starts_with("Unknown field 'limit' in queries[0]"),
+        line.starts_with("Unknown field 'limit' in queries[0]; use 'ranges'"),
         "{line}"
     );
 }
@@ -498,22 +767,26 @@ fn a_bare_rows_unknown_field_is_refused_in_the_row() {
 /// A row field repeated beside `queries` with the value every row already
 /// holds says nothing new: it is dropped and the rows run (2026-11-24: 4 of
 /// 11 failed calls sent `operation` both beside and inside the rows). A
-/// differing value, or a row without it, still goes to validation's refusal.
+/// differing value still goes to validation's refusal.
 #[test]
 fn a_row_field_repeated_beside_queries_with_the_rows_value_is_dropped() {
     let rows = json!([{"operation": "match", "path": "src", "rule": {"pattern": "fn $F()"}}]);
     let (input, _) = normalized_input(
-        "astSearch",
+        "structureSearch",
         json!({"operation": "match", "queries": rows.clone()}),
     );
     assert_eq!(input, json!({"queries": rows}));
-    for kept in [
-        json!({"operation": "symbols", "queries": [{"operation": "match", "path": "src", "rule": {"pattern": "x"}}]}),
-        json!({"operation": "match", "queries": [{"path": "src", "rule": {"pattern": "x"}}]}),
-    ] {
-        let (input, _) = normalized_input("astSearch", kept.clone());
-        assert_eq!(input["operation"], kept["operation"], "{input}");
-    }
+    let kept = json!({"operation": "symbols", "queries": [{"operation": "match", "path": "src", "rule": {"pattern": "x"}}]});
+    let (input, _) = normalized_input("structureSearch", kept.clone());
+    assert_eq!(input, kept);
+    // The one operation that takes the row is the one beside it.
+    let beside =
+        json!({"operation": "match", "queries": [{"path": "src", "rule": {"pattern": "x"}}]});
+    let (input, _) = normalized_input("structureSearch", beside);
+    assert_eq!(
+        input,
+        json!({"queries": [{"operation": "match", "path": "src", "rule": {"pattern": "x"}}]})
+    );
 }
 
 /// A text `keywords` holding whitespace reads as the one keyword it is, and
@@ -540,5 +813,126 @@ fn a_keywords_text_with_whitespace_is_read_as_one_keyword_and_said() {
         let (read, said) = normalized_input(tool, json!({"queries": [row("cache")]}));
         assert_eq!(read["queries"][0]["keywords"], json!(["cache"]), "{tool}");
         assert!(said.is_empty(), "{tool}: {said:?}");
+    }
+}
+
+/// A row without its `operation` reads as the one operation that takes it,
+/// silently; a row two operations take, or none, is refused as sent.
+#[test]
+fn a_missing_operation_is_the_one_that_takes_the_row() {
+    for (tool, row, operation) in [
+        (
+            "artifactSearch",
+            json!({"ecosystem": "npm", "packageName": "zod"}),
+            "resolve",
+        ),
+        (
+            "artifactSearch",
+            json!({"ecosystem": "npm", "keywords": "zod"}),
+            "search",
+        ),
+        (
+            "securityCheck",
+            json!({"ecosystem": "npm", "packageName": "zod"}),
+            "package",
+        ),
+        (
+            "ghGetHistoryItem",
+            json!({"owner": "o", "repo": "r", "baseRef": "a", "headRef": "b"}),
+            "compare",
+        ),
+        ("ghSearchRepo", json!({"keywords": ["zod"]}), "search"),
+    ] {
+        let (read, said) = normalized_input(tool, json!({ "queries": [row.clone()] }));
+        assert_eq!(read["queries"][0]["operation"], operation, "{tool} {row}");
+        assert!(said.is_empty(), "{tool}: {said:?}");
+        let id = ToolId::from_name(tool).expect("tool");
+        assert!(issues(id, &read).is_empty(), "{tool} {read}");
+    }
+    for (tool, row) in [
+        // An issue and a pull request both take a number.
+        (
+            "ghGetHistoryItem",
+            json!({"owner": "o", "repo": "r", "number": 1}),
+        ),
+        (
+            "ghSearchHistory",
+            json!({"owner": "o", "repo": "r", "keywords": ["x"]}),
+        ),
+        // No operation takes it.
+        ("artifactSearch", json!({"packageName": "zod"})),
+    ] {
+        let sent = json!({ "queries": [row] });
+        assert_eq!(
+            normalized_readings(tool, sent.clone()),
+            (sent, vec![]),
+            "{tool}"
+        );
+    }
+}
+
+/// For every example row of every tool, an `operation` is filled in only
+/// where it is the one the example names.
+#[test]
+fn an_implied_operation_is_never_another_one() {
+    let mut read = 0;
+    for (tool, row) in examples() {
+        let Some(named) = row.get("operation").cloned() else {
+            continue;
+        };
+        let mut bare = row.clone();
+        bare.as_object_mut().expect("row").remove("operation");
+        let (input, _) = normalized_input(tool.as_str(), request(&bare));
+        if let Some(implied) = input["queries"][0].get("operation") {
+            assert_eq!(*implied, named, "{tool:?} {bare}");
+            read += 1;
+        }
+    }
+    assert!(read > 0, "some example names its operation by its fields");
+}
+
+/// The operation is implied by a row whose fields or values also need a
+/// reading: they are read together, the way a row that names it is.
+#[test]
+fn an_operation_is_implied_beside_the_other_readings() {
+    let sent = json!({"queries": [
+        {"keywords": ["x"], "language": "Rust", "stars": ">500", "sort": "stars"}
+    ]});
+    let (read, said) = normalized_input("ghSearchRepo", sent);
+    assert_eq!(
+        read["queries"][0],
+        json!({"operation": "search", "keywords": ["x"],
+               "filters": {"language": "Rust", "stars": {"min": 501}}, "sort": {"by": "stars"}}),
+        "{said:?}"
+    );
+    prepare_rows("ghSearchRepo", read).expect("it runs");
+}
+
+/// A value outside an enum that is the name of a flag beside it
+/// (`state:"merged"`, as `gh pr list` spells it, and `isMerged`) is that flag,
+/// said, in its place or on the row; on a form without the flag it stays
+/// refused.
+#[test]
+fn a_value_that_names_a_flag_beside_it_is_that_flag() {
+    let read = |row: Value| {
+        let (read, said) = normalized_input("ghSearchHistory", json!({"queries": [row]}));
+        let runs = prepare_rows("ghSearchHistory", read.clone()).is_ok_and(|rows| rows[0].is_ok());
+        (read["queries"][0]["filters"].clone(), said.join(" "), runs)
+    };
+    let pulls = json!({"operation": "pullRequest", "owner": "o", "repo": "r"});
+    for row in [
+        with(&pulls, "filters", json!({"state": "merged"})),
+        with(&pulls, "state", json!("MERGED")),
+    ] {
+        let (filters, said, runs) = read(row);
+        assert_eq!(filters, json!({"isMerged": true}));
+        assert!(said.contains("filters.isMerged:true"), "{said}");
+        assert!(runs);
+    }
+    for (operation, state) in [("issue", "merged"), ("pullRequest", "draft-ish")] {
+        let (filters, _, runs) = read(json!({"operation": operation, "owner": "o", "repo": "r",
+            "filters": {"state": state}}));
+        assert_eq!(filters, json!({"state": state}));
+        assert!(!runs, "{operation}");
     }
 }

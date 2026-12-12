@@ -5,11 +5,14 @@
 mod caches;
 mod corpus;
 mod equivalence;
+mod every_rule;
+mod exempt;
 mod forms;
 mod key_armor;
 mod labelled;
 mod sampling;
 mod versions;
+mod written;
 
 use super::prescan::prescan_candidates;
 use super::prescan::tests::shipped_and_reference;
@@ -48,9 +51,19 @@ fn matching_samples(idx: usize, rng: &mut Lcg) -> Vec<String> {
             let mut text = String::from(BEFORE);
             sample(&hir, rng, &mut text);
             text.push_str(AFTER);
-            pattern_regex(idx).is_match(&text).then_some(text)
+            pattern_regex(idx)
+                .is_match(&as_read(idx, &text))
+                .then_some(text)
         })
         .collect()
+}
+
+/// `text` as pattern `idx` reads it: with the blanks it writes as escapes, unless
+/// the pattern reads those itself.
+fn as_read(idx: usize, text: &str) -> String {
+    escapes::as_blanks(text)
+        .filter(|_| !PATTERNS[idx].reads_escapes())
+        .unwrap_or_else(|| text.to_owned())
 }
 
 /// Every pattern redacts a sample of itself, and only inside it: the text
@@ -90,16 +103,15 @@ fn every_pattern_redacts_only_its_sample() {
                 pattern.name
             );
             let regex = pattern_regex(idx);
-            let groups = secret_groups(regex);
             let mut captures = regex.create_captures();
-            regex.captures(text.as_str(), &mut captures);
-            let own = captures
-                .is_match()
-                .then(|| secret_of(&captures, &groups, &template_groups(regex)))
-                .flatten();
-            // A match whose secret group is empty (a key armor with no body)
-            // or that went through its template branch hides nothing.
-            let Some(own) = own.filter(|own| !own.is_empty()) else {
+            let source = as_read(idx, &text);
+            regex.captures(source.as_str(), &mut captures);
+            let own = Groups::of(regex)
+                .read(&source, &captures, ValueForm::Config)
+                .and_then(|found| found.secret());
+            // A match whose secret group holds blanks alone (a key armor with no
+            // body) or that went through its template branch hides nothing.
+            let Some(own) = own.filter(|own| !escapes::is_blank(&text[own.clone()])) else {
                 continue;
             };
             assert!(
@@ -108,7 +120,7 @@ fn every_pattern_redacts_only_its_sample() {
                     .any(|span| span.range.start <= own.start && own.end <= span.range.end),
                 "{}: its secret {:?} is left in {text:?}",
                 pattern.name,
-                text.get(own.range())
+                text.get(own.clone())
             );
             let result = redact(&text, ValueForm::Config).expect("a secret");
             assert_eq!(

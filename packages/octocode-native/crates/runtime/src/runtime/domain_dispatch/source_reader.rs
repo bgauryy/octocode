@@ -73,12 +73,22 @@ impl SourceReader for DomainDispatcher {
         query: &CheckedQuery,
         context: &ExecutionContext,
     ) -> Result<(Sanitized, Option<String>), ExecutionError> {
-        let result = self.execute_row_under(tool, query, context, true, None)?;
+        let mut result = self.execute_row_under(tool, query, context, true, None)?;
+        // What a source reader captures goes to a provider: a row served as
+        // written (structureSearch code shape, lspSearch) shows what the
+        // whole-source judgment of each file it cites hides, as a read of
+        // that file does, and the gate then judges it.
+        let sources = if result.judged.is_written() {
+            judged_sources(query, &result.data, self.read_paths(), &self.security)
+        } else {
+            Vec::new()
+        };
+        let judged = result.judged.for_egress(&mut result.data, &sources);
         let row = octocode_runtime_base::response::rows::result_row(0, result.data, result.status);
         let response = octocode_runtime_base::response::rows::seal(
             tool,
             vec![row],
-            &result.judged.under("/results/0/data"),
+            &judged.under("/results/0/data"),
             &octocode_runtime_base::security::Admitted::of([query]),
             &self.security,
             octocode_runtime_base::security::Pii {
@@ -293,3 +303,73 @@ pub(super) fn local_capture_failure(
         )
     }
 }
+
+/// The whole-source judgment of every file a row served as written cites:
+/// the query's `path` and every `path` its data states, named as rows name
+/// them ([`octocode_runtime_base::response::paths::shown_paths`]): from the
+/// row's `root` when it states one (an allowed root outside the workspace, a
+/// clone), else from the workspace; a `path` inside an object that states
+/// its own is also tried against it. Each a regular file the read policy
+/// admits, read whole as a structureSearch parse or a language server sync
+/// reads it.
+fn judged_sources(
+    query: &Value,
+    data: &Value,
+    paths: &PathPolicy,
+    security: &ContentSecurity,
+) -> Vec<octocode_runtime_base::security::JudgedText> {
+    fn cited(value: &Value, root: Option<&Path>, parent: Option<&Path>, out: &mut Vec<PathBuf>) {
+        match value {
+            Value::Object(fields) => {
+                let own = fields.get("path").and_then(Value::as_str).map(Path::new);
+                if let Some(path) = own {
+                    out.push(root.map_or_else(|| path.to_path_buf(), |root| root.join(path)));
+                    if let Some(parent) = parent {
+                        out.push(parent.join(path));
+                    }
+                }
+                let below = own.map(|path| match parent {
+                    Some(parent) => parent.join(path),
+                    None => root.map_or_else(|| path.to_path_buf(), |root| root.join(path)),
+                });
+                for field in fields.values() {
+                    cited(field, root, below.as_deref().or(parent), out);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    cited(item, root, parent, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut cited_paths = Vec::new();
+    cited(query, None, None, &mut cited_paths);
+    let root = data["root"].as_str().map(Path::new);
+    cited(data, root, None, &mut cited_paths);
+    let limit = octocode_lsp::MAX_LSP_SOURCE_BYTES
+        .max(u64::try_from(security.limits().whole_source).unwrap_or(u64::MAX));
+    let mut seen = std::collections::BTreeSet::new();
+    cited_paths
+        .into_iter()
+        .filter_map(|path| paths.validate_read(&path).ok())
+        .map(|validated| validated.canonical)
+        .filter(|canonical| seen.insert(canonical.clone()))
+        .filter_map(|canonical| {
+            let bytes = octocode_engine::text::read_source(&canonical, limit)
+                .ok()?
+                .bytes;
+            let text =
+                octocode_engine::text::admit(&bytes, octocode_engine::text::Decoding::Lenient)
+                    .ok()?
+                    .text;
+            let judged =
+                octocode_tools_shared::judged_rows::judged_text(&text, &canonical, security);
+            judged.is_redacted().then_some(judged)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

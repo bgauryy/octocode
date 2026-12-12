@@ -1,6 +1,6 @@
 # Security
 
-Octocode runs on your machine. The CLI and MCP server share one set of path, credential and content rules. Results are screened for secrets before they reach the calling agent. To report a vulnerability, use the repository's [private security advisory channel](https://github.com/bgauryy/octocode/security/advisories/new).
+Octocode runs on your machine. The CLI and MCP server share one set of path, credential and content rules. Results are screened for secrets before they reach the calling agent, except `structureSearch` code shape and `lspSearch`, which return [source as written](#source-as-written). To report a vulnerability, use the repository's [private security advisory channel](https://github.com/bgauryy/octocode/security/advisories/new).
 
 ## What leaves your machine
 
@@ -22,7 +22,7 @@ Relative paths resolve against `local.workspaceRoot` (default: the working direc
 
 Octocode denies credential files before local reads, searches, language/AST queries, graph builds and classification. GitHub file reads, search text and patches apply the same denylist. Neither query flags nor configuration can enable access. `.env` is never exposed, including `.env.example` and other templates.
 
-The path denylist uses literal names, path components and suffix comparisons, never regexes. Local checks use normalized absolute paths and check the canonical symlink target too. Relative requests resolve against the workspace before checking; GitHub paths resolve against the repository root. Checks are case insensitive, include filesystem spelling variants, and cannot be lifted by `includeHidden`, `includeIgnored`, `defaultExcludes: false` or an additional allowed root.
+The path denylist uses literal names, path components and suffix comparisons, never regexes. Local checks use normalized absolute paths and check the canonical symlink target too. Relative requests resolve against the workspace before checking; GitHub paths resolve against the repository root. Checks are case insensitive, include filesystem spelling variants, and cannot be lifted by `includeHidden`, `includeIgnored`, `defaultExcludes: false` (`localSearch`: `--hidden`, `--no-ignore`) or an additional allowed root.
 
 ### Enforced denylist
 
@@ -39,15 +39,46 @@ The [policy source](../packages/octocode-native/crates/runtime-base/src/policy/d
 | Files directly inside a `kubernetes` directory | `admin.conf`, `super-admin.conf`, `kubelet.conf`, `controller-manager.conf`, `scheduler.conf` |
 | Backup/copy variants | Any repeated combination of `.old`, `.bak`, `.backup`, `.orig`, `.save`, `~` after the names above; trailing dots/spaces and case variants do not reopen them. |
 
-These are path rules, not a claim that every denied file contains a secret: for example a public certificate stored as `.pem` is still denied. Arbitrarily renamed secret files cannot be identified from their path alone. Outside this list, known credential content is redacted using the rules below.
+These are path rules, not a claim that every denied file contains a secret: for example a public certificate stored as `.pem` is still denied. Arbitrarily renamed secret files cannot be identified from their path alone. Outside this list, known credential content is redacted using the rules below, except in the [source-as-written](#source-as-written) results.
 
 ## Secrets in tool input and results
 
-Every registered tool passes the same input and output gates on CLI and MCP. A credential in query text is refused before execution; inline evidence is redacted before a tool or classification provider receives it. Results, errors, nested object keys, continuations and cached results pass the output gate. A field named `tool` or `next` grants no exemption to outside data.
+Every registered tool passes the same input and output gates on CLI and MCP. A credential in query text is refused before execution; inline evidence (including `structureSearch` `content`) is redacted before a tool or classification provider receives it. Results, errors, nested object keys, continuations and cached results pass the output gate, except the result rows described in [source as written](#source-as-written). A field named `tool` or `next` grants no exemption to outside data.
 
 The shared response pipeline seals both agent replies and nested tool reads before pagination, rendering or forwarding. Tool handlers compose data and errors; the response gate owns redaction. Source readers judge complete text before slicing it, and the response gate reuses verified source judgments instead of scanning those fragments again. Reloaded caches are new input and are checked again. The shared classification builder screens state, questions, model metadata and assets together before sizing or splitting.
 
-Recognized secrets are replaced with a redaction marker in text results, and the row carries `redacted: true`. Line numbers stay the same. Recognized secrets are known token, key and connection-string formats, and the literal assigned to a key that names a credential (`password`, `secret`, `access_token`, `api_key`). A version or dependency specifier is never treated as a credential, so `"jsonwebtoken": "^9.0.2"` in a manifest or lock file reads as written. The [pattern registry](../packages/octocode-native/crates/security/src/patterns.rs) defines all recognized formats. Detection uses fixed regexes and explicit private-key boundaries, with no entropy threshold or model-based guessing. Ordinary base64, public certificate text and generic `token` or `page_token` values remain unchanged unless a known credential format matches. Pattern matching can miss unfamiliar formats and cannot prove that a matching example is a live credential. Enable `output.redactUuid` to mask UUIDs in every result, or `output.redactEmails` to mask email addresses in GitHub tool results and in sources `clasify` captures; local tool results keep email addresses.
+Recognized secrets are replaced with a redaction marker in text results, and the row carries `redacted: true`. Line numbers stay the same. Recognized secrets are known token, key and connection-string formats, and the literal assigned to a key that names a credential (`password`, `secret`, `access_token`, `api_key`), also with a prefix (`SERVICE_API_KEY`, `serviceApiKey`, `?db_password=` in a URL), in any quotes, or quoted on the next line. A variable's name given as the value (`"DB_PASSWORD"`) and a version or dependency specifier are never treated as credentials, so `"jsonwebtoken": "^9.0.2"` in a manifest or lock file reads as written. The [pattern registry](../packages/octocode-native/crates/security/src/patterns.rs) defines all recognized formats. Detection uses fixed regexes and explicit private-key boundaries, with no entropy threshold or model-based guessing. Ordinary base64, public certificate text and generic `token` or `page_token` values remain unchanged unless a known credential format matches. Pattern matching can miss unfamiliar formats and cannot prove that a matching example is a live credential. Enable `output.redactUuid` to mask UUIDs in every result, or `output.redactEmails` to mask email addresses in GitHub tool results and in sources `clasify` captures; local tool results keep email addresses.
+
+These forms still print unless the value itself has a known token format:
+
+| Form | Example |
+|---|---|
+| A value that spans lines | a YAML `\|` or `>` block, a triple-quoted or backtick text that starts on the next line |
+| A formatted string | `password = f"…"`, `$"…"` |
+| A raw `/` in a URL's password after digits alone, which read as a port | `postgres://app:123/b@db/app` |
+
+### Source as written
+
+`structureSearch` code shape (`match`, `symbols`, `syntaxTree`) and `lspSearch` return source text as written: a secret written in a readable source file appears in their matches, captures, names and hovers. This is a deliberate choice: these tools describe code by its exact text and positions, and redacting first shifted columns, changed what a pattern matched and could hide a match. To read a file with recognized secrets hidden, use `localFetch` or `localSearch`.
+
+Only the source text is exempt. Everything else in those replies passes the output gate as every tool's does:
+
+| Part of the reply | Redacted |
+|---|---|
+| Source text: hit and captured text, names, kinds, signatures, hover text, a language server's message about a match | No |
+| Paths, folder names, roots, continuations, hints and warnings, including a compiler error a warning quotes | Yes |
+| Any row that reports an error | Yes |
+
+A path quoted inside hover text or a language server's message is source text here, so it is not redacted.
+
+What still holds for these two tools:
+
+- The path policy withholds credential files (the [denylist](#enforced-denylist), `.env`, private keys) and paths outside the allowed roots from them, as from every tool. Withholding a file is not redaction: it is never read.
+- A result that holds a value the gate would hide is kept in process memory only, never written to disk.
+- `output.redactUuid` still masks UUIDs in their results.
+- When `clasify` reads them as a source, what it sends to the provider is redacted first, as `localFetch` redacts the files they cite: a value secret only by its context (a credential's name beside it, the lines of a key block) stays hidden even where a row shows it alone.
+
+`localSearch`, `localFetch`, `structureSearch` listings (`tree`, `files`), the GitHub and package tools, `clasify` and the graph tools redact as described above.
 
 ## Trust for project code
 

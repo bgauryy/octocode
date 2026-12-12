@@ -1,7 +1,8 @@
 //! Pages of a repository walk: a caller's `limit` sizes the first page,
 //! every later page fills the row's window from the next provider page, and
 //! the walk lists every row once; an owner listing counts its repositories on
-//! its first page; a search past GitHub's window splits by count.
+//! its first page; a search past GitHub's window splits by creation
+//! date.
 use super::*;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::read_share::published_row_chars;
@@ -352,56 +353,59 @@ async fn an_owner_listing_counts_its_repositories_on_its_first_page() {
     );
 }
 
-/// Seconds since the epoch of `2026-01-01T00:00:00Z`.
-const YEAR_START: i64 = 1_767_225_600;
+/// GitHub's search index of repositories created at `0` (epoch seconds): a
+/// search counts those inside its `created:` range and serves one.
+struct CreatedIndex(Vec<i64>);
 
-/// A GraphQL search index of `created` (creation seconds of each matching
-/// repository): each aliased `search` counts those created at or before its
-/// query's `created:<=` bound.
-struct CreatedCounts(Vec<i64>);
-
-impl Respond for CreatedCounts {
-    fn respond(&self, request: &Request) -> ResponseTemplate {
-        let body: Value = serde_json::from_slice(&request.body).expect("GraphQL body");
-        let mut data = serde_json::Map::new();
-        for (name, term) in body["variables"].as_object().into_iter().flatten() {
-            let to = term
-                .as_str()
-                .and_then(|term| term.split("created:<=").nth(1))
-                .and_then(|rest| rest.split_whitespace().next())
-                .and_then(octocode_runtime_base::civil_date::parse_rfc3339)
-                .map(|(secs, _)| secs)
-                .expect("a created bound");
-            let count = self.0.iter().filter(|at| **at <= to).count();
-            data.insert(
-                format!("p{}", &name[1..]),
-                json!({"repositoryCount": count}),
-            );
+/// The `created:` range `terms` sets, open ends at the epoch's.
+fn created_range(terms: &str) -> std::ops::RangeInclusive<i64> {
+    let secs = |bound: &str| {
+        octocode_runtime_base::civil_date::parse_rfc3339(bound)
+            .map(|(secs, _)| secs)
+            .expect("a date")
+    };
+    let Some(range) = terms
+        .split_whitespace()
+        .find_map(|term| term.strip_prefix("created:"))
+    else {
+        return i64::MIN..=i64::MAX;
+    };
+    match (range.strip_prefix(">="), range.strip_prefix("<=")) {
+        (Some(from), _) => secs(from)..=i64::MAX,
+        (_, Some(to)) => i64::MIN..=secs(to),
+        _ => {
+            let (from, to) = range.split_once("..").expect("a range");
+            secs(from)..=secs(to)
         }
-        ResponseTemplate::new(200).set_body_json(json!({ "data": data }))
+    }
+}
+
+impl Respond for CreatedIndex {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let (_, terms) = request
+            .url
+            .query_pairs()
+            .find(|(key, _)| key == "q")
+            .expect("q");
+        let range = created_range(&terms);
+        let count = self.0.iter().filter(|at| range.contains(at)).count();
+        ResponseTemplate::new(200).set_body_json(json!({
+            "total_count": count, "incomplete_results": false, "items": index(count.min(1))
+        }))
     }
 }
 
 /// A search past GitHub's 1,000-result window leads, as the row's own
-/// `next.split`, to the same search cut by creation date into parts of
-/// about equal count, each within the window, adjacent at whole seconds,
-/// even when the matches crowd the newest days.
+/// `next.split`, to the same search cut by creation date. A part still past
+/// the window leads to its own split, so the parts within it hold every
+/// match once, however the matches crowd the newest days.
 #[tokio::test]
-async fn a_capped_search_splits_by_count_as_its_next_call() {
-    const MATCHED: usize = 2_500;
+async fn a_capped_search_splits_until_every_match_is_reached_once() {
+    const MATCHED: i64 = 2_500;
+    const YEAR_START: i64 = 1_767_225_600;
     let server = MockServer::builder().start().await;
-    mount_json(
-        &server,
-        "/api/v3/search/repositories",
-        200,
-        json!({"total_count": MATCHED, "incomplete_results": false, "items": index(3)}),
-    )
-    .await;
-    // Most matches created in the year's last days: a date midpoint would
-    // leave nearly all of them in one half.
     let created = (0..MATCHED)
         .map(|n| {
-            let n = i64::try_from(n).expect("count");
             if n < 100 {
                 YEAR_START - 86_400 * 365 * (n + 1) / 100
             } else {
@@ -409,61 +413,89 @@ async fn a_capped_search_splits_by_count_as_its_next_call() {
             }
         })
         .collect::<Vec<_>>();
-    Mock::given(method("POST"))
-        .and(path("/api/graphql"))
-        .respond_with(CreatedCounts(created.clone()))
+    Mock::given(method("GET"))
+        .and(path("/api/v3/search/repositories"))
+        .respond_with(CreatedIndex(created.clone()))
         .mount(&server)
         .await;
-    let query: GhSearchRepoQuery =
-        serde_json::from_value(json!({"operation": "search", "keywords": ["mcp"]})).expect("query");
-    let out = execute(
-        &one_shot_provider(&server),
-        &query,
-        &default_context(),
-        Some(1_000_000),
-    )
-    .await
-    .expect("search");
-    assert!(out.data.get("related").is_none(), "{}", out.data);
-    let parts = out.data["next"]["split"]["input"]["queries"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    // At least the parts the window needs, at most one call's batch.
-    assert!(
-        (MATCHED.div_ceil(1_000)..=5).contains(&parts.len()),
-        "{}",
-        out.data
-    );
-    assert!(
-        out.data["warnings"].to_string().contains("next.split"),
-        "{}",
-        out.data
-    );
-    let bound = |part: &Value, key: &str| {
-        part["filters"]["createdAt"][key]
-            .as_str()
-            .and_then(octocode_runtime_base::civil_date::parse_rfc3339)
-            .map(|(secs, _)| secs)
-    };
-    let mut counted = 0;
-    for (at, part) in parts.iter().enumerate() {
-        assert_eq!(part["keywords"], json!(["mcp"]), "{part}");
-        let from = bound(part, "from");
-        let to = bound(part, "to");
-        assert_eq!(from.is_none(), at == 0, "{part}");
-        assert_eq!(to.is_none(), at + 1 == parts.len(), "{part}");
-        if let (Some(from), Some(before)) = (from, at.checked_sub(1).map(|b| &parts[b])) {
-            assert_eq!(bound(before, "to").map(|to| to + 1), Some(from), "adjacent");
+    let provider = one_shot_provider(&server);
+    let context = default_context();
+    let mut searches = vec![json!({"operation": "search", "keywords": ["mcp"]})];
+    let mut held = vec![0; created.len()];
+    let mut sent = 0;
+    while let Some(search) = searches.pop() {
+        let query: GhSearchRepoQuery = serde_json::from_value(search.clone()).expect("query");
+        let out = execute(&provider, &query, &context, Some(1_000_000))
+            .await
+            .expect("search");
+        sent += 1;
+        assert!(sent < 100, "the split does not converge: {search}");
+        assert_eq!(search["keywords"], json!(["mcp"]), "{search}");
+        if let Some(parts) = out.data.pointer("/next/split/input/queries") {
+            assert!(out.data.get("related").is_none(), "{}", out.data);
+            assert!(
+                out.data["warnings"].to_string().contains("next.split"),
+                "{}",
+                out.data
+            );
+            searches.extend(parts.as_array().expect("parts").iter().cloned());
+            continue;
         }
-        let held = created
-            .iter()
-            .filter(|secs| {
-                from.is_none_or(|from| **secs >= from) && to.is_none_or(|to| **secs <= to)
-            })
-            .count();
-        assert!(held <= 1_000, "part {at} holds {held}: {part}");
-        counted += held;
+        let range = created_range(&super::super::query::repositories(&query));
+        for (at, held) in created.iter().zip(&mut held) {
+            *held += usize::from(range.contains(at));
+        }
     }
-    assert_eq!(counted, MATCHED, "the parts hold every match once");
+    assert!(held.iter().all(|times| *times == 1), "every match once");
+}
+
+/// Only a first page whose answer is past the window carries a split, and no
+/// page asks GitHub anything but its search.
+#[tokio::test]
+async fn only_a_capped_first_page_carries_a_split() {
+    let cap = octocode_github::SEARCH_RESULT_CAP;
+    for (row, matched, capped) in [
+        (json!({"keywords": ["mcp"]}), cap, false),
+        (json!({"keywords": ["mcp"], "owner": "o"}), 1, false),
+        (json!({"keywords": ["mcp"], "rowOffset": 1}), cap + 1, false),
+        (
+            json!({"keywords": ["mcp"], "owner": "o", "repo": "r000"}),
+            1,
+            false,
+        ),
+        (json!({"keywords": ["mcp"]}), cap + 1, true),
+    ] {
+        let server = MockServer::builder().start().await;
+        mount_json(
+            &server,
+            "/api/v3/search/repositories",
+            200,
+            json!({"total_count": matched, "incomplete_results": false, "items": index(1)}),
+        )
+        .await;
+        let mut query = row.clone();
+        query["operation"] = json!("search");
+        let query: GhSearchRepoQuery = serde_json::from_value(query).expect("query");
+        let out = execute(
+            &one_shot_provider(&server),
+            &query,
+            &default_context(),
+            Some(1_000_000),
+        )
+        .await
+        .expect("page");
+        assert_eq!(
+            out.data.pointer("/next/split").is_some(),
+            capped,
+            "{row}: {}",
+            out.data
+        );
+        assert!(
+            asked(&server)
+                .await
+                .iter()
+                .all(|path| path == "/api/v3/search/repositories"),
+            "{row}"
+        );
+    }
 }

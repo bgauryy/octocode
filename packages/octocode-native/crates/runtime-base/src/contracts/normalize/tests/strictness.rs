@@ -1,5 +1,5 @@
-//! What is never read: a call that bills, an undeclared field, a field in
-//! another object.
+//! What is never read: a call that bills, an undeclared field, a field with
+//! no one free place that declares it (`misplaced` holds what is read).
 use super::*;
 
 /// Nothing turns an invalid request into a billed one: a clasify request
@@ -34,27 +34,27 @@ fn nothing_is_read_into_a_call_that_bills() {
 /// (the refusal is its answer), while the other rows of the batch are read.
 #[test]
 fn a_row_that_still_fails_is_refused_for_what_is_still_wrong() {
-    let lenient = json_fixture(r#"{"path": ".", "matchString": ["x"], "exclude": "target"}"#);
+    let lenient = json_fixture(r#"{"operation": "files", "path": ".", "exclude": "target"}"#);
     let failing = with(&lenient, "undeclaredField", json!(1));
     let sent = json!({"queries": [failing, lenient]});
-    let (input, notes) = normalized_readings("localSearch", sent);
+    let (input, notes) = normalized_readings("structureSearch", sent);
     assert_eq!(input["queries"][0]["undeclaredField"], 1);
     assert_eq!(input["queries"][1]["exclude"], json!(["target"]));
     assert!(
         matches!(notes.as_slice(), [note] if note.starts_with("read queries[1]: ")),
         "{notes:?}"
     );
-    let shown = refusal(ToolId::LocalSearch, &input).expect("row 0 is refused");
+    let shown = refusal(ToolId::StructureSearch, &input).expect("row 0 is refused");
     assert!(shown.contains("'undeclaredField'"), "{shown}");
 
     // R6: a miscased form selector beside a value outside its enum.
     let sent = json!({"queries": [{"operation": "MATCH", "view": "Filez", "path": "src",
         "rule": {"pattern": "export const $A = $B"}}]});
-    let (input, notes) = normalized_readings("astSearch", sent);
+    let (input, notes) = normalized_readings("structureSearch", sent);
     assert_eq!(notes, Vec::<String>::new());
-    let shown = refusal(ToolId::AstSearch, &input).expect("the row is refused");
+    let shown = refusal(ToolId::StructureSearch, &input).expect("the row is refused");
     assert!(
-        shown.contains("view") && shown.contains("\"Filez\"") && shown.contains("files"),
+        shown.contains("view") && shown.contains("\"Filez\"") && shown.contains("paths"),
         "{shown}"
     );
     assert!(
@@ -63,29 +63,32 @@ fn a_row_that_still_fails_is_refused_for_what_is_still_wrong() {
     );
 }
 
-/// A value the schema gives no single typed reading stays as sent: a scalar
-/// for an object (which member?), a number for a text, a list for a text.
+/// A value the schema gives no single typed reading stays as sent: a text
+/// for an object of counts (which member?), a number for a text, a list of
+/// several or of none for one value.
 /// Its refusal still says the form to send.
 #[test]
 fn a_value_without_one_typed_reading_is_refused() {
     for (field, value) in [
-        ("contextLines", json!(2)),
+        ("contextLines", json!("some")),
         ("path", json!(5)),
-        ("path", json!(["src"])),
-        ("limit", json!([5])),
+        ("path", json!(["src", "docs"])),
+        ("limit", json!([5, 6])),
+        ("limit", json!([])),
+        ("limit", json!(["many"])),
     ] {
         let row = with(
-            &json_fixture(r#"{"path": ".", "matchString": ["x"]}"#),
+            &json_fixture(r#"{"path": "a.rs", "matchString": ["x"]}"#),
             field,
             value,
         );
         let sent = request(&row);
         assert_eq!(
-            normalized_readings("localSearch", sent.clone()),
+            normalized_readings("localFetch", sent.clone()),
             (sent.clone(), Vec::new()),
             "{field}"
         );
-        let shown = refusal(ToolId::LocalSearch, &sent).expect("refused");
+        let shown = refusal(ToolId::LocalFetch, &sent).expect("refused");
         assert!(shown.contains(field), "{shown}");
     }
 }
@@ -120,8 +123,10 @@ fn a_row_field_beside_queries_is_refused_saying_where_it_goes() {
     }
 }
 
-/// A request field sent in a row is never moved beside `queries`: the row
-/// is refused, and the refusal says where the field goes. The call's brief
+/// A request field the rows disagree on is never moved beside `queries`,
+/// where one value holds for every row: the row is refused, and the refusal
+/// says where the field goes (`misplaced` holds the value the rows agree on).
+/// A tool that takes one row refuses the second first. The call's brief
 /// is the exception that has no effect on a row: it is dropped and said
 /// (`a_call_brief_stays_and_a_row_brief_is_dropped_naming_the_call`), but
 /// on clasify, whose judge reads it, a row's goal is refused.
@@ -136,7 +141,8 @@ fn a_request_field_in_a_row_is_refused_saying_where_it_goes() {
             {
                 continue;
             }
-            let sent = request(&with(&row, &field, json!(2000)));
+            let rows = [2000, 3000].map(|size| with(&row, &field, json!(size)));
+            let sent = json!({ "queries": rows });
             assert_eq!(
                 normalized_readings(tool.as_str(), sent.clone()),
                 (sent.clone(), Vec::new()),
@@ -144,11 +150,25 @@ fn a_request_field_in_a_row_is_refused_saying_where_it_goes() {
             );
             let shown = refusal(tool, &sent).expect("refused");
             assert!(
-                shown.contains(&format!("'{field}' is a request field")),
+                shown.contains(&format!("'{field}' is a request field"))
+                    || (tool == ToolId::GraphBuild && shown.contains("exceeds the maximum of 1")),
                 "{tool:?}: {shown}"
             );
         }
     }
+}
+
+/// Whether an object a row field of `tool` holds declares `word`: sent in
+/// the row, it is a declared field in another place (`misplaced`).
+fn object_declares(tool: ToolId, word: &str) -> bool {
+    use crate::contracts::schema_facts::{item_schemas, property_names, property_schemas};
+    let query = &crate::contracts::tool_contract(tool).expect("contract")["querySchema"];
+    let defs = &query["$defs"];
+    property_names(query, defs)
+        .into_iter()
+        .flat_map(|owner| property_schemas(query, defs, owner))
+        .flat_map(|schema| std::iter::once(schema).chain(item_schemas(schema, defs)))
+        .any(|schema| property_names(schema, defs).contains(word))
 }
 
 /// An undeclared field is never read as another: the row stays as sent and
@@ -164,7 +184,7 @@ fn an_undeclared_field_is_refused_naming_a_declared_one() {
     for (tool, row) in examples() {
         let foreign = FOREIGN_WORDS.iter().map(|(word, meant)| (*word, *meant));
         for (word, meant) in foreign.chain([("zzNothingNear", &[][..])]) {
-            if crate::contracts::query_declares(tool, word) {
+            if crate::contracts::query_declares(tool, word) || object_declares(tool, word) {
                 continue;
             }
             // The word beside the row's fields, and in place of each field
@@ -294,8 +314,9 @@ fn a_misplaced_members_hint_names_the_members_its_object_requires() {
     );
 }
 
-/// A member of an object field sent at the row's top level is refused with
-/// the form it belongs in, and the first message pins that hint.
+/// A member of an object field sent at the row's top level that is not read
+/// in its place is refused with the form it belongs in, and the first message
+/// pins that hint.
 #[test]
 fn a_misplaced_member_is_hinted_with_its_form() {
     let sent = request(&json!({"operation": "files", "path": ".", "order": "desc"}));

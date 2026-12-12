@@ -535,7 +535,7 @@ thread_local! {
 /// Partition both graph-fact files and script-bearing markup files in one pass
 /// over a single shared [`octocode_tools_shared::workspace_walk`] snapshot,
 /// avoiding a second directory walk and sharing the `Watch`-proven snapshot
-/// with `localSearch`, `astSearch`, `structureSearch`, and `lspSearch`.
+/// with `localSearch`, `structureSearch` and `lspSearch`.
 #[expect(
     clippy::too_many_arguments,
     reason = "borrows extract()'s validated scan context without allocating an intermediate wrapper"

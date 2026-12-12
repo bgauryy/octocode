@@ -19,7 +19,7 @@ pub fn parent_glob_warning(include: &[String], exclude: &[String]) -> Option<Str
 }
 
 /// The empty result's fact when include/exclude left the walk no file: one
-/// text for every tool that walks a scope (localSearch, astSearch).
+/// text for every tool that walks a scope (localSearch, structureSearch).
 pub const GLOB_MISS_HINT: &str = "Nothing searched: include/exclude matched no file. A glob with `/` matches from `path`, not the workspace root, so `src/*.rs` is `path`/src/*.rs: start it with `**/` to match at any depth. The related[] structureSearch request lists the names to fix the globs.";
 
 /// The empty result's fact when the only files include/exclude matched are
@@ -28,18 +28,26 @@ pub const GLOB_MISS_HINT: &str = "Nothing searched: include/exclude matched no f
 /// the caller respelling a glob that already works. It states the count and
 /// the cause, and names no file: a withheld name is disclosed only where the
 /// path policy itself discloses it. With nothing withheld it is
-/// [`GLOB_MISS_HINT`] followed by each glob as it was read
-/// ([`globs_as_read`]).
+/// [`GLOB_MISS_HINT`] followed by the repair of a glob that names a folder and
+/// each glob as it was read ([`globs_as_read`]).
 pub fn glob_miss_hint(
     withheld: usize,
     include: &[String],
     exclude: &[String],
 ) -> std::borrow::Cow<'static, str> {
     if withheld == 0 {
-        return match globs_as_read(include, exclude) {
-            Some(read) => format!("{GLOB_MISS_HINT} {read}").into(),
-            None => GLOB_MISS_HINT.into(),
-        };
+        // A glob that ends in `/` matches folders alone, and a walk keeps
+        // files: no respelling of its path mends it.
+        let folder = include.iter().find(|glob| glob.ends_with('/'));
+        let folder = folder.map(|glob| {
+            format!("`{glob}` names a folder, not the files in it: write `{glob}**`.",)
+        });
+        return [folder, globs_as_read(include, exclude)]
+            .into_iter()
+            .flatten()
+            .fold(GLOB_MISS_HINT.into(), |hint, said| {
+                format!("{hint} {said}").into()
+            });
     }
     let (files, them) = if withheld == 1 {
         ("1 withheld file".to_owned(), "it")

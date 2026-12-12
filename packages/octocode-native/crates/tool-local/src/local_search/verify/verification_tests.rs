@@ -14,7 +14,6 @@ fn hit(line: u32, value: &str) -> octocode_engine::types::TextSearchMatch {
         match_len: 0,
         value: value.into(),
         value_digest: octocode_engine::types::TextSearchMatch::digest_of(value),
-        count: None,
         rank: None,
         window_start: None,
     }

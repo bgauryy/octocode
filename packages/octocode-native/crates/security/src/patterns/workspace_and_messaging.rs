@@ -18,7 +18,7 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
             armor_headers!(),
             r###"[ \t]*(?P<secret>"###,
             key_body!(),
-            r###")(?:\r?\n)?[ \t]*-----END\s+(?:(?:RSA|DSA|EC|OPENSSH|ENCRYPTED)\s+)?PRIVATE\s+KEY(?:\s+BLOCK)?-----"###,
+            r###")[ \t]*(?:\r?\n)?[ \t]*-----END\s+(?:(?:RSA|DSA|EC|OPENSSH|ENCRYPTED)\s+)?PRIVATE\s+KEY(?:\s+BLOCK)?-----"###,
         ),
     },
     SecretPattern {
@@ -32,7 +32,7 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
             armor_headers!(),
             r###"[ \t]*(?P<secret>"###,
             key_body!(),
-            r###")(?:\r?\n)?[ \t]*-----END\s+PGP\s+PRIVATE\s+KEY\s+BLOCK-----"###,
+            r###")[ \t]*(?:\r?\n)?[ \t]*-----END\s+PGP\s+PRIVATE\s+KEY\s+BLOCK-----"###,
         ),
     },
     SecretPattern {
@@ -61,19 +61,19 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "asanaPersonalAccessToken",
-        regex: r###"(?i)\b['"]?(?:asana)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[0-9]{16})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:asana)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[0-9]{16})['"]?\b"###,
     },
     SecretPattern {
         name: "mondayApiToken",
-        regex: r###"(?i)\b['"]?(?:monday)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>eyJ[a-zA-Z0-9_-]{100,})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:monday)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>eyJ[a-zA-Z0-9_-]{100,})['"]?\b"###,
     },
     SecretPattern {
         name: "trelloApiKey",
-        regex: r###"(?i)\b['"]?(?:trello)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-f0-9]{32})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:trello)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-f0-9]{32})['"]?\b"###,
     },
     SecretPattern {
         name: "jiraApiToken",
-        regex: r###"(?i)\b['"]?(?:jira)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-zA-Z0-9]{24})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:jira)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-zA-Z0-9]{24})['"]?\b"###,
     },
     SecretPattern {
         name: "settlemintApplicationAccessToken",
@@ -122,23 +122,23 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "sendbirdAccessToken",
-        regex: r###"(?i)\b['"]?(?:sendbird)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-f0-9]{40})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:sendbird)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-f0-9]{40})['"]?\b"###,
     },
     SecretPattern {
         name: "messagebirdApiToken",
-        regex: r###"(?i)\b['"]?(?:messagebird|message_bird|message-bird)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-z0-9]{25})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:messagebird|message_bird|message-bird)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-z0-9]{25})['"]?\b"###,
     },
     SecretPattern {
         name: "mattermostAccessToken",
-        regex: r###"(?i)\b['"]?(?:mattermost)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-z0-9]{26})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:mattermost)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-z0-9]{26})['"]?\b"###,
     },
     SecretPattern {
         name: "zendeskSecretKey",
-        regex: r###"(?i)\b['"]?(?:zendesk)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-z0-9]{40})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:zendesk)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-z0-9]{40})['"]?\b"###,
     },
     SecretPattern {
         name: "freshdeskApiKey",
-        regex: r###"(?i)\b['"]?(?:freshdesk)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-zA-Z0-9]{20})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:freshdesk)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-zA-Z0-9]{20})['"]?\b"###,
     },
     SecretPattern {
         name: "sendinblueApiToken",
@@ -146,19 +146,19 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "pusherAppSecret",
-        regex: r###"(?i)\b['"]?(?:PUSHER|pusher)_?(?:APP|app)?_?(?:SECRET|secret)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-f0-9]{20})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:PUSHER|pusher)_?(?:APP|app)?_?(?:SECRET|secret)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-f0-9]{20})['"]?\b"###,
     },
     SecretPattern {
         name: "streamApiSecret",
-        regex: r###"(?i)\b['"]?(?:STREAM|stream|GETSTREAM)_?(?:API|api)?_?(?:SECRET|secret|KEY|key)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-z0-9]{40,})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:STREAM|stream|GETSTREAM)_?(?:API|api)?_?(?:SECRET|secret|KEY|key)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-z0-9]{40,})['"]?\b"###,
     },
     SecretPattern {
         name: "vonageApiSecret",
-        regex: r###"(?i)\b['"]?(?:VONAGE|NEXMO|vonage|nexmo)_?(?:API|api)?_?(?:SECRET|secret)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-zA-Z0-9]{16})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:VONAGE|NEXMO|vonage|nexmo)_?(?:API|api)?_?(?:SECRET|secret)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-zA-Z0-9]{16})['"]?\b"###,
     },
     SecretPattern {
         name: "customerIoApiKey",
-        regex: r###"(?i)\b['"]?(?:CUSTOMERIO|customer_io|CUSTOMER_IO)_?(?:API|api)?_?(?:KEY|key)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-f0-9]{32,})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:CUSTOMERIO|customer_io|CUSTOMER_IO)_?(?:API|api)?_?(?:KEY|key)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-f0-9]{32,})['"]?\b"###,
     },
     SecretPattern {
         name: "twitterBearerToken",
@@ -197,14 +197,14 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "linkedinApiToken",
-        regex: r###"(?i)\b['"]?(?:linkedin|linked_in|linked-in)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-z0-9]{14,16})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:linkedin|linked_in|linked-in)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-z0-9]{14,16})['"]?\b"###,
     },
     SecretPattern {
         name: "youtubeApiKey",
-        regex: r###"(?i)\b['"]?(?:youtube)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>AIza[a-zA-Z0-9_-]{35})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:youtube)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>AIza[a-zA-Z0-9_-]{35})['"]?\b"###,
     },
     SecretPattern {
         name: "tiktokApiToken",
-        regex: r###"(?i)\b['"]?(?:tiktok)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-zA-Z0-9_-]{40,})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:tiktok)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-zA-Z0-9_-]{40,})['"]?\b"###,
     },
 ];

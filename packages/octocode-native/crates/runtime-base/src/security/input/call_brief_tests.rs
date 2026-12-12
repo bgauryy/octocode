@@ -47,7 +47,12 @@ fn a_credential_in_the_brief_is_refused_with_the_prose_repair() {
 #[test]
 fn a_brief_longer_than_a_query_string_is_refused() {
     let security = ContentSecurity::new();
-    let mut input =
-        json!({"queries": [{"path": "."}], "mainGoal": "a".repeat(MAX_STRING_LENGTH + 1)});
-    assert!(security.check_call_brief(&mut input).is_err());
+    let brief = |length: usize| json!({"queries": [{"path": "."}], "mainGoal": "a".repeat(length)});
+    security
+        .check_call_brief(&mut brief(MAX_STRING_LENGTH))
+        .expect("the longest brief passes");
+    let issues = security
+        .check_call_brief(&mut brief(MAX_STRING_LENGTH + 1))
+        .expect_err("one character over");
+    assert!(issues[0].message.contains("mainGoal"), "{issues:?}");
 }

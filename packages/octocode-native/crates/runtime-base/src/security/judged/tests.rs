@@ -61,12 +61,15 @@ fn a_changed_or_moved_leaf_is_gated_again() {
     let mut marks = JudgedLeaves::default();
     marks.mark(CONTENT, judged(FRAGMENT));
     let changed = format!("{FRAGMENT}// hint\n");
+    let unmarked = |text: &str| seal(row(text), &JudgedLeaves::default());
     let sealed = seal(row(&changed), &marks);
     assert_ne!(sealed["results"][0]["data"]["content"], changed.as_str());
+    assert_eq!(sealed, unmarked(&changed));
     let mut elsewhere = JudgedLeaves::default();
     elsewhere.mark("/results/0/data/other", judged(FRAGMENT));
     let sealed = seal(row(FRAGMENT), &elsewhere);
     assert_ne!(sealed["results"][0]["data"]["content"], FRAGMENT);
+    assert_eq!(sealed, unmarked(FRAGMENT));
 }
 
 /// Nothing in the value can mark a leaf: look-alike keys are plain data.
@@ -77,7 +80,9 @@ fn look_alike_keys_in_the_value_mark_nothing() {
     value["results"][0]["data"]["judgedLeaves"] = json!([[CONTENT, "digest"]]);
     value["results"][0]["judged"] = json!({"pointer": CONTENT});
     let sealed = seal(value, &JudgedLeaves::default());
+    let unmarked = seal(row(FRAGMENT), &JudgedLeaves::default());
     assert_ne!(sealed["results"][0]["data"]["content"], FRAGMENT);
+    assert_eq!(sealed.pointer(CONTENT), unmarked.pointer(CONTENT));
 }
 
 /// A text that is no piece of the judged source is never marked, and a
@@ -148,25 +153,6 @@ fn a_cut_shows_the_whole_source_judgment_at_its_place() {
     });
 }
 
-/// A fragment is placed by its line and column, in whatever unit the tool
-/// counts.
-#[test]
-fn a_fragment_is_placed_and_never_judged_alone() {
-    let judged = keyed();
-    let quoted = format!("\"{VALUE}\"");
-    for column in [Some(2), None] {
-        let (shown, placed) = judged.fragment(3, column, &quoted);
-        assert!(placed);
-        assert!(!shown.contains(VALUE), "{shown}");
-    }
-    let code = "  token: <string>raw,";
-    assert_eq!(judged.fragment(6, Some(0), code), (code.into(), true));
-    // Text that is not the source's at its place is judged by its lines.
-    assert_eq!(judged.fragment(4, None, "edited").0, "edited");
-    assert!(!judged.fragment(3, None, "edited").0.contains("edited"));
-    assert!(judged.fragment(99, None, "x").0.contains("REDACTED"));
-}
-
 /// A fact with no place (a stored name) shows no value the pass replaced.
 #[test]
 fn a_placeless_fact_is_scrubbed_of_the_redacted_values() {
@@ -178,6 +164,29 @@ fn a_placeless_fact_is_scrubbed_of_the_redacted_values() {
         "{scrubbed}"
     );
     assert_eq!(judged.scrubbed("getGitHubToken"), None);
+}
+
+/// A value scrubbed in place hides each value the pass replaced in every
+/// string and key, and a key that comes to equal another keeps both
+/// entries apart. The values are fake.
+#[test]
+fn a_scrubbed_value_hides_the_values_and_keeps_every_key() {
+    let judged = keyed();
+    let mut value = json!({
+        "matches": [format!("3:\"{VALUE}\""), "4:const label = \"plain\";"],
+    });
+    let placeholder = judged.scrubbed(VALUE).expect("scrubbed");
+    value[VALUE] = json!(1);
+    value[&placeholder] = json!(2);
+    judged.scrub(&mut value);
+    let text = value.to_string();
+    assert!(!text.contains(VALUE), "{text}");
+    assert!(text.contains("const label = \\\"plain\\\";"), "{text}");
+    assert_eq!(
+        value.as_object().map(serde_json::Map::len),
+        Some(3),
+        "{text}"
+    );
 }
 
 /// A request judges a source once, and the gate honors the texts it showed.

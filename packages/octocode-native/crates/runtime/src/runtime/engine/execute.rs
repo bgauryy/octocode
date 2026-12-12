@@ -216,9 +216,11 @@ impl ToolRuntime {
             .as_ref()
             .and_then(|opened| opened.github_identity().map(str::to_owned));
         let saved = opened.as_ref().map(super::cursors::Opened::member);
-        let (fresh, continued) = (saved.is_none(), saved.map(|member| member.input.clone()));
+        let fresh = saved.is_none();
         let normalized_input = saved.map_or(&input, |member| &member.input);
         let origin = saved.map_or(RowOrigin::Request, |member| member.work.origin());
+        let continued =
+            saved.map(|member| crate::runtime::row_indices::as_published(&member.input, &origin));
         let page_shape = saved
             .and_then(|member| match &member.work {
                 super::cursors::SavedWork::ResponsePage { shape, .. } => {

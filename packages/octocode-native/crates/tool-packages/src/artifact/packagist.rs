@@ -33,6 +33,29 @@ pub(super) const ORDER: super::versions::VersionOrder = super::versions::Version
     prerelease: |value| !is_stable(value),
 };
 
+/// Whether `version` names a branch, which Packagist lists as a version:
+/// `dev-main`, or a numbered branch as `7.1.x-dev`. Its code moves, so it is
+/// no one release and has no place in the order of releases.
+pub(crate) fn is_branch(version: &str) -> bool {
+    let numbered = || {
+        let mut line = version
+            .strip_suffix("-dev")
+            .and_then(|line| line.strip_suffix(".x"))?;
+        while let Some(shorter) = line.strip_suffix(".x") {
+            line = shorter;
+        }
+        let line = line.strip_prefix('v').unwrap_or(line);
+        Some(
+            line.split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())),
+        )
+    };
+    version
+        .strip_prefix("dev-")
+        .is_some_and(|name| !name.is_empty())
+        || numbered() == Some(true)
+}
+
 /// Composer's `VersionParser::parseStability`: a version is stable unless it is
 /// a dev branch or ends in an alpha, beta or RC modifier. `patch`, `pl` and `p`
 /// modifiers are stable.

@@ -1,4 +1,4 @@
-//! The one rule for continuing an astSearch scan that stopped before its
+//! The one rule for continuing a structureSearch scan that stopped before its
 //! scope ended: every cut continues, after the files it evaluated
 //! (`scanOffset`, a private position with no upper bound).
 

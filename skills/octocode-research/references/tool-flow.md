@@ -10,7 +10,7 @@ The routes the server instructions serve, generated from core (`node skills/comm
 |---|---|
 | local first: layout, names → structureSearch → localSearch text, counts → localFetch read | `structureSearch`, `localSearch`, `localFetch` |
 | .git is never readable: local rows state commitSha, ref and remote | `localSearch` |
-| code shape: declarations, calls, nesting → astSearch | `astSearch` |
+| code shape: declarations, calls, nesting → structureSearch match or symbols | `structureSearch` |
 | definitions, callers, uses → lspSearch at a hit's line; "every caller" needs it | `lspSearch` |
 | GitHub: ghSearchRepo find · ghStructure tree, refs · ghSearchCode text · ghGetFileContent read | `ghSearchRepo`, `ghStructure`, `ghSearchCode`, `ghGetFileContent` |
 | why, when, who → ghSearchHistory (path for one file) → ghGetHistoryItem | `ghSearchHistory`, `ghGetHistoryItem` |

@@ -1,7 +1,6 @@
 //! The parallel walk: per-worker retention of records and the walk driver.
 
 use super::file_search::{FileSearcher, build_searcher};
-use super::file_terms::FileTerms;
 use super::mode::{MatchWork, Mode, match_work, only_matching};
 use super::state::{CollectResult, CollectState, FileRec, Held};
 use super::visit::WalkScope;
@@ -10,7 +9,7 @@ use super::{
     DEFAULT_MAX_LINE_SEARCH_FILE_BYTES, DEFAULT_MAX_SEARCH_FILE_BYTES, TextSearchPathFilter,
 };
 use crate::error::Result;
-use crate::types::{PatternSyntax, SearchContext, SearchSort, SourceValues, TextSearchOptions};
+use crate::types::{PatternSyntax, SearchContext, SourceValues, TextSearchOptions};
 use grep_matcher::Matcher;
 use grep_searcher::BinaryDetection;
 use ignore::WalkState;
@@ -259,7 +258,7 @@ fn collect_from_snapshot<M: Matcher + Clone + Send + Sync>(
                 if scope.halted() {
                     break;
                 }
-                scope.search_entry(state, path, &mut files, &mut worker_recs);
+                scope.search_reported(state, path, path_filter, &mut files, &mut worker_recs);
             }
             unwind_guard.completed = true;
         };
@@ -288,14 +287,17 @@ fn collect_from_snapshot<M: Matcher + Clone + Send + Sync>(
             if scope.halted() {
                 break;
             }
+            let path = &candidates[walk_idx];
             let known_stamp = known_stamps.get(walk_idx).copied().flatten();
-            let _ = scope.search_entry_stamped(
+            if let Some(stamp) = scope.search_entry_stamped(
                 &worker_state,
-                &candidates[walk_idx],
+                path,
                 known_stamp,
                 &mut files,
                 &mut worker_recs,
-            );
+            ) {
+                path_filter.searched(path, stamp);
+            }
             let rec = worker_recs.local.pop().map(Box::new);
             let current_errors = worker_state.error_count.load(Ordering::Relaxed);
             let first_error = if current_errors > seen_errors {
@@ -442,14 +444,8 @@ fn merge_worker_snapshot(state: &CollectState, snapshot: CollectResult) {
         }
     }
     state
-        .file_terms_dropped
-        .fetch_add(snapshot.file_terms_dropped, Ordering::Relaxed);
-    state
         .depth_cut_dirs
         .fetch_add(snapshot.depth_cut_dirs, Ordering::Relaxed);
-    state
-        .scope_left_out
-        .fetch_add(snapshot.scope_left_out, Ordering::Relaxed);
     if snapshot.cancelled {
         state.cancelled.store(true, Ordering::Relaxed);
     }
@@ -548,7 +544,6 @@ pub(super) fn walk_scope<'a>(
         }),
         max_file_bytes: byte_ceiling(opts),
         keep_unmatched: mode == Mode::FilesWithoutMatch,
-        file_terms: FileTerms::new(opts),
         judge_gate,
         trigrams,
         term_set,
@@ -591,9 +586,6 @@ pub(super) fn file_searcher<'a, M: Matcher + Clone>(
                 && !only_matching
                 && !opts.multiline.unwrap_or(false),
             row_window: opts.row_window,
-            // A matchCount order ranks by occurrences in every view, so a
-            // count-lines search counts them too.
-            enumerate_submatches: mode != Mode::CountLines || opts.sort == SearchSort::MatchCount,
             ..match_work(mode, only_matching)
         },
         stop,
@@ -601,7 +593,6 @@ pub(super) fn file_searcher<'a, M: Matcher + Clone>(
         // A stream's files finish when it is cancelled: what it read before
         // the cut is the same on every run.
         cancelled: (!scope.drains).then_some(&*scope.cancelled),
-        copy: scope.file_terms.is_some(),
         terms: terms.to_vec(),
         term_set: scope.term_set.as_ref(),
         gate: &scope.judge_gate,

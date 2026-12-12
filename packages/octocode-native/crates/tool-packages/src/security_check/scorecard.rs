@@ -208,11 +208,14 @@ fn block(card: &Value) -> Value {
         .unwrap_or_default();
     // Each check keyed by its name, Scorecard's own vocabulary: the key
     // every view reads a check by.
-    let checks = listed.iter().filter_map(check).collect::<Map<_, _>>();
+    let mut checks = listed.iter().filter_map(check).collect::<Map<_, _>>();
     let left_out = GITHUB_CHECKS
         .iter()
         .filter(|expected| !checks.contains_key(**expected))
         .collect::<Vec<_>>();
+    if let Some(page) = docs_page(&mut checks) {
+        out.insert("docs".into(), json!(page));
+    }
     if !checks.is_empty() {
         out.insert("checks".into(), Value::Object(checks));
     }
@@ -251,6 +254,50 @@ fn check(listed: &Value) -> Option<(String, Value)> {
         out["docs"] = json!(docs);
     }
     Some((name.to_owned(), out))
+}
+
+/// The page every check's documentation is a section of: Scorecard's
+/// `checks.md` at the scoring version, each check at `#<its name,
+/// lowercased>`. Stated once on the block, it leaves out the `docs` of each
+/// check documented there; a check documented elsewhere keeps its own.
+/// `None`, each check keeping its own: a check names no page (the block's
+/// page would read as one), or fewer than two checks share one.
+fn docs_page(checks: &mut Map<String, Value>) -> Option<String> {
+    fn section(name: &str, check: &Value) -> Option<String> {
+        let docs = check.get("docs")?.as_str()?;
+        let (page, anchor) = docs.rsplit_once('#')?;
+        (!page.is_empty() && anchor == name.to_lowercase()).then(|| page.to_owned())
+    }
+    if checks.values().any(|check| check.get("docs").is_none()) {
+        return None;
+    }
+    // The page most checks are sections of (the first such on a tie).
+    let mut pages: Vec<(String, usize)> = Vec::new();
+    for page in checks
+        .iter()
+        .filter_map(|(name, check)| section(name, check))
+    {
+        match pages.iter_mut().find(|(seen, _)| *seen == page) {
+            Some((_, count)) => *count += 1,
+            None => pages.push((page, 1)),
+        }
+    }
+    let (page, count) = pages
+        .into_iter()
+        .reduce(|best, next| if next.1 > best.1 { next } else { best })?;
+    if count < 2 {
+        return None;
+    }
+    let on_page =
+        |name: &str, check: &Value| section(name, check).as_deref() == Some(page.as_str());
+    for (name, check) in checks.iter_mut() {
+        if on_page(name, check)
+            && let Some(fields) = check.as_object_mut()
+        {
+            fields.shift_remove("docs");
+        }
+    }
+    Some(page)
 }
 
 /// A failure that may clear: a retry of the row may answer.
@@ -300,13 +347,14 @@ impl Scorecard {
 }
 
 /// What only the details view states of a Scorecard: the scan's identity
-/// (the repository, commit and Scorecard version that scored it), the checks
-/// the result lacks and its metadata.
-const DETAIL_FIELDS: [&str; 6] = [
+/// (the repository, commit and Scorecard version that scored it), its
+/// checks' documentation page, the checks the result lacks and its metadata.
+const DETAIL_FIELDS: [&str; 7] = [
     "owner",
     "repo",
     "commitSha",
     "version",
+    "docs",
     "leftOut",
     "metadata",
 ];

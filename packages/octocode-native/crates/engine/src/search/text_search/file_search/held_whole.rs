@@ -1,8 +1,8 @@
 //! A file with a line over the line buffer's bound, searched from its bytes held
 //! whole once, so that line is searched like any other.
 use super::{
-    BinaryDetection, CollectSink, CopiedRead, FILE_TERMS_MAX_BYTES, FileOutcome, FileSearcher,
-    MAX_BINARY_PREFIX_BYTES, MatchWork, build_searcher, is_leading_binary,
+    BinaryDetection, CollectSink, FileOutcome, FileSearcher, MAX_BINARY_PREFIX_BYTES, MatchWork,
+    build_searcher, is_leading_binary,
 };
 use grep_matcher::Matcher;
 use std::path::Path;
@@ -74,8 +74,6 @@ impl<M: Matcher> FileSearcher<'_, M> {
         sink.cancelled = self.cancelled;
         sink.written = written;
         sink.test_code = self.opts.test_code.as_ref().map(|scope| (scope, path));
-        sink.line_scope = self.opts.line_scope.as_ref().map(|scope| (scope, path));
-        sink.line_scope_bytes = Some(bytes);
         sink.source = Some(path);
         sink.inspect_deferred = self
             .opts
@@ -95,7 +93,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
         let binary_at = sink
             .binary_offset
             .filter(|offset| *offset != 0 && *offset <= MAX_BINARY_PREFIX_BYTES);
-        let mut outcome = match binary_at {
+        let outcome = match binary_at {
             None => FileOutcome::from(sink),
             Some(offset) => {
                 let prefix =
@@ -110,7 +108,6 @@ impl<M: Matcher> FileSearcher<'_, M> {
                 prefix_sink.cancelled = self.cancelled;
                 prefix_sink.written = written;
                 prefix_sink.source = Some(path);
-                prefix_sink.line_scope = self.opts.line_scope.as_ref().map(|scope| (scope, path));
                 let filled_prefix = filled
                     .as_deref()
                     .map(|filled| &filled[..prefix.len().min(filled.len())]);
@@ -128,16 +125,6 @@ impl<M: Matcher> FileSearcher<'_, M> {
                 outcome
             }
         };
-        if self.copy {
-            let kept =
-                usize::try_from(FILE_TERMS_MAX_BYTES).map_or(bytes.len(), |at| at.min(bytes.len()));
-            let eof = kept == bytes.len();
-            outcome.copied = Some(CopiedRead {
-                bytes: bytes[..kept].to_vec(),
-                eof,
-                written: written.to_vec(),
-            });
-        }
         Ok(outcome)
     }
 }

@@ -62,7 +62,7 @@ fn match_continuation_rejects_stale_snapshot() {
     // (the default), without any cursor.
     let restart = &octocode_runtime_base::test_support::checks::related_call(
         &page2,
-        "astSearch",
+        "structureSearch",
         |_| true,
     )["input"]["queries"][0];
     for cursor in ["page", "rowOffset", "snapshot", "scanOffset"] {
@@ -219,7 +219,8 @@ fn walk_row_channel(root: &std::path::Path, query: Value) -> Vec<Value> {
     let mut pages = Vec::new();
     let mut call = json!({"queries":[query]});
     loop {
-        let input = octocode_runtime_base::test_support::opened_input(ToolId::AstSearch, &call);
+        let input =
+            octocode_runtime_base::test_support::opened_input(ToolId::StructureSearch, &call);
         let out = run(root, input["queries"][0].clone()).expect("page");
         let next = out["next"]["nextPage"].clone();
         assert_eq!(

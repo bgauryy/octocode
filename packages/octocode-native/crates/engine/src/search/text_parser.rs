@@ -16,7 +16,7 @@ pub(crate) struct RawMatch {
     pub(crate) byte_offset: u32,
     /// [`TextSearchMatch::match_len`].
     pub(crate) match_len: u32,
-    /// [`relevance::line_rank`](super::declaration::line_rank) of the hit,
+    /// [`declaration::line_rank`](super::declaration::line_rank) of the hit,
     /// taken on its whole source line.
     pub(crate) rank: u32,
     /// [`TextSearchMatch::window_start`]: `line_text` is a window of its
@@ -98,7 +98,6 @@ pub(crate) fn assemble_file(
                 match_len: m.match_len,
                 value_digest: TextSearchMatch::digest_of(&m.line_text),
                 value: m.line_text,
-                count: None,
                 rank: Some(m.rank),
                 window_start: m.window_start,
             })
@@ -176,7 +175,6 @@ pub(crate) fn assemble_file(
                 match_len: m.match_len,
                 value,
                 value_digest,
-                count: None,
                 rank: Some(m.rank),
                 window_start: m.window_start,
             }
@@ -231,7 +229,6 @@ pub(crate) fn line_match_deferred(
         match_len,
         value: String::new(),
         value_digest,
-        count: None,
         rank: Some(rank),
         window_start: None,
     }

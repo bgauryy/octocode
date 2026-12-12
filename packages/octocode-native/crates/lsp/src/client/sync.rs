@@ -106,8 +106,7 @@ impl NativeLspClient {
         };
         let timeout_ms = u64::from(timeout_ms.unwrap_or(OPEN_READY_TIMEOUT_MS));
         let timeout_ms = self.load_deadline().map_or(timeout_ms, |deadline| {
-            let left = deadline.saturating_duration_since(self.inner.clock.now());
-            timeout_ms.min(u64::try_from(left.as_millis()).unwrap_or(u64::MAX))
+            timeout_ms.min(self.inner.clock.millis_until(deadline))
         });
         let readiness = self
             .inner

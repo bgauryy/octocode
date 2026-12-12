@@ -160,7 +160,10 @@ fn every_pr_view_keeps_source_target_and_merge_commits() {
         // A file list states how many files the pull request changes; the
         // other totals and the rest of the header are the summary read's.
         assert_eq!(row["changedFileCount"], 3);
-        for summary_only in ["commitCount", "title", "author", "createdAt", "additions"] {
+        // The first page names the pull request: its title and author ride
+        // the request that read the files.
+        assert_eq!((&row["title"], &row["author"]), (&json!("t"), &json!("a")));
+        for summary_only in ["commitCount", "createdAt", "additions"] {
             assert!(row.get(summary_only).is_none(), "{fields}: {row}");
         }
     }

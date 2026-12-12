@@ -106,29 +106,28 @@ fn folder_group(entry: &Value) -> Option<(&str, &Vec<Value>)> {
 /// workspace root, a subdirectory and a nested one. A localFetch row states
 /// only the path it was asked (dropped as an echo of the request).
 fn calls() -> Vec<(&'static str, Value)> {
+    calls_at(&|path| path.to_owned())
+}
+
+/// [`calls`] with each of its paths (`.`, `src`, `src/core`) spelled by `at`.
+fn calls_at(at: &dyn Fn(&str) -> String) -> Vec<(&'static str, Value)> {
     let mut calls = Vec::new();
-    for path in [".", "src", "src/core"] {
-        calls.push((
-            "localSearch",
-            json!({"path": path, "matchString": ["beta"]}),
-        ));
-        for view in [
-            "files",
-            "filesWithout",
-            "countLines",
-            "countMatches",
-            "relevance",
-            "matchOnly",
+    for relative in [".", "src", "src/core"] {
+        let path = at(relative);
+        for flags in [
+            "",
+            "--files-without-match",
+            "-l",
+            "-c",
+            "--count-matches",
+            "-o",
+            "-B 1 -A 1",
         ] {
             calls.push((
                 "localSearch",
-                json!({"path": path, "matchString": ["beta"], "view": view}),
+                json!({"rgCommand": format!("rg -i {flags} beta '{path}'")}),
             ));
         }
-        calls.push((
-            "localSearch",
-            json!({"path": path, "matchString": ["beta"], "contextLines": {"before": 1, "after": 1}}),
-        ));
         calls.push((
             "structureSearch",
             json!({"operation": "tree", "path": path, "maxDepth": 3}),
@@ -146,16 +145,19 @@ fn calls() -> Vec<(&'static str, Value)> {
             json!({"operation": "files", "path": path, "sort": {"by": "bytes"}}),
         ));
         calls.push((
-            "astSearch",
+            "structureSearch",
             json!({"operation": "match", "path": path, "rule": {"pattern": "beta()"}}),
         ));
-        for view in ["files", "countMatches"] {
+        for view in ["paths", "countMatches"] {
             calls.push((
-                "astSearch",
+                "structureSearch",
                 json!({"operation": "match", "path": path, "rule": {"pattern": "beta()"}, "view": view}),
             ));
         }
-        calls.push(("astSearch", json!({"operation": "symbols", "path": path})));
+        calls.push((
+            "structureSearch",
+            json!({"operation": "symbols", "path": path}),
+        ));
     }
     calls
 }
@@ -270,15 +272,15 @@ async fn a_missing_relative_path_names_the_base_it_was_resolved_against() {
     let absolute = workspace.workspace.to_string_lossy().into_owned();
     for (tool, query) in [
         ("localFetch", json!({"path": "core/lib.rs"})),
-        (
-            "localSearch",
-            json!({"path": "core", "matchString": ["beta"]}),
-        ),
+        ("localSearch", json!({"rgCommand": "rg -i beta core"})),
         (
             "structureSearch",
             json!({"operation": "tree", "path": "core"}),
         ),
-        ("astSearch", json!({"operation": "symbols", "path": "core"})),
+        (
+            "structureSearch",
+            json!({"operation": "symbols", "path": "core"}),
+        ),
     ] {
         let row = run(&runtime, tool, query.clone()).await;
         assert_eq!(row.status(), "error", "{tool} {query}: {}", row.data());
@@ -329,7 +331,7 @@ async fn an_lsp_note_names_a_file_as_rows_do() {
 }
 
 /// Outside the workspace every local tool and view (`localSearch`,
-/// `structureSearch`, `astSearch`, `lspSearch`) names every path from its
+/// `structureSearch`, `lspSearch`) names every path from its
 /// row's `root`: each stated path, a folder group's folder + name included,
 /// joined to that root names an existing file or directory and is accepted by
 /// `localFetch` or `structureSearch`, from the tree's top, a subdirectory and
@@ -362,17 +364,10 @@ async fn every_listed_entry_outside_the_workspace_is_its_folder_and_name_from_th
         ),
     )]);
     octocode_engine::stamp::settle_written_so_far();
-    let mut outside_calls = calls()
-        .into_iter()
-        .map(|(tool, mut query)| {
-            let sub = match query["path"].as_str().unwrap_or(".") {
-                "." => "",
-                other => other,
-            };
-            query["path"] = json!(outside.workspace.join(sub));
-            (tool, query)
-        })
-        .collect::<Vec<_>>();
+    let mut outside_calls = calls_at(&|relative| {
+        let sub = if relative == "." { "" } else { relative };
+        outside.workspace.join(sub).to_string_lossy().into_owned()
+    });
     if node_available() {
         let lib = outside.workspace.join("src/core/lib.rs");
         for view in ["content", "files"] {

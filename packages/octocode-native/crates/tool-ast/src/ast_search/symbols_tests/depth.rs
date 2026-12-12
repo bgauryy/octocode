@@ -89,25 +89,24 @@ fn walked(page: &Value) -> Vec<String> {
 /// ([`octocode_runtime_base::response::hoist`]). Returns the raw pages in
 /// the order reached.
 fn walk_within(root: &std::path::Path, row: Value, window: usize) -> Vec<Value> {
-    let (paths, security) = simple_policy(root);
+    let (paths, _) = simple_policy(root);
     let mut pages = Vec::new();
-    checks::walker::walk("astSearch", json!({"queries":[row]}), |call| {
-        let input = opened_input(ToolId::AstSearch, call);
+    checks::walker::walk("structureSearch", json!({"queries":[row]}), |call| {
+        let input = opened_input(ToolId::StructureSearch, call);
         let row = &input["queries"][0];
-        let query: octocode_contract_types::AstSearchQuery =
+        let query: octocode_tools_shared::structure_rows::CodeShape =
             serde_json::from_value(row.clone()).expect("typed row");
         let out = super::super::execute_ast(
             octocode_runtime_base::test_support::BUILD_IDENTITY,
             &query,
             &paths,
-            &security,
             &NeverCancel,
             Some(window),
         )
         .unwrap_or_else(|error| panic!("{row} failed: {error:?}"));
         let page = checks::Page {
             output: octocode_runtime_base::test_support::published(
-                ToolId::AstSearch,
+                ToolId::StructureSearch,
                 &stated(&out),
             ),
             rows: walked(&out),
@@ -160,6 +159,31 @@ fn depth_one_lists_the_rows_the_full_outline_shows_unindented() {
     assert_eq!(identities(&page), top, "{page}");
 }
 
+/// A kind filter does not lift a nested declaration to the top level: a
+/// function inside a method stays below depth 1 when `symbolKinds` drops
+/// the method, and the pages after the first list it.
+#[test]
+fn a_kind_filter_leaves_a_nested_function_below_depth_one() {
+    let root = Fixture::new();
+    let file = root.0.join("module.ts");
+    std::fs::write(&file, MODULE).expect("source");
+    let kinds = json!({"symbolKinds": ["function"]});
+    let all = listed(&outline(&root.0, &file, kinds.clone()));
+    let names = |rows: &[Listed]| {
+        rows.iter()
+            .map(|row| row.identity.1.clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        names(&all).iter().any(|name| name == "inner"),
+        "the nested function is in the filtered outline: {all:?}"
+    );
+    let mut bounded = kinds;
+    bounded["maxDepth"] = json!(1);
+    let page = outline(&root.0, &file, bounded);
+    assert_eq!(names(&listed(&page)), ["beta"], "{page}");
+}
+
 /// Depth N lists N levels; each listed row at the bound counts every
 /// declaration below it, no other row counts any, and the counts sum to
 /// the rows the page leaves out.
@@ -205,8 +229,8 @@ fn each_row_at_the_bound_counts_what_it_holds_below_and_the_counts_sum_to_the_re
 #[test]
 fn walking_a_depth_bounded_outline_delivers_the_full_outline_once() {
     let root = Fixture::new();
-    std::fs::write(root.0.join("a.ts"), module(40)).expect("source");
-    std::fs::write(root.0.join("b.ts"), module(25)).expect("source");
+    std::fs::write(root.0.join("a.ts"), module(60)).expect("source");
+    std::fs::write(root.0.join("b.ts"), module(40)).expect("source");
     for path in [root.0.join("a.ts"), root.0.clone()] {
         let row = json!({"operation":"symbols","path":path.to_string_lossy()});
         // Each declaration's depth in the full outline: a page never cuts a
@@ -327,7 +351,7 @@ fn a_bound_past_the_deepest_declaration_changes_nothing() {
 #[test]
 fn max_depth_on_symbols_is_kept_and_not_called_dropped() {
     let (input, notes) = octocode_runtime_base::contracts::normalized_input(
-        "astSearch",
+        "structureSearch",
         json!({"queries":[{"operation":"symbols","path":"src","maxDepth":1}]}),
     );
     assert_eq!(input["queries"][0]["maxDepth"], 1, "{input}");

@@ -9,7 +9,6 @@ mod listing;
 mod memo;
 mod probe;
 pub mod publish;
-pub mod selected;
 use cut::Move;
 use listing::Listing;
 use octocode_contract_types::{
@@ -17,7 +16,6 @@ use octocode_contract_types::{
     StructureSearchView,
 };
 use octocode_runtime_base::response::result::Continuation;
-pub use selected::Output;
 mod resume;
 mod rows;
 mod standing;
@@ -51,6 +49,7 @@ const WALK_BUDGET: std::time::Duration = octocode_engine::scan_budget::SCAN_TIME
 
 use octocode_runtime_base::response::result::ToolError;
 use octocode_tools_shared::display_name;
+use octocode_tools_shared::structure_rows::ListingRow;
 use serde_json::{Value, json};
 
 /// The policy error for `requested`; a missing path also leads to a tree of
@@ -298,7 +297,7 @@ fn end_window(
 /// Execute one typed row. The runtime parses the validated row with its
 /// shared `parse_query`, so a shape mismatch has one code across tools.
 pub fn execute_structure(
-    query: &StructureSearchQuery,
+    query: &ListingRow,
     paths: &octocode_runtime_base::policy::path::PathPolicy,
     security: &octocode_runtime_base::security::ContentSecurity,
     cancellation: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
@@ -308,7 +307,7 @@ pub fn execute_structure(
 }
 
 pub fn execute_structure_with_index(
-    query: &StructureSearchQuery,
+    query: &ListingRow,
     paths: &octocode_runtime_base::policy::path::PathPolicy,
     security: &octocode_runtime_base::security::ContentSecurity,
     cancellation: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
@@ -329,7 +328,7 @@ pub fn execute_structure_with_index(
 /// [`execute_structure`] with the listing walk's time budget named.
 #[cfg(test)]
 fn execute_structure_within(
-    query: &StructureSearchQuery,
+    query: &ListingRow,
     paths: &octocode_runtime_base::policy::path::PathPolicy,
     security: &octocode_runtime_base::security::ContentSecurity,
     cancellation: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
@@ -348,7 +347,7 @@ fn execute_structure_within(
 }
 
 fn execute_structure_within_index(
-    query: &StructureSearchQuery,
+    query: &ListingRow,
     paths: &octocode_runtime_base::policy::path::PathPolicy,
     security: &octocode_runtime_base::security::ContentSecurity,
     cancellation: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
@@ -357,7 +356,7 @@ fn execute_structure_within_index(
     index_store: Option<&dyn octocode_engine::search::trigram_index::IndexPersistence>,
 ) -> Result<Value, ToolError> {
     match query {
-        StructureSearchQuery::Tree(query) => listing::execute_listing(
+        ListingRow::Tree(query) => listing::execute_listing(
             query,
             paths,
             security,
@@ -366,7 +365,7 @@ fn execute_structure_within_index(
             budget,
             index_store,
         ),
-        StructureSearchQuery::Files(query) => {
+        ListingRow::Files(query) => {
             // A duration back from now resolves once, here: every walk,
             // page cursor and lead of the query applies the same bounds.
             let (query, window) =

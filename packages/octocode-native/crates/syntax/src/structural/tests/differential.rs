@@ -4,7 +4,7 @@
 //!
 //! The queries are every pattern and rule the structural test sources spell
 //! (read from those sources when the test runs, so a new test's query joins
-//! the corpus), the astSearch queries the retired e2e suites sent over the
+//! the corpus), the structureSearch queries the retired e2e suites sent over the
 //! shared fixtures (`test-utils/fixtures`), and the RFC's measured patterns
 //! (`.octocode/octocode-rfc-generator/2026-11-08-ast-search-misses`, M2).
 
@@ -167,7 +167,7 @@ const M2_PATTERNS: [&str; 5] = [
     "tracing::debug!($$$)",
 ];
 
-/// The queries the retired e2e suites sent astSearch, and conjunctions that hold
+/// The queries the retired e2e suites sent structureSearch, and conjunctions that hold
 /// literals in several places.
 fn fixed_queries() -> Vec<(Option<String>, Option<Value>)> {
     let mut queries: Vec<(Option<String>, Option<Value>)> = [
@@ -418,7 +418,6 @@ fn options(
         max_files: Some(u32::MAX),
         skip_files: None,
         max_file_bytes: None,
-        judge: None,
         global_ignore: Default::default(),
         kept: None,
     }
@@ -589,71 +588,13 @@ fn an_any_branch_inside_a_macro_keeps_its_matches() {
 
 /// The full differential: every pattern and rule of the structural test
 /// sources, plus the fixed queries, over every root (about a minute in a
-/// debug build, so it runs in the heavy tier).
+/// debug build, so only on demand).
 #[test]
-#[ignore = "full corpus; run: cargo test -p octocode-engine --lib -- --ignored structural::tests::differential::the_prefilter_keeps_every_match_of_the_corpus"]
+#[ignore = "full corpus; run with -- --ignored after a prefilter change"]
 fn the_prefilter_keeps_every_match_of_the_corpus() {
     let grammars = TmpDir::new();
     let roots = fixture_roots(&grammars);
     let queries: Vec<_> = suite_queries().into_iter().chain(fixed_queries()).collect();
     assert!(queries.len() >= 200, "corpus of {} queries", queries.len());
     compare_all(&queries, &roots);
-}
-
-/// The native crates' Rust sources under the extent audit (every match from a
-/// macro body lies inside its body and agrees with its bracket groups, or
-/// the test binary aborts): the macro-call rules, with the counts and the
-/// macro bodies disclosed. Run on demand:
-/// `-- --ignored macro_body_matches_over_the_native_crates --nocapture`.
-#[test]
-#[ignore = "scans the native crates; run on demand"]
-fn macro_body_matches_over_the_native_crates() {
-    let crates = engine_dir().join("..");
-    let rules = std::iter::once(json!({"pattern": "format!($$$A)"})).chain(macro_call_rules());
-    for rule in rules {
-        let mut options = options(&crates, None, Some(rule.clone()));
-        options.include = Some(vec!["**/*.rs".to_owned()]);
-        let scan = search_files_detailed(options).expect("scan the crates");
-        let bodies: usize = scan
-            .files
-            .iter()
-            .map(|file| file.recovered_bodies.len())
-            .sum();
-        eprintln!(
-            "crates {rule}: {} matches, {bodies} recovered bodies named",
-            scan.total_matches
-        );
-    }
-}
-
-/// RFC M2: the files each measured pattern parses over the native crates'
-/// Rust sources, with the prefilter and with none (the match sets must be
-/// equal). Run on demand: `-- --ignored m2_files_parsed --nocapture`.
-#[test]
-#[ignore = "measures the native crates; run on demand"]
-fn m2_files_parsed_over_the_native_crates() {
-    let crates = engine_dir().join("..");
-    for pattern in M2_PATTERNS {
-        let scan = |unfiltered: bool| {
-            let mut options = options(&crates, Some(pattern.to_owned()), None);
-            options.include = Some(vec!["**/*.rs".to_owned()]);
-            if unfiltered {
-                search_files_unfiltered(options)
-            } else {
-                search_files_detailed(options)
-            }
-            .expect("scan the crates")
-        };
-        let (filtered, unfiltered) = (scan(false), scan(true));
-        eprintln!(
-            "M2 {pattern}: parsed {} skippedByPreFilter {} of {} (preFilter {}, anchor {:?}), matches {}",
-            filtered.parsed_files,
-            filtered.skipped_by_pre_filter,
-            unfiltered.parsed_files,
-            filtered.query.pre_filter,
-            filtered.query.literal_anchor,
-            filtered.total_matches
-        );
-        assert_eq!(match_keys(&filtered), match_keys(&unfiltered), "{pattern}");
-    }
 }

@@ -220,7 +220,7 @@ A token exported only in your shell profile can be missed when an editor launche
 
 ## Tool availability: CLI and MCP
 
-The CLI has 14 tools by default. MCP starts with 7: the external section.
+The CLI has 13 tools by default. MCP starts with 7: the external section.
 
 Choose the MCP tools in one of two ways:
 
@@ -230,7 +230,7 @@ Choose the MCP tools in one of two ways:
 | Section | MCP tools | Availability |
 |---|---|---|
 | External (GitHub and packages) | `ghSearchRepo`, `ghSearchCode`, `ghStructure`, `ghGetFileContent`, `ghSearchHistory`, `ghGetHistoryItem`, `artifactSearch` | Always on under `default`. |
-| Local | `structureSearch`, `localSearch`, `localFetch`, `astSearch`, `lspSearch` | Off by default on MCP. Set `local.enabled=true` (`OCTOCODE_ENABLE_LOCAL=true`). [Turn local tools on](#turn-local-tools-on) |
+| Local | `structureSearch`, `localSearch`, `localFetch`, `lspSearch` | Off by default on MCP. Set `local.enabled=true` (`OCTOCODE_ENABLE_LOCAL=true`). [Turn local tools on](#turn-local-tools-on) |
 | Local (clone) | `ghCloneRepo` | Set `tools.enableClone=true` (`OCTOCODE_ENABLE_CLONE=true`) with `local.enabled=true`. Requires `storage.mode=persistent` on both CLI and MCP. |
 | Security | `securityCheck` | Off by default on MCP. Set `tools.enableSecurity=true` (`OCTOCODE_ENABLE_SECURITY=true`). [Advisory egress](SECURITY.md#advisory-egress) |
 | Clasify | `clasify` | On whenever a nonblank `OCTOCODE_TYPESAFE_KEY` is set (CLI and MCP); exclude on MCP with `tools.disabled` or the `local` / `github` presets. |
@@ -246,16 +246,16 @@ Set `tools.preset` (`OCTOCODE_TOOLS_PRESET`) in global or MCP `env` configuratio
 <!-- tool-presets-table:start (generated from the config and tool contracts; do not edit) -->
 | Preset | MCP tools | Count |
 |---|---|---:|
-| `default` | The external section, plus each section its own setting turns on ([table above](#tool-availability-cli-and-mcp)) | 7–15 |
-| `full` | Every released tool | 15 |
-| `local` | `localSearch`, `structureSearch`, `astSearch`, `localFetch`, `lspSearch` | 5 |
+| `default` | The external section, plus each section its own setting turns on ([table above](#tool-availability-cli-and-mcp)) | 7–14 |
+| `full` | Every released tool | 14 |
+| `local` | `localSearch`, `structureSearch`, `localFetch`, `lspSearch` | 4 |
 | `github` | `ghSearchRepo`, `ghSearchCode`, `ghStructure`, `ghGetFileContent`, `ghSearchHistory`, `ghGetHistoryItem` | 6 |
 <!-- tool-presets-table:end -->
 
 Preset rules:
 
 - Any preset other than `default` overrides `tools.enabled`, `tools.disabled`, `local.enabled`, `tools.enableClone`, and `tools.enableSecurity`, logging a warning for each overridden setting that is set.
-- Under `full`, `clasify` still requires `OCTOCODE_TYPESAFE_KEY` (14 tools without it) and `ghCloneRepo` requires persistent storage.
+- Under `full`, `clasify` still requires `OCTOCODE_TYPESAFE_KEY` (13 tools without it) and `ghCloneRepo` requires persistent storage.
 - `local` keeps everything on-machine (omitting `ghCloneRepo` and `clasify`); `github` keeps GitHub readers only (omitting `artifactSearch` and `ghCloneRepo`).
 - Home or process only (`octocode-mcp install --ide <id> --preset full` or `octocode-mcp config set tools.preset full`); workspaces cannot set a preset, and the CLI ignores it. Restart MCP after changing.
 
@@ -291,7 +291,7 @@ Every `.octocoderc` setting and contract-declared environment variable:
 | `local.allowedPaths` | `ALLOWED_PATHS` | list | `[]` | no | no | Extra absolute or home-relative roots added to the allowed roots (workspace root and OCTOCODE_HOME). The environment value is a comma-separated list. |
 | `local.workspaceRoot` | `WORKSPACE_ROOT` | path | `the working directory` | no | no | Optional absolute or home-relative workspace root. |
 | `local.graphHome` | `OCTOCODE_GRAPH_HOME` | path | `<workspace>/.octocode/graph` | no | no | Directory in which graphBuild keeps its snapshots, in place of the workspace's .octocode/graph, shared by every workspace: a build then writes nothing in the repository and can scan any allowed directory, such as a ghCloneRepo checkout. Octocode creates the directory if needed and writes only in its own octocode-graph folder there, never reading or removing anything else; the setting grants local tools no read access to it. A build of a path that contains it is refused. Home-only, so a repository cannot choose where Octocode writes. |
-| `tools.preset` | `OCTOCODE_TOOLS_PRESET` | default \| full \| local \| github | `default` | no | no | Which tools the octocode-mcp MCP server lists. default: the other tool settings decide, as without a preset. full: every released tool that can run here (clasify needs its key, ghCloneRepo persistent storage). local: the local filesystem tools only (localSearch, structureSearch, astSearch, localFetch, lspSearch), so nothing leaves the machine. github: the GitHub readers only (ghSearchRepo, ghSearchCode, ghStructure, ghGetFileContent, ghSearchHistory, ghGetHistoryItem). Any preset but default ignores tools.enabled, tools.disabled, local.enabled, tools.enableClone and tools.enableSecurity, with a warning for each one set. The CLI ignores this setting. Restart MCP after changing it. Home-only, so a repository cannot choose a preset. |
+| `tools.preset` | `OCTOCODE_TOOLS_PRESET` | default \| full \| local \| github | `default` | no | no | Which tools the octocode-mcp MCP server lists. default: the other tool settings decide, as without a preset. full: every released tool that can run here (clasify needs its key, ghCloneRepo persistent storage). local: the local filesystem tools only (localSearch, structureSearch, localFetch, lspSearch), so nothing leaves the machine. github: the GitHub readers only (ghSearchRepo, ghSearchCode, ghStructure, ghGetFileContent, ghSearchHistory, ghGetHistoryItem). Any preset but default ignores tools.enabled, tools.disabled, local.enabled, tools.enableClone and tools.enableSecurity, with a warning for each one set. The CLI ignores this setting. Restart MCP after changing it. Home-only, so a repository cannot choose a preset. |
 | `tools.enabled` | `TOOLS_TO_RUN` | list | `unset (every tool)` | no | yes | Strict MCP tool allowlist; other MCP prerequisites still apply. The CLI ignores this list. |
 | `tools.disabled` | `DISABLE_TOOLS` | list | `unset (none)` | no | yes | Tools removed from MCP discovery and admission. The CLI ignores this list. |
 | `tools.enableClone` | `OCTOCODE_ENABLE_CLONE` | boolean | `false` | no | only `false` | Expose ghCloneRepo through MCP, with the local tools that read its checkout (local.enabled). CLI remains available. Clone execution requires persistent storage on both surfaces. Restart MCP after changing this setting. |
@@ -300,7 +300,7 @@ Every `.octocoderc` setting and contract-declared environment variable:
 | `lsp.autoInstall` | `OCTOCODE_LSP_AUTO_INSTALL` | prompt \| off \| auto | `prompt` | no | no | Whether `octocode-mcp lsp-server install` can download a managed language server: prompt (ask), off, or auto. |
 | `lsp.trustProjectConfig` | `OCTOCODE_TRUST_PROJECT_LSP_CONFIG` | boolean | `false` | no | no | Trust a project .octocode/lsp-servers.json. Security-sensitive: a trusted project configuration can launch server binaries. |
 | `lsp.trustFetchedCode` | `OCTOCODE_LSP_TRUST_FETCHED_CODE` | boolean | `false` | no | only `false` | Let lspSearch start language servers on code Octocode fetched: ghCloneRepo and ghStructure materialize checkouts and URL captures under its home. Off by default, because a language server can run code from the repository it opens; text, AST and graph tools read that code without running anything. Security-sensitive: turning it on lets a repository you fetched run code on this machine when lspSearch opens it. Home-only, so a repository cannot turn it on. |
-| `lsp.prewarm` | `OCTOCODE_LSP_PREWARM` | targeted \| all \| off | `targeted` | no | yes | Language-server prewarm: targeted, once the session made its first lspSearch call, warms the server of the file a localSearch, localFetch or astSearch row names and of an lspSearch call the response offers, and starts a server when a local tool row names a project manifest (Cargo.toml, package.json, go.mod, a lsp-servers.json rootMarkers entry; not one under dependency or build directories); all does so from the first call, also warms files named by other local tools and, at MCP initialize, the workspace's top three languages; off disables prewarm. A one-shot CLI call never prewarms, and a prewarmed server downloads no Go module (GOPROXY=off). Only languages with a configured server start, and each start indexes a whole project: a session that never calls lspSearch starts none under targeted, and its first lspSearch call starts its server cold. |
+| `lsp.prewarm` | `OCTOCODE_LSP_PREWARM` | targeted \| all \| off | `targeted` | no | yes | Language-server prewarm: targeted, once the session made its first lspSearch call, warms the server of the file a localSearch, localFetch or structureSearch match, syntaxTree or symbols row names and of an lspSearch call the response offers, and starts a server when a local tool row names a project manifest (Cargo.toml, package.json, go.mod, a lsp-servers.json rootMarkers entry; not one under dependency or build directories); all does so from the first call, also warms files named by other local tools and, at MCP initialize, the workspace's top three languages; off disables prewarm. A one-shot CLI call never prewarms, and a prewarmed server downloads no Go module (GOPROXY=off). Only languages with a configured server start, and each start indexes a whole project: a session that never calls lspSearch starts none under targeted, and its first lspSearch call starts its server cold. |
 | `output.redactEmails` | `OCTOCODE_REDACT_EMAILS` | boolean | `false` | no | only `true` | Mask email addresses in GitHub tool results, such as commit authors, and in sources clasify captures. Local tool results keep them. |
 | `output.redactUuid` | `OCTOCODE_REDACT_UUID` | boolean | `false` | no | only `true` | Mask UUIDs (8-4-4-4-12 hexadecimal) in every tool result. Off by default: a UUID is an identifier, not a secret. |
 | `output.minifyDefault` | `OCTOCODE_MINIFY_DEFAULT` | boolean | `false` | no | yes | false: a localFetch or ghGetFileContent read that omits view is served exact, to quote. true: it is minified instead: comments and spare whitespace stripped, source line numbers kept, and each such row says minified: true; a matchString read still searches the exact source and is served exact when minifying would change a match. view: content or compact always wins. |

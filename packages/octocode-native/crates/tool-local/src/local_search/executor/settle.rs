@@ -105,6 +105,19 @@ pub(super) fn settle_row(
         );
     }
     warnings.extend(rows.notes);
+    // A search for what a pattern does not match counts a masked secret value
+    // as not matching: the pattern is never searched inside one.
+    let negated = local_search_query::invert_match(query) == Some(true)
+        || local_search_query::view(query) == View::FilesWithout;
+    if negated
+        && !empty
+        && let Some(masked) = stats.masked_spans.filter(|spans| *spans > 0)
+    {
+        warnings.push(format!(
+            "{}: a line or file whose match sits in one is counted as without it.",
+            super::super::coverage::masked_unsearched(masked)
+        ));
+    }
     // A sparse checkout holds only some of its repository: a miss here is
     // no absence from it.
     let sparse = octocode_tools_shared::clone_scope::sparse_miss::coverage(page.root);
@@ -116,30 +129,6 @@ pub(super) fn settle_row(
     // An empty page states one recovery: the first cause that explains the
     // miss, proven causes first.
     let mut recovery = Recovery::default();
-    // A key path that left out every file in scope: the same search without
-    // it reads them.
-    if empty && let Some(hint) = coverage.key_path_miss_hint() {
-        let lead = restart_lead(query, json!({"keyPath": null}))?;
-        recovery.offer(hint, Some(("withoutKeyPath", lead)));
-    }
-    // A key path that left out every line holding the term in the files it
-    // read: how many lines hold it outside the key path is the cause, and
-    // the same search without it the lead, before any wider walk that
-    // keeps the key path.
-    if empty
-        && stats.files_searched > 0
-        && let Some(key_path) = local_search_query::key_path(query)
-        && let Some(lines) = lines_outside_key_path(scope, query)
-    {
-        let lead = restart_lead(query, json!({"keyPath": null}))?;
-        recovery.offer(
-            format!(
-                "{} match outside keyPath `{key_path}` in the files searched; the related[] call searches without it.",
-                octocode_engine::text::counted(lines, "line", "lines")
-            ),
-            Some(("withoutKeyPath", lead)),
-        );
-    }
     // A test-code scope that left code out may have left out every hit:
     // the same search over all code is offered, not run.
     if empty
@@ -260,8 +249,6 @@ pub(super) fn settle_row(
             &json!({
                 "view": "countMatches",
                 "contextLines": null,
-                "unique": null,
-                "limit": null,
             }),
         )?;
         let calls = next.get_or_insert_with(|| json!({}));
@@ -295,34 +282,13 @@ pub(super) fn settle_row(
     })
 }
 
-/// Lines holding the term in `query`'s scope without its `keyPath`, counted
-/// in the engine's count mode; `None` when none does or the count failed.
-fn lines_outside_key_path(
-    scope: &PageScope<'_, impl CancellationCheck>,
-    query: &octocode_contract_types::LocalSearchQuery,
-) -> Option<u32> {
-    let without = local_search_query::edited(
-        query,
-        &json!({"keyPath": null, "view": "countLines", "contextLines": null}),
-    )
-    .ok()?;
-    let stats = super::count_scope(
-        &without,
-        (scope.paths, scope.security.limits()),
-        scope.cancel,
-        (None, 0),
-    )?;
-    stats.matched_lines.filter(|lines| *lines > 0)
-}
-
 /// Whether a count view's totals are `query`'s: its hits are lines or
-/// matches a count counts, not unique spans or files without a hit.
+/// matches a count counts, not files without a hit.
 fn totals_by_count(query: &octocode_contract_types::LocalSearchQuery) -> bool {
-    match local_search_query::view(query) {
-        View::Content | View::Files => true,
-        View::MatchOnly => local_search_query::unique(query) == local_search_query::Unique::Off,
-        _ => false,
-    }
+    matches!(
+        local_search_query::view(query),
+        View::Content | View::Files | View::MatchOnly
+    )
 }
 
 /// How a list or count view's page groups its files by directory
@@ -349,7 +315,7 @@ fn test_code_hint(excluded: octocode_engine::types::TestCodeExcluded, only: bool
         left_out.push(format!("{} hit line(s)", excluded.lines));
     }
     format!(
-        "The testCode scope left out {code} code: {} (testCodeExcluded); the related[] call with testCode \"include\" searches all code.",
+        "The test-code scope left out {code} code: {} (testCodeExcluded); the related[] call with --tests=include searches all code.",
         left_out.join(" and ")
     )
 }
@@ -428,12 +394,7 @@ pub(crate) fn search_stats(
     // since its rows group by directory and a claim cites the count.
     let shows_hits = matches!(
         view,
-        View::Content
-            | View::Files
-            | View::MatchOnly
-            | View::CountLines
-            | View::CountMatches
-            | View::Relevance
+        View::Content | View::Files | View::MatchOnly | View::CountLines | View::CountMatches
     );
     SearchStats {
         total_occurrences: counted(scanned.match_count),

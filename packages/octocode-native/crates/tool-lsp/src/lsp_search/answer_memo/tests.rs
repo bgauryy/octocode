@@ -29,17 +29,12 @@ fn kept_weight_charges_exact_value_heap_without_rendering_json() {
         ],
         "partialReasons": ["cfgGatedFiles"],
     });
-    let about = vec!["src/lib.rs".to_owned(), "src/generated/types.rs".to_owned()];
-    let about_heap: usize = about
-        .iter()
-        .map(|s| std::mem::size_of::<String>() + s.len())
-        .sum();
     let wire_bytes = serde_json::to_vec(&row).expect("json bytes").len();
 
-    let weight = kept_bytes(&row, &about);
+    let weight = kept_bytes(&row);
     assert_eq!(
         weight,
-        std::mem::size_of::<Kept>() + octocode_engine::json_size::heap_bytes(&row) + about_heap
+        std::mem::size_of::<Kept>() + octocode_engine::json_size::heap_bytes(&row)
     );
     assert!(
         weight > wire_bytes,
@@ -49,7 +44,7 @@ fn kept_weight_charges_exact_value_heap_without_rendering_json() {
     let memo = PageMemo::with_budget(test_budget!(4_096));
     let key = "lsp-answer:k1:state1".to_owned();
     let policy = "policy-1".to_owned();
-    store_kept(&memo, key.clone(), policy.clone(), &row, about.clone());
+    store_kept(&memo, key.clone(), policy.clone(), &row);
     assert_eq!(
         memo.contents().1,
         weight + key.len() + policy.len(),
@@ -66,13 +61,7 @@ fn kept_weight_charges_exact_value_heap_without_rendering_json() {
     let dense_wire = serde_json::to_vec(&dense_row).expect("dense bytes").len();
     let tight = PageMemo::with_budget(test_budget!(1_024));
     assert!(dense_wire < tight.budget_limit());
-    assert!(kept_bytes(&dense_row, &[]) > tight.budget_limit());
-    store_kept(
-        &tight,
-        "lsp-answer:dense".into(),
-        "p".into(),
-        &dense_row,
-        vec![],
-    );
+    assert!(kept_bytes(&dense_row) > tight.budget_limit());
+    store_kept(&tight, "lsp-answer:dense".into(), "p".into(), &dense_row);
     assert!(tight.contents().0.is_empty());
 }

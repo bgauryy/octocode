@@ -49,13 +49,17 @@ pub use util::{github_repository, github_slug};
 
 pub(crate) use http::{RegistryClient, RegistryLifetime, Reread};
 use octocode_io::budget::RequestBudget;
+pub(crate) use packagist::is_branch;
 pub use share::CallShare;
 pub(crate) use share::{Shared, SharedBody};
+#[cfg(test)]
 use versions::is_range;
 pub use versions::suggested;
 #[cfg(test)]
 pub(crate) use versions::version_not_found;
-pub(crate) use versions::{VersionOrder, order_of};
+pub(crate) use versions::{
+    VersionOrder, VersionSpec, bare, lookup_text, order_of, read_as, reading_of, spec_of, unpinned,
+};
 
 pub struct ArtifactProviderContext<'a> {
     pub http: &'a dyn ArtifactHttp,
@@ -107,7 +111,10 @@ pub async fn execute_artifact(
     // An ecosystem that takes exact versions has no range to resolve: a
     // range is refused as such, never looked up as a version.
     if let Some(version) = artifact_search_query::version(query)
-        && is_range(version)
+        && matches!(
+            spec_of(artifact_search_query::artifact_type(query), version),
+            VersionSpec::Range(_)
+        )
     {
         let ecosystem = artifact_type::as_str(artifact_search_query::artifact_type(query));
         if version_support(ecosystem) == Some("exact") {
@@ -146,6 +153,15 @@ pub async fn execute_artifact(
         ArtifactType::Maven => maven::maven(query, &state, &client).await,
         ArtifactType::Nuget => nuget::nuget(query, &state, &client).await,
     }?;
+    // A version written as this registry does not write it says how it was read.
+    if let Some(requested) = artifact_search_query::version(query) {
+        for artifact in &mut page.artifacts {
+            let reading = artifact.version.as_deref().and_then(|read| {
+                reading_of(artifact_search_query::artifact_type(query), requested, read)
+            });
+            artifact.disclosures.extend(reading);
+        }
+    }
     // A source link below a ref names its directory only once the ref's end
     // is known. A search summary states no directory, so it asks nothing for
     // one.

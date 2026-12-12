@@ -1,7 +1,7 @@
 use super::ast_search_query_symbols;
 use super::outline::{Outline, OutlineFile, declarations, reduce_document};
 use ignore::gitignore::Gitignore;
-use octocode_contract_types::AstSearchQuerySymbols;
+use octocode_contract_types::StructureSearchQuerySymbols;
 use octocode_engine::types::GraphFactsScanOptions;
 use octocode_runtime_base::policy::prune::DefaultsFlag;
 use octocode_runtime_base::response::result::ToolError;
@@ -13,7 +13,7 @@ use serde_json::json;
 
 /// The engine walk options a directory outline scans with.
 fn directory_scan_options(
-    q: &AstSearchQuerySymbols,
+    q: &StructureSearchQuerySymbols,
     canonical: &std::path::Path,
     global_ignore: octocode_engine::search::walk::GlobalIgnore,
 ) -> GraphFactsScanOptions {
@@ -44,7 +44,7 @@ fn directory_scan_options(
 /// Every file's declarations under a directory (see [`outline_walked`]).
 #[cfg(test)]
 pub(crate) fn outline_directory(
-    q: &AstSearchQuerySymbols,
+    q: &StructureSearchQuerySymbols,
     canonical: &std::path::Path,
     paths: &PathPolicy,
     cancel: &dyn CancellationCheck,
@@ -67,6 +67,8 @@ pub(super) struct DirectoryWalk {
     pub(super) walk_errors: (u32, u32),
     /// The global ignore rules of the call that walked.
     global_ignore: octocode_engine::search::walk::GlobalIgnore,
+    /// The query's `extensions` no listed file is outlined by.
+    pub(super) unread_extensions: std::collections::BTreeSet<String>,
     /// The directories the walk admitted, in no order: an entry added or
     /// removed in one changes its stamp ([`super::continuation::Continuation::proof`]).
     pub(super) dirs: Vec<std::path::PathBuf>,
@@ -75,7 +77,7 @@ pub(super) struct DirectoryWalk {
 /// Walk a directory outline's candidates once; the page scans that walk
 /// and a continuation reads it to key the set its first page stored.
 pub(super) fn walk_directory(
-    q: &AstSearchQuerySymbols,
+    q: &StructureSearchQuerySymbols,
     canonical: &std::path::Path,
     (paths, scoped): (
         &PathPolicy,
@@ -91,6 +93,9 @@ pub(super) fn walk_directory(
     let outlined = octocode_syntax::signatures::languages::RegistryView::installed()
         .extensions(octocode_engine::text::analysis::AnalysisOperation::Declarations);
     let mapped = mapped_files(q, canonical)?;
+    // A file `extensions` leaves out is none of the outline's, as one
+    // `include` leaves out.
+    let only = ast_search_query_symbols::extensions(q);
     // `include` keeps the files `match` keeps by it: the engine's outline
     // walk takes no include globs, so this walk's admission applies the
     // same compiled set, before the path policy is asked (a file the globs
@@ -113,7 +118,9 @@ pub(super) fn walk_directory(
     let admit_entry = |path: &std::path::Path, file_type: Option<std::fs::FileType>| {
         // The entry's extension is read once, however many checks ask.
         let verdict = std::cell::OnceCell::new();
-        if file_type.is_some_and(|kind| !kind.is_dir()) && !globs.includes(path, false) {
+        if file_type.is_some_and(|kind| !kind.is_dir()) && !globs.includes(path, false)
+            || !only.admits(path, file_type)
+        {
             return false;
         }
         let is_outlinable =
@@ -161,9 +168,28 @@ pub(super) fn walk_directory(
     // file only when it is outlinable.
     admission.record_left_out(
         (&files.ignored, &files.hidden, &files.pruned_dirs),
-        |path| globs.includes(path, false) && outlinable(&outlined, mapped.as_ref(), path),
+        |path| {
+            globs.includes(path, false)
+                && only.keeps(path)
+                && outlinable(&outlined, mapped.as_ref(), path)
+        },
     );
+    // Said by the page that opens the outline; `parserGlobs` can map any
+    // name, so a listing cut before its scope ended cannot tell.
+    let unread_extensions =
+        if ast_search_query_symbols::scan_offset(q) > 0 || (mapped.is_some() && files.was_capped) {
+            Default::default()
+        } else {
+            only.unread(
+                |extension| outlined.iter().any(|read| read == extension),
+                files
+                    .entries
+                    .iter()
+                    .map(|entry| std::path::Path::new(&entry.relative_path)),
+            )
+        };
     Ok(DirectoryWalk {
+        unread_extensions,
         walk_errors: (files.skipped, files.permission_denied),
         global_ignore: paths.global_ignore(),
         files,
@@ -183,7 +209,7 @@ pub(crate) static WALKS: std::sync::Mutex<Vec<std::path::PathBuf>> =
 /// prefilter first: a file that never spells any filter text cannot declare
 /// a matching name, so it is read but not parsed.
 pub(super) fn outline_walked(
-    q: &AstSearchQuerySymbols,
+    q: &StructureSearchQuerySymbols,
     canonical: &std::path::Path,
     (walk, scoped): (
         DirectoryWalk,
@@ -208,7 +234,7 @@ pub(super) fn outline_walked(
             let mut evidence =
                 super::super::evidence::FileEvidence::new(view.source, &mut maps, cancel);
             let file = canonical.join(view.relative_path);
-            let (rows, name_columns, off_kind, notes) = reduce_document(
+            let (rows, off_kind, notes) = reduce_document(
                 q,
                 (
                     filter.as_ref(),
@@ -224,7 +250,6 @@ pub(super) fn outline_walked(
                     OutlineFile {
                         path: rooted(view.relative_path),
                         rows,
-                        name_columns,
                         off_kind,
                         notes,
                         source_descriptors,
@@ -291,6 +316,7 @@ pub(super) fn outline_walked(
         diagnostics,
         walk_skips: walk.skipped,
         walk_errors: walk.walk_errors,
+        unread_extensions: walk.unread_extensions,
         test_code_excluded: scoped
             .map(octocode_tools_shared::test_code::Scoped::excluded)
             .unwrap_or_default(),
@@ -304,7 +330,7 @@ pub(super) fn outline_walked(
 /// against the scanned root in the one local glob dialect the outline scan
 /// uses; `None` without globs. A glob that does not compile is `invalidGlob`.
 fn mapped_files(
-    q: &AstSearchQuerySymbols,
+    q: &StructureSearchQuerySymbols,
     root: &std::path::Path,
 ) -> Result<Option<Gitignore>, ToolError> {
     let Some(globs) = ast_search_query_symbols::language_globs(q) else {

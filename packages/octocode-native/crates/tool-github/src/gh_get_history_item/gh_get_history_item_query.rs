@@ -160,7 +160,7 @@ pub(crate) fn match_context(query: &Q) -> (usize, usize) {
     }), else => DEFAULT)
 }
 pub(crate) fn match_options(query: &Q) -> Option<(CaseMode, RegexEngine)> {
-    match_operation!(query, q => (q.case_mode, q.regex_engine))
+    match_operation!(query, q => (q.case_mode, q.regex_engine.unwrap_or(RegexEngine::Literal)))
 }
 pub(crate) fn section_names(query: &Q) -> Vec<String> {
     section_operation!(

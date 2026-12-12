@@ -6,7 +6,6 @@ use octocode_contract_types::{ErrorCode, LocalSearchQuery};
 use octocode_engine::digest::{Nulls, canonical_json};
 use octocode_engine::num::saturating_u32;
 use octocode_runtime_base::id::ToolId;
-use octocode_runtime_base::policy::prune::DefaultsFlag;
 use octocode_runtime_base::response::result::Continuation;
 use octocode_runtime_base::response::result::ToolError;
 use octocode_runtime_base::response::result::query_value;
@@ -237,7 +236,7 @@ pub(super) fn query_key(q: &LocalSearchQuery, root: &std::path::Path) -> String 
         fields.remove("path");
         fields.insert(
             "defaultExcludes".into(),
-            json!(local_search_query::default_excludes(q).defaults()),
+            json!(local_search_query::default_excludes(q)),
         );
         // Match-only spans include columns, which affect the page cut.
         fields.insert(

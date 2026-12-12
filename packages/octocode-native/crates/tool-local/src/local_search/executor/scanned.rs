@@ -18,7 +18,6 @@ use octocode_engine::search::text_search::{Pause, SearchWindow, Windowed, search
 use octocode_engine::types::TextSearchOptions;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
-use octocode_runtime_base::policy::prune::DefaultsFlag;
 use octocode_runtime_base::response::result::ToolError;
 use std::sync::Arc;
 
@@ -91,42 +90,12 @@ pub(crate) fn scan_resumed(
     index_store: Option<Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>>,
     outlines: Option<Arc<super::super::SavedOutlines>>,
 ) -> Result<Scanned, ToolError> {
-    scan_valued(
-        build,
-        query,
-        (paths, limits),
-        cancel,
-        (response_window, terms),
-        resumed,
-        index_store,
-        (outlines, true),
-    )
-}
-
-/// [`scan_resumed`], each matched file hashed by a second read (`hashed`)
-/// for the pages a stored scan serves, or not: a caller that reads and
-/// digests each file itself (the relevance ranking) has the search read
-/// each file once.
-pub(crate) fn scan_valued(
-    build: &str,
-    query: &LocalSearchQuery,
-    (paths, limits): (&PathPolicy, octocode_runtime_base::security::SourceLimits),
-    cancel: &impl CancellationCheck,
-    (response_window, terms): (Option<usize>, Option<Vec<String>>),
-    resumed: Option<super::super::window::Resumed>,
-    index_store: Option<Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>>,
-    (outlines, hashed): (Option<Arc<super::super::SavedOutlines>>, bool),
-) -> Result<Scanned, ToolError> {
     if let Some(error) = malformed_snapshot(query) {
         return Err(error);
     }
     let validated = search_root(query, paths)?;
     let keep = octocode_tools_shared::test_code::Keep::of(local_search_query::test_code(query));
     let mut base = search_options(query, &validated.canonical);
-    if !hashed {
-        base.values = octocode_engine::types::SourceValues::Owned;
-        base.inspect_deferred = None;
-    }
     // The walk applies the call's own global ignore rules.
     base.global_ignore = paths.global_ignore();
     base.index_store = index_store;
@@ -144,11 +113,14 @@ pub(crate) fn scan_valued(
     check_pattern(query)?;
     check_file_type(query)?;
     let policy_key = paths.identity();
-    // Pages are cut from serialized sizes so a default-layout page, with
-    // the row around it, fits one response window. The budget charges the
-    // root's spelling a fixed size (`page_windows`), so a continuation that
-    // names the same root relative to the workspace cuts the same pages.
-    let page_budget = octocode_runtime_base::response::page_windows::page_budget(response_window);
+    // Pages are cut from serialized sizes so a page, with the row around
+    // it, fits one response window. A traversal stream reads up to the
+    // window less the row's fixed part; the page is then cut at the window
+    // less the row as its scan measured it ([`entry_budget`]).
+    let page_budget = octocode_runtime_base::response::page_windows::page_chars(
+        response_window,
+        ROW_BESIDE_LISTS_CHARS,
+    );
     let query_key = query_key(query, &validated.canonical);
     if streamed::streams(query) {
         let output_root = if validated.canonical.is_file() {
@@ -182,6 +154,13 @@ pub(crate) fn scan_valued(
             return Err(unreadable_scope(&parsed.stats));
         }
         let identity = fingerprint(build, &query_key, &parsed.files, &parsed.stats);
+        let page_budget = entry_budget(
+            response_window,
+            query,
+            (&validated, paths),
+            &parsed.stats,
+            &skipped,
+        )?;
         return Ok(Scanned {
             validated,
             parsed,
@@ -218,6 +197,7 @@ pub(crate) fn scan_valued(
         let stamped = walked
             .entries
             .iter()
+            .chain(walked.taken.iter().map(|(path, _)| path))
             .collect::<std::collections::HashSet<_>>();
         let watched = verdicts
             .watched()
@@ -252,6 +232,13 @@ pub(crate) fn scan_valued(
     if local_search_query::snapshot(query).is_some_and(|expected| expected != identity) {
         return Err(stale_snapshot(query));
     }
+    let page_budget = entry_budget(
+        response_window,
+        query,
+        (&validated, paths),
+        &parsed.stats,
+        &skipped,
+    )?;
     Ok(Scanned {
         validated,
         parsed,
@@ -269,6 +256,57 @@ pub(crate) fn scan_valued(
         stream: None,
         outlines,
     })
+}
+
+/// Chars a localSearch row takes besides its file entries and the lists its
+/// scan decides: stats, repository, pagination, continuation, related call,
+/// hints and short warnings. Rows of hits measured 281 to 561 such chars;
+/// this bounds them with room to spare.
+const ROW_BESIDE_LISTS_CHARS: usize = 1_000;
+
+/// [`entry_budget`] of a scope whose walk skipped nothing and whose
+/// warnings name no file: the budget a test fixture's pages fill.
+#[cfg(test)]
+pub(crate) fn plain_entry_budget(window: usize) -> usize {
+    octocode_runtime_base::response::page_windows::page_chars(Some(window), ROW_BESIDE_LISTS_CHARS)
+}
+
+/// Chars a page's file entries may take: the response window less the row
+/// around them, its fixed part bounded ([`ROW_BESIDE_LISTS_CHARS`]) and the
+/// lists its scan decided measured: the `skippedPaths` a first page
+/// discloses and the warnings that name files.
+fn entry_budget(
+    response_window: Option<usize>,
+    query: &LocalSearchQuery,
+    (validated, paths): (
+        &octocode_runtime_base::policy::path::ValidatedPath,
+        &PathPolicy,
+    ),
+    scanned: &octocode_engine::types::TextSearchStats,
+    skipped: &octocode_runtime_base::policy::discovery::WalkSkips,
+) -> Result<usize, ToolError> {
+    let root = &validated.canonical;
+    let output_root = if root.is_file() {
+        root.parent().unwrap_or(root)
+    } else {
+        root.as_path()
+    };
+    let skipped_chars = super::super::leads::Found {
+        query,
+        root,
+        scanned,
+        skipped,
+        walk_complete: true,
+        empty: false,
+    }
+    .skipped_paths_chars(paths)?;
+    let reserve = ROW_BESIDE_LISTS_CHARS
+        + skipped_chars
+        + super::super::coverage::listed_warning_chars(scanned, output_root);
+    Ok(octocode_runtime_base::response::page_windows::page_chars(
+        response_window,
+        reserve,
+    ))
 }
 
 /// Counts as failed paths the Rust files a `testCode` verdict could not read.
@@ -398,7 +436,7 @@ pub(crate) fn scan_in(
     } else {
         let mut options = options;
         let root = std::path::PathBuf::from(&options.path);
-        let defaults = local_search_query::default_excludes(query).defaults();
+        let defaults = local_search_query::default_excludes(query);
         let ignore_rules = local_search_query::include_ignored(query) != Some(true);
         let mut replayed_snapshot = None;
         if options.walk_snapshot.is_none()
@@ -574,7 +612,7 @@ fn directory_hint(counted: bool, listed: bool) -> String {
         (false, true) => "run the related[] structureSearch listing to split the scope, or ",
         (false, false) => "",
     };
-    format!("Nothing was shown: {leads}narrow path, include or the pattern.")
+    format!("Nothing was shown: {leads}narrow path, -g or the pattern.")
 }
 
 /// Every candidate failed before it could be searched: there is no evidence,
@@ -586,13 +624,18 @@ pub(crate) fn unreadable_scope(stats: &octocode_engine::types::TextSearchStats) 
     // JIT-stack limit): the pattern, not the scope, needs the change. It
     // compiled, so it is an execution failure, not `invalidPattern`.
     if stats.pattern_error_count == Some(count) {
-        return ToolError::new(
-            ErrorCode::ExecutionFailed,
-            format!(
-                "The regex hit the engine's matching limit in every file ({count}; first: {first}). Simplify nested repetition, or use {} (no backtracking).",
+        return ToolError {
+            hints: vec![format!(
+                "The pattern needs the change: use {} (no backtracking; in an rgCommand, drop -P), or simplify nested repetition.",
                 octocode_engine::types::PatternSyntax::Regex.as_query()
-            ),
-        );
+            )],
+            ..ToolError::new(
+                ErrorCode::ExecutionFailed,
+                format!(
+                    "The regex hit the engine's matching limit in every file ({count}; first: {first})."
+                ),
+            )
+        };
     }
     // Every file kept changing while it was read (rewritten, or written
     // without a pause a read of it fits in): no access or input is wrong.

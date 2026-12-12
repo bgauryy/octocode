@@ -127,7 +127,7 @@ fields, an example); schema <tool> (every field); schema --view full (all tools)
 All tools run here, MCP opt-ins included, for example:
   ghCloneRepo '{"queries":[{"owner":"o","repo":"r"}]}', then local tools at location.path.
 
-Output: text, on a terminal or a pipe; --json prints JSON (schema always does).
+Output: text, on a terminal or a pipe; --json prints JSON.
 Text shows control characters as pictures (␛, ␇, ␊); --json keeps them exact.
 Text on stdout: search hits (line:text, context line-text), sites and outlines
 under their file's path once, a lone one as path:line:…; path:N is always a line,
@@ -163,38 +163,18 @@ More pages still exit 0: the reply ends with a # next: command while more remain
 /// The last lines of both root helps.
 const ROOT_HELP_AFTER: &str = "Run: octocode-mcp <tool> '<json>' or --input FILE|-\nUse --help for output rules and exit codes; <tool> --help for JSON examples.";
 
-/// How a command answers: JSON or text, and whether a pipe chose JSON.
+/// How a command answers: JSON for `--json`, else text, on a terminal and a
+/// pipe alike.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct OutputMode {
     /// The command prints JSON.
     pub(super) json: bool,
-    /// JSON because stdout is a pipe; the caller did not pass `--json`.
-    piped: bool,
-}
-
-impl OutputMode {
-    /// `--json`, or a pipe for a command that answers a pipe in JSON.
-    fn new(json_flag: bool, answers_pipe_in_json: bool) -> Self {
-        let piped = !json_flag && answers_pipe_in_json && !stdout_is_terminal();
-        Self {
-            json: json_flag || piped,
-            piped,
-        }
-    }
-
-    /// An error in this mode is also written as text on stderr: a pipe chose
-    /// JSON, and stderr is a terminal, so a person may be watching it while
-    /// the JSON goes on to the next program.
-    fn tells_stderr(self) -> bool {
-        use std::io::IsTerminal;
-        self.piped && io::stderr().is_terminal()
-    }
 }
 
 impl From<bool> for OutputMode {
     /// A command's explicit choice: JSON for `--json`, else text.
     fn from(json: bool) -> Self {
-        Self { json, piped: false }
+        Self { json }
     }
 }
 
@@ -217,7 +197,7 @@ pub(crate) async fn run(args: Args) -> u8 {
         json,
         package,
     } = args;
-    let mode = command.output_mode(json);
+    let mode = OutputMode::from(json);
     let json_out = mode.json;
     let command = match command {
         Command::Config {
@@ -311,14 +291,6 @@ fn start_failed(error: &RuntimeError, mode: OutputMode) -> u8 {
     exit_code(error.exit_class())
 }
 
-impl Command {
-    /// The output mode the command was asked for: `schema` answers a pipe in
-    /// JSON; every command answers `--json` in JSON and prints text otherwise.
-    fn output_mode(&self, json: bool) -> OutputMode {
-        OutputMode::new(json, matches!(self, Self::Schema { .. }))
-    }
-}
-
 async fn dispatch(
     command: Command,
     runtime: &ToolRuntime,
@@ -338,20 +310,29 @@ async fn dispatch(
             0
         }
         Command::Schema { tool, view, select } => {
-            let value = machine_catalog(runtime)
+            // An agent reads the text, each schema in it as its lean-protocols
+            // signature; `--json` is the machine form programs parse.
+            let (view, select) = (view.as_deref(), select.as_deref());
+            let printed = machine_catalog(runtime)
                 .map(|catalog| package.select(catalog))
                 .map_err(|message| schema::SchemaError { message, exit: 5 })
                 .and_then(|machine| match tool.as_deref() {
-                    None => schema::package_catalog(&machine, view.as_deref(), package),
                     Some(name) if !package.owns(name) => {
                         Err(schema::unknown_tool(&machine, package, name))
                     }
+                    None if json_out => {
+                        schema::package_catalog(&machine, view, package).map(|v| write_json(&v))
+                    }
+                    None => schema::text::catalog(&machine, view, package).map(|t| write_text(&t)),
+                    Some(name) if json_out => {
+                        schema::tool_view(&machine, name, view, select).map(|v| write_json(&v))
+                    }
                     Some(name) => {
-                        schema::tool_view(&machine, name, view.as_deref(), select.as_deref())
+                        schema::text::tool(&machine, name, view, select).map(|t| write_text(&t))
                     }
                 });
-            match value {
-                Ok(value) => write_json(&value),
+            match printed {
+                Ok(code) => code,
                 Err(error) => {
                     let code = if error.exit == 2 {
                         ErrorCode::InvalidInput

@@ -198,7 +198,6 @@ pub(super) fn keep(row: &Value, walked: &Arc<Walked>, policy: &str) {
 pub(in super::super) async fn later_page(
     query: &LspSearchQuery,
     sources: &mut SourceCache<'_>,
-    security: &octocode_runtime_base::security::ContentSecurity,
 ) -> Option<Value> {
     if lsp_search_query::page(query).unwrap_or(1) <= 1 {
         return None;
@@ -211,7 +210,7 @@ pub(in super::super) async fn later_page(
         WALKS.evict(pinned);
         return Some(snapshot_changed(query));
     }
-    let mut row = page_of(query, sources, security, &walked, start).await;
+    let mut row = page_of(query, sources, &walked, start).await;
     let replay = walked
         .replay
         .lock()

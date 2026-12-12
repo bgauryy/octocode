@@ -1,0 +1,85 @@
+{
+  "name": "@octocodeai/octocode-lean-protocols",
+  "version": "0.1.0",
+  "description": "Make Zod 4 schemas ready for agents: lean JSON Schema for tool APIs, compact TypeScript-like signatures for prompts, and validation against the original schema.",
+  "keywords": [
+    "zod",
+    "zod4",
+    "json-schema",
+    "mcp",
+    "model-context-protocol",
+    "llm",
+    "ai-agents",
+    "tool-calling",
+    "function-calling",
+    "structured-outputs",
+    "tokens",
+    "prompt-engineering"
+  ],
+  "author": "Guy Bary <bgauryy@octocodeai.com>",
+  "homepage": "https://octocode.ai",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bgauryy/octocode.git",
+    "directory": "packages/octocode-lean-protocols"
+  },
+  "bugs": "https://github.com/bgauryy/octocode/issues",
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp-server.d.ts",
+      "import": "./dist/mcp-server.js",
+      "default": "./dist/mcp-server.js"
+    }
+  },
+  "files": [
+    "dist/**",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "clean": "rm -rf dist/ coverage/",
+    "lint:oxlint": "yarn run -T oxlint -c ../../.oxlintrc.json .",
+    "lint": "yarn lint:oxlint",
+    "test": "node ../../scripts/test-tmp.mjs vitest run",
+    "test:coverage": "node ../../scripts/test-tmp.mjs vitest run --coverage",
+    "typecheck": "yarn run -T tsgo --noEmit -p tsconfig.json",
+    "verify:own": "yarn typecheck && yarn test:coverage && yarn build",
+    "verify": "yarn verify:own && yarn lint:oxlint"
+  },
+  "peerDependencies": {
+    "@modelcontextprotocol/server": "^2.0.0",
+    "zod": "^4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@modelcontextprotocol/server": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@octocodeai/octocode-core": "21.8.0",
+    "@types/node": "^24.19.2",
+    "@vitest/coverage-v8": "^5.1.2",
+    "esbuild": "^0.28.2",
+    "typescript": "^6.0.3",
+    "vite": "^8.3.4",
+    "vitest": "^5.1.2",
+    "zod": "^4.6.7"
+  }
+}

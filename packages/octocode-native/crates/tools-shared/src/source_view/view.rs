@@ -3,6 +3,7 @@
 //! stays with the caller.
 #[cfg(test)]
 use super::extraction::extract;
+use super::regex_read::{RegexFallback, widened_read};
 use super::types::*;
 use super::{no_match::*, prepare::*};
 use octocode_contract_types::{ErrorCode, LocalFetchQuery, ReadView};
@@ -52,6 +53,28 @@ pub fn process_fetched_content_as<S: ContentScan>(
     facts: &SourceFacts,
     security: &S,
     cancel: &impl CancellationCheck,
+) -> LocalFetchResult {
+    process_fetched_content_with(
+        q,
+        bytes,
+        (source_path, provider_path),
+        facts,
+        security,
+        cancel,
+        &RegexFallback::Off,
+    )
+}
+
+/// [`process_fetched_content_as`] with `fallback`: whether an entry of a
+/// literal `matchString` no line holds as text may read as the regex it holds.
+pub fn process_fetched_content_with<S: ContentScan>(
+    q: &LocalFetchQuery,
+    bytes: &[u8],
+    (source_path, provider_path): (&std::path::Path, &str),
+    facts: &SourceFacts,
+    security: &S,
+    cancel: &impl CancellationCheck,
+    fallback: &RegexFallback,
 ) -> LocalFetchResult {
     let sha256 = octocode_engine::digest::sha256(bytes);
     // A continuation page of these bytes replays the view its cursor's
@@ -115,8 +138,38 @@ pub fn process_fetched_content_as<S: ContentScan>(
     };
     let mut ext = match extracted {
         Ok(extraction) => extraction,
-        Err(error) => return extraction_error(q, error, source.total_lines),
+        Err(error) => {
+            let page = super::pagination::tail_page_lines(
+                source.text.as_bytes(),
+                source.total_lines,
+                super::pagination::line_page_bytes(facts.window),
+            );
+            return extraction_error(q, error, (source.total_lines, page));
+        }
     };
+    for unmatched in &mut ext.unmatched {
+        *unmatched = fallback.as_written(unmatched).to_owned();
+    }
+    // Entries no line holds as text, that hold regex syntax, read as the
+    // regex they hold; the read is kept only when it selects lines.
+    if matches!(fallback, RegexFallback::Allowed)
+        && (ext.count == Some(0) || !ext.unmatched.is_empty())
+        && let Some(widened) = widened_read(q, &source.text, &source.written())
+    {
+        let mut read = process_fetched_content_with(
+            &widened.query,
+            bytes,
+            (source_path, provider_path),
+            facts,
+            security,
+            cancel,
+            &RegexFallback::Read(widened.escaped.clone()),
+        );
+        if read.error.is_none() && read.selected_match_count != Some(0) {
+            read.warnings.insert(0, widened.warning());
+            return read;
+        }
+    }
     if ext.count == Some(0) {
         // A misremembered declaration head reads the file's one declaration
         // of its name, as that read of the declaration's own line.
@@ -260,7 +313,8 @@ fn overflows(result: &LocalFetchResult) -> bool {
 /// page: a block that takes at most half the row's share, so the page still
 /// carries the file's lines after it (line 1 of a whole read). A whole read
 /// leads with the file's outline as `view:"symbols"` gives it, else with its
-/// top-level declarations and their member counts, else with nothing (and
+/// top-level declarations and their member counts, each less the rows whose
+/// lines the page shows whole ([`past_page`]), else with nothing (and
 /// the row offers the symbols read); a `matchString` read whose windows are
 /// wider than its hit lines (`contextLines`, `block`) leads with every hit
 /// line number under its declaration's span. Each block opens with a marker
@@ -274,9 +328,13 @@ struct Lead {
     notes: Vec<String>,
     /// The read the row offers when no outline fits its first page.
     symbols: Option<LocalFetchQuery>,
+    /// An outline of the whole file ([`Self::overview`]): the page it leads
+    /// leaves out the rows it shows whole ([`past_page`]).
+    outline: bool,
 }
 
-/// The marker line of a lead that is the file's whole outline.
+/// The marker line of a lead that is the file's outline, less the rows its
+/// page shows whole ([`past_page`]).
 pub const OUTLINE_MARKER: &str = "[outline]";
 
 /// One `[hits]` row's run: the declaration span and name holding its hits
@@ -361,6 +419,7 @@ impl Lead {
                     text: whole,
                     notes: symbols.warning.into_iter().collect(),
                     symbols: None,
+                    outline: true,
                 });
             }
         }
@@ -373,6 +432,7 @@ impl Lead {
             text: top,
             notes: Vec::new(),
             symbols: symbols_read(),
+            outline: true,
         })
     }
 
@@ -381,9 +441,10 @@ impl Lead {
     /// (`S-E:name (hits a, b)`), when the block fits `room`, and, for several
     /// patterns, the hit lines of each. On a one-page read (not `block:true`)
     /// it leads when at least one hit's enclosing declaration or section
-    /// extends outside the returned windows; on an overflowing read it leads
-    /// when windows are wider than hit lines or a hit sits in a multi-line
-    /// declaration or section.
+    /// extends outside the returned windows, and names each such span once
+    /// (`S-E:name`): the body already shows every hit line. On an
+    /// overflowing read it leads when windows are wider than hit lines or a
+    /// hit sits in a multi-line declaration or section.
     fn hits(
         q: &LocalFetchQuery,
         ext: &super::extraction::Extraction,
@@ -452,40 +513,61 @@ impl Lead {
         }
         let mut index = String::from(HITS_MARKER);
         index.push('\n');
+        // A one-page read's body shows every hit as an `N:` row: its lead
+        // names each declaration around them once, `S-E:name`, and lists no
+        // hit line again; a paged read lists them, as later pages hold some.
+        let mut named: Vec<(usize, usize)> = Vec::new();
         for (span, lines) in &runs {
-            let listed = lines
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ");
+            let listed = || {
+                lines
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
             match span {
-                Some((line, end, name)) => octocode_runtime_base::response::numbered::push_span(
-                    &mut index,
-                    *line,
-                    *end,
-                    &format!("{name} (hits {listed})"),
-                ),
-                None => octocode_runtime_base::response::numbered::push_numbered(
+                Some((line, end, name)) if overflowing => {
+                    octocode_runtime_base::response::numbered::push_span(
+                        &mut index,
+                        *line,
+                        *end,
+                        &format!("{name} (hits {})", listed()),
+                    );
+                }
+                Some((line, end, name)) => {
+                    if named.contains(&(*line, *end)) {
+                        continue;
+                    }
+                    named.push((*line, *end));
+                    octocode_runtime_base::response::numbered::push_span(
+                        &mut index, *line, *end, name,
+                    );
+                }
+                None if overflowing => octocode_runtime_base::response::numbered::push_numbered(
                     &mut index,
                     lines[0],
-                    &format!("(hits {listed})"),
+                    &format!("(hits {})", listed()),
                 ),
+                None => continue,
             }
             index.push('\n');
         }
         (octocode_engine::json_size::string_body_units(&index) <= room).then(|| Self {
             text: index,
-            notes: (overflowing || local_fetch_query::match_strings(q).len() >= 2)
+            notes: overflowing
                 .then(|| Self::per_pattern(q, ext, source))
                 .flatten()
                 .into_iter()
                 .collect(),
             symbols: None,
+            outline: false,
         })
     }
 
-    /// `Hit lines per matchString entry: "a" 3, "b" 196.` for a read of
-    /// several patterns: each entry's hit lines among the read's.
+    /// `Hit lines per entry, in order: 15, 19, 0.` for a paged read of several
+    /// patterns whose entries hit different numbers of lines: each entry's
+    /// hit lines among the read's, in the order the entries were sent (the
+    /// caller holds the entries; the counts say which one fills the pages).
     fn per_pattern(
         q: &LocalFetchQuery,
         ext: &super::extraction::Extraction,
@@ -510,15 +592,20 @@ impl Lead {
             .map(|pattern| {
                 let lines =
                     super::extraction::pattern_lines(q, text, &written, lines, pattern).ok()?;
-                let count = lines
-                    .iter()
-                    .filter(|line| ext.matched_lines.binary_search(line).is_ok())
-                    .count();
-                Some(format!("{} {count}", serde_json::to_string(pattern).ok()?))
+                Some(
+                    lines
+                        .iter()
+                        .filter(|line| ext.matched_lines.binary_search(line).is_ok())
+                        .count(),
+                )
             })
             .collect::<Option<Vec<_>>>()?;
+        if counts.windows(2).all(|pair| pair[0] == pair[1]) {
+            return None;
+        }
+        let counts = counts.iter().map(ToString::to_string).collect::<Vec<_>>();
         Some(format!(
-            "Hit lines per matchString entry: {}.",
+            "Hit lines per entry, in order: {}.",
             counts.join(", ")
         ))
     }
@@ -527,7 +614,10 @@ impl Lead {
     /// the symbols read in its place.
     fn lead(&self, page: &mut LocalFetchResult) {
         if !self.text.is_empty() {
-            page.outline = Some(self.text.clone());
+            page.outline = Some(match page.content.as_deref() {
+                Some(shown) if self.outline => past_page(&self.text, shown),
+                _ => self.text.clone(),
+            });
         }
         for note in &self.notes {
             if !page.warnings.contains(note) {
@@ -541,6 +631,39 @@ impl Lead {
             }
         }
     }
+}
+
+/// Outline block `block` (its marker line, then its rows) less the rows
+/// page 1 shows whole: `shown` is that page's text from line 1, and a row
+/// whose span ends on one of its complete lines (`A-B:` ends on B, an
+/// import run's `(lines A-B)` on B, a plain `N:` row on N) repeats lines
+/// the page states. The whole block when no row would stay, so the block
+/// still says what the file declares.
+fn past_page(block: &str, shown: &str) -> String {
+    use octocode_runtime_base::response::numbered::span_row;
+    let shown = u64::try_from(shown.matches('\n').count()).unwrap_or(u64::MAX);
+    let ends_after = |row: &str| {
+        span_row(row).is_none_or(|(start, end, text)| {
+            let run = text
+                .strip_suffix(')')
+                .and_then(|text| text.rsplit_once(" (lines "))
+                .and_then(|(_, span)| span.split_once('-'))
+                .and_then(|(_, last)| last.parse::<u64>().ok());
+            end.or(run).unwrap_or(start) > shown
+        })
+    };
+    let Some((marker, rows)) = block.split_once('\n') else {
+        return block.to_owned();
+    };
+    let mut past = String::with_capacity(block.len());
+    past.push_str(marker);
+    let mut kept = false;
+    for row in rows.split('\n').filter(|row| ends_after(row)) {
+        kept |= !row.is_empty();
+        past.push('\n');
+        past.push_str(row);
+    }
+    if kept { past } else { block.to_owned() }
 }
 
 /// The fewest response chars one outline row takes: a one-digit gutter

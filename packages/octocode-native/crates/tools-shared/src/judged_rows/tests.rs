@@ -84,11 +84,9 @@ fn stamped_passes_share_clean_and_redacted_judgments_across_tools_and_invalidate
     );
     assert_eq!(scanned() - before, clean_src.len());
 
-    // 2. `judged_text_stamped` (astSearch / lspSearch) and `scanned_whole_stamped`
-    //    (localFetch) reuse STAMPED_PASSES with 0 rescanned bytes.
+    // 2. `scanned_whole_stamped` (localFetch) reuses STAMPED_PASSES with 0
+    //    rescanned bytes.
     let before = scanned();
-    let ast_judged = judged_text_stamped(clean_src, &clean_path, Some(stamp_one), &security);
-    assert!(!ast_judged.is_redacted());
     let fetched = scanned_whole_stamped(clean_src, &clean_path, Some(stamp_one), &security);
     assert_eq!(&*fetched, clean_src);
     assert_eq!(
@@ -99,12 +97,11 @@ fn stamped_passes_share_clean_and_redacted_judgments_across_tools_and_invalidate
 
     // 3. A config assignment never reuses a code identifier's pass, even at the same stamp.
     let before = scanned();
-    let config_judged = judged_text_stamped(clean_src, &config_path, Some(stamp_one), &security);
+    let config_judged =
+        redacted_text_stamped(clean_src, &config_path, Some(stamp_one), &security, None)
+            .expect("a config password must enforce its own value syntax");
     assert_eq!(scanned() - before, clean_src.len());
-    assert!(
-        config_judged.is_redacted(),
-        "a config password must enforce its own value syntax"
-    );
+    assert!(config_judged.is_redacted());
     let config_text = config_judged.lines(1, 3).expect("config read");
     assert!(!config_text.contains("hunter2x"));
     assert!(config_text.contains("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0"));
@@ -117,8 +114,14 @@ fn stamped_passes_share_clean_and_redacted_judgments_across_tools_and_invalidate
         inode: 202,
     };
     let before = scanned();
-    let first_secret =
-        judged_text_stamped(&secret_src, &secret_path, Some(secret_stamp), &security);
+    let first_secret = redacted_text_stamped(
+        &secret_src,
+        &secret_path,
+        Some(secret_stamp),
+        &security,
+        None,
+    )
+    .expect("the secret is redacted");
     assert!(first_secret.is_redacted());
     assert_eq!(scanned() - before, secret_src.len());
 
@@ -137,9 +140,16 @@ fn stamped_passes_share_clean_and_redacted_judgments_across_tools_and_invalidate
         inode: 202,
     };
     let before = scanned();
-    let updated_judged =
-        judged_text_stamped(updated_src, &secret_path, Some(newer_stamp), &security);
-    assert!(!updated_judged.is_redacted());
+    assert!(
+        redacted_text_stamped(
+            updated_src,
+            &secret_path,
+            Some(newer_stamp),
+            &security,
+            None
+        )
+        .is_none()
+    );
     assert_eq!(scanned() - before, updated_src.len());
 }
 
@@ -165,7 +175,6 @@ fn inodeless_stamps_verify_content_digest_on_same_size_same_mtime_overwrite() {
 
     // Seed STAMPED_PASSES with the clean source at `inode == 0`.
     assert!(redacted_text_stamped(&clean_src, &path, Some(inodeless), &security, None).is_none());
-    assert!(!judged_text_stamped(&clean_src, &path, Some(inodeless), &security).is_redacted());
 
     // Overwriting with a secret of the exact same byte length and identical
     // inodeless stamp MUST NOT reuse the clean pass and leak the raw secret.

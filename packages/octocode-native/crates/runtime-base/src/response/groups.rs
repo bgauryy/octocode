@@ -237,8 +237,9 @@ pub fn listing_entry_note(bare: &str) -> String {
 /// `rows` (objects naming their `path`) as `{dir, files}` groups when that
 /// is shorter than the rows, each form as the response publishes it: a row
 /// with only its path becomes its name, a row with more fields `{name, …}`
-/// with them. `None` keeps the rows flat: they are fewer than two, a row is
-/// not path-keyed, or the groups would not be shorter.
+/// with them, a directory with one row that row. `None` keeps the rows
+/// flat: they are fewer than two, a row is not path-keyed, or the groups
+/// would not be shorter.
 pub fn group_rows(rows: &[Value], order: Order) -> Option<Vec<Value>> {
     if rows.len() < 2 {
         return None;
@@ -267,7 +268,37 @@ pub fn group_rows(rows: &[Value], order: Order) -> Option<Vec<Value>> {
             })
         })
         .collect::<Option<Vec<_>>>()?;
-    let grouped = groups(entries, order);
+    // A directory with one row states it as that row: a one-entry group is
+    // longer than its row.
+    let grouped = groups(entries, order)
+        .into_iter()
+        .map(|group| match group["files"].as_array().map(Vec::as_slice) {
+            Some([item]) => {
+                let dir = group["dir"].as_str().unwrap_or(".");
+                let mut row = Map::new();
+                match item {
+                    Value::Object(fields) => {
+                        let name = fields.get("name").and_then(Value::as_str).unwrap_or("");
+                        row.insert("path".into(), json!(path_of(dir, name)));
+                        row.extend(
+                            fields
+                                .iter()
+                                .filter(|(key, _)| key.as_str() != "name")
+                                .map(|(key, value)| (key.clone(), value.clone())),
+                        );
+                    }
+                    name => {
+                        row.insert(
+                            "path".into(),
+                            json!(path_of(dir, name.as_str().unwrap_or(""))),
+                        );
+                    }
+                }
+                Value::Object(row)
+            }
+            _ => group,
+        })
+        .collect::<Vec<_>>();
     // Both forms as the response publishes them decide: entry strings where a
     // row states only what a string does ([`summary_strings`]), each group a
     // folder group ([`folder_groups`]).
@@ -309,19 +340,55 @@ fn summary_fields(row: &Map<String, Value>) -> Option<Vec<String>> {
     {
         return None;
     }
-    let mut fields = Vec::new();
+    let mut counts = Vec::new();
     for key in ["matchCount", "matchedLineCount"] {
         if let Some(count) = row.get(key) {
-            fields.push(count.as_u64()?.to_string());
+            counts.push(count.as_u64()?);
         }
     }
-    if let Some(terms) = row.get("termCounts") {
-        fields.push(format!("terms {}", numbers(terms)?));
-    }
-    if let Some(lines) = row.get("matchedLines") {
-        fields.push(format!("lines {}", numbers(lines)?));
-    }
-    Some(fields)
+    let terms = match row.get("termCounts") {
+        Some(terms) => Some(numbers(terms)?),
+        None => None,
+    };
+    let lines = match row.get("matchedLines") {
+        Some(lines) => Some(numbers(lines)?),
+        None => None,
+    };
+    Some(summary_field_texts(
+        &counts,
+        terms.as_deref(),
+        lines.as_deref(),
+    ))
+}
+
+/// The fields text a summary entry states, in [`SUMMARY_FIELDS`] order: the
+/// counts, `terms A|B`, `lines A|B` (each list already joined by `|`).
+fn summary_field_texts(counts: &[u64], terms: Option<&str>, lines: Option<&str>) -> Vec<String> {
+    counts
+        .iter()
+        .map(u64::to_string)
+        .chain(terms.map(|terms| format!("terms {terms}")))
+        .chain(lines.map(|lines| format!("lines {lines}")))
+        .collect()
+}
+
+/// The entry string [`summary_strings`] writes for a count or files view's
+/// row named `name` with its `count` and per-term counts (`termCounts`,
+/// empty for none): what a cut prices such a row at before it publishes it.
+#[must_use]
+pub fn summary_entry(name: &str, count: Option<u64>, terms: &[u64]) -> String {
+    let terms = (!terms.is_empty()).then(|| {
+        terms
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join("|")
+    });
+    entry_text(
+        name,
+        false,
+        &summary_field_texts(Vec::from_iter(count).as_slice(), terms.as_deref(), None),
+    )
 }
 
 /// A count or files view's rows as entry strings, in place: each `files`
@@ -411,33 +478,39 @@ fn path_of_entry(dir: &str, name: &str) -> String {
 
 /// The rows `groups` lists (in either form, [`group_of`]), each with its
 /// `path` again, in group order: what a reader rebuilds by `dir + "/" +
-/// name`.
+/// name`; a flat row beside the groups (a directory with one row) as it is.
 pub fn rows_of(groups: &[Value]) -> Vec<Value> {
     groups
         .iter()
         .flat_map(|group| {
+            if group.get("path").is_some() {
+                return vec![group.clone()];
+            }
             let (dir, entries) = group
                 .as_object()
                 .and_then(group_of)
                 .map_or((".".to_owned(), Vec::new()), |(dir, entries)| {
                     (dir.to_owned(), entries.clone())
                 });
-            entries.into_iter().map(move |item| match &item {
-                Value::String(name) => json!({"path": path_of(&dir, name)}),
-                Value::Object(fields) => {
-                    let mut row = Map::new();
-                    let name = fields.get("name").and_then(Value::as_str).unwrap_or("");
-                    row.insert("path".into(), json!(path_of(&dir, name)));
-                    row.extend(
-                        fields
-                            .iter()
-                            .filter(|(key, _)| key.as_str() != "name")
-                            .map(|(key, value)| (key.clone(), value.clone())),
-                    );
-                    Value::Object(row)
-                }
-                other => other.clone(),
-            })
+            entries
+                .into_iter()
+                .map(move |item| match &item {
+                    Value::String(name) => json!({"path": path_of(&dir, name)}),
+                    Value::Object(fields) => {
+                        let mut row = Map::new();
+                        let name = fields.get("name").and_then(Value::as_str).unwrap_or("");
+                        row.insert("path".into(), json!(path_of(&dir, name)));
+                        row.extend(
+                            fields
+                                .iter()
+                                .filter(|(key, _)| key.as_str() != "name")
+                                .map(|(key, value)| (key.clone(), value.clone())),
+                        );
+                        Value::Object(row)
+                    }
+                    other => other.clone(),
+                })
+                .collect()
         })
         .collect()
 }

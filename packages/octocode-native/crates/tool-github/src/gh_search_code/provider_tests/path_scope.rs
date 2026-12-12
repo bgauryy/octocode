@@ -86,10 +86,17 @@ async fn a_file_path_searches_that_file() {
     );
     // A root file is anchored at the root.
     let server = MockServer::builder().start().await;
-    answer(&server, "main path:Cargo.toml repo:a/b in:path", 0, &[], 1).await;
     answer(
         &server,
-        "main filename:Cargo.toml path:/ repo:a/b in:path",
+        r#"main path:"Cargo.toml" repo:a/b in:path"#,
+        0,
+        &[],
+        1,
+    )
+    .await;
+    answer(
+        &server,
+        r#"main filename:"Cargo.toml" path:/ repo:a/b in:path"#,
         1,
         &["Cargo.toml"],
         1,
@@ -125,7 +132,7 @@ async fn a_folder_path_searches_under_it_once() {
     .await;
     answer(
         &server,
-        r#"main filename:"docs/v1.2" path:docs repo:a/b in:path"#,
+        r#"main filename:"docs/v1.2" path:"docs" repo:a/b in:path"#,
         0,
         &[],
         0,
@@ -225,10 +232,73 @@ async fn a_read_file_without_every_keyword_is_empty_and_complete() {
     );
 }
 
-/// A path the read types as a folder runs the folder search once, and an
+/// The empty answer of a file read whole names what failed, in the row's own
+/// fields and terms, and reads the terms the file does hold: keywords meant
+/// as alternatives, or a pattern sent where `matchString` is literal text,
+/// cost no second guess.
+#[tokio::test]
+async fn an_empty_file_row_names_what_failed_and_reads_what_the_file_holds() {
+    let cases = [
+        (
+            r#"{"keywords": ["run", "absent_term"]}"#,
+            "lacks `absent_term`",
+            Some(json!(["run"])),
+        ),
+        (
+            r#"{"keywords": ["run"], "matchString": ["fn .*run"]}"#,
+            "`fn .*run`",
+            Some(json!(["run"])),
+        ),
+        (
+            r#"{"keywords": ["run"], "extensions": ["ts"]}"#,
+            "extensions",
+            Some(json!(["run"])),
+        ),
+        (
+            r#"{"keywords": ["absent_term"]}"#,
+            "lacks `absent_term`",
+            None,
+        ),
+        (
+            r#"{"keywords": ["run", "NOT pub"]}"#,
+            "holds `pub`, which NOT excludes",
+            Some(json!(["run"])),
+        ),
+    ];
+    for (asked, failed, read) in cases {
+        let server = MockServer::builder().start().await;
+        no_code_search(&server).await;
+        mount_ref(&server, "HEAD").await;
+        mount_read(&server, "src/lib.rs", "pub fn run() {}\n").await;
+        let mut row = json!({"owner": "a", "repo": "b", "path": "src/lib.rs"});
+        let asked = json_fixture(asked);
+        for (field, value) in asked.as_object().expect("fields") {
+            row[field] = value.clone();
+        }
+        let out = search(&server, row).await;
+        let reason = out.data["coverage"]["reason"].as_str().unwrap_or_default();
+        assert!(reason.contains(failed), "{asked}: {reason}");
+        assert_eq!(
+            out.data.to_string().contains("extensions"),
+            asked.get("extensions").is_some(),
+            "only what failed is named: {}",
+            out.data
+        );
+        let offered = &out.data["related"][0]["input"]["queries"][0];
+        assert_eq!(offered.get("matchString").cloned(), read, "{}", out.data);
+        if read.is_some() {
+            assert_eq!(offered["ref"], TREE_SHA, "{offered}");
+        }
+    }
+}
+
+/// How often an empty folder search is asked: once in each spelling.
+const TWO_SPELLINGS: u64 = 2;
+
+/// A path the read types as a folder runs the folder search alone, and an
 /// empty one is the answer: no second search as a file.
 #[tokio::test]
-async fn a_read_folder_path_runs_one_folder_search() {
+async fn a_read_folder_path_runs_the_folder_search_alone() {
     let server = MockServer::builder().start().await;
     mount_ref(&server, "HEAD").await;
     mount_json(
@@ -252,15 +322,59 @@ async fn a_read_folder_path_runs_one_folder_search() {
         r#"main path:"docs/v1.2" repo:a/b in:file"#,
         0,
         &[],
-        1,
+        TWO_SPELLINGS,
     )
     .await;
     answer(
         &server,
-        r#"main filename:"docs/v1.2" path:docs repo:a/b in:file"#,
+        r#"main filename:"docs/v1.2" path:"docs" repo:a/b in:file"#,
         0,
         &[],
         0,
+    )
+    .await;
+    let out = search(
+        &server,
+        json_fixture(r#"{"owner": "a", "repo": "b", "keywords": ["main"], "path": "docs/v1.2"}"#),
+    )
+    .await;
+    assert!(paths_of(&out).is_empty(), "{}", out.data);
+}
+
+/// A folder needs no commit: the default branch's head is resolved beside
+/// its listing of the path's folder, and a folder there is searched without
+/// waiting for the head. Here the head's resolution is held past the call's
+/// deadline, and the one folder search still runs and answers the row.
+#[tokio::test]
+async fn a_folder_at_the_head_is_searched_without_waiting_for_its_commit() {
+    let server = MockServer::builder().start().await;
+    let held = default_context()
+        .budget
+        .deadline
+        .saturating_duration_since(std::time::Instant::now())
+        .saturating_mul(4);
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/commits/HEAD"))
+        .respond_with(Delayed::new(
+            held,
+            ResponseTemplate::new(200).set_body_string(TREE_SHA),
+        ))
+        .mount(&server)
+        .await;
+    mount_json(
+        &server,
+        "/api/v3/repos/a/b",
+        200,
+        json!({"full_name": "a/b", "default_branch": "main", "private": false, "archived": false}),
+    )
+    .await;
+    octocode_test_support::mock_http::list_in_trees(&server, "a", "b", "docs/v1.2/main.md").await;
+    answer(
+        &server,
+        r#"main path:"docs/v1.2" repo:a/b in:file"#,
+        0,
+        &[],
+        TWO_SPELLINGS,
     )
     .await;
     let out = search(
@@ -283,10 +397,17 @@ async fn a_withheld_path_is_never_read_to_type_it() {
         .expect(0)
         .mount(&server)
         .await;
-    answer(&server, "SECRET path:.env repo:a/b in:file", 0, &[], 1).await;
     answer(
         &server,
-        "SECRET filename:.env path:/ repo:a/b in:file",
+        r#"SECRET path:".env" repo:a/b in:file"#,
+        0,
+        &[],
+        TWO_SPELLINGS,
+    )
+    .await;
+    answer(
+        &server,
+        r#"SECRET filename:".env" path:/ repo:a/b in:file"#,
         0,
         &[],
         1,

@@ -13,11 +13,12 @@ use crate::gh_shared::{GhFailure, locate_path, missing_path};
 use octocode_github::{ContentRequest, GitHubProvider, ProviderError, RequestContext};
 use octocode_runtime_base::response::result::ToolData;
 use octocode_runtime_base::security::scan::ContentScan;
+use octocode_tools_shared::source_view::RegexFallback;
 use shape::{Fetched, shape};
 
 pub use crate::gh_shared::WarmTarget;
 
-/// The ref and path `query` reads ([`execute`]), when it reads one: a valid
+/// The ref and path `query` reads ([`run`]), when it reads one: a valid
 /// first-page read of a path inside the repository at a branch, tag, SHA or
 /// the default branch. `None` for anything else (a path the policy withholds
 /// included), which the row handles itself.
@@ -92,17 +93,43 @@ pub async fn run<S: ContentScan + Clone + Send + Sync + 'static>(
     shaping: Shaping<S>,
     withholds: &(dyn Fn(&str) -> bool + Sync),
 ) -> Result<Result<ToolData, String>, GhFailure> {
+    run_with(
+        provider,
+        query,
+        request,
+        window,
+        shaping,
+        withholds,
+        &RegexFallback::Allowed,
+    )
+    .await
+}
+
+/// [`run`] with `fallback`: whether an entry of a literal `matchString` no
+/// line holds as text may read as the regex it holds. The caller that saw
+/// the request's own fields passes [`RegexFallback::Off`] when it sent
+/// `regexEngine`.
+pub async fn run_with<S: ContentScan + Clone + Send + Sync + 'static>(
+    provider: &GitHubProvider,
+    query: &GhGetFileContentQuery,
+    request: Result<&RequestContext, ProviderError>,
+    window: Option<usize>,
+    shaping: Shaping<S>,
+    withholds: &(dyn Fn(&str) -> bool + Sync),
+    fallback: &RegexFallback,
+) -> Result<Result<ToolData, String>, GhFailure> {
     let resolved = resolved_at(query).map_err(|error| errors::failure(error, query, None, None))?;
     let query = resolved.as_ref().unwrap_or(query);
     let request_context = request.map_err(|error| errors::failure(error, query, None, None))?;
     let mut read_commit = None;
-    let error = match execute(
+    let again = shaping.clone();
+    let error = match execute_with(
         provider,
         query,
         request_context,
         window,
         shaping,
-        withholds,
+        (withholds, fallback),
         &mut read_commit,
     )
     .await
@@ -155,6 +182,32 @@ pub async fn run<S: ContentScan + Clone + Send + Sync + 'static>(
     } else {
         None
     };
+    // One file differs from the path only in case: it is read, at the commit
+    // the failed read resolved, and the read says so. A path the policy
+    // withholds is never read for another spelling of it.
+    if let Some((path, said)) = found
+        .as_ref()
+        .and_then(|found| errors::one_spelling(&at, found))
+        && !withholds(&path)
+        && let Ok(query) = octocode_runtime_base::response::result::edited_query(
+            query,
+            &serde_json::json!({"path": path, "ref": at.reference}),
+        )
+        && let Ok(Ok(read)) = execute_with(
+            provider,
+            &query,
+            request_context,
+            window,
+            again,
+            (withholds, fallback),
+            &mut None,
+        )
+        .await
+        && let Ok(mut read) = file_read(read)
+    {
+        octocode_runtime_base::response::paging::push_warnings(&mut read.data, [said]);
+        return Ok(Ok(read));
+    }
     let named = found.is_some();
     let mut failure = errors::failure(error, query, commit, found);
     // The message names the ref as asked; the leads pin its commit.
@@ -219,6 +272,7 @@ fn file_read(result: GhGetFileContentResult) -> Result<ToolData, ProviderError> 
     })
 }
 
+#[cfg(test)]
 pub(crate) async fn execute<S: ContentScan + Clone + Send + Sync + 'static>(
     provider: &GitHubProvider,
     query: &GhGetFileContentQuery,
@@ -226,6 +280,27 @@ pub(crate) async fn execute<S: ContentScan + Clone + Send + Sync + 'static>(
     window: Option<usize>,
     shaping: Shaping<S>,
     withholds: &(dyn Fn(&str) -> bool + Sync),
+    read_commit: &mut Option<String>,
+) -> Result<Result<GhGetFileContentResult, String>, ProviderError> {
+    execute_with(
+        provider,
+        query,
+        request_context,
+        window,
+        shaping,
+        (withholds, &RegexFallback::Allowed),
+        read_commit,
+    )
+    .await
+}
+
+async fn execute_with<S: ContentScan + Clone + Send + Sync + 'static>(
+    provider: &GitHubProvider,
+    query: &GhGetFileContentQuery,
+    request_context: &RequestContext,
+    window: Option<usize>,
+    shaping: Shaping<S>,
+    (withholds, fallback): (&(dyn Fn(&str) -> bool + Sync), &RegexFallback),
     read_commit: &mut Option<String>,
 ) -> Result<Result<GhGetFileContentResult, String>, ProviderError> {
     // Resolve the ref once, then read the body at
@@ -270,6 +345,7 @@ pub(crate) async fn execute<S: ContentScan + Clone + Send + Sync + 'static>(
         window,
         renamed_warning,
         symlink_target,
+        fallback: fallback.clone(),
     };
     // Plain and ranked reads both decode, scan and shape source text. Keep
     // that synchronous work off the async worker that serves other requests.
@@ -335,12 +411,13 @@ fn shaped_key(
         None => octocode_engine::digest::sha256(&acquired.bytes),
     };
     let key = format!(
-        "{content_id}\n{}\n{}\n{query}\n{:?}\n{:?}\n{:?}",
+        "{content_id}\n{}\n{}\n{query}\n{:?}\n{:?}\n{:?}\n{:?}",
         acquired.resolved_ref,
         acquired.raw_response_bytes,
         fetched.window,
         fetched.renamed_warning,
         fetched.symlink_target,
+        fetched.fallback,
     );
     Some((key, format!("{:?}", scanner.limits())))
 }

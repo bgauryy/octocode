@@ -45,6 +45,21 @@ fn content_from_stdin(tool: &str, command: clap::Command) -> clap::Command {
     )
 }
 
+/// The positional query of a tool whose query is one command line (core's
+/// `textQuery`): that line, or the JSON envelope every tool takes.
+fn text_query_arg(tool: &str, command: clap::Command) -> clap::Command {
+    let Some(field) =
+        ToolId::from_name(tool).and_then(octocode_runtime_base::contracts::text_query::field)
+    else {
+        return command;
+    };
+    command.mut_arg("args", |arg| {
+        arg.value_name("QUERY").help(format!(
+            "One query row's `{field}` command line, e.g. 'rg -c -F name src'; or a JSON envelope: {{\"queries\":[…]}} or {{\"cursor\":\"…\"}}"
+        ))
+    })
+}
+
 impl ToolArgs {
     /// Resolve the JSON query text from `--input FILE|-` or the positional
     /// argument. `Ok(None)` means no query was supplied.
@@ -77,7 +92,8 @@ impl ToolArgs {
 }
 
 impl ToolArgs {
-    /// The positional JSON query: one argument that starts with `{`.
+    /// The positional query: a JSON envelope, or a text-query tool's
+    /// command line.
     pub(super) fn json_arg(&self) -> Option<&str> {
         match self.args.as_slice() {
             [only] => Some(only),
@@ -146,18 +162,24 @@ impl FromArgMatches for ToolCommand {
 impl Subcommand for ToolCommand {
     fn augment_subcommands(command: clap::Command) -> clap::Command {
         contract_tools().fold(command, |command, (name, about)| {
-            command.subcommand(content_from_stdin(
+            command.subcommand(text_query_arg(
                 name,
-                ToolArgs::augment_args(clap::Command::new(name)).about(about),
+                content_from_stdin(
+                    name,
+                    ToolArgs::augment_args(clap::Command::new(name)).about(about),
+                ),
             ))
         })
     }
 
     fn augment_subcommands_for_update(command: clap::Command) -> clap::Command {
         contract_tools().fold(command, |command, (name, about)| {
-            command.subcommand(content_from_stdin(
+            command.subcommand(text_query_arg(
                 name,
-                ToolArgs::augment_args_for_update(clap::Command::new(name)).about(about),
+                content_from_stdin(
+                    name,
+                    ToolArgs::augment_args_for_update(clap::Command::new(name)).about(about),
+                ),
             ))
         })
     }
@@ -261,17 +283,17 @@ const SCHEMA_HELP: &str =
     "Discover tools and query fields: a tool's query view is the whole row it takes.
 
   octocode-mcp schema                         enabled tools and purposes
-  octocode-mcp schema <tool>                  compact query schema
+  octocode-mcp schema <tool>                  query fields as a typed signature
   octocode-mcp schema <tool> --select operation=symbols
-                                              one operation's query schema
+                                              one operation's fields
   octocode-mcp schema <tool> --select operation=match,view=content
                                               one form of that operation
   octocode-mcp schema <tool> --view variants  required fields and examples
   octocode-mcp schema <tool> --view output    what output fields and reasons mean
-  octocode-mcp schema --view full             fields, instructions and grammars
+  octocode-mcp schema --view full             instructions, grammars, every tool's fields
   octocode-mcp schema --view flow             which tool, how little to ask for, recovery
 
-JSON: indented on a terminal, one line on a pipe.";
+Text: each signature follows a legend of the notation it uses. --json: the JSON Schema form, for programs.";
 
 /// How long an unused config view stays open.
 pub(super) const VIEW_IDLE_SECONDS: u64 = 900;

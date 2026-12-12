@@ -53,6 +53,7 @@ pub(super) fn sections(content: &str, path: &str) -> Option<Vec<Declared>> {
         .into_iter()
         .map(|section| Declared {
             name: section.name,
+            kind: declarations::SECTION_KIND.to_owned(),
             line: section.line,
             start: section.line,
             end: section.end,
@@ -329,6 +330,7 @@ fn name_block(blocks: &mut Vec<super::types::DeclaredBlock>, owner: &Declared, f
     if !owner.name.is_empty() && !blocks.iter().any(|block| block.line == owner.line) {
         blocks.push(super::types::DeclaredBlock {
             symbol_name: owner.name.clone(),
+            kind: owner.kind.clone(),
             line: owner.line,
             end_line: owner.end,
             doc_start_line: (first < owner.line).then_some(first),

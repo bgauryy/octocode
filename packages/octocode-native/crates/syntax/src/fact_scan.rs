@@ -79,7 +79,7 @@ pub struct GraphFactsMappedScan<T> {
 /// (see [`octocode_engine::search::glob`]).
 pub type ParserOverride = (String, Gitignore);
 
-/// Compiles `languageGlobs` rules against `root`; astSearch `match` selects
+/// Compiles `languageGlobs` rules against `root`; structureSearch `match` selects
 /// its parsers with the same rules.
 pub fn parser_overrides(
     root: &Path,

@@ -1,11 +1,12 @@
 //! Captured sources: local ranges, multi-page captures, the read lead, oversized sources and GitHub refs.
 
-use super::{Typed, clasify, content_row, judged_text, noul, provider, sent};
+use super::{Typed, clasify, content_row, judged_text, noul, part_line, provider, sent};
 use crate::support::{Run as _, Workspace, clasify_runtime, github_api};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use octocode_test_support::json_fixture;
 use serde_json::json;
+use std::collections::BTreeMap;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -711,11 +712,10 @@ async fn a_low_answer_keeps_its_chosen_part_and_the_read_cites_it() {
     // The summary shows the unsettled unit alone; the rest are quiet.
     let shown = data["sections"].as_array().expect("the unsettled part");
     assert_eq!(shown.len(), 1, "{out}");
-    assert_eq!(shown[0]["target"]["lines"]["startLine"], 1, "{out}");
-    let end = shown[0]["target"]["lines"]["endLine"]
-        .as_u64()
-        .expect("end");
+    let (start, end, nouls) = part_line(&shown[0]);
+    assert_eq!(start, 1, "{out}");
     assert!(end < 3_000, "{out}");
+    assert_eq!(nouls, BTreeMap::from([("fail".to_owned(), 0.33)]), "{out}");
     let read_chars = data["readChars"].as_u64().expect("readChars");
     let part_chars = (1..=end as usize)
         .map(|n| line(n).chars().count())

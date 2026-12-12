@@ -97,6 +97,21 @@ fn one_field_value(
     if !(received.is_string() || received.is_number() || received.is_boolean()) {
         return Ok(None);
     }
+    // A count sent as text is that count, and a plain date the day a time
+    // range's end takes it for.
+    if let Some(number) = received
+        .as_str()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .filter(Value::is_number)
+        && let Some(said) = one_field_value(root, forms, &number)?
+    {
+        return Ok(Some(said));
+    }
+    let instant = received
+        .as_str()
+        .map(|date| format!("{date}T00:00:00Z"))
+        .filter(|instant| crate::civil_date::parse_rfc3339(instant).is_some())
+        .map_or_else(|| received.clone(), Value::String);
     let defs = &root["$defs"];
     let _speculation = union::Speculation::enter();
     let mut fields: Vec<&str> = Vec::new();
@@ -114,7 +129,7 @@ fn one_field_value(
             let taken = super::probe(validate_with_mode(
                 root,
                 property,
-                super::ValueSlot::Ref(received),
+                super::ValueSlot::Ref(&instant),
                 &mut Vec::new(),
                 ValidationMode::ReadOnly,
             ))?;

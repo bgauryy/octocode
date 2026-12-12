@@ -93,6 +93,24 @@ pub(super) fn file_check_read(
     serde_json::to_value(read).ok()
 }
 
+/// The read of the `held` terms of a file that fails another of the row's
+/// tests: what it does hold of what was asked. No held term is no lead.
+pub(super) fn held_terms_read(
+    query: &GhSearchCodeQuery,
+    path: &str,
+    commit: &str,
+    held: &[String],
+) -> Option<Value> {
+    let target = Target {
+        owner: query.owner.as_str(),
+        repo: query.repo.as_deref()?,
+        path,
+        reference: Some(commit),
+    };
+    let terms = literal_terms(held.iter().map(String::as_str))?;
+    Some(Continuation::related_query(match_read(&target, terms, None, false)?).build())
+}
+
 /// The reads of the long lines a row lists windows of (`lines`, ascending),
 /// one a line, at the commit the row was read at: a plain read of the
 /// line's range that starts at the byte of the line its first window starts
@@ -146,13 +164,14 @@ pub(super) fn lines_read(
 /// ghGetFileContent read, matching the way the listing does: a line holding
 /// any of them. `None` when the query has neither.
 fn keyword_terms(query: &GhSearchCodeQuery) -> Option<Terms> {
+    let wanted = super::query::wanted(query).into_iter();
+    literal_terms(wanted.chain(super::query::alternatives(query)))
+}
+
+/// `terms` once each, as the listing matches them.
+fn literal_terms<'a>(terms: impl Iterator<Item = &'a str>) -> Option<Terms> {
     let mut keywords: Vec<&str> = Vec::new();
-    for term in query
-        .keywords
-        .iter()
-        .map(|keyword| keyword.trim())
-        .chain(super::query::alternatives(query).into_iter().map(str::trim))
-    {
+    for term in terms.map(str::trim) {
         if !term.is_empty() && !keywords.contains(&term) {
             keywords.push(term);
         }
@@ -297,6 +316,24 @@ pub(super) fn or_split(query: &GhSearchCodeQuery) -> Option<Value> {
     Some(Continuation::related_input(ToolId::GhSearchCode, json!({ "queries": rows })).build())
 }
 
+/// The row with one keyword per narrowing: an exclusion and its `NOT` are one
+/// (`NOT osc8`), so dropping it drops both.
+pub(super) fn narrowed_row(query: &GhSearchCodeQuery) -> Value {
+    let mut row = query_row(query, &[]);
+    let (wanted, excluded) = super::query::terms(query);
+    if !excluded.is_empty() {
+        let excluded: Vec<String> = excluded
+            .into_iter()
+            .map(super::spelled::excluding)
+            .collect();
+        row["keywords"] = wanted
+            .into_iter()
+            .chain(excluded.iter().map(String::as_str))
+            .collect();
+    }
+    row
+}
+
 /// Variants an empty search offers at most: each one is another code search
 /// against a quota of 10 per minute.
 const BROADEN_VARIANTS: usize = 2;
@@ -305,9 +342,10 @@ const BROADEN_VARIANTS: usize = 2;
 /// (`path`, `filename`, `extensions`), then one per dropped keyword. No more
 /// are offered than `quota_room`, the code searches the quota still covers.
 pub(super) fn broaden_search(query: &GhSearchCodeQuery, quota_room: usize) -> Option<Value> {
-    broaden(
+    let row = narrowed_row(query);
+    let mut lead = broaden(
         ToolId::GhSearchCode,
-        &query_row(query, &[]),
+        &row,
         &Broaden {
             // Code search indexes only the default branch: a `ref` adds
             // nothing to a broader search.
@@ -318,7 +356,22 @@ pub(super) fn broaden_search(query: &GhSearchCodeQuery, quota_room: usize) -> Op
             loosen_phrase: false,
         },
         quota_room.min(BROADEN_VARIANTS),
-    )
+    )?;
+    // An exclusion alone asks for every other file there is.
+    let (wanted, excluded) = super::query::terms(query);
+    if !excluded.is_empty() && super::query::alternatives(query).is_empty() {
+        let rows = lead
+            .pointer_mut("/input/queries")
+            .and_then(Value::as_array_mut)?;
+        rows.retain(|row| {
+            let asked = row["keywords"].as_array();
+            asked.is_some_and(|asked| wanted.iter().any(|term| asked.contains(&json!(term))))
+        });
+        if rows.is_empty() {
+            return None;
+        }
+    }
+    Some(lead)
 }
 
 #[cfg(test)]

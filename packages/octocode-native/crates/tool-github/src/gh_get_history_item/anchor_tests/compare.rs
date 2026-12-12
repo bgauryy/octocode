@@ -416,8 +416,8 @@ async fn compare_unpatched_file_read_survives_the_comparison_pages() {
         assert_eq!(
             *search,
             json!({"owner":"o","repo":"r","path":"crates/flags/defs.rs","ref":HEAD,
-                "matchString":["smart_case"]}),
-            "{sections:?}: {out}"
+                "matchString":["smart_case"],"regexEngine":"literal"}),
+            "{sections:?}: the engine the row named: {out}"
         );
         assert_eq!(
             octocode_tools_shared::test_support::read_view(
@@ -601,6 +601,44 @@ async fn a_compare_listing_every_file_states_its_count() {
     )
     .await;
     assert_eq!(listed["changedFileCount"], 3, "{listed}");
+}
+
+/// A file filter that keeps part of the changed files says so, whichever
+/// filter it is: `changedFileCount` counts them all, the list shows fewer.
+#[tokio::test]
+async fn every_file_filter_that_keeps_part_of_the_files_says_how_many() {
+    let server = MockServer::builder().start().await;
+    let removed = json!({"filename":"src/gone.rs","status":"removed","additions":0,"deletions":4});
+    mount_long_compare(
+        &server,
+        json!([changed_file("src/a.rs"), removed, changed_file("docs/c.md")]),
+    )
+    .await;
+    for (filter, said) in [
+        (
+            json!({"fileStatus":["removed"]}),
+            "fileStatus kept 1 of 3 changed files.",
+        ),
+        (
+            json!({"include":["src/*.rs"]}),
+            "include kept 2 of 3 changed files.",
+        ),
+        (
+            json!({"include":["src/*.rs"],"fileStatus":["modified"]}),
+            "include and fileStatus kept 1 of 3 changed files.",
+        ),
+    ] {
+        let mut row = json!({"operation":"compare","owner":"o","repo":"r","baseRef":BASE,
+            "headRef":HEAD,"sections":["files"]});
+        for (key, value) in filter.as_object().expect("filter") {
+            row[key] = value.clone();
+        }
+        let out = read(&server, row).await;
+        assert!(
+            out["warnings"].to_string().contains(said),
+            "{filter}: {out}"
+        );
+    }
 }
 
 /// `include` on a comparison's commits keeps the ones that change a

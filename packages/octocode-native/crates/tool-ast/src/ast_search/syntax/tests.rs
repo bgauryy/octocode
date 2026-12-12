@@ -148,7 +148,8 @@ fn recovered_trees_continue_beyond_the_materialized_chunk_without_repricing_old_
         if offset > 0 {
             query["rowOffset"] = json!(offset);
         }
-        let query: AstSearchQuerySyntaxTreePath = serde_json::from_value(query).expect("query");
+        let query: StructureSearchQuerySyntaxTreeFile =
+            serde_json::from_value(query).expect("query");
         let mut maps = super::super::source::mapping_budget(
             &octocode_runtime_base::execution::cancel::NeverCancel,
             &stop,
@@ -242,7 +243,8 @@ fn rendered_pages(text: &str, budget: usize) -> Vec<Value> {
         if offset > 0 {
             query["rowOffset"] = json!(offset);
         }
-        let query: AstSearchQuerySyntaxTreePath = serde_json::from_value(query).expect("query");
+        let query: StructureSearchQuerySyntaxTreeFile =
+            serde_json::from_value(query).expect("query");
         let mut maps = super::super::source::mapping_budget(&NeverCancel, &stop);
         let query = SyntaxQuery::File(&query);
         let page =
@@ -359,7 +361,7 @@ fn a_walk_cut_by_its_deadline_stays_a_terminal_limit_with_its_recovery() {
         node_chunk: TEST_CHUNK,
     };
     let snapshot = format!("{}#deadline", path.to_string_lossy());
-    let query: AstSearchQuerySyntaxTreePath =
+    let query: StructureSearchQuerySyntaxTreeFile =
         serde_json::from_value(json!({"operation":"syntaxTree", "path":path})).expect("query");
     let query = SyntaxQuery::File(&query);
     let mut page =
@@ -426,4 +428,47 @@ fn a_plain_tree_page_spends_its_window_on_node_lines_not_wrappers() {
     ));
     assert!(plain <= budget, "{plain}");
     assert!(as_objects > plain, "{as_objects} {plain}");
+}
+
+/// Every node string reads back to its node's span: a node on one line
+/// states that line once (`L:C-C`), a node over several states both
+/// (`L:C-L:C`); nothing else in the row changes.
+#[test]
+fn a_node_on_one_line_states_its_line_once() {
+    let tree = inspected("export function f(a: number) {\n  return a + 1;\n}\n", 100);
+    let (mut one, mut several) = (0, 0);
+    for node in &tree.nodes {
+        let row = super::render::plain_node_row(node);
+        let row = row.as_str().expect("a plain row");
+        let span = row.split(' ').nth(2).expect("a span");
+        let (start, end) = span.split_once('-').expect("start-end");
+        let (start_line, start_column) = start.split_once(':').expect("line:column");
+        let (end_line, end_column) = end.split_once(':').unwrap_or((start_line, end));
+        let read = [start_line, start_column, end_line, end_column]
+            .map(|part| part.parse::<u32>().expect("a number"));
+        assert_eq!(read[0], node.start_line, "{row}");
+        assert_eq!(read[2], node.end_line, "{row}");
+        assert_eq!(
+            read[1],
+            octocode_runtime_base::num::one_based_column(node.start_column),
+            "{row}"
+        );
+        assert_eq!(
+            read[3],
+            octocode_runtime_base::num::one_based_column(node.end_column),
+            "{row}"
+        );
+        if node.start_line == node.end_line {
+            one += 1;
+            assert!(!end.contains(':'), "one line, stated once: {row}");
+        } else {
+            several += 1;
+            assert!(end.contains(':'), "several lines, both stated: {row}");
+        }
+    }
+    assert!(
+        one > 0 && several > 0,
+        "the fixture holds both: {:?}",
+        tree.nodes.len()
+    );
 }

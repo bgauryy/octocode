@@ -1,13 +1,11 @@
-//! Row helpers the astSearch behavior tests share: run a JSON row, read
+//! Row helpers the structureSearch behavior tests share: run a JSON row, read
 //! match and outline rows, follow page chains.
-use super::{AstSearchQuery, execute_ast};
+use super::{CodeShape, execute_ast};
 use octocode_runtime_base::execution::cancel::NeverCancel;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::ToolError;
 use octocode_runtime_base::test_support::{checks, simple_policy};
-use octocode_runtime_base::{
-    execution::cancel::CancellationCheck, policy::path::PathPolicy, security::ContentSecurity,
-};
+use octocode_runtime_base::{execution::cancel::CancellationCheck, policy::path::PathPolicy};
 use serde_json::{Value, json};
 
 /// Tests speak JSON rows, or a continuation's complete input (its one row);
@@ -15,25 +13,64 @@ use serde_json::{Value, json};
 pub(super) fn execute_row(
     query: serde_json::Value,
     paths: &PathPolicy,
-    security: &ContentSecurity,
     cancellation: &dyn CancellationCheck,
 ) -> Result<Value, ToolError> {
     let row = if query.get("queries").is_some() || query.get("cursor").is_some() {
-        octocode_runtime_base::test_support::opened_input(ToolId::AstSearch, &query)["queries"][0]
+        octocode_runtime_base::test_support::opened_input(ToolId::StructureSearch, &query)["queries"][0]
             .clone()
     } else {
         query
     };
-    let row = octocode_runtime_base::test_support::opened(ToolId::AstSearch, &row);
-    let query: AstSearchQuery = serde_json::from_value(row).expect("typed astSearch row");
+    let row = octocode_runtime_base::test_support::opened(ToolId::StructureSearch, &row);
+    let query: CodeShape = serde_json::from_value(row).expect("typed structureSearch row");
     execute_ast(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         &query,
         paths,
-        security,
         cancellation,
         None,
     )
+}
+
+/// Each file a file view (`paths`, `countMatches`) lists, in page order:
+/// its path and its count (none in `paths`), read from a flat row
+/// (`{path, matchCount?}` or its entry string) or a folder group in either
+/// form a reply holds it (`{dir, files}` as the tool emits it, or
+/// `{"<dir>/": [entries]}` as the response publishes it).
+pub(super) fn file_view_rows(files: &Value) -> Vec<(String, Option<u64>)> {
+    use octocode_runtime_base::response::groups::{entry_fields, group_of, path_of};
+    let entry = |dir: Option<&str>, item: &Value| -> (String, Option<u64>) {
+        let (name, count) = match item {
+            Value::String(text) => match entry_fields(text) {
+                Some((name, fields)) => (name.to_owned(), fields.parse().ok()),
+                None => (text.clone(), None),
+            },
+            row => (
+                row.get("name")
+                    .or_else(|| row.get("path"))
+                    .and_then(Value::as_str)
+                    .expect("a listed file names itself")
+                    .to_owned(),
+                row["matchCount"].as_u64(),
+            ),
+        };
+        (
+            dir.map_or_else(|| name.clone(), |dir| path_of(dir, &name)),
+            count,
+        )
+    };
+    files
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|item| match item.as_object().and_then(group_of) {
+            Some((dir, entries)) => entries
+                .iter()
+                .map(|named| entry(Some(dir), named))
+                .collect(),
+            None => vec![entry(None, item)],
+        })
+        .collect()
 }
 
 /// A match row `{line, column, endLine?, value}` as (line, endLine, value).
@@ -79,8 +116,8 @@ pub(super) fn run(
     root: &std::path::Path,
     query: serde_json::Value,
 ) -> Result<serde_json::Value, ToolError> {
-    let (paths, security) = simple_policy(root);
-    execute_row(query, &paths, &security, &NeverCancel)
+    let (paths, _) = simple_policy(root);
+    execute_row(query, &paths, &NeverCancel)
 }
 
 /// Run a canonical row with a controlled runtime response budget.
@@ -89,20 +126,20 @@ pub(super) fn run_window(
     row: Value,
     window: usize,
 ) -> Result<Value, ToolError> {
-    let (paths, security) = simple_policy(root);
+    let (paths, _) = simple_policy(root);
     let row = if row.get("queries").is_some() || row.get("cursor").is_some() {
-        octocode_runtime_base::test_support::opened_input(ToolId::AstSearch, &row)["queries"][0]
-            .clone()
+        octocode_runtime_base::test_support::opened_input(ToolId::StructureSearch, &row)["queries"]
+            [0]
+        .clone()
     } else {
         row
     };
-    let row = octocode_runtime_base::test_support::opened(ToolId::AstSearch, &row);
+    let row = octocode_runtime_base::test_support::opened(ToolId::StructureSearch, &row);
     let query = serde_json::from_value(row).expect("canonical AST row");
     execute_ast(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         &query,
         &paths,
-        &security,
         &NeverCancel,
         Some(window),
     )
@@ -117,8 +154,9 @@ pub(super) fn ast_chain(
     query: serde_json::Value,
 ) -> Vec<serde_json::Value> {
     let mut pages = Vec::new();
-    checks::walker::walk("astSearch", json!({"queries":[query]}), |call| {
-        let input = octocode_runtime_base::test_support::opened_input(ToolId::AstSearch, call);
+    checks::walker::walk("structureSearch", json!({"queries":[query]}), |call| {
+        let input =
+            octocode_runtime_base::test_support::opened_input(ToolId::StructureSearch, call);
         let row = &input["queries"][0];
         let out = run(root, row.clone()).expect("page");
         assert_no_repeated_continuation(&out);
@@ -132,7 +170,7 @@ pub(super) fn ast_chain(
             assert!(out.get("terminalLimit").is_none(), "{out}");
         }
         let walked = checks::Page {
-            output: octocode_runtime_base::test_support::published(ToolId::AstSearch, &out),
+            output: octocode_runtime_base::test_support::published(ToolId::StructureSearch, &out),
             rows: ast_rows(std::slice::from_ref(&out)),
         };
         pages.push(out);
@@ -185,7 +223,7 @@ pub(super) fn skipped_call(out: &serde_json::Value) -> Option<&serde_json::Value
         .find(|call| {
             let row = &call["input"]["queries"][0];
             call["kind"] == "related"
-                && call["tool"] == "astSearch"
+                && call["tool"] == "structureSearch"
                 && (row["includeHidden"] == true
                     || row["includeIgnored"] == true
                     || row["defaultExcludes"] == false)
@@ -266,7 +304,7 @@ pub(super) fn assert_unsearched(
     out: &serde_json::Value,
     causes: &[octocode_tools_shared::empty_walk::Cause],
 ) {
-    let said = octocode_tools_shared::leads::skipped::unsearched(causes)
+    let said = octocode_tools_shared::leads::skipped::unsearched(ToolId::StructureSearch, causes)
         .expect("a walk that skipped paths")
         .text;
     for named in ["skippedPaths", "related[]"] {
@@ -291,7 +329,7 @@ pub(super) fn assert_unsearched(
     let call = skipped_call(out).unwrap_or_else(|| panic!("missing skipped-scope lead: {out}"));
     let lead = &call["input"]["queries"][0];
     for cause in causes {
-        let (field, value) = cause.flag();
+        let (field, value) = cause.flag(ToolId::StructureSearch);
         assert_eq!(lead[field], value, "{field}: {out}");
     }
 }

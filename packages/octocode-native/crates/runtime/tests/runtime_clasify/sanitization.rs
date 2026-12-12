@@ -311,7 +311,8 @@ async fn a_key_file_shows_one_placeholder_form_in_every_view() {
         }
     };
     for needle in ["Private-Lines:", "BEGIN PGP", "BEGIN RSA"] {
-        let found = search(json!({"path": path, "matchString":[needle], "view":"content", "contextLines":{"before":4,"after":4}})).await;
+        let found =
+            search(json!({"rgCommand": format!("rg -C 4 '{needle}' '{}'", path.display())})).await;
         let mut checked = 0;
         for hit in found["files"][0]["matches"]
             .as_array()
@@ -337,7 +338,7 @@ async fn a_key_file_shows_one_placeholder_form_in_every_view() {
         .run(
             "search".into(),
             "localSearch".into(),
-            json!({"queries":[{"path": path, "matchString":[placeholder], "regexEngine":"literal", "view":"matchOnly"}]}),
+            json!({"queries":[{"rgCommand": format!("rg -o -F '{placeholder}' '{}'", path.display())}]}),
         )
         .await
         .expect("search")

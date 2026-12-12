@@ -74,7 +74,7 @@ async fn location_rows_are_objects_named_like_tool_inputs() {
     let hits = support::run(
         &runtime,
         "localSearch",
-        json_fixture(r#"{"path": "pkg", "matchString": ["let"]}"#),
+        json!({"rgCommand": "rg -i let pkg"}),
     )
     .await;
     let data = hits.hit_data();
@@ -103,7 +103,7 @@ async fn location_rows_are_objects_named_like_tool_inputs() {
     // as its object; per-symbol provenance only on request.
     let compact = support::run(
         &runtime,
-        "astSearch",
+        "structureSearch",
         json_fixture(r#"{"operation": "symbols", "path": "pkg"}"#),
     )
     .await;
@@ -124,7 +124,7 @@ async fn location_rows_are_objects_named_like_tool_inputs() {
     assert!(compact.data().get("sourceEvidence").is_none());
     let outline = support::run(
         &runtime,
-        "astSearch",
+        "structureSearch",
         json_fixture(
             r#"{
                 "operation": "symbols",
@@ -161,7 +161,7 @@ async fn location_rows_are_objects_named_like_tool_inputs() {
     );
     let repeated = support::run(
         &runtime,
-        "astSearch",
+        "structureSearch",
         json_fixture(
             r#"{
                 "operation": "symbols",
@@ -183,7 +183,7 @@ async fn location_rows_are_objects_named_like_tool_inputs() {
     // start on one line. Provenance is on request.
     let matched = support::run(
         &runtime,
-        "astSearch",
+        "structureSearch",
         json_fixture(
             r#"{
                 "operation": "match",
@@ -233,7 +233,7 @@ async fn location_rows_are_objects_named_like_tool_inputs() {
     // inside the output contract.
     let lean = support::run(
         &runtime,
-        "astSearch",
+        "structureSearch",
         json_fixture(
             r#"{
                 "operation": "match",
@@ -367,7 +367,7 @@ async fn error_codes_are_declared_camel_case_names() {
     let unsupported = runtime
         .run(
             "invalid-parser".into(),
-            "astSearch".into(),
+            "structureSearch".into(),
             json_fixture(
                 r#"{
                     "queries": [

@@ -1,5 +1,6 @@
 //! ghSearchRepo against the mock server: picked rows, owner listings, leads.
 use super::listed;
+use super::{asked, mount_counts};
 use crate::test_support::backed::run_repo as run;
 use crate::test_support::backed::*;
 use octocode_test_support::json_fixture;
@@ -223,9 +224,8 @@ async fn qualifiers_reach_the_search_query() {
     assert!(out.data.get("order").is_none(), "a search, not a listing");
 }
 
-/// The top repository leads to its tree (not a code search of the
-/// discovery words), and an empty filtered search leads to the same
-/// keywords without filters.
+/// An answered search leads nowhere (its rows name the repositories), and an
+/// empty filtered one to the same keywords without the filter.
 #[tokio::test]
 async fn repositories_lead_nowhere_and_an_empty_search_broadens() {
     let server = MockServer::builder().start().await;
@@ -277,64 +277,84 @@ async fn repositories_lead_nowhere_and_an_empty_search_broadens() {
         |_| true,
     );
     assert_eq!(broader["tool"], "ghSearchRepo", "{}", empty.data);
-    assert_eq!(
-        broader["input"]["queries"][0],
-        json_fixture(r#"{"keywords": ["needle"], "operation": "search"}"#),
+    assert!(
+        broader["input"]["queries"]
+            .as_array()
+            .expect("queries")
+            .contains(&json_fixture(
+                r#"{"keywords": ["needle"], "operation": "search"}"#
+            )),
         "{}",
         empty.data
     );
 }
 
-/// An empty search with nothing to drop (one keyword, no filter): a lone
-/// word gets no hint (ANDing cannot apply to one word; the empty status is
-/// the answer), and a lone phrase leads to its words as separate keywords.
+/// An empty search asks GitHub once what its wider searches match and leads
+/// to those that match something: the archived repository of that name, the
+/// phrase's words apart. With none left it says so and leads nowhere, and
+/// without counts it offers each.
 #[tokio::test]
-async fn an_empty_lone_keyword_search_hints_only_for_a_phrase() {
-    let server = MockServer::builder().start().await;
-    mount_json(
-        &server,
-        "/api/v3/search/repositories",
-        200,
-        json_fixture(r#"{"total_count": 0, "incomplete_results": false, "items": []}"#),
+async fn an_empty_search_leads_to_the_wider_searches_that_match() {
+    let empty_search = async |count: Option<fn(&str) -> usize>, query: serde_json::Value| {
+        let server = MockServer::builder().start().await;
+        mount_json(
+            &server,
+            "/api/v3/search/repositories",
+            200,
+            json_fixture(r#"{"total_count": 0, "incomplete_results": false, "items": []}"#),
+        )
+        .await;
+        if let Some(count) = count {
+            mount_counts(&server, count).await;
+        }
+        let out = run(&server, query).await.expect("search");
+        assert_eq!(out.status, Some("empty"), "{}", out.data);
+        let asked = asked(&server).await;
+        assert_eq!(asked.len(), 2, "one search, one count: {asked:?}");
+        out.data
+    };
+    let related = |data: &serde_json::Value| {
+        octocode_runtime_base::test_support::checks::related_call(data, "ghSearchRepo", |_| true)
+            ["input"]["queries"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let archived = empty_search(
+        Some(|terms| usize::from(!terms.contains("archived:false"))),
+        json!({"operation": "search", "owner": "o", "keywords": ["old name"]}),
     )
     .await;
-    let word = run(
-        &server,
-        json_fixture(r#"{"operation": "search", "keywords": ["zzqq"]}"#),
-    )
-    .await
-    .expect("search");
-    assert_eq!(word.status, Some("empty"));
-    assert!(word.data.get("hints").is_none(), "{}", word.data);
-    let phrase = run(
-        &server,
-        json_fixture(r#"{"operation": "search", "keywords": ["zzqq yyrr"]}"#),
-    )
-    .await
-    .expect("search");
-    assert_eq!(phrase.status, Some("empty"));
-    assert_eq!(
-        phrase.data["hints"].as_array().map(Vec::len),
-        Some(1),
-        "{}",
-        phrase.data
-    );
+    let queries = related(&archived);
+    assert_eq!(queries.len(), 1, "{archived}");
+    assert_eq!(queries[0]["filters"], json!({"archive": "include"}));
+    assert_eq!(queries[0]["keywords"], json!(["old name"]));
     assert!(
-        phrase.data["hints"][0]
-            .as_str()
-            .is_some_and(|hint| hint.contains("separate keywords")),
-        "{}",
-        phrase.data
+        archived["hints"].to_string().contains("(1 match)"),
+        "{archived}"
     );
-    let words = octocode_runtime_base::test_support::checks::related_call(
-        &phrase.data,
-        "ghSearchRepo",
-        |_| true,
+    let apart = empty_search(
+        Some(|terms| if terms.contains('"') { 0 } else { 12 }),
+        json!({"operation": "search", "keywords": ["zzqq yyrr"]}),
+    )
+    .await;
+    let queries = related(&apart);
+    assert_eq!(queries.len(), 1, "{apart}");
+    assert_eq!(queries[0]["keywords"], json!(["zzqq", "yyrr"]), "{apart}");
+    let nowhere = empty_search(
+        Some(|_| 0),
+        json!({"operation": "search", "keywords": ["zzqq"]}),
+    )
+    .await;
+    assert!(nowhere.get("related").is_none(), "{nowhere}");
+    assert!(
+        nowhere["hints"].to_string().contains("try other words"),
+        "{nowhere}"
     );
-    assert_eq!(
-        words["input"]["queries"][0]["keywords"],
-        json!(["zzqq", "yyrr"]),
-        "{}",
-        phrase.data
-    );
+    let uncounted = empty_search(
+        None,
+        json!({"operation": "search", "keywords": ["zzqq yyrr"], "matchIn": ["name"]}),
+    )
+    .await;
+    assert_eq!(related(&uncounted).len(), 3, "{uncounted}");
 }

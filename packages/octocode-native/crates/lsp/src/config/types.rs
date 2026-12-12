@@ -67,7 +67,7 @@ impl OneRequest {
 
 /// Why `lspSearch` answers without a server on fetched code, what works there
 /// instead, and how to opt in.
-pub const FETCHED_CODE_REFUSAL: &str = "lspSearch starts no language server on code Octocode fetched (ghCloneRepo, ghStructure materialize): a server can run code from the repository it opens, such as its build scripts. localSearch (text) and astSearch and structureSearch (syntax) read this code without running anything, as do graphBuild and graphQuery (graph) when Octocode runs from inside this directory. A root above that code opens it too: for your own files, pass a workspaceRoot that does not hold it. To opt in, set lsp.trustFetchedCode in the home .octocoderc, or OCTOCODE_LSP_TRUST_FETCHED_CODE=true in the process environment or the home .env; a workspace cannot.";
+pub const FETCHED_CODE_REFUSAL: &str = "lspSearch starts no language server on code Octocode fetched (ghCloneRepo, ghStructure materialize): a server can run code from the repository it opens, such as its build scripts. localSearch (text) and structureSearch (files and syntax) read this code without running anything, as do graphBuild and graphQuery (graph) when Octocode runs from inside this directory. A root above that code opens it too: for your own files, pass a workspaceRoot that does not hold it. To opt in, set lsp.trustFetchedCode in the home .octocoderc, or OCTOCODE_LSP_TRUST_FETCHED_CODE=true in the process environment or the home .env; a workspace cannot.";
 
 /// `path` with symlinks resolved as far as it exists: a name no file holds yet
 /// sits where its existing ancestors resolve.

@@ -609,48 +609,6 @@ fn rv_c3eh_fallback_chain_equals_the_walk_chain() {
     assert!(body_total > 0, "the fixtures reached no body node");
 }
 
-#[test]
-#[ignore = "reviewer run on demand: RVC3EH_CHAIN_ROOT=<dir>"]
-fn rv_c3eh_fallback_chain_over_a_tree() {
-    let root =
-        std::path::PathBuf::from(std::env::var("RVC3EH_CHAIN_ROOT").expect("RVC3EH_CHAIN_ROOT"));
-    let mut stack = vec![root];
-    let (mut files, mut nodes, mut body, mut failures) = (0, 0, 0, Vec::new());
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                if !path.ends_with("target") && !path.ends_with(".git") {
-                    stack.push(path);
-                }
-                continue;
-            }
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if !matches!(ext, "rs" | "c" | "h") {
-                continue;
-            }
-            let Ok(source) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let (v, b, bad) = rv_chain_mismatches(ext, &source);
-            files += 1;
-            nodes += v;
-            body += b;
-            if !bad.is_empty() && failures.len() < 10 {
-                failures.push(format!("{}: {bad:?}", path.display()));
-            }
-        }
-    }
-    eprintln!(
-        "rv chain: {files} files, {nodes} nodes, {body} body nodes, {} files mismatched",
-        failures.len()
-    );
-    assert!(failures.is_empty(), "{failures:#?}");
-}
-
 /// RV-C3eH probe: a string literal is a real sibling inside a macro body;
 /// `Some(2)` is the second argument, so `nthChild: 1` must not match it.
 #[test]

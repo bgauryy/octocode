@@ -82,13 +82,15 @@ fn pr(changed_files: usize) -> Value {
     })
 }
 
-/// A numbered patch view without its gutter (`N\t`: new-side numbers on
+/// A numbered patch view without its gutter (`N `: new-side numbers on
 /// kept and added lines, old-side on removed ones): the raw patch.
 fn raw_patch(view: &str) -> String {
     view.split_inclusive('\n')
-        .map(|line| match line.split_once('\t') {
+        .map(|line| match line.split_once(' ') {
             Some((gutter, text))
-                if !line.starts_with("@@") && gutter.bytes().all(|b| b.is_ascii_digit()) =>
+                if !line.starts_with("@@")
+                    && !gutter.is_empty()
+                    && gutter.bytes().all(|b| b.is_ascii_digit()) =>
             {
                 text
             }

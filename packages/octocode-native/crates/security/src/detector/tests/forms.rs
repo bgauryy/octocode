@@ -1,9 +1,13 @@
 //! Which compiled form of the patterns a text is searched in.
 
 use super::super::regex_forms::{
-    CachePool, Classes, Search, ascii_classes, ascii_pattern_regex, pattern_regex,
+    CachePool, Classes, LAZY_DFA_BYTES, Search, ascii_classes, ascii_pattern_regex, ascii_source,
+    ascii_word_boundaries, pattern_regex,
 };
 use super::*;
+use regex_automata::hybrid::dfa::DFA;
+use regex_automata::nfa::thompson;
+use regex_automata::util::syntax;
 
 /// Characters outside ASCII that no `\w`, `\d` or `\s` holds: punctuation,
 /// symbols, arrows, emoji, a CJK comma.
@@ -39,6 +43,37 @@ fn a_text_whose_other_characters_are_symbols_is_searched_in_the_ascii_forms() {
         let text = format!("token … {member} →");
         assert_eq!(Classes::of(&text), Classes::Unicode, "{member:?}");
     }
+}
+
+/// Both forms of every pattern fit the lazy DFA's cache, read forward and back, so
+/// no text leaves a pattern to the PikeVM, hundreds of times slower. Two patterns
+/// outgrow it by a counted Unicode class, behind the literal that opens them: they
+/// read a few bytes at each.
+#[test]
+fn both_forms_of_every_pattern_search_with_a_lazy_dfa() {
+    const BEHIND_A_LITERAL: &[&str] = &["anthropicApiKey", "oktaAccessToken"];
+    let mut left = Vec::new();
+    for pattern in PATTERNS {
+        if BEHIND_A_LITERAL.contains(&pattern.name) {
+            continue;
+        }
+        for (form, source) in [
+            ("ascii", ascii_source(pattern.regex)),
+            ("full", ascii_word_boundaries(pattern.regex)),
+        ] {
+            for reverse in [false, true] {
+                let built = DFA::builder()
+                    .configure(DFA::config().cache_capacity(LAZY_DFA_BYTES))
+                    .syntax(syntax::Config::new().crlf(true))
+                    .thompson(thompson::Config::new().reverse(reverse))
+                    .build(&source);
+                if built.is_err() {
+                    left.push((pattern.name, form, reverse));
+                }
+            }
+        }
+    }
+    assert_eq!(left, []);
 }
 
 /// Each class the ASCII form rewrites (`\w`, `\d`, `\s`, inside a bracket or
@@ -139,8 +174,8 @@ fn each_pattern_finds_in_ascii_form_what_its_full_form_finds_beside_symbols() {
 fn unicode_free_patterns_share_their_ascii_program_and_cache() {
     let unicode_free = (0..PATTERNS.len())
         .find(|&idx| {
-            let wb = super::super::regex_forms::ascii_word_boundaries(PATTERNS[idx].regex);
-            ascii_classes(&wb) == wb
+            let full = super::super::regex_forms::ascii_word_boundaries(PATTERNS[idx].regex);
+            ascii_classes(&full) == full
         })
         .expect("at least one pattern without Unicode character classes");
     assert_eq!(

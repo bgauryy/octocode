@@ -41,7 +41,7 @@ round's issues to re-test.
 | Packages | artifactSearch, securityCheck | registry web APIs, api.osv.dev, GitHub tags |
 | clasify | clasify, including a search or listing given as its `source` with `predicates` | hand-labelled items read in source; cited lines read with `sed -n` |
 | Local | structureSearch, localSearch, localFetch | `rg`, `find`, `git ls-files`, `sed -n`, `cmp` |
-| Code intelligence | astSearch, lspSearch | `rg` plus reading each site; text-only hits separated from real misses |
+| Code intelligence | structureSearch match and symbols, lspSearch | `rg` plus reading each site; text-only hits separated from real misses |
 | GitHub read | ghSearchRepo, ghSearchCode, ghStructure, ghGetFileContent | `gh api` (GET only), raw file reads |
 | GitHub history | ghSearchHistory, ghGetHistoryItem, ghCloneRepo | `gh api` (GET only), `git` in the clone |
 | Graph | graphBuild, graphQuery | `rg`, reading call sites, a fixture with known edges |

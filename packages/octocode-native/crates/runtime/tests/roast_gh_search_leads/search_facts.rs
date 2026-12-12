@@ -72,7 +72,12 @@ async fn an_empty_page_states_complete_coverage() {
 #[tokio::test]
 async fn a_partial_page_states_why() {
     let data = code(&code_server(1, true, vec![hit()]).await).await;
-    assert!(data.get("partialReasons").is_some(), "{data}");
+    assert!(
+        data["partialReasons"]
+            .as_array()
+            .is_some_and(|reasons| !reasons.is_empty()),
+        "{data}"
+    );
 }
 
 async fn history(total: u64, incomplete: bool, per_page_rows: usize) -> Value {

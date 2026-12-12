@@ -200,3 +200,20 @@ fn one_request_judges_as_every_call_does() {
     let next = refusing(&at.fetched).for_one_request();
     assert!(next.opens_fetched_code(&text(&flipped), &checkout));
 }
+
+/// The refusal names each tool that reads fetched code once: a tool named
+/// twice in one list (a merged tool's two old names respelled as one) reads
+/// as two tools.
+#[test]
+fn the_refusal_names_each_tool_once() {
+    let names = FETCHED_CODE_REFUSAL
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| {
+            word.starts_with(|c: char| c.is_ascii_lowercase())
+                && word.contains(|c: char| c.is_ascii_uppercase())
+        })
+        .collect::<Vec<_>>();
+    assert!(names.len() > 2, "{names:?}");
+    let distinct = names.iter().collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(distinct.len(), names.len(), "{names:?}");
+}

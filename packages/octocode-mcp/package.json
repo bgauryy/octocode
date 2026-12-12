@@ -3,9 +3,7 @@
   "description": "Octocode MCP server and CLI for code research across GitHub, npm, local files and LSP. Run bare by an MCP client it serves MCP; `octocode-mcp <command>` runs a CLI command. A launcher for the native Octocode binary.",
   "version": "20.4.0",
   "author": "Guy Bary <bgauryy@octocodeai.com>",
-  "bin": {
-    "octocode-mcp": "out/octocode-mcp"
-  },
+  "bin": "out/octocode-mcp",
   "bugs": "https://github.com/bgauryy/octocode/issues",
   "dependencies": {
     "@typescript/native-preview": "7.0.0-dev.20260707.2"
@@ -30,6 +28,7 @@
     "dist/native.js",
     "dist/docs/**",
     "out/octocode-mcp",
+    "scripts/bin-entry.mjs",
     "scripts/check-entrypoints.mjs",
     "skills/**",
     "assets/logo.png",
@@ -79,7 +78,7 @@
     "directory": "packages/octocode-mcp"
   },
   "scripts": {
-    "build": "yarn check:manifest && yarn clean && node build.mjs && node ../../skills-dev/octocode-dev/scripts/package-build.mjs docs dist",
+    "build": "yarn check:manifest && node build.mjs && node ../../skills-dev/octocode-dev/scripts/package-build.mjs docs dist",
     "build:dev": "node build.mjs",
     "check:manifest": "node scripts/sync-manifest.mjs --check",
     "clean": "rm -rf dist/ out/ coverage/ skills/",

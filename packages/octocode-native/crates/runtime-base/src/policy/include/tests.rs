@@ -55,3 +55,15 @@ fn a_glob_miss_names_the_globs_as_read() {
         "{hint}"
     );
 }
+
+/// A glob that names a folder keeps none of its files: the hint writes the
+/// glob that does, whichever of the globs it is.
+#[test]
+fn a_folder_glob_that_keeps_nothing_shows_the_one_for_its_files() {
+    let include = ["*.zig", "src/deep/"].map(str::to_owned);
+    let hint = glob_miss_hint(0, &include, &[]);
+    assert!(hint.contains("write `src/deep/**`"), "{hint}");
+    let exclude = ["src/".to_owned()];
+    let hint = glob_miss_hint(0, &include[..1], &exclude);
+    assert!(!hint.contains("names a folder"), "{hint}");
+}

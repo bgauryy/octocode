@@ -7,7 +7,6 @@ use crate::support::{Run as _, Workspace, mcp_payload};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use octocode_native::runtime::ToolRuntime;
-use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -232,14 +231,7 @@ async fn local_searches_walk_exactly_once_on_both_transports() {
         workspace.write(&format!("docs/f{file}.txt"), body());
     }
     let runtime = workspace.runtime(&[]);
-    let row = json_fixture(
-        r#"{
-            "path": "docs",
-            "matchString": ["evidence_"],
-            "view": "content",
-            "limit": 60
-        }"#,
-    );
+    let row = json!({"rgCommand": "rg -i evidence_ docs"});
     let lines = 5 * usize::try_from(body_lines()).expect("lines");
     let baseline = hits(
         &walk_on(
@@ -279,8 +271,9 @@ async fn a_mixed_batch_walks_exactly_once_on_both_transports() {
     workspace.write("b/two.txt", "evidence_only 界😀\n");
     workspace.write("c/three.txt", body());
     let runtime = workspace.runtime(&[]);
-    let row = |path: &str, limit: u64| json!({"path":path,"matchString":["evidence_"],"view":"content","limit":limit});
-    let queries = json!([row("a", 50), {"path":"a","bogus":true}, row("b", 5), row("c", 70)]);
+    let row = |path: &str| json!({"rgCommand": format!("rg -i evidence_ {path}")});
+    let queries =
+        json!([row("a"), {"rgCommand":"rg -i evidence_ a","bogus":true}, row("b"), row("c")]);
     let mut expected = Vec::new();
     for (index, file, lines) in [
         (0, "a/one.txt", body_lines()),
@@ -509,7 +502,7 @@ async fn a_single_walk_rides_its_row_unpaged_and_the_response_paged() {
     let workspace = Workspace::new();
     workspace.write("docs/a.txt", body());
     let runtime = workspace.runtime(&[]);
-    let row = json_fixture(r#"{"path": "docs", "matchString": ["evidence_"], "limit": 5}"#);
+    let row = json!({"rgCommand": "rg -i evidence_ docs"});
     for on in [Transport::Cli, Transport::Mcp] {
         let unpaged = page(
             &runtime,

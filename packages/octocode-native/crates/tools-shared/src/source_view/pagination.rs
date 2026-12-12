@@ -4,10 +4,10 @@ use octocode_contract_types::{LocalFetchQuery, ReadProgressUnit};
 
 pub mod long_lines;
 mod source_lines;
+pub(super) use long_lines::LongLines;
 #[cfg(any(test, feature = "test-support"))]
 pub use long_lines::placed_pieces;
 pub use long_lines::{LineWalk, gap_marker, join_window};
-pub(super) use long_lines::{LongLines, Placement};
 use long_lines::{MatchFirst, filled_page, oversized_line_end};
 pub(super) use source_lines::SourceLines;
 
@@ -124,6 +124,26 @@ impl LineBudget {
         }
     }
 
+    /// Whether a view line of `bytes` bytes (its line break included) is too
+    /// long for a line page: a read of it pages that line in bytes.
+    pub(super) fn too_long(self, bytes: usize) -> bool {
+        bytes > longest_line(self.line)
+    }
+
+    /// Whether a read of `view` pages one of its lines in bytes
+    /// ([`Self::too_long`]).
+    pub(super) fn pages_bytes(self, view: &str) -> bool {
+        let mut start = 0;
+        memchr::memchr_iter(b'\n', view.as_bytes())
+            .map(|at| at + 1)
+            .chain(std::iter::once(view.len()))
+            .any(|end| {
+                let long = self.too_long(end - start);
+                start = end;
+                long
+            })
+    }
+
     /// Response chars of `lines`, whole view lines starting at view line
     /// `first` (from 0), as the response publishes them.
     pub(super) fn rendered_lines(self, gaps: Gaps<'_>, first: usize, lines: &str) -> usize {
@@ -153,6 +173,13 @@ impl LineBudget {
 /// much room for its hit. Ordinary byte windows use the caller's budget.
 pub const MIN_BYTE_PAGE: usize = 4_096;
 
+/// The longest view line (its line break included) a line page shows whole
+/// under a line budget of `line` bytes ([`line_page_bytes`]): a read of a
+/// longer one pages that line in bytes.
+pub fn longest_line(line: usize) -> usize {
+    line.max(MIN_BYTE_PAGE)
+}
+
 /// The bytes a line page holds under the response `window` a read is served
 /// in: [`LINE_PAGE_BYTES`] without one. Byte windows of a long line fit this
 /// budget.
@@ -167,6 +194,31 @@ pub fn line_page_bytes(window: Option<usize>) -> usize {
 /// whole on one page.
 pub fn hit_page_room(window: Option<usize>) -> usize {
     line_page_bytes(window).max(MIN_BYTE_PAGE)
+}
+
+/// How many of a source's last lines one line page of `page` response chars
+/// holds as the response publishes them (each behind its own line number's
+/// gutter), at least one: the lines a read of the source's last page asks
+/// for. `tail` is the source's end (its whole text, or at least its last
+/// `page + 1` bytes), `total_lines` its line count.
+pub fn tail_page_lines(tail: &[u8], total_lines: usize, page: usize) -> usize {
+    let body = tail.strip_suffix(b"\n").unwrap_or(tail);
+    let mut used = 0;
+    let mut lines = 0;
+    for (line, text) in (1..=total_lines)
+        .rev()
+        .zip(body.rsplit(|byte| *byte == b'\n'))
+    {
+        used += octocode_runtime_base::response::numbered::row_units(
+            u64::try_from(line).unwrap_or(u64::MAX),
+            &format!("{}\n", String::from_utf8_lossy(text)),
+        );
+        if used > page && lines > 0 {
+            break;
+        }
+        lines += 1;
+    }
+    lines.max(1).min(total_lines.max(1))
 }
 
 /// Which view lines are separators between windows, not source rows.
@@ -221,7 +273,12 @@ pub(super) fn page_within(
     gaps: Gaps<'_>,
 ) -> Page {
     let Some(source) = source else {
-        return view_page(content, q, budget, long_lines, edges, gaps);
+        let page = view_page(content, q, budget, long_lines, edges, gaps);
+        // A byte page's hand-back to line paging counts rows, as line pages do.
+        return match local_fetch_query::unit(q) {
+            ReadProgressUnit::Bytes => in_rows(page, content, gaps),
+            ReadProgressUnit::Lines => page,
+        };
     };
     if local_fetch_query::unit(q) == ReadProgressUnit::Lines {
         return raw_line_page(content, q, budget, source);
@@ -296,6 +353,7 @@ fn raw_line_page(
         next_offset: has_more.then_some(next),
         resume_line: None,
         placed: None,
+        in_bytes: None,
     };
     page
 }
@@ -394,6 +452,7 @@ fn view_page_limited(
                     next_offset: (end < content.len()).then_some(end),
                     resume_line: resume.map(|(_, line)| line),
                     placed: None,
+                    in_bytes: None,
                 },
                 view_lines: (first, last),
                 out_of_range,
@@ -450,7 +509,7 @@ fn view_page_limited(
                     break;
                 }
                 rendered += budget.rendered(gaps, view_start + at, line);
-                long = line.len() > budget.line.max(MIN_BYTE_PAGE);
+                long = budget.too_long(line.len());
                 if (at != 0 && rendered > budget.fill) || long {
                     break;
                 }
@@ -515,6 +574,7 @@ fn view_page_limited(
                     next_offset: (end < total).then_some(end),
                     resume_line: None,
                     placed: None,
+                    in_bytes: None,
                 },
                 view_lines: (view_start + 1, view_start + page),
                 out_of_range,
@@ -536,17 +596,23 @@ fn rows_before(content: &str, view_lines: usize, gaps: Gaps<'_>) -> usize {
         .count()
 }
 
-/// A line page a view-line fallback produced, restated in source rows when
-/// the view holds window separators: offsets, lengths and the total count
-/// rows, as every other line page of the view does.
+/// A page a view-line fallback or a byte read produced, restated in source
+/// rows when the view holds window separators: a line page's offsets,
+/// lengths and total count rows, as every other line page of the view does,
+/// and so does the line a byte page hands line paging back at.
 fn in_rows(mut page: Page, content: &str, gaps: Gaps<'_>) -> Page {
     let pagination = &mut page.pagination;
-    if pagination.unit != ReadProgressUnit::Lines
-        || !content
-            .split_inclusive('\n')
-            .enumerate()
-            .any(|(at, line)| gaps.is(at, line))
+    if !content
+        .split_inclusive('\n')
+        .enumerate()
+        .any(|(at, line)| gaps.is(at, line))
     {
+        return page;
+    }
+    if pagination.unit == ReadProgressUnit::Bytes {
+        pagination.resume_line = pagination
+            .resume_line
+            .map(|line| rows_before(content, line, gaps));
         return page;
     }
     let start = rows_before(content, pagination.offset, gaps);
@@ -590,8 +656,36 @@ fn whole_line_page(mut page: Page, offset: usize) -> Page {
         next_offset: (next < total).then_some(next),
         resume_line: None,
         placed: None,
+        in_bytes: None,
     };
     page
+}
+
+/// A line page of a read that pages a line of `view` in bytes
+/// ([`LineBudget::pages_bytes`]) restated in the bytes that read's byte pages
+/// state ([`Pagination::in_bytes`]): the view's own, which for a selection
+/// are the bytes it selects. Every page of one read then states one unit and
+/// one total, so its windows tile the body once whichever unit each page was
+/// cut in. A byte page, a page with no text and a page past the end keep
+/// their window.
+pub(super) fn state_in_bytes(page: &mut Page, view: &str, budget: LineBudget) {
+    if page.pagination.unit != ReadProgressUnit::Lines
+        || page.out_of_range
+        || page.text.is_empty()
+        || !budget.pages_bytes(view)
+    {
+        return;
+    }
+    let (first, last) = page.view_lines;
+    let Some(start) = advance_lines(view, 0, first.saturating_sub(1)) else {
+        return;
+    };
+    let end = advance_lines(view, start, (last + 1).saturating_sub(first)).unwrap_or(view.len());
+    page.pagination.in_bytes = Some(ByteWindow {
+        offset: start,
+        length: end - start,
+        total: view.len(),
+    });
 }
 
 /// The byte where the line `count` lines after the one starting at `at`

@@ -1,5 +1,5 @@
 use super::names::{NameEntry, NameFilter, row_names};
-use octocode_contract_types::AstSearchQuerySymbols;
+use octocode_contract_types::StructureSearchQuerySymbols;
 use octocode_runtime_base::id::ToolId;
 use serde_json::{Value, json};
 
@@ -61,10 +61,10 @@ impl Suppressed {
     }
 
     /// Broaden the exact name filter to include its substring family.
-    pub(super) fn lead(q: &AstSearchQuerySymbols) -> Value {
+    pub(super) fn lead(q: &StructureSearchQuerySymbols) -> Value {
         let mut row = octocode_runtime_base::response::result::query_row(q, &[]);
         row["symbolFilter"]["mode"] = json!("substring");
-        octocode_runtime_base::response::result::restart_query(ToolId::AstSearch, &row)
+        octocode_runtime_base::response::result::restart_query(ToolId::StructureSearch, &row)
     }
 }
 
@@ -115,7 +115,7 @@ impl KindsLeftOut {
         })
     }
 
-    pub(super) fn notice(&self, q: &AstSearchQuerySymbols) -> String {
+    pub(super) fn notice(&self, q: &StructureSearchQuerySymbols) -> String {
         let one = self.count == 1;
         let kinds = self.kinds.join(", ");
         format!(
@@ -133,7 +133,7 @@ impl KindsLeftOut {
     }
 
     /// The same query with the left-out kinds added.
-    pub(super) fn lead(&self, q: &AstSearchQuerySymbols) -> Value {
+    pub(super) fn lead(&self, q: &StructureSearchQuerySymbols) -> Value {
         let mut nq = octocode_runtime_base::response::result::query_row(q, &[]);
         let mut kinds = q
             .symbol_kinds
@@ -151,7 +151,7 @@ impl KindsLeftOut {
                 .cloned(),
         );
         nq["symbolKinds"] = json!(kinds);
-        octocode_runtime_base::response::result::restart_query(ToolId::AstSearch, &nq)
+        octocode_runtime_base::response::result::restart_query(ToolId::StructureSearch, &nq)
     }
 }
 

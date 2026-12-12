@@ -2,7 +2,7 @@
 use super::super::types::local_fetch_query;
 use octocode_contract_types::{
     CaseMode, ContentView, LocalFetchQuery, LocalSearchQueryContent, LocalSearchQueryMultiline,
-    RegexEngine, TextMatchTerms,
+    TextMatchTerms,
 };
 
 /// A content localSearch of `terms` under `path` with every other field at
@@ -15,22 +15,18 @@ pub fn text_search_query(path: &str, terms: &[&str]) -> Option<LocalSearchQueryC
     Some(LocalSearchQueryContent {
         case_mode: CaseMode::Smart,
         context_lines: None,
-        default_excludes: None,
         exclude: Vec::new(),
-        file_has: Vec::new(),
-        file_lacks: Vec::new(),
         file_type: None,
         include: Vec::new(),
         include_hidden: None,
         include_ignored: None,
         invert_match: None,
-        key_path: None,
-        limit: None,
         match_string: TextMatchTerms(terms),
         max_depth: None,
+        minify: None,
         multiline: LocalSearchQueryMultiline::Off,
         path: path.try_into().ok()?,
-        regex_engine: RegexEngine::Literal,
+        regex_engine: None,
         row_offset: None,
         scan_offset: None,
         snapshot: None,
@@ -69,7 +65,7 @@ pub fn search_lead(
     let query = LocalSearchQueryContent {
         case_mode,
         context_lines: local_fetch_query::sent_context_lines(q),
-        regex_engine,
+        regex_engine: crate::leads::gh_file_read::named_engine(regex_engine),
         ..text_search_query(path, patterns)?
     };
     Some(octocode_runtime_base::response::result::Continuation::related_query(query).build())

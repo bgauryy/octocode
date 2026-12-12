@@ -177,9 +177,14 @@ fn empty_values_crlf_and_clipped_structural_matches() {
         }"#,
     );
     assert_eq!(
-        render(ToolId::AstSearch, &ast, &json!({}), None)
-            .expect("lines")
-            .out,
+        render(
+            ToolId::StructureSearch,
+            &ast,
+            &json!({"queries": [{"operation": "match"}]}),
+            None
+        )
+        .expect("lines")
+        .out,
         "m.ts:1:function foo(a) …  [endLine 3 column 1 clipped true]"
     );
 }
@@ -292,8 +297,15 @@ fn a_single_multiline_hit_prints_its_file_once_and_keeps_every_line() {
         "matches":[{"line":2,"endLine":4,"column":3,
             "value":"fn café() {\n    call();\r\n}"}]
     }]}}]});
-    for tool in [ToolId::LocalSearch, ToolId::AstSearch] {
-        let lines = render(tool, &result, &json!({}), None).expect("lines");
+    // A structureSearch row is a match row by the operation its query names.
+    for (tool, asked) in [
+        (ToolId::LocalSearch, json!({})),
+        (
+            ToolId::StructureSearch,
+            json!({"queries": [{"operation": "match"}]}),
+        ),
+    ] {
+        let lines = render(tool, &result, &asked, None).expect("lines");
         assert_eq!(
             lines.out,
             format!("{path}\n2:fn café() {{  [column 3]\n3:    call();\r\n4:}}")
@@ -486,6 +498,91 @@ fn count_views_print_one_table_whatever_their_count() {
     }
 }
 
+/// Each row of a batch names its files' counts as its own query's view
+/// counts them (`-c` lines, `--count-matches` matches), the field its own
+/// total states, whichever query comes first.
+#[test]
+fn each_row_names_its_file_counts_by_its_own_view() {
+    let row = |index: u64, total: &str| {
+        let mut data = json!({"filesScanned": 2, "matchedFiles": 2,
+            "files": [{"src/": ["a.rs (2)", "b.rs (3)"]}]});
+        data[total] = 5.into();
+        json!({"index": index, "data": data})
+    };
+    let views = [
+        ("-c", "matchedLineCount"),
+        ("--count-matches", "matchCount"),
+    ];
+    for order in [[0, 1], [1, 0]] {
+        let asked: Vec<Value> = order
+            .iter()
+            .map(|at| json!({"rgCommand": format!("rg {} fn src", views[*at].0)}))
+            .collect();
+        let rows: Vec<Value> = order
+            .iter()
+            .zip(0..)
+            .map(|(at, index)| row(index, views[*at].1))
+            .collect();
+        let out = render(
+            ToolId::LocalSearch,
+            &json!({"results": rows}),
+            &json!({"queries": asked}),
+            None,
+        )
+        .expect("text")
+        .out;
+        for (at, index) in order.iter().zip(0..) {
+            let section = out
+                .split(&format!("## results[{index}]"))
+                .nth(1)
+                .and_then(|rest| rest.split("## results[").next())
+                .unwrap_or_else(|| panic!("results[{index}]:\n{out}"));
+            let heads: Vec<&str> = section
+                .lines()
+                .filter(|line| line.contains("[]:"))
+                .map(str::trim)
+                .collect();
+            let field = views[*at].1;
+            assert_eq!(heads, [format!("files[]: {field} name")], "{index}:\n{out}");
+        }
+    }
+}
+
+/// A `-c` that rg counts as matches (under `-U`, a pattern that can match a
+/// line break) names its file counts `matchCount`, as the tool runs it, on
+/// any page, a later one that no longer states the totals included; a `-c`
+/// whose pattern cannot match a line break, `-U` or not, counts lines.
+#[test]
+fn a_multiline_count_names_its_file_counts_as_the_tool_runs_it() {
+    for (command, field) in [
+        (r"rg -U -c 'pub\s' src", "matchCount"),
+        (r"rg -U -c 'b\nc' src", "matchCount"),
+        ("rg -U -c pub src", "matchedLineCount"),
+        (r"rg -c 'pub\s' src", "matchedLineCount"),
+    ] {
+        let page = json!({"results": [{"index": 0, "data": {
+            "files": [{"src/": ["a.rs (2)", "b.rs (3)"]}]}}]});
+        let out = render(
+            ToolId::LocalSearch,
+            &page,
+            &json!({"queries": [{"rgCommand": command}]}),
+            None,
+        )
+        .expect("text")
+        .out;
+        let heads: Vec<&str> = out
+            .lines()
+            .filter(|line| line.contains("[]:"))
+            .map(str::trim)
+            .collect();
+        assert_eq!(
+            heads,
+            [format!("files[]: {field} name")],
+            "{command}:\n{out}"
+        );
+    }
+}
+
 /// TC7: ghSearchCode states each hit as one numbered line (`"N:text"`);
 /// the text view prints it as the `{line, value}` hit it stands for.
 #[test]
@@ -594,10 +691,11 @@ fn gh_search_code_prints_rg_lines_with_declarations_context_and_unresolved_files
     );
 }
 
-/// A localSearch span equal to the query's one term leaves out its `value`
-/// (the request states it): it prints as the same span holding the term
-/// does, beside a span spelled otherwise that keeps its own. Without one
-/// term to read (several terms), the spans print as the fields they hold.
+/// A localSearch span equal to the command's one pattern leaves out its
+/// `value` (the request states it): it prints as the same span holding the
+/// pattern does, beside a span spelled otherwise that keeps its own.
+/// Without one pattern to read (several `-e`), the spans print as the
+/// fields they hold.
 #[test]
 fn a_span_without_its_value_prints_the_one_term() {
     let page = |first: serde_json::Value, last: serde_json::Value| {
@@ -619,20 +717,20 @@ fn a_span_without_its_value_prints_the_one_term() {
         json!({"line": 12, "column": 5, "value": "needle"}),
     );
     stated["results"][0]["data"]["files"][1]["matches"][0]["value"] = json!("needle");
-    let query = |terms: serde_json::Value| json!({"queries": [{"path": "src", "matchString": terms, "view": "matchOnly"}]});
-    let one = query(json!(["needle"]));
+    let query = |command: &str| json!({"queries": [{"rgCommand": command}]});
+    let one = query("rg -o needle src");
     let printed = render(ToolId::LocalSearch, &omitted, &one, None).expect("lines");
     let expected = render(ToolId::LocalSearch, &stated, &one, None).expect("lines");
     assert_eq!(printed.out, expected.out);
     assert_eq!(printed.notes, expected.notes);
     assert!(printed.out.contains("3:needle"), "{}", printed.out);
     assert!(printed.out.contains("7:Needle"), "{}", printed.out);
-    let several = query(json!(["needle", "pin"]));
+    let several = query("rg -o -e needle -e pin src");
     let printed = render(ToolId::LocalSearch, &omitted, &several, None).expect("lines");
     assert!(!printed.out.contains(":needle"), "{}", printed.out);
 }
 
-/// An `astSearch` group of the request's inline `code` names no file: its
+/// An `structureSearch` group of the request's inline `code` names no file: its
 /// hits print as `line:text` rows under no path, in every view, and no
 /// field is lost.
 #[test]
@@ -644,14 +742,15 @@ fn a_group_of_inline_code_prints_its_hits_without_a_path() {
     let counted = json!({"results": [{"index": 0, "data": {"matchCount": 2, "files": [
         {"matchCount": 2}]}}]});
     for form in [Form::TERMINAL, Form::MCP] {
-        let lines = render_as(ToolId::AstSearch, &hits, &query, None, form).expect("lines");
+        let lines = render_as(ToolId::StructureSearch, &hits, &query, None, form).expect("lines");
         let rows: Vec<&str> = lines.out.lines().take(2).collect();
         assert_eq!(rows, ["1:foo(1)", "1:foo(3)"], "{}", lines.out);
-        let lines = render_as(ToolId::AstSearch, &counted, &query, None, form).expect("lines");
+        let lines =
+            render_as(ToolId::StructureSearch, &counted, &query, None, form).expect("lines");
         assert!(lines.out.contains("matchCount 2"), "{}", lines.out);
         assert!(!lines.out.contains("files"), "the rg layout: {}", lines.out);
     }
-    // Only astSearch groups may lack a path: another tool's row without one
+    // Only structureSearch groups may lack a path: another tool's row without one
     // prints in the generic layout, never under an empty name.
     let other = render(ToolId::LocalSearch, &hits, &query, None).expect("lines");
     assert!(other.out.contains("files"), "{}", other.out);
@@ -723,4 +822,31 @@ fn indexed_hits_still_state_the_declarations_their_lines_declare() {
             lines.out
         );
     }
+}
+
+/// A hit names the declaration it sits in (`in N`) or the one it declares,
+/// never both: a hit on the line a declaration opens declares it only when
+/// its `in` does not name it (a match past the name, such as a return type,
+/// sits in the method it opens).
+#[test]
+fn a_hit_inside_the_declaration_its_line_opens_does_not_declare_it() {
+    let result = json!({"results":[{"index":0,"data":{"files":[{
+        "path":"cpu.rs",
+        "declarations":["28:struct Computing","47-50:method enter"],
+        "matches":["28:pub struct Computing<'a>(&'a CpuBudget);",
+                   "47:    pub fn enter(&self) -> Computing<'_> { (in 1)"]
+    }]}}]});
+    let query = json!({"queries":[{"rgCommand":"rg -n Computing cpu.rs"}]});
+    let out = render(ToolId::LocalSearch, &result, &query, None)
+        .expect("lines")
+        .out;
+    assert!(
+        out.contains("28:pub struct Computing<'a>(&'a CpuBudget);  [declares 28:struct Computing]"),
+        "{out}"
+    );
+    assert!(
+        out.contains("47:    pub fn enter(&self) -> Computing<'_> {  [47-50:method enter]"),
+        "{out}"
+    );
+    assert!(!out.contains("declares 47-50"), "{out}");
 }

@@ -1,5 +1,5 @@
 {
-  "purpose": "Reviewed implementation responsibilities and behavioral test entry points. This index is not execution coverage; run the cited suites. Private cursor state (x-cursor) is excluded. Recursive rule fields are recorded once. A path with no entry inherits its nearest declared ancestor's effects (ranges[].startLine -> ranges[] -> ranges); a top-level path with none falls back to common, whose empty array means the field has no behavioral effect. tests/field_effect_coverage.rs gates both directions.",
+  "purpose": "Reviewed implementation responsibilities and behavioral test entry points. This index is not execution coverage; run the cited suites. Private cursor state (x-cursor) is excluded. Recursive rule fields are recorded once. A path with no entry inherits its nearest declared ancestor's effects (ranges[].startLine -> ranges[] -> ranges); a top-level path with none falls back to common, whose empty array means the field has no behavioral effect. tests/field_effect_coverage.rs gates both directions. Native reads it too (contracts/field_effects.rs): a field whose effects are all view, ordering or execution cannot change which rows come back, so a call that cannot use it runs without it and says so; any other field refuses the call, unless the answer is the same without it (normalize/ignored.rs).",
   "effects": [
     "source",
     "filter",
@@ -31,7 +31,7 @@
         "view"
       ],
       "cursor": [
-        "view"
+        "selection"
       ],
       "mainGoal": [
         "selection"
@@ -306,7 +306,7 @@
           "source"
         ],
         "ranges": [
-          "view"
+          "selection"
         ],
         "ref": [
           "source"
@@ -429,6 +429,7 @@
           "source"
         ],
         "sections": [
+          "selection",
           "view"
         ],
         "runId": [
@@ -548,7 +549,7 @@
           "source"
         ],
         "paths": [
-          "execution"
+          "selection"
         ],
         "ref": [
           "source"
@@ -566,25 +567,28 @@
         "tool-local/src/local_search/tests/scope.rs",
         "runtime/tests/runtime_local/local_search.rs",
         "tool-clasify/src/selection/judge/provider_tests.rs",
-        "tool-local/src/local_search/tests/relevance.rs"
+        "runtime-base/src/contracts/text_query/tests.rs",
+        "runtime-base/src/contracts/rg_command/tests.rs",
+        "tool-local/src/local_search/tests/secrets/rg_command.rs"
       ],
       "fields": {
+        "rgCommand": [
+          "source",
+          "filter",
+          "matcher",
+          "view",
+          "ordering"
+        ],
+        "minify": [
+          "view"
+        ],
         "caseMode": [
           "matcher"
         ],
         "contextLines": [
           "view"
         ],
-        "defaultExcludes": [
-          "filter"
-        ],
         "exclude": [
-          "filter"
-        ],
-        "fileHas": [
-          "filter"
-        ],
-        "fileLacks": [
           "filter"
         ],
         "fileType": [
@@ -597,9 +601,6 @@
           "filter"
         ],
         "includeIgnored": [
-          "filter"
-        ],
-        "keyPath": [
           "filter"
         ],
         "invertMatch": [
@@ -623,9 +624,6 @@
         "sort": [
           "ordering"
         ],
-        "unique": [
-          "view"
-        ],
         "view": [
           "view"
         ],
@@ -634,9 +632,6 @@
         ],
         "testCode": [
           "filter"
-        ],
-        "limit": [
-          "view"
         ]
       }
     },
@@ -659,79 +654,7 @@
         "tool-local/src/structure_search/tests/summaries.rs",
         "tool-local/src/structure_search/tests/probes.rs",
         "runtime/tests/runtime_local/walks.rs",
-        "tool-local/src/structure_search/tests/views.rs"
-      ],
-      "fields": {
-        "access": [
-          "filter"
-        ],
-        "accessedAt": [
-          "filter"
-        ],
-        "defaultExcludes": [
-          "filter"
-        ],
-        "empty": [
-          "filter"
-        ],
-        "entryType": [
-          "filter"
-        ],
-        "exclude": [
-          "filter"
-        ],
-        "extensions": [
-          "filter"
-        ],
-        "include": [
-          "filter"
-        ],
-        "includeHidden": [
-          "filter"
-        ],
-        "includeIgnored": [
-          "filter"
-        ],
-        "maxDepth": [
-          "filter"
-        ],
-        "limit": [
-          "view"
-        ],
-        "minDepth": [
-          "filter"
-        ],
-        "modifiedAt": [
-          "filter"
-        ],
-        "nameRegex": [
-          "filter"
-        ],
-        "operation": [
-          "dispatch"
-        ],
-        "path": [
-          "source"
-        ],
-        "permissions": [
-          "filter"
-        ],
-        "bytes": [
-          "filter"
-        ],
-        "sort": [
-          "ordering"
-        ],
-        "view": [
-          "view"
-        ],
-        "testCode": [
-          "filter"
-        ]
-      }
-    },
-    "astSearch": {
-      "evidence": [
+        "tool-local/src/structure_search/tests/views.rs",
         "tool-ast/src/ast_search/execute_tests.rs",
         "tool-ast/src/ast_search/errors.rs",
         "tool-ast/src/ast_search/policy_tests/grammar_windows.rs",
@@ -751,13 +674,31 @@
         "tool-ast/src/ast_search/symbols_tests/depth.rs"
       ],
       "fields": {
+        "access": [
+          "filter"
+        ],
+        "accessedAt": [
+          "filter"
+        ],
+        "bytes": [
+          "filter"
+        ],
         "content": [
           "source"
         ],
         "defaultExcludes": [
           "filter"
         ],
+        "empty": [
+          "filter"
+        ],
+        "entryType": [
+          "filter"
+        ],
         "exclude": [
+          "filter"
+        ],
+        "extensions": [
           "filter"
         ],
         "include": [
@@ -775,12 +716,24 @@
         "includeProvenance": [
           "view"
         ],
+        "limit": [
+          "view"
+        ],
         "line": [
           "navigation"
         ],
         "maxDepth": [
           "filter",
           "view"
+        ],
+        "minDepth": [
+          "filter"
+        ],
+        "modifiedAt": [
+          "filter"
+        ],
+        "nameRegex": [
+          "filter"
         ],
         "namedOnly": [
           "filter"
@@ -789,13 +742,16 @@
           "dispatch"
         ],
         "parser": [
-          "execution"
+          "matcher"
         ],
         "parserGlobs": [
-          "execution"
+          "matcher"
         ],
         "path": [
           "source"
+        ],
+        "permissions": [
+          "filter"
         ],
         "rule": [
           "filter"
@@ -812,13 +768,10 @@
         "symbolKinds": [
           "filter"
         ],
-        "view": [
-          "view"
-        ],
         "testCode": [
           "filter"
         ],
-        "limit": [
+        "view": [
           "view"
         ]
       }
@@ -866,7 +819,7 @@
           "source"
         ],
         "ranges": [
-          "view"
+          "selection"
         ],
         "regexEngine": [
           "matcher"
@@ -908,18 +861,19 @@
           "view"
         ],
         "depth": [
-          "view"
+          "navigation"
         ],
         "includeDeclaration": [
-          "view"
+          "filter"
         ],
         "line": [
           "navigation"
         ],
         "locals": [
-          "view"
+          "filter"
         ],
         "maxDepth": [
+          "filter",
           "view"
         ],
         "occurrence": [

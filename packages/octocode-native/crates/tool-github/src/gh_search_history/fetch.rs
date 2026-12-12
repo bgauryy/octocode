@@ -31,10 +31,11 @@ pub(super) async fn fetch(
     searching: bool,
     context: &RequestContext,
 ) -> Result<Fetched, ProviderError> {
-    let terms = query::build_query(query)?;
+    let search = query::build_query(query, transport.endpoint().deployment())?;
     let (sort, order) = query::search_order(query);
     let request = HistoryRequest {
-        query: terms,
+        query: search.terms,
+        advanced: search.advanced,
         page,
         per_page: per,
         sort,

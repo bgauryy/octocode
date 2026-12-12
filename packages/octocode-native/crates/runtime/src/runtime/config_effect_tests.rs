@@ -406,13 +406,7 @@ async fn credential_files_are_denied_by_local_read_search_and_graph() {
             let found = call(
                 &runtime,
                 "localSearch",
-                json_fixture(
-                    r#"{
-                        "path": ".",
-                        "matchString": "needle",
-                        "includeHidden": true
-                    }"#,
-                ),
+                json_fixture(r#"{"rgCommand": "rg -i --hidden needle"}"#),
             )
             .await;
             let built = call(&runtime, "graphBuild", json_fixture(r#"{"path": "."}"#)).await;

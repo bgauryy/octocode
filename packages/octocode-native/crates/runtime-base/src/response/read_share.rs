@@ -189,8 +189,9 @@ pub fn echo_chars(tool: ToolId, row: &Value, query: &Value) -> usize {
 
 /// Response chars of `tool`'s native result row `row` (its `data`) once
 /// published, as the response pager counts it: its guidance kept as its
-/// type keeps it, its notices placed, its source lines numbered, what its hoist plan states once stated
-/// ([`super::hoist::apply_on`]), its blocks published, each call it
+/// type keeps it, its notices placed, its source lines numbered, its blocks
+/// published, what its hoist plan states once stated
+/// ([`super::hoist::apply_on`]), each call it
 /// continues by naming the cursor publication issues for it, and its own
 /// page walk stated as the reply's `next`. The one measure a tool that cuts
 /// its own windows fits its row's share with: a window counted in any other
@@ -206,11 +207,11 @@ pub fn published_row_chars(tool: ToolId, row: &Value) -> usize {
     if tool.reads_source() {
         super::numbered::number_read_row(data);
     }
+    super::pages::publish_rows(&mut staged);
+    let data = &mut staged["results"][0]["data"];
     if let Some(data) = data.as_object_mut() {
         super::hoist::apply_on(tool, data);
     }
-    super::pages::publish_rows(&mut staged);
-    let data = &mut staged["results"][0]["data"];
     as_cursors(data);
     let walk = extract_linear_walk_chars(data);
     utf16_units(data).unwrap_or(0) + walk

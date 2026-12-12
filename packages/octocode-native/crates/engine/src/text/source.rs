@@ -381,6 +381,8 @@ pub fn read_regular(path: &Path, limit: u64) -> Result<Source, ReadError> {
 /// ([`Settling`]): one a write moved under is made again from a fresh open,
 /// and a file that keeps changing fails as [`changed_while_read`].
 fn read_bounded(path: &Path, limit: u64, unfollowed: bool) -> Result<Source, ReadError> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    read_watch::note(path);
     let mut settling = Settling::default();
     loop {
         let file = open_nonblocking(path, unfollowed).map_err(ReadError::Io)?;
@@ -410,6 +412,79 @@ fn read_bounded(path: &Path, limit: u64, unfollowed: bool) -> Result<Source, Rea
             }
             Settled::Again => {}
             Settled::Unsettled => return Err(ReadError::Io(changed_while_read())),
+        }
+    }
+}
+
+/// Tests: the files a bounded read ([`read_source`], [`read_regular`]) opened
+/// under a root a test watches ([`read_watch::Watch`]), whichever crate read
+/// them: a test above the engine counts the sources a call read. Nothing is
+/// recorded while no test watches.
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod read_watch {
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// How many watches are open: a read checks this alone while none is.
+    static OPEN: AtomicUsize = AtomicUsize::new(0);
+    /// Each open watch's root and the files read under it.
+    static WATCHES: Mutex<Vec<(PathBuf, BTreeSet<PathBuf>)>> = Mutex::new(Vec::new());
+
+    /// The files read under one root while this lives.
+    pub struct Watch(PathBuf);
+
+    impl Watch {
+        /// Watches `root` (canonicalized when it resolves).
+        #[must_use]
+        pub fn under(root: &Path) -> Self {
+            let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+            WATCHES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((root.clone(), BTreeSet::new()));
+            OPEN.fetch_add(1, Ordering::SeqCst);
+            Self(root)
+        }
+
+        /// How many distinct files were read under the root so far.
+        #[must_use]
+        pub fn files(&self) -> usize {
+            WATCHES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .find(|(root, _)| *root == self.0)
+                .map_or(0, |(_, read)| read.len())
+        }
+    }
+
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            let mut watches = WATCHES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(at) = watches.iter().position(|(root, _)| *root == self.0) {
+                watches.remove(at);
+            }
+            OPEN.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    pub(super) fn note(path: &Path) {
+        if OPEN.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        for (root, read) in WATCHES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter_mut()
+        {
+            if path.starts_with(root.as_path()) {
+                read.insert(path.clone());
+            }
         }
     }
 }

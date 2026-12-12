@@ -37,7 +37,7 @@ async fn match_string_returns_matching_hunks_and_offers_the_whole_patch() {
     let patch = files[0]["patch"].as_str().expect("patch");
     assert_eq!(
         patch,
-        "@@ -1,401 +1,401 @@\n201\t-old esbuild\n201\t+new esbuild\n"
+        "@@ -1,401 +1,401 @@\n201 -old esbuild\n201 +new esbuild\n"
     );
     assert_eq!(files[0]["fullPatchChars"], big.chars().count());
     assert_eq!(data["pullRequests"][0]["headCommitSha"], SHA);
@@ -55,7 +55,7 @@ async fn match_string_returns_matching_hunks_and_offers_the_whole_patch() {
             || (none_row.get("mergedAt").is_some() && none_row.get("state").is_none()),
         "{none}"
     );
-    assert!(none_row.get("title").is_none(), "{none}");
+    assert!(none_row.get("title").is_some(), "{none}");
     assert!(none_row.get("bodyPreview").is_none(), "{none}");
     // A matchString that hits no patch line is an empty read, not a summary
     // that looks like an ignored filter; its lead runs the fix: the same
@@ -94,7 +94,7 @@ async fn match_string_returns_matching_hunks_and_offers_the_whole_patch() {
     .await;
     assert_eq!(
         only_hits["pullRequests"][0]["files"][0]["patch"],
-        "@@ -1,401 +1,401 @@\n201\t-old esbuild\n201\t+new esbuild\n"
+        "@@ -1,401 +1,401 @@\n201 -old esbuild\n201 +new esbuild\n"
     );
     // A complete narrowed read is what was asked and carries no lead: the
     // whole patch is the same read without the literal (documented), scoped
@@ -107,7 +107,7 @@ async fn match_string_returns_matching_hunks_and_offers_the_whole_patch() {
         .as_str()
         .unwrap_or("");
     assert_eq!(raw_patch(whole), big, "{full}");
-    assert!(whole.contains("\n201\t+new esbuild\n"), "{full}");
+    assert!(whole.contains("\n201 +new esbuild\n"), "{full}");
 }
 
 /// `matchString` searches patches, so a pull-request read with a

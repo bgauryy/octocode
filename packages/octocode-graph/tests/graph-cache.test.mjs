@@ -41,7 +41,7 @@ function graph(dir) {
 const page = (rows) => out({ graph: { id: row.graph }, rows });
 if (a[0] === 'schema') print({ querySchema: { properties: { target: { anyOf: [{ type: 'string' }, { type: 'array', maxItems: 100 }] } } } });
 else if (a[0] === 'lsp-server') print({ routes: [{ extension: '.ts', available: true, server: { command: process.execPath, args: ['--stdio'], source: 'bundled', languageId: 'typescript' } }] });
-else if (a[0] === 'structureSearch') { const files = list(root); out({ files: [{ dir: root, files }], summary: { files: files.length } }); }
+else if (a[0] === 'structureSearch') { const files = list(root); out({ files: [{ [root + '/']: files }], summary: { files: files.length } }); }
 else if (a[0] === 'lspSearch') {
   if (row.operation === 'documentSymbols') print({ results: [] });
   else {

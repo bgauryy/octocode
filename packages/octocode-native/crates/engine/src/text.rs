@@ -17,7 +17,7 @@ pub use file_extension::{JS_EXTENSIONS, JS_TS_EXTENSIONS, basename, extension_of
 pub use ident::{is_ident_char, is_whole_word, whole_word_starts, word_pattern};
 pub use image::{is_judgeable_image, judgeable_image_format};
 #[cfg(any(test, feature = "test-hooks"))]
-pub use source::{BEFORE_PROOF, ProofRace};
+pub use source::{BEFORE_PROOF, ProofRace, read_watch};
 pub use source::{
     BinaryVerdict, CHANGING_HINT, Charset, Decoded, Decoding, LATIN1_WARNING, LOSSY_WARNING,
     Prefix, Proved, ReadError, Refusal, SNIFF_BYTES, Settled, Settling, Source, Taken, admit,

@@ -66,35 +66,9 @@ fn aligned_lines(raw: &str, clean: &str) -> Option<LineStarts> {
     (lines(clean) == lines(raw)).then(|| LineStarts::of(clean))
 }
 
-/// The byte of `line` its 0-based `column` names, counted in bytes, in
-/// characters and in UTF-16 units; `None` for a unit whose count does not end
-/// on a character of the line (its end included).
-fn column_starts(line: &str, column: usize) -> [Option<usize>; 3] {
-    let (mut by_chars, mut by_units) = (None, None);
-    let (mut chars, mut units) = (0, 0);
-    for (at, c) in line
-        .char_indices()
-        .map(|(at, c)| (at, Some(c)))
-        .chain([(line.len(), None)])
-    {
-        if chars == column {
-            by_chars = Some(at);
-        }
-        if units == column {
-            by_units = Some(at);
-        }
-        chars += 1;
-        units += c.map_or(1, char::len_utf16);
-    }
-    [
-        line.is_char_boundary(column).then_some(column),
-        by_chars,
-        by_units,
-    ]
-}
-
 /// A source's decoded text judged whole at its path: what the pass replaced,
-/// by position. The only source of fragments a tool shows of that source.
+/// by position. The only source of fragments a redacting tool shows of that
+/// source.
 pub struct JudgedText {
     path: PathBuf,
     raw: String,
@@ -185,27 +159,6 @@ impl JudgedText {
             raw: raw.to_owned(),
             redacted: redaction
                 .map(|(clean, edits)| (clean.to_owned(), edits.clone(), aligned_lines(raw, clean))),
-        }
-    }
-
-    /// This source as a read shows it, judged as itself: its text is the text
-    /// the pass made (each replaced run its placeholder, line breaks kept),
-    /// positions count that text, and each placeholder is a run the pass
-    /// replaced, shown as itself. What a tool whose positions count the shown
-    /// text (astSearch, which matches it) cuts its rows from.
-    pub fn as_shown(&self) -> Self {
-        let Some((clean, edits, _)) = &self.redacted else {
-            return Self::judged_as(&self.raw, &self.path, None);
-        };
-        let placeholders = Edits::of_pass(edits.outputs().map(|at| {
-            let len = at.len();
-            (at, len)
-        }));
-        Self {
-            path: self.path.clone(),
-            raw_lines: LineStarts::of(clean),
-            raw: clean.clone(),
-            redacted: Some((clean.clone(), placeholders, Some(LineStarts::of(clean)))),
         }
     }
 
@@ -386,150 +339,122 @@ impl JudgedText {
     /// `text`, a fact a tool derived from this source with no place of its
     /// own (a name stored at build time, a string a server computed), with
     /// every value the pass replaced shown as its placeholder; `None` when
-    /// it holds none. A value of [`SCRUBBED_ANYWHERE`] characters or more is
-    /// replaced wherever it occurs; a shorter one only where it stands as a
-    /// whole token, so a short secret does not blank the identifiers that
-    /// contain its letters.
+    /// it holds none. A value that spans lines is also replaced line by line,
+    /// so a fact holding some lines of a key block shows none of them. A
+    /// value of [`SCRUBBED_ANYWHERE`] characters or more is replaced wherever
+    /// it occurs; a shorter one only where it stands as a whole token, so a
+    /// short secret does not blank the identifiers that contain its letters.
     pub fn scrubbed(&self, text: &str) -> Option<String> {
+        scrubbed_by(&self.scrubbed_values()?, text)
+    }
+
+    /// The values [`Self::scrubbed`] replaces, each with its placeholder,
+    /// longest first so a value never leaves the tail of a longer one;
+    /// `None` when the pass replaced nothing.
+    fn scrubbed_values(&self) -> Option<Vec<(&str, &str)>> {
         let (clean, edits, _) = self.redacted.as_ref()?;
         let mut values = edits
             .runs(clean)
             .filter_map(|(at, placeholder)| {
-                let value = self.raw.get(at)?.trim();
+                let value = self.raw.get(at)?;
                 let placeholder = if placeholder.trim().is_empty() {
                     REDACTED
                 } else {
                     placeholder
                 };
-                value
-                    .chars()
-                    .any(char::is_alphanumeric)
-                    .then_some((value, placeholder))
+                Some(
+                    std::iter::once(value)
+                        .chain(value.lines().filter(|_| value.contains('\n')))
+                        .map(str::trim)
+                        .filter(|value| value.chars().any(char::is_alphanumeric))
+                        .map(move |value| (value, placeholder)),
+                )
             })
+            .flatten()
             .collect::<Vec<_>>();
-        // Longest first, so a value never leaves the tail of a longer one.
         values.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(b.0)));
         values.dedup_by(|a, b| a.0 == b.0);
-        let mut out: Option<String> = None;
-        for (value, placeholder) in values {
-            let current = out.as_deref().unwrap_or(text);
-            if !current.contains(value) {
-                continue;
-            }
-            let anywhere = value.chars().count() >= SCRUBBED_ANYWHERE;
-            let mut next = String::with_capacity(current.len());
-            let mut rest = current;
-            let mut changed = false;
-            while let Some(at) = rest.find(value) {
-                let (before, found) = rest.split_at(at);
-                let after = found.get(value.len()..).unwrap_or_default();
-                let word = |c: char| c.is_alphanumeric() || c == '_';
-                let token = !before.chars().next_back().is_some_and(word)
-                    && !after.chars().next().is_some_and(word);
-                next.push_str(before);
-                if anywhere || token {
-                    next.push_str(placeholder);
-                    changed = true;
-                } else {
-                    next.push_str(value);
+        Some(values)
+    }
+
+    /// [`Self::scrubbed`] of every string and object key in `value`, in
+    /// place: a value a tool served as written ([`super::JudgedLeaves::as_written`])
+    /// shows what this source's judgment hides as its placeholder before it
+    /// leaves this machine. A key that comes to equal another takes a ` #n`
+    /// suffix, as the output gate's keys do, so no entry is dropped.
+    pub fn scrub(&self, value: &mut serde_json::Value) {
+        fn walk(values: &[(&str, &str)], value: &mut serde_json::Value) {
+            use serde_json::Value;
+            match value {
+                Value::String(text) => {
+                    if let Some(shown) = scrubbed_by(values, text) {
+                        *text = shown;
+                    }
                 }
-                rest = after;
+                Value::Array(items) => items.iter_mut().for_each(|item| walk(values, item)),
+                Value::Object(fields) => {
+                    for field in fields.values_mut() {
+                        walk(values, field);
+                    }
+                    if !fields.keys().any(|key| scrubbed_by(values, key).is_some()) {
+                        return;
+                    }
+                    for (key, field) in std::mem::take(fields) {
+                        let key = scrubbed_by(values, &key).unwrap_or(key);
+                        let mut unique = key.clone();
+                        let mut n = 2;
+                        while fields.contains_key(&unique) {
+                            unique = format!("{key} #{n}");
+                            n += 1;
+                        }
+                        fields.insert(unique, field);
+                    }
+                }
+                Value::Null | Value::Bool(_) | Value::Number(_) => {}
             }
-            next.push_str(rest);
-            if changed {
-                out = Some(next);
+        }
+        if let Some(values) = self.scrubbed_values() {
+            walk(&values, value);
+        }
+    }
+}
+
+/// `text` with each of `values` (longest first) shown as its placeholder:
+/// one of [`SCRUBBED_ANYWHERE`] characters or more wherever it occurs, a
+/// shorter one only where it stands as a whole token; `None` when none
+/// occurs.
+fn scrubbed_by(values: &[(&str, &str)], text: &str) -> Option<String> {
+    let mut out: Option<String> = None;
+    for &(value, placeholder) in values {
+        let current = out.as_deref().unwrap_or(text);
+        if !current.contains(value) {
+            continue;
+        }
+        let anywhere = value.chars().count() >= SCRUBBED_ANYWHERE;
+        let mut next = String::with_capacity(current.len());
+        let mut rest = current;
+        let mut changed = false;
+        while let Some(at) = rest.find(value) {
+            let (before, found) = rest.split_at(at);
+            let after = found.get(value.len()..).unwrap_or_default();
+            let word = |c: char| c.is_alphanumeric() || c == '_';
+            let token = !before.chars().next_back().is_some_and(word)
+                && !after.chars().next().is_some_and(word);
+            next.push_str(before);
+            if anywhere || token {
+                next.push_str(placeholder);
+                changed = true;
+            } else {
+                next.push_str(value);
             }
+            rest = after;
         }
-        out
-    }
-
-    /// Where `text`, a fragment whose first byte is on the 1-based `line`,
-    /// sits in the source. `column` is its 0-based column there in the
-    /// tool's own unit: the place is the bytes at that column, counted in
-    /// bytes, characters or UTF-16 units (whichever holds the text there),
-    /// and never another occurrence of the text, so a name is not mistaken
-    /// for the same letters inside a value. Only a fragment that states no
-    /// column (a value a tool shows without its place) is searched for on
-    /// the line: an occurrence the pass replaced part of decides before one
-    /// it left whole, so the fragment never shows a value the pass hid.
-    pub fn place(&self, line: usize, column: Option<usize>, text: &str) -> Option<Range<usize>> {
-        let on_line = self.line_span(line, 1)?;
-        let head = self.raw.get(on_line.clone())?;
-        if let Some(column) = column {
-            // The bytes there are the fragment, or differ from it only in
-            // bytes the pass replaced (a name matched as a placeholder's
-            // letters): the cut shows those as the placeholder.
-            let held = |start: usize| {
-                let at = on_line.start + start..on_line.start + start + text.len();
-                let own = self.raw.get(at.clone())?;
-                let hidden_only = || {
-                    own.bytes()
-                        .zip(text.bytes())
-                        .enumerate()
-                        .filter(|(_, (own, shown))| own != shown)
-                        .all(|(index, _)| self.exposes(&(at.start + index..at.start + index + 1)))
-                };
-                (own == text || hidden_only()).then_some(at)
-            };
-            return column_starts(head, column)
-                .into_iter()
-                .flatten()
-                .find_map(held);
-        }
-        let reach = (on_line.end + text.len()).min(self.raw.len());
-        let body = self.raw.as_bytes().get(on_line.start..reach)?;
-        let mut found = memchr::memmem::find_iter(body, text.as_bytes())
-            .filter(|at| *at <= on_line.len())
-            .map(|at| on_line.start + at..on_line.start + at + text.len())
-            .filter(|at| self.raw.get(at.clone()).is_some())
-            .collect::<Vec<_>>();
-        let exposed = found.iter().position(|at| self.exposes(at)).unwrap_or(0);
-        (!found.is_empty()).then(|| found.swap_remove(exposed))
-    }
-
-    /// What a tool shows of `text`, a fragment it holds of this source that
-    /// starts on the 1-based `line` (see [`Self::place`]): the [`Self::cut`]
-    /// of its bytes, and `true`. A fragment that is not the source's bytes
-    /// there (the file changed, or the text is a view of it) is judged by
-    /// every line it would reach: those lines as a read serves them where the
-    /// pass replaced anything on them, else the text as it is and `false`,
-    /// for the output gate to judge.
-    pub fn fragment<'a>(
-        &'a self,
-        line: usize,
-        column: Option<usize>,
-        text: &'a str,
-    ) -> (Cow<'a, str>, bool) {
-        if let Some(at) = self.place(line, column, text) {
-            return (self.cut(at), true);
-        }
-        let reached = text.split('\n').count();
-        match self.line_span(line, reached) {
-            Some(lines) if !self.exposes(&lines) => (Cow::Borrowed(text), false),
-            _ => (
-                self.lines(line, reached).unwrap_or(Cow::Borrowed(REDACTED)),
-                true,
-            ),
+        next.push_str(rest);
+        if changed {
+            out = Some(next);
         }
     }
-
-    /// What a tool shows of `text`, a fragment it holds from somewhere in
-    /// source bytes `within` with no place of its own (an unranged capture):
-    /// the cut of an occurrence there, one the pass replaced part of first.
-    /// `None` when `within` does not hold it.
-    pub fn fragment_within(&self, within: &Range<usize>, text: &str) -> Option<Cow<'_, str>> {
-        let body = self.raw.as_bytes().get(within.clone())?;
-        let mut found = memchr::memmem::find_iter(body, text.as_bytes())
-            .map(|at| within.start + at..within.start + at + text.len())
-            .filter(|at| self.raw.get(at.clone()).is_some());
-        let first = found.next()?;
-        let at = if self.exposes(&first) {
-            first
-        } else {
-            found.find(|at| self.exposes(at)).unwrap_or(first)
-        };
-        Some(self.cut(at))
-    }
+    out
 }
 
 /// What a text search matches of a file whose bytes are `bytes`, with the

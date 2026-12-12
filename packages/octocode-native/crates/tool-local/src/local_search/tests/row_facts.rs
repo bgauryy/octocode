@@ -6,9 +6,123 @@ use super::*;
 use octocode_runtime_base::id::ToolId;
 use serde_json::{Value, json};
 
-/// The published reply, each hit string read back as its row.
+/// The published reply, each hit string read back as its row, and each
+/// nameless declaration entry with the name its hit's line tells
+/// ([`named_entries`]).
 fn served(root: &std::path::Path, fields: Value) -> Value {
-    crate::test_support::hit_objects(&served_published(root, fields))
+    crate::test_support::hit_objects(&named_entries(root, &served_published(root, fields)))
+}
+
+/// `published` with each nameless declaration entry (`"<line>-<end>:<kind>"`,
+/// one a hit opens on its own line) given its name back, as a reader takes
+/// it: the declaration the parser places at a word of that hit's line with
+/// the entry's kind and span, whose name the hit's shown line tells
+/// by itself. Panics when no such declaration exists: the entry's kind, name and
+/// span must rebuild from the row and its line.
+fn named_entries(root: &std::path::Path, published: &Value) -> Value {
+    use octocode_runtime_base::response::symbol_outline::outline_row;
+    let mut out = published.clone();
+    let Some(files) = out["results"][0]["data"]["files"].as_array_mut() else {
+        return out;
+    };
+    for file in files
+        .iter_mut()
+        .filter(|file| file.get("declarations").is_some())
+    {
+        let path = root.join(file["path"].as_str().expect("a file path"));
+        let rows =
+            crate::test_support::hit_objects(&json!({"matches": file["matches"]}))["matches"]
+                .take();
+        let Some(entries) = file["declarations"].as_array_mut() else {
+            continue;
+        };
+        for entry in entries.iter_mut() {
+            let Some((_, row)) = entry.as_str().and_then(outline_row) else {
+                continue;
+            };
+            if row["symbolName"] != "" {
+                continue;
+            }
+            let line = row["line"].as_u64().expect("line");
+            let end = row["endLine"].as_u64().unwrap_or(line);
+            let kind = row["kind"]
+                .as_str()
+                .expect("a nameless entry states its kind");
+            let shown = rows
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|hit| hit["line"] == line)
+                .and_then(|hit| hit["value"].as_str())
+                .map(|value| own_line_of(value, line))
+                .unwrap_or_else(|| panic!("no hit on line {line} opens {entry}"));
+            let source = fs::read_to_string(&path).expect("source");
+            let outline =
+                crate::local_search::enclosing::Outline::of(&source, &path.to_string_lossy())
+                    .expect("an outline");
+            let text = source
+                .lines()
+                .nth(usize::try_from(line - 1).expect("line"))
+                .expect("the line");
+            let opened = (0..text.len())
+                .filter(|at| text.is_char_boundary(*at))
+                .filter_map(|at| {
+                    outline.declared(
+                        u32::try_from(line).expect("line"),
+                        u32::try_from(at).expect("byte"),
+                        1,
+                    )
+                })
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(
+                opened.len(),
+                1,
+                "{entry}: which of the declarations line {text:?} opens?"
+            );
+            let name = opened
+                .into_iter()
+                .filter_map(|index| outline.label(index))
+                .find(|declared| {
+                    u64::from(declared.line) == line
+                        && u64::from(declared.end_line) == end
+                        && declared.kind == kind
+                })
+                .map(|declared| declared.symbol_name)
+                .unwrap_or_else(|| panic!("no {kind} {line}-{end} declared on its line: {entry}"));
+            assert!(
+                octocode_engine::search::tells_name(&shown, &name),
+                "{entry}: line {shown:?} does not tell {name:?}"
+            );
+            let mut full = String::new();
+            octocode_runtime_base::response::numbered::push_span(
+                &mut full,
+                line,
+                end,
+                &format!("{kind} {name}"),
+            );
+            *entry = Value::String(full);
+        }
+    }
+    out
+}
+
+/// The text of line `line` in a hit's `value`: its `:` row when the value
+/// is a numbered window, else its first line.
+fn own_line_of(value: &str, line: u64) -> String {
+    use octocode_runtime_base::response::numbered::{Mark, numbered_row};
+    let rows = value
+        .split('\n')
+        .map(numbered_row)
+        .collect::<Option<Vec<_>>>()
+        .filter(|rows| value.contains('\n') && rows.iter().any(|row| row.mark == Mark::Selected));
+    match rows {
+        Some(rows) => rows
+            .iter()
+            .find(|row| row.line == line && row.mark == Mark::Selected)
+            .map(|row| row.text.to_owned())
+            .unwrap_or_default(),
+        None => value.split('\n').next().unwrap_or_default().to_owned(),
+    }
 }
 
 /// One localSearch call over `root` with `fields`, as an agent receives it:
@@ -72,14 +186,6 @@ fn owners(file: &Value, row: &Value) -> Vec<String> {
     }
 }
 
-/// One page of a search over `root` with `fields`, as its row: a page with a
-/// next page, whose cursor this crate does not issue.
-fn row_of(root: &std::path::Path, fields: Value) -> Value {
-    let (policy, security) = policy_for(root);
-    let result = search_in(&ls_query(fields, None), &policy, &security, None).expect("search");
-    result.to_row().expect("row")
-}
-
 /// A merged window names the declaration of each hit it holds, aligned with
 /// its matched lines, and the file lists each of them; a page that ends
 /// inside the window names the declarations of the hits it shows.
@@ -87,25 +193,8 @@ fn row_of(root: &std::path::Path, fields: Value) -> Value {
 fn a_merged_window_names_the_declaration_of_every_hit_it_holds() {
     let dir = tempfile::tempdir().expect("fixture");
     let root = dir.path().canonicalize().expect("real root");
-    fs::create_dir_all(root.join("src")).expect("dir");
-    fs::write(root.join("src/two.rs"), THREE_FNS).expect("fixture");
-    for (limit, expected) in [
-        (None, vec!["alpha", "beta", "gamma"]),
-        (Some(2), vec!["alpha", "beta"]),
-    ] {
-        let mut fields = json!({
-            "path": root.join("src"),
-            "matchString": ["ZETA"],
-            "contextLines": {"before": 3, "after": 3}
-        });
-        let out = match limit {
-            Some(limit) => {
-                fields["limit"] = json!(limit);
-                json!({"results": [{"data": row_of(&root, fields)}]})
-            }
-            None => served(&root, fields),
-        };
-        let file = &data(&out)["files"][0];
+    let names = |out: &Value, expected: &[String]| {
+        let file = &data(out)["files"][0];
         let rows = file["matches"].as_array().expect("rows");
         assert_eq!(rows.len(), 1, "one merged window: {out}");
         let lines = rows[0]["matchedLines"].as_array().expect("merged lines");
@@ -118,7 +207,53 @@ fn a_merged_window_names_the_declaration_of_every_hit_it_holds() {
             .map(declaration_name)
             .collect::<Vec<_>>();
         assert_eq!(listed, expected, "{out}");
-    }
+    };
+    fs::create_dir_all(root.join("src")).expect("dir");
+    fs::write(root.join("src/two.rs"), THREE_FNS).expect("fixture");
+    let whole = served(
+        &root,
+        json!({
+            "path": root.join("src"),
+            "matchString": ["ZETA"],
+            "contextLines": {"before": 3, "after": 3}
+        }),
+    );
+    names(&whole, &["alpha", "beta", "gamma"].map(str::to_owned));
+    // Forty one-hit functions whose context windows join into one: the
+    // window whose page 1 ends inside it shows some of the hits, and names
+    // exactly their declarations.
+    let functions = 40;
+    fs::create_dir_all(root.join("many")).expect("dir");
+    fs::write(
+        root.join("many/many.rs"),
+        (0..functions)
+            .map(|n| format!("fn f{n:02}() {{\n    let v = ZETA;\n}}\n"))
+            .collect::<String>(),
+    )
+    .expect("fixture");
+    let request = ls_query(
+        json!({
+            "path": root.join("many"),
+            "matchString": ["ZETA"],
+            "contextLines": {"before": 3, "after": 3}
+        }),
+        None,
+    );
+    let (policy, security) = policy_for(&root);
+    let cut = super::window_where(&request, (&policy, &security), |row| {
+        row["files"][0]["matches"][0]["matchedLines"]
+            .as_array()
+            .is_some_and(|lines| lines.len() > 1 && lines.len() < functions)
+    });
+    let row = search_in(&request, &policy, &security, Some(cut))
+        .expect("search")
+        .to_row()
+        .expect("row");
+    let shown = row["files"][0]["matches"][0]["matchedLines"]
+        .as_array()
+        .map_or(0, Vec::len);
+    let expected = (0..shown).map(|n| format!("f{n:02}")).collect::<Vec<_>>();
+    names(&json!({"results": [{"data": row}]}), &expected);
 }
 
 /// A row whose hits all sit in one declaration names it once, as an index.
@@ -192,12 +327,12 @@ fn overlapping_literal_terms_count_as_each_alone_counts() {
 
 /// Every page of a walk from `fields`, each as its row, following its
 /// `next.nextPage`; the last one also as served.
-fn walk(root: &std::path::Path, fields: Value) -> (Vec<Value>, Value) {
+fn walk(root: &std::path::Path, fields: Value, window: Option<usize>) -> (Vec<Value>, Value) {
     let (policy, security) = policy_for(root);
     let mut query = fields;
     let mut rows = Vec::new();
     loop {
-        let result = search_in(&ls_query(query, None), &policy, &security, None).expect("page");
+        let result = search_in(&ls_query(query, None), &policy, &security, window).expect("page");
         let row = result.to_row().expect("row");
         let next = row["next"]["nextPage"]["input"]["queries"][0].clone();
         rows.push(row);
@@ -231,7 +366,7 @@ fn a_walk_states_files_walked_so_far_and_its_totals_on_its_last_page() {
         .expect("fixture");
     }
     let start = json!({"path": root, "matchString": ["needle"]});
-    let (whole, _) = walk(&root, start.clone());
+    let (whole, _) = walk(&root, start.clone(), None);
     assert_eq!(whole.len(), 1, "one page holds the walk: {whole:?}");
     let totals = |row: &Value| {
         (
@@ -247,14 +382,12 @@ fn a_walk_states_files_walked_so_far_and_its_totals_on_its_last_page() {
         "{}",
         whole[0]
     );
-    for limit in [3, 4, 5] {
-        let mut fields = start.clone();
-        fields["limit"] = json!(limit);
-        let (pages, last) = walk(&root, fields);
-        assert!(pages.len() > 2, "limit {limit}: {pages:?}");
+    for window in [300, 400, 500] {
+        let (pages, last) = walk(&root, start.clone(), Some(window));
+        assert!(pages.len() > 2, "window {window}: {pages:?}");
         assert!(
             pages[0].get("matchCount").is_none(),
-            "limit {limit}: {}",
+            "window {window}: {}",
             pages[0]
         );
         let count = pages[0]["related"]
@@ -284,22 +417,22 @@ fn a_walk_states_files_walked_so_far_and_its_totals_on_its_last_page() {
                 whole[0]["matchCount"].clone(),
                 whole[0]["matchedFiles"].clone()
             ),
-            "limit {limit}: the offered count states the scope's totals: {counted}"
+            "window {window}: the offered count states the scope's totals: {counted}"
         );
         let mut walked = 0;
         for page in &pages[..pages.len() - 1] {
             let scanned = page["filesScanned"].as_u64().expect("filesScanned");
             assert!(
                 scanned >= walked,
-                "limit {limit}: files walked so far: {pages:?}"
+                "window {window}: files walked so far: {pages:?}"
             );
             walked = scanned;
-            assert!(page.get("matchCount").is_none(), "limit {limit}: {page}");
+            assert!(page.get("matchCount").is_none(), "window {window}: {page}");
         }
         assert_eq!(
             totals(&data(&last).clone()),
             totals(&whole[0]),
-            "limit {limit}: the last page states the walk's totals: {last}"
+            "window {window}: the last page states the walk's totals: {last}"
         );
     }
 }
@@ -309,7 +442,7 @@ fn a_walk_states_files_walked_so_far_and_its_totals_on_its_last_page() {
 /// as one page holding the whole answer states them, and each later page
 /// states only its own rows, which every page together lists once.
 #[test]
-fn a_ranked_or_count_search_states_its_scope_facts_on_page_one_only() {
+fn a_sorted_or_count_search_states_its_scope_facts_on_page_one_only() {
     let dir = tempfile::tempdir().expect("fixture");
     let root = dir.path().canonicalize().expect("real root");
     for file in 0..3 {
@@ -357,14 +490,13 @@ fn a_ranked_or_count_search_states_its_scope_facts_on_page_one_only() {
         json!({"view": "countMatches"}),
         json!({"view": "countLines"}),
         json!({"view": "files", "sort": {"by": "path", "order": "desc"}}),
-        json!({"sort": {"by": "matchCount"}}),
         json!({"sort": {"by": "path"}}),
     ] {
         let mut fields = json!({"path": root, "matchString": ["needle"], "testCode": "exclude"});
         for (key, value) in order.as_object().expect("order") {
             fields[key] = value.clone();
         }
-        let (whole, _) = walk(&root, fields.clone());
+        let (whole, _) = walk(&root, fields.clone(), None);
         assert_eq!(whole.len(), 1, "{order}: one page holds it: {whole:?}");
         for name in ["filesScanned", "maskedSpans", "testCodeExcluded"] {
             assert!(
@@ -373,8 +505,8 @@ fn a_ranked_or_count_search_states_its_scope_facts_on_page_one_only() {
                 whole[0]
             );
         }
-        fields["limit"] = json!(4);
-        let (pages, _) = walk(&root, fields);
+        // The smallest window: one row or file entry a page.
+        let (pages, _) = walk(&root, fields, Some(1));
         assert!(pages.len() > 2, "{order}: {pages:?}");
         assert_eq!(
             stated(&pages[0]),
@@ -551,6 +683,258 @@ fn a_merged_window_names_every_declaration_its_hits_declare() {
             .collect::<Vec<_>>(),
         [Some("alpha"), Some("beta"), Some("gamma")],
         "{out}"
+    );
+}
+
+/// Every declaration entry states its span and kind; it leaves its name out
+/// only when a hit opens it on its own line and that line tells the name,
+/// so kind, name and span rebuild from the entry and the hit row
+/// ([`named_entries`] panics otherwise). A decorator hit on the line above
+/// a declaration, or a hit inside one, leaves its entry named.
+#[test]
+fn a_nameless_entry_rebuilds_its_kind_name_and_span_from_its_hit_line() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let root = dir.path().canonicalize().expect("real root");
+    fs::write(
+        root.join("lib.rs"),
+        "pub fn alpha_beta() {\n    let x = 1;\n}\n\npub struct Pass {\n    pub field: u8,\n}\n",
+    )
+    .expect("fixture");
+    fs::write(
+        root.join("app.py"),
+        "@route\ndef handler(event):\n    return event\n\n\nclass Shape:\n    @property\n    def area(self):\n        return 1\n",
+    )
+    .expect("fixture");
+    let entries = |reply: &Value| {
+        data(reply)["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|file| {
+                let path = file["path"].as_str().expect("path").to_owned();
+                file["declarations"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(move |entry| format!("{path} {}", entry.as_str().expect("an entry")))
+            })
+            .collect::<Vec<_>>()
+    };
+    let published = served_published(
+        &root,
+        json!({"path": root, "matchString": ["fn alpha_beta", "struct Pass", "@route", "@property"]}),
+    );
+    let raw = entries(&published);
+    let named = entries(&named_entries(&root, &published));
+    // A self-declared hit's line tells the name: the entry is span and kind.
+    assert!(
+        raw.contains(&"lib.rs 1-3:function".to_owned()),
+        "{published}"
+    );
+    assert!(
+        named.contains(&"lib.rs 1-3:function alpha_beta".to_owned()),
+        "{named:?}"
+    );
+    assert!(
+        named.contains(&"lib.rs 5-7:struct Pass".to_owned()),
+        "{named:?}"
+    );
+    // The decorated function and method: their hits sit above or inside
+    // them, so their entries keep their names.
+    for entry in ["app.py 2-3:function handler", "app.py 8-9:method area"] {
+        assert!(raw.contains(&entry.to_owned()), "{entry}: {published}");
+    }
+    // Rebuilding only fills names in: each raw entry is its named entry or
+    // that entry less " <name>".
+    assert_eq!(raw.len(), named.len(), "{published}");
+    for (raw, named) in raw.iter().zip(&named) {
+        assert!(
+            raw == named
+                || named
+                    .strip_prefix(raw.as_str())
+                    .is_some_and(|name| name.starts_with(' ')),
+            "{raw} -> {named}"
+        );
+    }
+}
+
+/// A hit on a line that opens several declarations says which one it
+/// declares, by index and name: declarators, destructured names, members of
+/// a one-line body, functions side by side; also on each window of a line
+/// too long to show whole, where a row that only calls something claims none.
+#[test]
+fn a_hit_on_a_line_of_several_declarations_names_the_one_it_declares() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let root = dir.path().canonicalize().expect("real root");
+    fs::write(
+        root.join("a.ts"),
+        "export const alpha = 1, beta = 2;\nconst [state, setState] = useState(0);\nfunction one() {} function two() { one(); }\nexport const alone = 1;\n",
+    )
+    .expect("fixture");
+    let filler = "x".repeat(9_000);
+    fs::write(
+        root.join("min.js"),
+        format!("function gamma(){{return \"{filler}\"}}function delta(){{return NEEDLE()}}\n"),
+    )
+    .expect("fixture");
+    let file = |name: &str, pattern: Value| {
+        let published = served_published(
+            &root,
+            json!({"path": root, "matchString": pattern, "include": [name]}),
+        );
+        data(&published)["files"][0].clone()
+    };
+    for (word, entry, line) in [
+        ("alpha", "1:constant alpha", 1),
+        ("beta", "1:constant beta", 1),
+        ("setState", "2:constant setState", 2),
+        ("two", "3:function two", 3),
+    ] {
+        let found = file("a.ts", json!([word]));
+        assert_eq!(found["declarations"], json!([entry]), "{found}");
+        let row = found["matches"][0].as_str().expect("a hit string");
+        assert!(
+            row.starts_with(&format!("{line}:")) && row.ends_with(" (declares 0)"),
+            "{found}"
+        );
+    }
+    // Alone on its line: the line names it.
+    let found = file("a.ts", json!(["alone"]));
+    assert_eq!(found["declarations"], json!(["4:constant"]), "{found}");
+    assert_eq!(
+        found["matches"],
+        json!(["4:export const alone = 1;"]),
+        "{found}"
+    );
+    let found = file("min.js", json!(["gamma", "NEEDLE"]));
+    assert_eq!(
+        found["declarations"],
+        json!(["1:function gamma", "1:function delta"]),
+        "{found}"
+    );
+    let rows = found["matches"].as_array().expect("rows");
+    assert!(
+        rows.len() == 2
+            && rows[0]
+                .as_str()
+                .is_some_and(|row| row.contains(" (declares 0, col "))
+            && rows[1]
+                .as_str()
+                .is_some_and(|row| row.contains(" (in 1, col ")),
+        "{found}"
+    );
+}
+
+/// A row split over reply parts names its declarations as the whole row
+/// does: an entry a hit of a later part names by index keeps its name on the
+/// part that lists it.
+#[test]
+fn a_split_row_keeps_the_name_a_later_part_refers_to() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let root = dir.path().canonicalize().expect("real root");
+    let calls = (0..60)
+        .map(|at| format!("    needle_call_{at}(\"a line long enough to fill a part\");\n"))
+        .collect::<String>();
+    fs::write(
+        root.join("a.rs"),
+        format!("fn needle_holder() {{\n{calls}}}\nfn needle_alone() {{}}\n"),
+    )
+    .expect("fixture");
+    let (policy, security) = policy_for(&root);
+    let query = ls_query(json!({"path": root, "matchString": ["needle_"]}), None);
+    let result = search_in(&query, &policy, &security, None).expect("search");
+    let part = octocode_runtime_base::test_support::staged_response_at(
+        ToolId::LocalSearch,
+        vec![result.to_row().expect("row")],
+        1_200,
+    );
+    let row = &part["results"][0];
+    assert_eq!(row["rowPart"]["part"], 1, "{part}");
+    let file = &row["data"]["files"][0];
+    assert_eq!(
+        file["declarations"],
+        json!(["1-62:function needle_holder", "63:function"]),
+        "{part}"
+    );
+    let rows = file["matches"].as_array().expect("rows").len();
+    assert!(
+        (1..61).contains(&rows),
+        "the later hits are on later parts: {part}"
+    );
+}
+
+/// Every page alone answers "which function is this hit in": wherever a
+/// page boundary falls, the declaration an `in N` (or `declares N`) names
+/// states its name on that page, also when the hit that opens it is on an
+/// earlier page; and every page rebuilds its nameless entries from its own
+/// hits ([`named_entries`] panics otherwise).
+#[test]
+fn every_page_alone_resolves_each_index_to_a_name() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let root = dir.path().canonicalize().expect("real root");
+    // Functions of one hit (their own line) and of many hits inside, so a
+    // page ends between a function's line and its later hits.
+    let mut source = String::new();
+    for at in 0..12 {
+        source.push_str(&format!("fn needle_holder_{at}() {{\n"));
+        for line in 0..(at % 3) * 9 {
+            source.push_str(&format!("    needle_call_{at}_{line}();\n"));
+        }
+        source.push_str("}\n");
+    }
+    fs::write(root.join("holders.rs"), &source).expect("fixture");
+    let (policy, security) = policy_for(&root);
+    let (mut opened_earlier, mut nameless, mut seen) = (0, 0, 0);
+    let mut query = ls_query(json!({"path": root, "matchString": ["needle_"]}), None);
+    loop {
+        let result = search_in(&query, &policy, &security, Some(900)).expect("search");
+        // The page's rows as the response stage states them (its calls stay
+        // the tool's own, not cursors, so the walk can follow them).
+        let mut row = result
+            .to_row()
+            .expect("row")
+            .as_object()
+            .expect("a row")
+            .clone();
+        octocode_runtime_base::response::hoist::apply_on(ToolId::LocalSearch, &mut row);
+        let published = json!({"results": [{"index": 0, "data": row}]});
+        named_entries(&root, &published);
+        for file in data(&published)["files"].as_array().expect("files") {
+            let entries = file["declarations"].as_array().expect("declarations");
+            let outline = |at: usize| {
+                octocode_runtime_base::response::symbol_outline::outline_row(
+                    entries[at].as_str().expect("an entry"),
+                )
+                .expect("an outline line")
+                .1
+            };
+            let rows = crate::test_support::hit_objects(&json!({"matches": file["matches"]}));
+            let rows = rows["matches"].as_array().expect("rows");
+            seen += rows.len();
+            nameless += (0..entries.len())
+                .filter(|at| outline(*at)["symbolName"] == "")
+                .count();
+            for row in rows {
+                for index in ["enclosing", "declaration"].map(|key| &row[key]) {
+                    let Some(at) = index.as_u64() else { continue };
+                    let entry = outline(usize::try_from(at).expect("index"));
+                    assert_ne!(entry["symbolName"], "", "{row} on {published}");
+                    opened_earlier +=
+                        usize::from(!rows.iter().any(|other| other["line"] == entry["line"]));
+                }
+            }
+        }
+        match crate::test_support::next_page(&result) {
+            Some(next) => query = next,
+            None => break,
+        }
+    }
+    assert_eq!(seen, source.matches("needle_").count(), "every hit once");
+    assert!(opened_earlier > 0, "a page must go on inside a function");
+    assert!(
+        nameless > 0,
+        "a one-hit function leaves its name to its hit"
     );
 }
 
@@ -770,5 +1154,72 @@ fn an_inverted_count_states_no_term_counts() {
     assert!(
         files.iter().all(|file| file.get("termCounts").is_none()),
         "{row}"
+    );
+}
+
+/// `-c` counts as ripgrep counts it: lines, except under `-U` with a
+/// pattern that can match a line break, where `rg -c` is `--count-matches`
+/// (`rg --help`, `-c/--count`). Such a count states each file's matches and
+/// the row's matchCount exactly as the count-matches view does; a pattern
+/// that cannot cross a line, and an inverted count, count lines.
+#[test]
+fn a_multiline_count_of_a_pattern_that_can_cross_lines_counts_matches_as_rg_does() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let root = dir.path().canonicalize().expect("real root");
+    fs::write(root.join("c.txt"), "pub pub\nx\npub\nab\ncd\n").expect("fixture");
+    fs::write(
+        root.join("d.txt"),
+        "struct A {\n    pub a: u8,\n}\nstruct B { pub b: u8 }\n",
+    )
+    .expect("fixture");
+    // The command as an agent writes it, decoded as every request is.
+    let counted = |flags: &str, pattern: &str| {
+        let command = format!("rg {flags} '{pattern}'");
+        let mut fields = octocode_runtime_base::contracts::rg_command::decode(&command)
+            .unwrap_or_else(|error| panic!("{command}: {error}"));
+        fields.insert("path".to_owned(), json!(root));
+        let (policy, security) = policy_for(&root);
+        let row = search_in(
+            &ls_query(Value::Object(fields), None),
+            &policy,
+            &security,
+            None,
+        )
+        .expect("search")
+        .to_row()
+        .expect("row");
+        (
+            row["files"].clone(),
+            row["matchCount"].clone(),
+            row["matchedLineCount"].clone(),
+        )
+    };
+    for pattern in [
+        r"pub\s",
+        r"b\nc",
+        "[^x]",
+        "(?s)pub.",
+        r"struct\s+\w+\s*\{\s*pub",
+    ] {
+        let counts = counted("-U -c", pattern);
+        assert_eq!(
+            counts,
+            counted("-U --count-matches", pattern),
+            "-U -c {pattern} counts matches"
+        );
+        assert!(counts.1.is_u64(), "-U -c {pattern} states matchCount");
+    }
+    for pattern in ["pub", r"\w+"] {
+        let counts = counted("-U -c", pattern);
+        assert_eq!(
+            counts,
+            counted("-c", pattern),
+            "-U -c {pattern} counts lines"
+        );
+        assert!(counts.1.is_null(), "-U -c {pattern} states no matchCount");
+    }
+    assert!(
+        counted("-U -v -c", r"pub\s").1.is_null(),
+        "-U -v -c counts lines"
     );
 }

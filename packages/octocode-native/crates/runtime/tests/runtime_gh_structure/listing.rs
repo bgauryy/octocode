@@ -3,38 +3,42 @@
 use super::*;
 use octocode_test_support::json_fixture;
 
-/// Tree-only fields have no effect on refs and languages (ref also on
-/// languages): the row is not refused, and a warning names the dropped field.
+/// A field only a tree takes: one that cannot change which refs or languages
+/// come back is left out with a warning that names it, and one that narrows
+/// (a path, a ref) refuses the call and names the operations that take it.
 #[tokio::test]
-async fn refs_and_languages_drop_tree_fields_with_a_warning() {
+async fn refs_and_languages_refuse_a_tree_scope_and_drop_what_only_shapes() {
     let workspace = Workspace::new();
     let runtime = workspace.runtime(&[("GITHUB_API_URL", "http://127.0.0.1:9/api/v3".into())]);
-    for (operation, field) in [
-        ("refs", json_fixture(r#"{"path": "src"}"#)),
-        ("refs", json_fixture(r#"{"materialize": true}"#)),
-        ("languages", json_fixture(r#"{"ref": "main"}"#)),
+    let row = |operation: &str, field: &str, value: serde_json::Value| {
+        let mut row = json!({"owner": "a", "repo": "b", "operation": operation});
+        row[field] = value;
+        row
+    };
+    for (operation, field, value) in [
+        ("refs", "path", json!("src")),
+        ("languages", "ref", json!("main")),
     ] {
-        let mut query = json!({"owner": "a", "repo": "b", "operation": operation});
-        for (key, value) in field.as_object().expect("field") {
-            query[key] = value.clone();
-        }
-        let out = call(&runtime, "ghStructure", query)
+        let refused = call(&runtime, "ghStructure", row(operation, field, value))
             .await
-            .expect("a field with no effect does not refuse the row");
-        let key = field
-            .as_object()
-            .expect("field")
-            .keys()
-            .next()
-            .expect("field name");
-        let said = out.structured_content["warnings"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|warning| warning.as_str())
-            .any(|warning| warning.contains(&format!("{key} dropped: it needs operation")));
-        assert!(said, "{operation} {key}: {}", out.structured_content);
+            .expect_err("a scope the listing cannot apply");
+        let text = format!("{refused:?}");
+        assert!(text.contains(field) && text.contains("tree"), "{text}");
     }
+    let out = call(
+        &runtime,
+        "ghStructure",
+        row("refs", "materialize", json!(true)),
+    )
+    .await
+    .expect("a field that shapes nothing does not refuse the row");
+    let said = out.structured_content["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|warning| warning.as_str())
+        .any(|warning| warning.contains("materialize dropped: it needs operation tree"));
+    assert!(said, "{}", out.structured_content);
     runtime.close().await;
 }
 

@@ -42,6 +42,7 @@ mod hierarchy;
 mod index_answer;
 mod lookups;
 mod reexport;
+pub(super) use reexport::is_import_site;
 mod references;
 use diagnostics::anchor_diagnostics;
 pub(super) use diagnostics::{dedupe_diagnostics, diagnostic_items};

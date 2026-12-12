@@ -144,9 +144,12 @@ fn path_of<'a>(parent: Option<&'a Value>, unit: &'a Value, key: &'a str) -> Opti
 }
 
 /// The units of one page of a tool's `data`, in page order; `query` is the
-/// tool's query that listed them.
+/// tool's query that listed them, a localSearch source as the command it
+/// was written as, read as the query the command states.
 fn page_units(data: &Value, query: &Value) -> Vec<Unit> {
-    let reach = hits::Reach::of(query);
+    let query =
+        octocode_runtime_base::contracts::text_query::read_query(ToolId::LocalSearch, query);
+    let reach = hits::Reach::of(&query);
     let mut units = Vec::new();
     // A one-owner page states its owner once, beside its rows.
     let owner = data["owner"].as_str();
@@ -680,6 +683,12 @@ fn next_page(
     // `maxRequests` bounds the whole walk: the next page spends what this
     // and the earlier pages left.
     call["walkRequests"] = json!(walked);
+    // The source as a caller writes it: a text-query tool's next query as
+    // its command, its progress beside it in `sourceProgress`.
+    let mut written = json!({"queries": [call]});
+    octocode_runtime_base::contracts::text_query::write_calls(ToolId::Clasify, &mut written, false)
+        .ok()?;
+    let call = written["queries"][0].take();
     octocode_runtime_base::contracts::validate_built_query(ToolId::Clasify.as_str(), call.clone())
         .ok()?;
     let continuation = if can_resume {
@@ -1491,7 +1500,13 @@ fn reads(
 ) {
     let reader = match tool {
         ToolId::GhSearchCode => ToolId::GhGetFileContent,
-        ToolId::LocalSearch | ToolId::AstSearch | ToolId::LspSearch => ToolId::LocalFetch,
+        // A structureSearch listing (tree, files) names files, no lines.
+        ToolId::StructureSearch
+            if matches!(query["operation"].as_str(), Some("tree" | "files")) =>
+        {
+            return;
+        }
+        ToolId::LocalSearch | ToolId::StructureSearch | ToolId::LspSearch => ToolId::LocalFetch,
         _ => return,
     };
     let mut files: Vec<(&str, Vec<(u64, u64)>)> = Vec::new();

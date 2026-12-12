@@ -56,7 +56,13 @@ fn a_range_read_keeps_a_first_line_that_reads_like_a_separator() {
 fn a_match_read_returns_every_matched_line_that_reads_like_a_separator() {
     let source = "--\nlocal x = 1\n-- note\nlocal y = 2\n--\n";
     let row = read(source, json!({"matchString": ["--"]}));
-    assert_eq!(row["selectedMatchCount"], json!(3), "{row}");
+    // Three hit rows, one occurrence each: the rows state the count.
+    assert!(row.get("selectedMatchCount").is_none(), "{row}");
+    assert_eq!(
+        row["sourceLineRanges"],
+        json!([{"line": 1, "endLine": 1}, {"line": 3, "endLine": 3}, {"line": 5, "endLine": 5}]),
+        "{row}"
+    );
     // Pages count source rows; `returnedLines` counts the view lines shown,
     // the two gap markers between them included.
     assert_eq!(row["pagination"]["total"], json!(3), "{row}");

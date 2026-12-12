@@ -299,8 +299,17 @@ fn a_test_code_listing_parses_only_what_could_change_its_verdict() {
 #[test]
 fn a_details_page_fills_its_budget() {
     let root = Fixture::new();
+    // One time for every file: a details page states the second its rows share
+    // once, so a page that meets another second ends before it, short.
+    let written = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_792_843_200);
     for file in 0..600 {
-        root.write(&format!("src/f{file:03}.rs"), "one\ntwo\n");
+        let name = format!("src/f{file:03}.rs");
+        root.write(&name, "one\ntwo\n");
+        std::fs::File::options()
+            .write(true)
+            .open(root.0.join(name))
+            .and_then(|open| open.set_modified(written))
+            .expect("the file's time");
     }
     let window = 6_000;
     let (paths, _) = simple_policy(&root.0);

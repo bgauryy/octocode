@@ -3,13 +3,16 @@ use crate::local_search::local_search_query;
 
 use super::super::enclosing::{
     DECLARATION_FIELD_CHARS, DECLARATIONS_FIELD_CHARS, ENCLOSING_FIELD_CHARS,
-    ENCLOSING_RESERVE_CHARS, Outline, TAG_GROUP_CHARS, listed_chars, outlined_language,
+    ENCLOSING_RESERVE_CHARS, Outline, TAG_GROUP_CHARS, listed_chars, listed_chars_spelled,
+    outlined_language,
 };
 use super::super::local_search_query::shows_span_columns;
-use super::entries::{FILE_ENTRY_CHARS, row_chars};
-use super::list_view;
+use super::super::rows::{HitWindow, owned_lines, search_window};
+use super::entries::{FILE_ENTRY_CHARS, row_chars, row_chars_with_value};
 use octocode_contract_types::LocalSearchQuery;
+use octocode_engine::types::SearchContext;
 use octocode_runtime_base::policy::path::PathPolicy;
+use octocode_runtime_base::response::numbered::row_units;
 use octocode_runtime_base::response::result::ToolError;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -31,11 +34,18 @@ pub(super) struct PageCosts {
     /// Rows are shown, so each hit row of an outlined language carries its
     /// `enclosing` name: the cut charges it (see [`PageCosts::name`]).
     pub(super) shows_names: bool,
+    /// Whole hit lines are shown without their indentation
+    /// ([`super::entries::minified`]).
+    pub(super) minify: bool,
     /// The names of each file the cut priced, by file index.
     pub(super) owners: HashMap<usize, FilePrice>,
     /// The term a span equal to it leaves out of its row
     /// ([`local_search_query::derived_value`]): such a row costs no `value`.
     derived: Option<String>,
+    /// The context a content page merges hit windows by: a hit's row then
+    /// shows only the lines its window owns among its neighbours'
+    /// ([`Self::row_at`]).
+    context: Option<SearchContext>,
 }
 
 /// The enclosing names one file's hit rows carry, as a page cut prices
@@ -99,22 +109,43 @@ impl FilePrice {
                             let enclosing = listed.len().checked_sub(1);
                             // A hit on the line its declaration opens on
                             // lists it but names it by no index: the stage
-                            // leaves its `declares` tag out.
-                            let opens_here = declared
-                                .and_then(|index| outline.label(index))
-                                .is_some_and(|declaration| declaration.line == matched.line);
-                            let declared = declared
-                                .map(|index| {
-                                    let key = saturating_u32(index);
-                                    listed
-                                        .iter()
-                                        .position(|(known, _)| *known == key)
-                                        .unwrap_or_else(|| {
-                                            listed.push(listed_at(index));
-                                            listed.len() - 1
-                                        })
-                                })
-                                .filter(|_| !opens_here);
+                            // leaves its `declares` tag out, unless the row
+                            // does not tell which declaration it is
+                            // ([`row_declared`](crate::local_search::enclosing::row_declared)).
+                            let opened = declared.and_then(|index| outline.label(index)).filter(
+                                |declaration| {
+                                    declaration.line == matched.line
+                                        && matched.window_start.is_none()
+                                        && !outline.opens_several(matched.line)
+                                },
+                            );
+                            // A shown value is the row's text; a deferred
+                            // line shows its source line, as the outline read it.
+                            let spelled = opened.as_ref().filter(|declaration| {
+                                own_line(matched).map_or_else(
+                                    || declared.is_some_and(|index| outline.spelled(index)),
+                                    |text| {
+                                        octocode_engine::search::tells_name(
+                                            text,
+                                            &declaration.symbol_name,
+                                        )
+                                    },
+                                )
+                            });
+                            let declared = declared.map(|index| {
+                                let key = saturating_u32(index);
+                                listed
+                                    .iter()
+                                    .position(|(known, _)| *known == key)
+                                    .unwrap_or_else(|| {
+                                        listed.push(listed_at(index));
+                                        listed.len() - 1
+                                    })
+                            });
+                            let opens = declared.zip(spelled).map(|(at, declaration)| {
+                                (at, saturating_u32(listed_chars_spelled(declaration)))
+                            });
+                            let declared = declared.filter(|_| opened.is_none());
                             (!listed.is_empty()).then(|| {
                                 (
                                     at,
@@ -122,6 +153,7 @@ impl FilePrice {
                                         listed: listed.into_boxed_slice(),
                                         enclosing,
                                         declared,
+                                        opens,
                                     },
                                 )
                             })
@@ -149,6 +181,17 @@ impl FilePrice {
 
 fn saturating_u32(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+/// The text of a hit's own line in its `value` (which starts at its
+/// `first_line`); `None` when the value is not its text yet (an empty,
+/// deferred line, which shows its source line).
+fn own_line(matched: &octocode_engine::types::TextSearchMatch) -> Option<&str> {
+    if matched.value.is_empty() {
+        return None;
+    }
+    let skip = usize::try_from(matched.line.checked_sub(matched.first_line)?).ok()?;
+    matched.value.split('\n').nth(skip)
 }
 
 /// Outlines `files` (by index) for a page cut and prices their rows'
@@ -217,6 +260,11 @@ pub(crate) struct Owner {
     pub(super) enclosing: Option<usize>,
     /// Where in `listed` the declaration its hit declares sits.
     pub(super) declared: Option<usize>,
+    /// Where in `listed` the declaration its hit opens on its own line sits
+    /// when that line tells its name, and the chars it takes there without
+    /// it ([`listed_chars_spelled`]): what the entry states until another
+    /// row of the page names the declaration by index.
+    pub(super) opens: Option<(usize, u32)>,
 }
 
 /// What a hit row's enclosing name adds to a page.
@@ -231,6 +279,9 @@ pub(super) enum RowName<'a> {
     /// whether the row's hit string states a tag of its own (so its names
     /// join a tag group it opens already).
     Owned(&'a Owner, bool),
+    /// [`Self::Owned`] for the first row of a window later rows join: the
+    /// declaration it opens keeps its name.
+    Shared(&'a Owner, bool),
 }
 
 /// The declarations one file entry of a page lists so far, in the order it
@@ -239,9 +290,11 @@ pub(super) enum RowName<'a> {
 /// lists them: a row names a declaration the entry lists already by its
 /// index, and lists every other one after the entry's last. So a page is
 /// charged each declaration once per file entry, and each row the index
-/// that names it, as the page publishes them.
+/// that names it, as the page publishes them. Each declaration is beside the
+/// chars of the name its entry leaves out so far (0: it states its name): the
+/// first row naming it by index is charged them.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Listed(Vec<u32>);
+pub(super) struct Listed(Vec<(u32, u32)>);
 
 impl Listed {
     /// Chars `name` adds to the file entry that lists `self` so far.
@@ -249,41 +302,49 @@ impl Listed {
         match name {
             RowName::None => 0,
             RowName::Reserved => *ENCLOSING_RESERVE_CHARS,
-            RowName::Owned(owner, tagged) => self.priced(owner, tagged).0,
+            RowName::Owned(owner, tagged) => self.clone().add(owner, tagged, true),
+            RowName::Shared(owner, tagged) => self.clone().add(owner, tagged, false),
         }
     }
 
     /// [`Self::chars`], listing what `name` lists after the entry's last.
     pub(super) fn charge(&mut self, name: RowName<'_>) -> usize {
         match name {
-            RowName::Owned(owner, tagged) => {
-                let (chars, mut added) = self.priced(owner, tagged);
-                self.0.append(&mut added);
-                chars
-            }
+            RowName::Owned(owner, tagged) => self.add(owner, tagged, true),
+            RowName::Shared(owner, tagged) => self.add(owner, tagged, false),
             name => self.chars(name),
         }
     }
 
-    /// Chars `owner` adds to a row (`tagged`: one whose hit string has a
-    /// tag group already), and the declarations it lists after the last.
-    fn priced(&self, owner: &Owner, tagged: bool) -> (usize, Vec<u32>) {
-        let mut added = Vec::new();
+    /// Lists `owner`'s declarations after the last and gives the chars it
+    /// adds to the entry (`tagged`: its row's hit string has a tag group
+    /// already; `alone`: no later row shares the row's window).
+    fn add(&mut self, owner: &Owner, tagged: bool, alone: bool) -> usize {
         let mut chars = 0usize;
+        if self.0.is_empty() && !owner.listed.is_empty() {
+            chars += DECLARATIONS_FIELD_CHARS;
+        }
         let mut positions = Vec::with_capacity(owner.listed.len());
-        for (index, listed) in &owner.listed {
-            let position = match self.0.iter().chain(&added).position(|known| known == index) {
-                Some(position) => position,
+        for (at, (index, listed)) in owner.listed.iter().enumerate() {
+            let by_index = [owner.enclosing, owner.declared].contains(&Some(at));
+            let position = match self.0.iter().position(|(known, _)| known == index) {
+                Some(position) => {
+                    if by_index {
+                        chars += std::mem::take(&mut self.0[position].1) as usize;
+                    }
+                    position
+                }
                 None => {
-                    added.push(*index);
-                    chars += *listed as usize;
-                    self.0.len() + added.len() - 1
+                    let short = owner
+                        .opens
+                        .filter(|(opened, _)| *opened == at && alone && !by_index)
+                        .map_or(*listed, |(_, short)| short);
+                    chars += short as usize;
+                    self.0.push((*index, listed.saturating_sub(short)));
+                    self.0.len() - 1
                 }
             };
             positions.push(position);
-        }
-        if self.0.is_empty() && !added.is_empty() {
-            chars += DECLARATIONS_FIELD_CHARS;
         }
         let index_chars = |at: Option<usize>, field: usize| {
             at.and_then(|at| positions.get(at)).map_or(0, |position| {
@@ -297,8 +358,7 @@ impl Listed {
         } else {
             0
         };
-        chars += tags + group;
-        (chars, added)
+        chars + tags + group
     }
 }
 
@@ -326,12 +386,18 @@ impl PageCosts {
                 .map_or(0, |key| format!(r#","{key}":"YYYY-MM-DDTHH:MM:SSZ""#).len()),
             root: output_root.to_path_buf(),
             span_columns: shows_span_columns(query),
-            shows_names: {
-                let view = local_search_query::view(query);
-                !list_view(view) && view != local_search_query::View::MatchOnly
-            },
+            shows_names: local_search_query::names_rows(query),
+            minify: local_search_query::minify(query),
             owners: HashMap::new(),
             derived: local_search_query::derived_value(query).map(str::to_owned),
+            context: {
+                let view = local_search_query::view(query);
+                let context = local_search_query::context(query);
+                (!super::list_view(view)
+                    && view != local_search_query::View::MatchOnly
+                    && !context.is_empty())
+                .then_some(context)
+            },
         }
     }
 
@@ -369,40 +435,42 @@ impl PageCosts {
         octocode_engine::json_size::string_body_units(&shown) + self.prefix_chars
     }
 
-    /// One listed file (`files` and count views) with its separator, its
-    /// path priced as the page shows it ([`Self::path`]): the traversal
-    /// stream's test and the sorted cut fill their pages alike.
+    /// One listed file (`files` and count views) with its separator, named
+    /// `shown` as the page publishes it: its path from the workspace
+    /// ([`Self::shown_path`]) when flat, its name inside a folder group. The
+    /// traversal stream's test and the sorted cut fill their pages alike.
     pub(super) fn listed(
         &self,
         file: &octocode_engine::types::TextSearchFile,
         view: local_search_query::View,
+        shown: &str,
     ) -> usize {
-        super::entries::listed_file_chars(file, view)
-            - octocode_engine::json_size::string_body_units(&file.path)
-            + self.path(file)
-            + 1
+        super::entries::published_listed_chars(file, view, shown, self.sorted_at_chars) + 1
     }
 
     /// The enclosing name a hit row of file `index` carries (priced independently): its owner in a file the cut outlined, a reserve in
     /// another outlined-language file (unread, or not priced yet), else
-    /// none.
+    /// none. A row the one after it joins ([`Self::joins`]) shares its window.
     pub(super) fn name(
         &self,
         index: usize,
         file: &octocode_engine::types::TextSearchFile,
-        matched: &octocode_engine::types::TextSearchMatch,
+        row: usize,
     ) -> RowName<'_> {
         if !self.shows_names {
             return RowName::None;
         }
+        let matched = &file.matches[row];
         match self.owners.get(&index) {
             Some(FilePrice::Owners(owners)) => owners
                 .get(&(matched.line, matched.byte_offset))
                 .map_or(RowName::None, |owner| {
-                    RowName::Owned(
-                        owner,
-                        super::entries::row_tagged(matched, self.span_columns),
-                    )
+                    let tagged = super::entries::row_tagged(matched, self.span_columns);
+                    if row + 1 < file.matches.len() && self.joins(file, row + 1) {
+                        RowName::Shared(owner, tagged)
+                    } else {
+                        RowName::Owned(owner, tagged)
+                    }
                 }),
             Some(FilePrice::Unread) => RowName::Reserved,
             None if outlined_language(std::path::Path::new(&file.path)) => RowName::Reserved,
@@ -413,7 +481,19 @@ impl PageCosts {
     pub(super) fn row(&self, matched: &octocode_engine::types::TextSearchMatch) -> usize {
         #[cfg(test)]
         PRICED.with(|priced| priced.set(priced.get() + 1));
-        let chars = row_chars(matched, self.span_columns);
+        let mut chars = row_chars(matched, self.span_columns);
+        // A minified whole line is priced without its indentation.
+        if self.minify
+            && matched.deferred.is_none()
+            && !self.span_columns
+            && matched.window_start.is_none()
+        {
+            let shown = super::entries::minified(&matched.value);
+            chars = chars.saturating_sub(
+                octocode_engine::json_size::string_body_units(&matched.value)
+                    - octocode_engine::json_size::string_body_units(shown),
+            );
+        }
         match self.derived.as_deref() {
             // The row as published: the value and the space before its tag
             // group left out.
@@ -425,6 +505,108 @@ impl PageCosts {
         }
     }
 }
+
+impl PageCosts {
+    /// Row `index` of `file` as its page shows it: with a context window,
+    /// one numbered line for each line the hit owns among its neighbours'
+    /// windows ([`owned_lines`]), as the page merges them, so lines two
+    /// windows share are charged once; any other row as [`Self::row`]
+    /// prices it.
+    pub(super) fn row_at(
+        &self,
+        file: &octocode_engine::types::TextSearchFile,
+        index: usize,
+    ) -> usize {
+        let matched = &file.matches[index];
+        let Some(context) = self.context.filter(|_| matched.deferred.is_none()) else {
+            return self.row(matched);
+        };
+        let Some((first, lines)) = search_window(matched, context) else {
+            return self.row(matched);
+        };
+        let window = HitWindow::of(matched, context);
+        let around = |at: Option<usize>| {
+            at.and_then(|at| file.matches.get(at))
+                .map(|hit| HitWindow::of(hit, context))
+        };
+        let before = around(index.checked_sub(1)).filter(|hit| hit.line < window.line);
+        let after = around(index.checked_add(1)).filter(|hit| hit.line > window.line);
+        let hits = before
+            .into_iter()
+            .chain([window])
+            .chain(after)
+            .collect::<Vec<_>>();
+        let (low, high) = owned_lines(window, &hits);
+        let (mut shown, mut text) = (0usize, 0usize);
+        for (line, number) in lines.iter().zip(first..) {
+            if (low..=high).contains(&number) {
+                shown += 1;
+                text += row_units(u64::from(number), line);
+            }
+        }
+        // The hit string around its lines (quotes, comma, tags), each line
+        // numbered, joined by an escaped newline.
+        row_chars_with_value(matched, "", self.span_columns)
+            .saturating_sub(row_units(u64::from(matched.line), ""))
+            + text
+            + shown.saturating_sub(1) * "\\n".len()
+    }
+
+    /// Rows `from..` of `file` on one page, the first opening its block:
+    /// each later row that joins the one before it ([`Self::joins`]) saves
+    /// [`JOINED_ROW_SAVES`].
+    pub(super) fn rows_from(
+        &self,
+        file: &octocode_engine::types::TextSearchFile,
+        from: usize,
+    ) -> usize {
+        (from..file.matches.len())
+            .map(|row| {
+                let joined = row > from && self.joins(file, row);
+                self.row_at(file, row)
+                    .saturating_sub(if joined { JOINED_ROW_SAVES } else { 0 })
+            })
+            .sum()
+    }
+
+    /// Whether row `index` of `file` continues the block of the row before
+    /// it when both are on one page: both are plain one-line windows and the
+    /// lines this hit owns start where that hit's end, so the page merges
+    /// them into one string ([`super::super::rows::merge_context_windows`])
+    /// and this row states no name of its own.
+    pub(super) fn joins(
+        &self,
+        file: &octocode_engine::types::TextSearchFile,
+        index: usize,
+    ) -> bool {
+        let (Some(context), Some(before)) = (self.context, index.checked_sub(1)) else {
+            return false;
+        };
+        let (previous, matched) = (&file.matches[before], &file.matches[index]);
+        let plain = |hit: &octocode_engine::types::TextSearchMatch| {
+            hit.deferred.is_none()
+                && hit.last_line.is_none_or(|last| last <= hit.line)
+                && search_window(hit, context).is_some()
+        };
+        if !plain(previous) || !plain(matched) {
+            return false;
+        }
+        let (previous, window) = (
+            HitWindow::of(previous, context),
+            HitWindow::of(matched, context),
+        );
+        if previous.line >= window.line {
+            return false;
+        }
+        let hits = [previous, window];
+        owned_lines(window, &hits).0 <= owned_lines(previous, &hits).1.saturating_add(1)
+    }
+}
+
+/// Chars a row that joins the block before it saves: the escaped newline
+/// joining its lines to that block's in place of a string's quotes and
+/// comma.
+pub(super) const JOINED_ROW_SAVES: usize = "\"\",".len() - "\\n".len();
 
 /// Chars a hit string's value takes besides its text: the space before
 /// its tag group (a span equal to the term states its tags right after the

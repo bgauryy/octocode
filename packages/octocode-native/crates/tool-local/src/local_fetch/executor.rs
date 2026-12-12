@@ -224,10 +224,40 @@ pub fn execute_local_fetch(
     window: Option<usize>,
     clasify: bool,
 ) -> LocalFetchResult {
+    execute_local_fetch_with(
+        q,
+        paths,
+        security,
+        cancel,
+        (window, clasify),
+        &RegexFallback::Allowed,
+    )
+}
+
+/// [`execute_local_fetch`] with `fallback`: whether an entry of a literal
+/// `matchString` no line holds as text may read as the regex it holds. The
+/// caller that saw the request's own fields passes
+/// [`RegexFallback::Off`] when it sent `regexEngine`.
+pub fn execute_local_fetch_with(
+    q: &LocalFetchQuery,
+    paths: &impl PathAccess,
+    security: &impl ContentScan,
+    cancel: &impl CancellationCheck,
+    (window, clasify): (Option<usize>, bool),
+    fallback: &RegexFallback,
+) -> LocalFetchResult {
     if let Some(share) = active_batch_share() {
-        return execute_with_batch_share(&share, q, paths, security, cancel, window, clasify);
+        return execute_with_batch_share(
+            &share,
+            q,
+            paths,
+            security,
+            cancel,
+            (window, clasify),
+            fallback,
+        );
     }
-    execute_local_fetch_direct(q, paths, security, cancel, window, clasify)
+    execute_local_fetch_direct(q, paths, security, cancel, (window, clasify), fallback)
 }
 
 fn execute_with_batch_share(
@@ -236,8 +266,8 @@ fn execute_with_batch_share(
     paths: &impl PathAccess,
     security: &impl ContentScan,
     cancel: &impl CancellationCheck,
-    window: Option<usize>,
-    clasify: bool,
+    (window, clasify): (Option<usize>, bool),
+    fallback: &RegexFallback,
 ) -> LocalFetchResult {
     if let Err(e) = cancel.check() {
         return LocalFetchResult::error(
@@ -247,7 +277,7 @@ fn execute_with_batch_share(
         );
     }
     let Ok(validated) = paths.validate_read(Path::new(local_fetch_query::path(q))) else {
-        return execute_local_fetch_direct(q, paths, security, cancel, window, clasify);
+        return execute_local_fetch_direct(q, paths, security, cancel, (window, clasify), fallback);
     };
     let flight = share.flight_for(
         validated.canonical.clone(),
@@ -259,7 +289,7 @@ fn execute_with_batch_share(
             *state = FlightState::Leading;
             drop(state);
             let lead = LeadGuard::new(&flight);
-            match acquire_source(q, paths, security, cancel, window, clasify) {
+            match acquire_source(q, paths, security, cancel, (window, fallback), clasify) {
                 AcquireOutcome::Direct(result) => return *result,
                 AcquireOutcome::BinarySample {
                     validated: leader_validated,
@@ -300,6 +330,7 @@ fn execute_with_batch_share(
                         &leader_validated,
                         &shared,
                         (window, clasify),
+                        fallback,
                         security,
                         cancel,
                     );
@@ -311,7 +342,14 @@ fn execute_with_batch_share(
         FlightState::Ready(ready) => Arc::clone(ready),
         FlightState::Bypass => {
             drop(state);
-            return execute_local_fetch_direct(q, paths, security, cancel, window, clasify);
+            return execute_local_fetch_direct(
+                q,
+                paths,
+                security,
+                cancel,
+                (window, clasify),
+                fallback,
+            );
         }
         FlightState::Leading => loop {
             state = flight
@@ -329,13 +367,28 @@ fn execute_with_batch_share(
                 FlightState::Ready(ready) => break Arc::clone(ready),
                 FlightState::Bypass | FlightState::Empty => {
                     drop(state);
-                    return execute_local_fetch_direct(q, paths, security, cancel, window, clasify);
+                    return execute_local_fetch_direct(
+                        q,
+                        paths,
+                        security,
+                        cancel,
+                        (window, clasify),
+                        fallback,
+                    );
                 }
                 FlightState::Leading => {}
             }
         },
     };
-    render_shared_file(q, &validated, &shared, (window, clasify), security, cancel)
+    render_shared_file(
+        q,
+        &validated,
+        &shared,
+        (window, clasify),
+        fallback,
+        security,
+        cancel,
+    )
 }
 
 fn render_shared_file(
@@ -343,6 +396,7 @@ fn render_shared_file(
     validated: &ValidatedRead,
     shared: &SharedFile,
     (window, clasify): (Option<usize>, bool),
+    fallback: &RegexFallback,
     security: &impl ContentScan,
     cancel: &impl CancellationCheck,
 ) -> LocalFetchResult {
@@ -361,21 +415,42 @@ fn render_shared_file(
         memo: scan_memo,
     };
     if local_fetch_query::view(q) == ReadView::Symbols {
-        return render_whole_text(q, validated, bytes, grown, window, &batch_scan, cancel);
+        return render_whole_text(
+            q,
+            validated,
+            (bytes, grown),
+            (window, fallback),
+            &batch_scan,
+            cancel,
+        );
     }
     let mut primed = scan_memo
         .primed
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     if !*primed {
-        let result = render_whole_text(q, validated, bytes, grown, window, &batch_scan, cancel);
+        let result = render_whole_text(
+            q,
+            validated,
+            (bytes, grown),
+            (window, fallback),
+            &batch_scan,
+            cancel,
+        );
         if cancel.check().is_ok() {
             *primed = true;
         }
         return result;
     }
     drop(primed);
-    render_whole_text(q, validated, bytes, grown, window, &batch_scan, cancel)
+    render_whole_text(
+        q,
+        validated,
+        (bytes, grown),
+        (window, fallback),
+        &batch_scan,
+        cancel,
+    )
 }
 
 fn execute_local_fetch_direct(
@@ -383,8 +458,8 @@ fn execute_local_fetch_direct(
     paths: &impl PathAccess,
     security: &impl ContentScan,
     cancel: &impl CancellationCheck,
-    window: Option<usize>,
-    clasify: bool,
+    (window, clasify): (Option<usize>, bool),
+    fallback: &RegexFallback,
 ) -> LocalFetchResult {
     if let Err(e) = cancel.check() {
         return LocalFetchResult::error(
@@ -393,7 +468,7 @@ fn execute_local_fetch_direct(
             e,
         );
     }
-    match acquire_source(q, paths, security, cancel, window, clasify) {
+    match acquire_source(q, paths, security, cancel, (window, fallback), clasify) {
         AcquireOutcome::Direct(result) => *result,
         AcquireOutcome::BinarySample {
             validated,
@@ -413,7 +488,14 @@ fn execute_local_fetch_direct(
                     clasify_image(clasify, &bytes),
                 );
             }
-            render_whole_text(q, &validated, &bytes, grown, window, security, cancel)
+            render_whole_text(
+                q,
+                &validated,
+                (&bytes, grown),
+                (window, fallback),
+                security,
+                cancel,
+            )
         }
     }
 }
@@ -423,7 +505,7 @@ fn acquire_source(
     paths: &impl PathAccess,
     security: &impl ContentScan,
     cancel: &impl CancellationCheck,
-    window: Option<usize>,
+    read: (Option<usize>, &RegexFallback),
     clasify: bool,
 ) -> AcquireOutcome {
     let limits = security.limits();
@@ -489,7 +571,7 @@ fn acquire_source(
             return AcquireOutcome::Direct(Box::new(result));
         }
         if !in_memory {
-            let result = fetch_streamed(q, &validated, &file, &meta, window, security, cancel);
+            let result = fetch_streamed(q, &validated, &file, &meta, read, security, cancel);
             match settled(q, &mut settling, (&file, &meta), cancel) {
                 Ok(true) => return AcquireOutcome::Direct(Box::new(result)),
                 Ok(false) => continue,
@@ -559,9 +641,8 @@ fn acquire_source(
 fn render_whole_text(
     q: &LocalFetchQuery,
     validated: &ValidatedRead,
-    bytes: &[u8],
-    grown: bool,
-    window: Option<usize>,
+    (bytes, grown): (&[u8], bool),
+    (window, fallback): (Option<usize>, &RegexFallback),
     security: &impl ContentScan,
     cancel: &impl CancellationCheck,
 ) -> LocalFetchResult {
@@ -577,11 +658,10 @@ fn render_whole_text(
             error.to_string(),
         );
     }
-    let mut result = process_fetched_content_as(
+    let mut result = process_fetched_content_with(
         &named_query,
         bytes,
-        path,
-        display_path,
+        (path, display_path),
         &SourceFacts {
             window,
             beside: 0,
@@ -592,6 +672,7 @@ fn render_whole_text(
         },
         security,
         cancel,
+        fallback,
     );
     if let Err(error) = bind_continuation_to_source(&mut result)
         .and_then(|()| name_read_file(&mut result, q, validated))

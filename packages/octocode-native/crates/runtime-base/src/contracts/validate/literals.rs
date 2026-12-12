@@ -49,14 +49,17 @@ fn quoted_choice(names: &[String]) -> String {
     }
 }
 
-/// Words other tools use for a literal in a selector enum (`tags` / `branches`
-/// for `ghStructure`'s `refs`), applied only when the enum declares the target
-/// literal and not the word sent.
+/// Words other tools use for a literal of an enum (`tags` / `branches` for
+/// `ghStructure`'s `refs`, `gh pr diff` for a pull request's `patches`),
+/// applied only when the enum declares the target literal and not the word
+/// sent.
 const FOREIGN_LITERALS: &[(&str, &str)] = &[
     ("tag", "refs"),
     ("tags", "refs"),
     ("branch", "refs"),
     ("branches", "refs"),
+    ("diff", "patches"),
+    ("diffs", "patches"),
 ];
 
 /// The literals `sent` means. First the value the contract says a former
@@ -66,7 +69,7 @@ const FOREIGN_LITERALS: &[(&str, &str)] = &[
 /// distributions. Else a foreign word whose target this enum declares, else
 /// the nearest spelling, else the one literal it is the start of (`rocky` for
 /// `Rocky Linux`).
-fn meant(sent: &str, literals: &[Value], replaced: Option<&Value>) -> Vec<String> {
+pub(super) fn meant(sent: &str, literals: &[Value], replaced: Option<&Value>) -> Vec<String> {
     let names = || literals.iter().filter_map(Value::as_str);
     if let Some(now) = replaced
         .and_then(Value::as_object)

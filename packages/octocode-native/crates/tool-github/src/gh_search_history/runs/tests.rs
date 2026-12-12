@@ -4,7 +4,7 @@ use crate::gh_shared::test_support::{default_context, one_shot_provider};
 use octocode_github::GitHubProvider;
 use octocode_runtime_base::security::scan::Passthrough;
 use serde_json::{Value, json};
-use wiremock::matchers::{method, path, query_param};
+use wiremock::matchers::{method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// One ghSearchHistory row through the tool's entry point.
@@ -57,8 +57,8 @@ async fn a_filtered_run_listing_pages_by_the_providers_next_page() {
     }
     let provider = one_shot_provider(&server);
     let query = json!({"operation": "workflowRun", "owner": "o", "repo": "r",
-        "workflow": "ci.yml", "limit": 2,
-        "filters": {"status": "failure", "headRef": "main"}});
+        "workflow": "ci.yml", "limit": 2, "ref": "main",
+        "filters": {"status": "failure"}});
     let first = search(&provider, query.clone()).await.expect("page 1");
     let rows = crate::gh_search_history::lines::parse::rows(&first, "workflowRuns");
     assert_eq!(rows[0]["runId"], 1);
@@ -70,7 +70,7 @@ async fn a_filtered_run_listing_pages_by_the_providers_next_page() {
     );
     assert_eq!(rows[0]["conclusion"], "failure");
     assert_eq!(rows[0]["status"], "completed");
-    // The filtered branch is the request's, not restated per run.
+    // The branch asked for is the request's, not restated per run.
     assert!(rows[0].get("headRef").is_none(), "{first}");
     assert_eq!(rows[0]["event"], "push", "an unfiltered value stays");
     assert_eq!(
@@ -86,7 +86,7 @@ async fn a_filtered_run_listing_pages_by_the_providers_next_page() {
     assert_eq!(first["pagination"]["total"], 4);
     let next = first["next"]["nextPage"]["input"]["queries"][0].clone();
     assert_eq!(next["page"], 2, "{first}");
-    for key in ["workflow", "filters", "limit"] {
+    for key in ["workflow", "ref", "filters", "limit"] {
         assert_eq!(next[key], query[key], "{key}");
     }
     let second = search(&provider, next).await.expect("page 2");
@@ -98,6 +98,173 @@ async fn a_filtered_run_listing_pages_by_the_providers_next_page() {
     };
     assert_eq!([ids(&first), ids(&second)].concat(), [1, 2, 3, 4]);
     assert!(second.get("next").is_none(), "{second}");
+}
+
+/// A listing by commit asks GitHub for that commit's runs, and each run names
+/// the branch it ran on: one call answers a commit and its branches.
+#[tokio::test]
+async fn a_commit_ref_lists_that_commits_runs_naming_their_branch() {
+    let commit = "3E85C6C148fdce38a99ceeb9d2780dc7b03b4a4f";
+    let server = MockServer::start().await;
+    let mut other = run(2);
+    other["head_branch"] = json!("release");
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/o/r/actions/runs"))
+        .and(query_param("head_sha", commit))
+        .and(query_param_is_missing("branch"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"total_count": 2, "workflow_runs": [run(1), other]})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let data = search(
+        &one_shot_provider(&server),
+        json!({"operation": "workflowRun", "owner": "o", "repo": "r", "ref": commit}),
+    )
+    .await
+    .expect("listing");
+    let rows = crate::gh_search_history::lines::parse::rows(&data, "workflowRuns");
+    assert_eq!(
+        rows.iter().map(|row| &row["headRef"]).collect::<Vec<_>>(),
+        ["main", "release"]
+    );
+    assert!(
+        rows.iter().all(|row| row.get("headCommitSha").is_none()),
+        "the request states the commit: {data}"
+    );
+}
+
+/// A shortened commit id is no branch: read as one it would list no run, a
+/// false zero. Its commit is resolved once, the rows state the full id, and
+/// the next page asks for it by that id.
+#[tokio::test]
+async fn a_shortened_commit_lists_its_commits_runs() {
+    let full = "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f";
+    let server = MockServer::start().await;
+    let runs = |total: usize, rows: Vec<Value>| {
+        ResponseTemplate::new(200)
+            .set_body_json(json!({"total_count": total, "workflow_runs": rows}))
+    };
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/o/r/actions/runs"))
+        .and(query_param("branch", "3E85C6C"))
+        .respond_with(runs(0, Vec::new()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/o/r/commits/3E85C6C"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(full))
+        .expect(1)
+        .mount(&server)
+        .await;
+    for (page, id) in [("1", 1), ("2", 2)] {
+        let link = format!(
+            "<{}/api/v3/repositories/1/actions/runs?page=2>; rel=\"next\"",
+            server.uri()
+        );
+        let mut response = runs(2, vec![run(id)]);
+        if page == "1" {
+            response = response.insert_header("link", link);
+        }
+        Mock::given(method("GET"))
+            .and(path("/api/v3/repos/o/r/actions/runs"))
+            .and(query_param("head_sha", full))
+            .and(query_param("page", page))
+            .respond_with(response)
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let provider = one_shot_provider(&server);
+    let first = search(
+        &provider,
+        json!({"operation": "workflowRun", "owner": "o", "repo": "r", "limit": 1, "ref": "3E85C6C"}),
+    )
+    .await
+    .expect("page 1");
+    let rows = crate::gh_search_history::lines::parse::rows(&first, "workflowRuns");
+    assert_eq!(
+        (&rows[0]["runId"], &rows[0]["headCommitSha"]),
+        (&json!(1), &json!(full))
+    );
+    let said = first["warnings"][0].as_str().expect("the reading is said");
+    assert!(said.contains("3E85C6C") && said.contains(full), "{said}");
+    let next = first["next"]["nextPage"]["input"]["queries"][0].clone();
+    assert_eq!(next["ref"], full, "{first}");
+    let second = search(&provider, next).await.expect("page 2");
+    let rows = crate::gh_search_history::lines::parse::rows(&second, "workflowRuns");
+    assert_eq!(rows[0]["runId"], 2);
+    assert!(second.get("warnings").is_none(), "{second}");
+}
+
+/// Hexadecimal text shorter than GitHub shortens an id to is a name (`2026`,
+/// `cafe`): it is never resolved to whichever commit starts so, and the empty
+/// listing says how a commit is named.
+#[tokio::test]
+async fn a_short_hex_name_is_never_read_as_a_commit() {
+    for name in ["2026", "cafe", "facade"] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v3/repos/o/r/actions/runs"))
+            .and(query_param("branch", name))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"total_count": 0, "workflow_runs": []})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v3/repos/o/r/commits/{name}")))
+            .respond_with(ResponseTemplate::new(200).set_body_string(format!("{name:0<40}")))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let data = search(
+            &one_shot_provider(&server),
+            json!({"operation": "workflowRun", "owner": "o", "repo": "r", "ref": name}),
+        )
+        .await
+        .expect("listing");
+        assert_eq!(data["status"], "empty", "{data}");
+        let said = data["warnings"][0].as_str().expect("the reading is said");
+        let shortest = super::SHORTEST_COMMIT.to_string();
+        assert!(said.contains(name) && said.contains(&shortest), "{said}");
+    }
+}
+
+/// Hexadecimal text that names a branch (or nothing) lists what GitHub lists
+/// for it: the branch's head commit is not the one asked for.
+#[tokio::test]
+async fn a_branch_spelled_in_hex_is_not_read_as_a_commit() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/o/r/actions/runs"))
+        .and(query_param("branch", "defaced"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"total_count": 0, "workflow_runs": []})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/o/r/commits/defaced"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string("3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f"),
+        )
+        .mount(&server)
+        .await;
+    let data = search(
+        &one_shot_provider(&server),
+        json!({"operation": "workflowRun", "owner": "o", "repo": "r", "ref": "defaced"}),
+    )
+    .await
+    .expect("listing");
+    assert_eq!(data["status"], "empty", "{data}");
 }
 
 /// A missing workflow is named as the request named it, never as an empty

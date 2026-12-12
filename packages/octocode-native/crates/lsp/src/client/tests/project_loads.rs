@@ -80,6 +80,42 @@ fn a_later_file_of_a_loaded_project_opens_without_a_settle() {
     });
 }
 
+/// A caller's deadline falls between two milliseconds as often as on one. A
+/// wait that ended short of it would leave the caller asking a loading server
+/// with no time left for the answer.
+#[test]
+fn an_open_that_waits_for_a_load_ends_at_the_deadline_never_just_before_it() {
+    paused(|clock| async move {
+        let (_tmp, dirs) = projects(&["p"]);
+        let (client, mut reader, mut writer) =
+            client_with_fake_server_using(client_on(&clock, ts_config()), 64 * 1024).await;
+        let server = tokio::spawn(async move {
+            read_client_frame(&mut reader).await;
+            progress(&mut writer, "load", "begin").await;
+            (reader, writer)
+        });
+        let caller = clock.deadline_after(Duration::from_micros(3_000_700));
+        let (readiness, deadline) = crate::with_caller_deadline(Some(caller), async {
+            let readiness = client
+                .open_document_and_wait(file(&dirs[0], "a.ts"), "export {};\n", Some(400), None)
+                .await
+                .expect("open");
+            (
+                readiness,
+                client.load_deadline().expect("a caller's deadline"),
+            )
+        })
+        .await;
+        assert_eq!(readiness, Some(Readiness::Timeout), "the load never ends");
+        assert!(
+            clock.now() >= deadline,
+            "ended {:?} before the deadline",
+            deadline.saturating_duration_since(clock.now())
+        );
+        let _pipes = server.await.expect("mock server");
+    });
+}
+
 #[test]
 fn the_first_open_of_another_project_still_waits() {
     paused(|clock| async move {

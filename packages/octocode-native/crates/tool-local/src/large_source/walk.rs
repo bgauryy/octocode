@@ -306,7 +306,15 @@ pub(super) fn walk_page(
     let serve_at = |from: usize, window| match line_page(q, hit.line, Some(from)) {
         Ok(page) => {
             let span = window_span(&page);
-            serve_window(&page, window, span, source, share, security, cancel)
+            serve_window(
+                &page,
+                window,
+                (span, super::window::Selection::UNPLACED),
+                source,
+                share,
+                security,
+                cancel,
+            )
         }
         Err(error) => failed(error.to_string()),
     };
@@ -378,6 +386,7 @@ pub(super) fn walk_page(
         next_offset: next,
         resume_line: None,
         placed: Some((hit.start + at, found.shown_bytes)),
+        in_bytes: None,
     });
     let rest = match next
         .map(|offset| line_page(q, hit.line, Some(offset)))

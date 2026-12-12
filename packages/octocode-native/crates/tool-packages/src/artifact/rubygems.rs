@@ -181,25 +181,40 @@ const NUMBERS: View = View {
     },
 };
 
-/// The gem at `wanted`, from that version's own document. A 404 there says
-/// neither gem nor version is known: the gem's versions list tells them apart.
+/// The gem at `version`, from that version's own document; `None` on a 404.
+async fn release(
+    name: &str,
+    version: &str,
+    client: &RegistryClient<'_>,
+) -> Result<Option<ArtifactProviderPage>, ArtifactError> {
+    let url = parse_url(&format!(
+        "https://rubygems.org/api/v2/rubygems/{}/versions/{}.json",
+        super::util::encode_component(name),
+        super::util::encode_component(version)
+    ))?;
+    let Some(response) = client
+        .json(ArtifactType::Rubygems, url, true, None, None, JSON)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let artifact = gem(object_for(&response, ArtifactType::Rubygems)?)?;
+    Ok(Some(pinned(artifact, client).await))
+}
+
+/// The gem at `wanted`, which RubyGems never spells with a `v`. A 404 says
+/// neither gem nor version is known: the gem's versions list tells them apart,
+/// and holds the release `wanted` names short of its last zeros (`7.1`).
 async fn exact_release(
     name: &str,
     wanted: &str,
     client: &RegistryClient<'_>,
 ) -> Result<ArtifactProviderPage, ArtifactError> {
-    let gem_path = super::util::encode_component(name);
-    let url = parse_url(&format!(
-        "https://rubygems.org/api/v2/rubygems/{gem_path}/versions/{}.json",
-        super::util::encode_component(wanted)
-    ))?;
-    if let Some(response) = client
-        .json(ArtifactType::Rubygems, url, true, None, None, JSON)
-        .await?
-    {
-        let artifact = gem(object_for(&response, ArtifactType::Rubygems)?)?;
-        return Ok(pinned(artifact, client).await);
+    let wanted = super::versions::bare(wanted);
+    if let Some(page) = release(name, wanted, client).await? {
+        return Ok(page);
     }
+    let gem_path = super::util::encode_component(name);
     let listing = parse_url(&format!(
         "https://rubygems.org/api/v1/versions/{gem_path}.json"
     ))?;
@@ -221,6 +236,17 @@ async fn exact_release(
         .iter()
         .filter_map(|row| string(row.get("number")))
         .collect::<Vec<_>>();
+    let order = super::versions::order_of(ArtifactType::Rubygems);
+    let numbers = |version: &str| version.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    if let Some(same) = published.iter().find(|listed| {
+        numbers(wanted)
+            && numbers(listed)
+            && (order.cmp)(listed, wanted) == Some(std::cmp::Ordering::Equal)
+    }) && same != wanted
+        && let Some(page) = release(name, same, client).await?
+    {
+        return Ok(page);
+    }
     Err(super::versions::version_not_found(
         ArtifactType::Rubygems,
         name,

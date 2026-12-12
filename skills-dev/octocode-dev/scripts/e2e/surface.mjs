@@ -7,13 +7,7 @@ import { data, errorOf, mcpSession } from './harness.mjs';
 import { EXPECT } from './fixtures.mjs';
 import { ROOT } from '../lib/workspaces.mjs';
 
-const LOCAL = [
-  'astSearch',
-  'localFetch',
-  'localSearch',
-  'lspSearch',
-  'structureSearch',
-];
+const LOCAL = ['localFetch', 'localSearch', 'lspSearch', 'structureSearch'];
 const GITHUB = [
   'ghGetFileContent',
   'ghGetHistoryItem',
@@ -36,10 +30,17 @@ async function listing(run, extra) {
   };
   const session = await mcpSession(run.bin, { env, cwd: run.cwd });
   try {
-    const tools = (await session.request('tools/list', {})).result.tools
-      .map(tool => tool.name)
-      .sort();
-    return { tools, instructions: session.init.result?.instructions ?? '' };
+    const listed = (await session.request('tools/list', {})).result.tools;
+    // What a tool says about itself, without its example call: a name there can be a search term.
+    const said = listed.map(tool => ({
+      tool: tool.name,
+      text: `${tool.description.replace(/^Example: .*$/m, '')}\n${JSON.stringify(tool.inputSchema)}`,
+    }));
+    return {
+      tools: listed.map(tool => tool.name).sort(),
+      said,
+      instructions: session.init.result?.instructions ?? '',
+    };
   } finally {
     await session.close();
   }
@@ -50,7 +51,7 @@ function known(run) {
   const reply = run.cli('schema', {}).reply;
   const names =
     text(reply).match(
-      /"(gh[A-Z]\w+|local[A-Z]\w+|structureSearch|astSearch|lspSearch|artifactSearch|securityCheck|clasify)"/g
+      /"(gh[A-Z]\w+|local[A-Z]\w+|structureSearch|lspSearch|artifactSearch|securityCheck|clasify)"/g
     ) ?? [];
   return [...new Set(names.map(name => name.slice(1, -1)))].sort();
 }
@@ -102,7 +103,7 @@ export const surfaceCases = [
         full,
         external,
       })) {
-        const named = [
+        const unlisted = [
           'ghSearchRepo',
           'ghSearchCode',
           'ghStructure',
@@ -114,13 +115,21 @@ export const surfaceCases = [
           'ghCloneRepo',
           'clasify',
           ...LOCAL,
-        ].filter(tool =>
-          new RegExp(`\\b${tool}\\b`).test(session.instructions)
-        );
+        ].filter(tool => !session.tools.includes(tool));
+        const names = body =>
+          unlisted.filter(tool => new RegExp(`\\b${tool}\\b`).test(body));
         run.check(
           `${name}: instructions name only listed tools`,
-          named.every(tool => session.tools.includes(tool)),
-          named.filter(tool => !session.tools.includes(tool))
+          names(session.instructions).length === 0,
+          names(session.instructions)
+        );
+        const phantom = session.said.flatMap(({ tool, text: body }) =>
+          names(body).map(other => `${tool} names ${other}`)
+        );
+        run.check(
+          `${name}: tool descriptions name only listed tools`,
+          phantom.length === 0,
+          phantom
         );
         run.check(
           `${name}: instructions fit 4,096 characters`,
@@ -139,19 +148,17 @@ export const surfaceCases = [
         const resource = await run.mcp.request('resources/read', {
           uri: `octocode://contract/output/${tool.name}`,
         });
+        // Both are the text an agent reads, not JSON.
         const cli = spawnSync(
           run.bin,
-          ['schema', tool.name, '--view', 'output', '--json'],
+          ['schema', tool.name, '--view', 'output'],
           { cwd: run.cwd, env: run.env, encoding: 'utf8' }
         );
-        let same = false;
-        try {
-          same =
-            text(JSON.parse(resource.result.contents[0].text)) ===
-            text(JSON.parse(cli.stdout));
-        } catch {
-          same = false;
-        }
+        const served = resource.result?.contents?.[0]?.text;
+        const same =
+          cli.status === 0 &&
+          typeof served === 'string' &&
+          served === cli.stdout.trimEnd();
         run.check(
           `${tool.name}: output contract resource equals schema --view output`,
           same,

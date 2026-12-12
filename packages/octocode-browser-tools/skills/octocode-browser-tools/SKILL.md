@@ -22,7 +22,7 @@ npx -y @octocodeai/octocode-browser-tools /cli run --plan '{"observe":{"network"
 
 | Task | Best call |
 | --- | --- |
-| Saved capture on disk | `query` (rows `where`/`cursor`/`limit` or byte `offset`/`length`) or `octocode-mcp localSearch` on `files` / `sessionTmpDir` (`includeHidden:true, includeIgnored:true, defaultExcludes:false`) before recapturing. |
+| Saved capture on disk | `query` (rows `where`/`cursor`/`limit` or byte `offset`/`length`) or `octocode-mcp localSearch` on `files` / `sessionTmpDir` (`rgCommand` with `--hidden --no-ignore`) before recapturing. |
 | Health triage, 4xx/5xx & source maps | `check {recipe:"dev-check", options:{DEV_URL}}`, `check {recipe:"source-map", options:{SOURCEMAP_SCRIPT}}`, `check {recipe:"coverage", options:{COVERAGE_URL}}`. |
 | Closed Shadow DOM or virtual clock | Batch in one `run` (standalone `cdp` disconnects per call): Shadow DOM `cdp {method:"DOM.getDocument", params:{depth:-1, pierce:true}}`; virtual timers `listen {id:"vt", event:"Emulation.virtualTimeBudgetExpired"}` → `cdp {method:"Emulation.setVirtualTimePolicy", params:{policy:"pauseIfNetworkFetchesPending", budget:30000}}` → `waitEvent {listener:"vt"}`. |
 | Flows, protocol & guides | `flow {action:"list"}` → `flow {action:"show", name}` (59 built-ins incl. `pwa-*`, `extension-*`, `logpoint-*`, `screencast-*`, `save-storage-state`, `clipboard-*`, `web-vitals-a11y`, plus typed `flow save` playbooks); `schema {command:"run", operation}`; `protocol {member:"*"}`; `schema {topic:"operating"}` (indexes all 20 guides). |

@@ -669,23 +669,66 @@ async fn every_view_bounds_a_value_as_a_read_does() {
             }
         }
         let mut responses = Vec::new();
-        for view in ["content", "matchOnly"] {
-            let query = query_path(&path, json!({"matchString": needle, "view": view}));
+        for view in ["", "-o"] {
+            let query = json!({"rgCommand": format!("rg -i {view} {needle} '{}'", path.display())});
             responses.push(call(&runtime, "localSearch", query).await.expect("search"));
         }
-        let ast = json_fixture(
-            r#"{
-                "operation": "match",
-                "rule": {"kind": "string"},
-                "includeCaptures": true
-            }"#,
-        );
-        if !name.ends_with(".txt") {
-            responses.push(
-                call(&runtime, "astSearch", query_path(&path, ast))
-                    .await
-                    .expect("ast"),
-            );
+        // structureSearch code shape serves the source as written: its
+        // strings are the file's, every secret included.
+        // Each grammar's string node; shell and plain text have no
+        // structural grammar: a scan of that one file is an empty match row
+        // that names it as skipped, as a directory scan does, never an
+        // unanswerable row.
+        let kind = match name.rsplit('.').next() {
+            Some("go") => Some("interpreted_string_literal"),
+            Some("rs") => Some("string_literal"),
+            Some("ts" | "py") => Some("string"),
+            _ => None,
+        };
+        if kind.is_none() {
+            let ast = json!({"operation": "match", "rule": {"kind": "string"}});
+            let output = call(&runtime, "structureSearch", query_path(&path, ast))
+                .await
+                .expect("ast")
+                .structured_content
+                .into_value();
+            let row = &output["results"][0];
+            assert_eq!(row["status"], "empty", "{name}: {output}");
+            assert_eq!(row["data"]["files"], json!([]), "{name}: {output}");
+            let formats = row["data"]["skippedFormats"]
+                .as_object()
+                .map_or(0, serde_json::Map::len);
+            let paths = row["data"]["skippedPaths"]["entries"]
+                .as_array()
+                .map_or(0, Vec::len);
+            assert_eq!(formats + paths, 1, "{name} named as skipped: {output}");
+        }
+        if let Some(kind) = kind {
+            let ast =
+                json!({"operation": "match", "rule": {"kind": kind}, "includeCaptures": true});
+            let output = call(&runtime, "structureSearch", query_path(&path, ast))
+                .await
+                .expect("ast")
+                .structured_content
+                .into_value();
+            let text = output.to_string();
+            for secret in &secrets {
+                assert!(text.contains(secret), "{name}: as written: {output}");
+            }
+            let rows = match_rows(&output);
+            assert!(secrets.is_empty() || !rows.is_empty(), "{name}: {output}");
+            assert!(!text.contains("[REDACTED"), "{name}: {output}");
+            let written: Vec<&str> = source.lines().collect();
+            for (line, value) in rows {
+                for (at, piece) in (line..).zip(value.split('\n')) {
+                    assert!(
+                        written
+                            .get(at.wrapping_sub(1))
+                            .is_some_and(|whole| whole.contains(piece)),
+                        "{name} line {at}: structureSearch shows {piece:?}"
+                    );
+                }
+            }
         }
         for outcome in responses {
             let output = outcome.structured_content.into_value();
@@ -713,6 +756,38 @@ async fn every_view_bounds_a_value_as_a_read_does() {
 
 /// Every `(line, value)` a response holds in an object that states its
 /// `line` beside a `value` or `text`.
+/// Each structureSearch match row (`files[].matches[]`, `N:text (tags)`)
+/// as its line and the text before its tags.
+fn match_rows(output: &Value) -> Vec<(usize, String)> {
+    fn walk(value: &Value, out: &mut Vec<(usize, String)>) {
+        match value {
+            Value::Object(fields) => {
+                for hit in fields
+                    .get("matches")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    let row = octocode_runtime_base::response::numbered::numbered_row(hit)
+                        .unwrap_or_else(|| panic!("a match row states its line: {hit:?}"));
+                    let text = row
+                        .text
+                        .rsplit_once(" (")
+                        .map_or(row.text, |(text, _)| text);
+                    out.push((usize::try_from(row.line).expect("line"), text.to_owned()));
+                }
+                fields.values().for_each(|field| walk(field, out));
+            }
+            Value::Array(items) => items.iter().for_each(|item| walk(item, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(output, &mut out);
+    out
+}
+
 fn collect_rows(value: &Value, out: &mut Vec<(usize, String)>) {
     match value {
         Value::Array(items) => items.iter().for_each(|item| collect_rows(item, out)),
@@ -943,7 +1018,9 @@ fn walked_lines(rows: &[Value]) -> Vec<usize> {
         .collect()
 }
 
-/// The hit line numbers named in page 1's `[hits]` lead block, if any.
+/// The hit line numbers named in page 1's `[hits]` lead block, if any: a
+/// paged read's span rows carry them (`S-E:name (hits a, b)`); a one-page
+/// read's span rows (`S-E:name`) name none, as its body shows every hit.
 fn lead_hits(rows: &[Value]) -> Vec<usize> {
     let Some(first) = rows.first().and_then(|row| row["content"].as_str()) else {
         return Vec::new();
@@ -958,13 +1035,11 @@ fn lead_hits(rows: &[Value]) -> Vec<usize> {
         .flat_map(|row| {
             let (_, _, text) = octocode_runtime_base::response::numbered::span_row(row)
                 .unwrap_or_else(|| panic!("hits span row: {row:?}"));
-            let numbers = text
-                .strip_suffix(')')
+            text.strip_suffix(')')
                 .and_then(|text| text.rsplit_once("(hits "))
                 .map(|(_, numbers)| numbers)
-                .unwrap_or_else(|| panic!("hits tag: {row:?}"));
-            numbers
-                .split(", ")
+                .into_iter()
+                .flat_map(|numbers| numbers.split(", "))
                 .map(|n| n.parse::<usize>().expect("hit line"))
         })
         .collect()
@@ -1152,31 +1227,31 @@ async fn every_view_serves_a_key_blocks_armor_and_none_of_its_body() {
         ("localFetch", json!({"path": code, "view": "symbols"}), None),
         (
             "localSearch",
-            json!({"path": workspace.workspace, "matchString": ["PRIVATE KEY"], "view": "content"}),
+            json!({"rgCommand": format!("rg -i 'PRIVATE KEY' '{}'", workspace.workspace.display())}),
             Some(BEGIN),
         ),
         (
             "localSearch",
-            json!({"path": workspace.workspace, "matchString": ["PRIVATE KEY"], "view": "matchOnly"}),
+            json!({"rgCommand": format!("rg -o -i 'PRIVATE KEY' '{}'", workspace.workspace.display())}),
             None,
         ),
         (
             "localSearch",
-            json!({"path": workspace.workspace, "matchString": ["BEGIN RSA PRIVATE KEY-----\\n.*"], "multiline": "on", "regexEngine": "rust", "view": "matchOnly"}),
+            json!({"rgCommand": format!("rg -o -i -U 'BEGIN RSA PRIVATE KEY-----\\n.*' '{}'", workspace.workspace.display())}),
             None,
         ),
         (
             "localSearch",
-            json!({"path": workspace.workspace, "matchString": ["fakeArmorBody"], "view": "content"}),
+            json!({"rgCommand": format!("rg -i fakeArmorBody '{}'", workspace.workspace.display())}),
             None,
         ),
         (
             "localSearch",
-            json!({"path": workspace.workspace, "matchString": ["fakeArmorBody"], "view": "matchOnly"}),
+            json!({"rgCommand": format!("rg -o -i fakeArmorBody '{}'", workspace.workspace.display())}),
             None,
         ),
         (
-            "astSearch",
+            "structureSearch",
             json!({"operation": "symbols", "path": code}),
             None,
         ),
@@ -1205,7 +1280,7 @@ async fn every_view_serves_a_key_blocks_armor_and_none_of_its_body() {
             &tool_text(
                 &runtime,
                 "localSearch",
-                json!({"path": workspace.workspace, "matchString": ["PRIVATE KEY"], "view": "matchOnly"}),
+                json!({"rgCommand": format!("rg -o -i 'PRIVATE KEY' '{}'", workspace.workspace.display())}),
             )
             .await,
         )
@@ -1252,10 +1327,12 @@ async fn a_comment_that_quotes_an_armor_reads_whole() {
     runtime.close().await;
 }
 
-/// One redaction statement for every tool: a row whose text had a known secret
-/// replaced carries `redacted: true` and at most one note, naming the line its
-/// placeholder sits on (a read's own page states it; no hint repeats it); a
-/// source that only holds literal placeholder text carries neither.
+/// One redaction statement for every redacting tool: a row whose text had a
+/// known secret replaced carries `redacted: true` and at most one note,
+/// naming the line its placeholder sits on (a read's own page states it; no
+/// hint repeats it); a source that only holds literal placeholder text
+/// carries neither. structureSearch code shape serves the source as written:
+/// no flag, no note, the token itself.
 #[tokio::test]
 async fn a_redacted_row_is_flagged_once_and_a_literal_placeholder_is_not() {
     use crate::support::{call, query_path};
@@ -1273,12 +1350,9 @@ async fn a_redacted_row_is_flagged_once_and_a_literal_placeholder_is_not() {
     let queries = [
         ("localFetch", json!({})),
         ("localFetch", json_fixture(r#"{"view": "compact"}"#)),
+        ("localSearch", json!({})),
         (
-            "localSearch",
-            json_fixture(r#"{"matchString": "export const", "view": "content"}"#),
-        ),
-        (
-            "astSearch",
+            "structureSearch",
             json_fixture(
                 r#"{
                     "operation": "match",
@@ -1289,8 +1363,14 @@ async fn a_redacted_row_is_flagged_once_and_a_literal_placeholder_is_not() {
         ),
     ];
     for (tool, extra) in queries {
-        for (path, flagged) in [(&token_file, true), (&literal, false)] {
-            let outcome = call(&runtime, tool, query_path(path, extra.clone()))
+        let written = tool == "structureSearch";
+        for (path, flagged) in [(&token_file, !written), (&literal, false)] {
+            let row = if tool == "localSearch" {
+                json!({"rgCommand": format!("rg -i 'export const' '{}'", path.display())})
+            } else {
+                query_path(path, extra.clone())
+            };
+            let outcome = call(&runtime, tool, row)
                 .await
                 .unwrap_or_else(|error| panic!("{tool} {extra}: {error:?}"));
             let output = outcome.structured_content.into_value();
@@ -1300,7 +1380,11 @@ async fn a_redacted_row_is_flagged_once_and_a_literal_placeholder_is_not() {
                 flagged,
                 "{tool} {extra} {path:?}: {output}"
             );
-            assert!(!output.to_string().contains(token), "{tool}: {output}");
+            assert_eq!(
+                output.to_string().contains(token),
+                written && path == &token_file,
+                "{tool}: {output}"
+            );
             let notes = [
                 &data["warnings"],
                 &data["hints"],
@@ -1339,7 +1423,7 @@ async fn a_redacted_row_is_flagged_once_and_a_literal_placeholder_is_not() {
 /// never as a whole-row placeholder.
 #[tokio::test]
 async fn a_search_of_an_unreadable_or_rewritten_source_never_hides_a_whole_row() {
-    use crate::support::{call, query_path};
+    use crate::support::call;
     let token = "ghp_Zq7xKp2mVw9tLb4nRc8dYf3hJs6gZq7xKp2m";
     let workspace = Workspace::new();
     let path = workspace.write(
@@ -1371,10 +1455,7 @@ async fn a_search_of_an_unreadable_or_rewritten_source_never_hides_a_whole_row()
         let outcome = call(
             &runtime,
             "localSearch",
-            query_path(
-                &path,
-                json_fixture(r#"{"matchString": "needle", "view": "content"}"#),
-            ),
+            json!({"rgCommand": format!("rg -i needle '{}'", path.display())}),
         )
         .await;
         let Ok(outcome) = outcome else { continue };

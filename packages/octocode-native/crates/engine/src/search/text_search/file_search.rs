@@ -1,7 +1,6 @@
 //! Searching one opened file: the searcher, the tapped read, the binary prefix re-search, and the
 //! kept file's digest.
 
-use crate::num::saturating_usize;
 mod prefix;
 mod read_digest;
 #[cfg(any(test, feature = "test-hooks"))]
@@ -22,7 +21,6 @@ pub(super) const fn read_race_active() -> bool {
     false
 }
 
-use super::file_terms::{CopiedRead, FILE_TERMS_MAX_BYTES};
 use super::mode::MatchWork;
 use super::sink::CollectSink;
 use super::state::{Charge, Held};
@@ -88,20 +86,15 @@ pub(super) fn build_searcher(
 }
 
 /// The searcher's read of one opened file. Every byte the search reads
-/// passes through here once, so the file-level terms' bytes and the kept
-/// file's digest come from that read instead of a second one.
+/// passes through here once, so the kept file's digest comes from that read
+/// instead of a second one.
 struct SourceTap<'f> {
     file: &'f std::fs::File,
     /// The file's path, for the tests' writes made while it is read.
     #[cfg(any(test, feature = "test-hooks"))]
     path: &'f Path,
-    /// Every byte read, up to [`FILE_TERMS_MAX_BYTES`], when file-level terms
-    /// are checked against this same read.
-    copy: Option<Vec<u8>>,
     /// The digest of the bytes read, for the file if it is kept.
     digest: &'f mut ReadDigest,
-    /// A read returned no bytes: the file was read to its end.
-    eof: bool,
     /// Ends the read once the caller cancelled, so a large file is not read
     /// to its end after the caller left. A search stopped by its own bound
     /// reads on: the matches kept before it are the file's.
@@ -159,7 +152,6 @@ pub(super) fn hashed_source(
 impl<'f> SourceTap<'f> {
     fn new(
         (file, path): (&'f std::fs::File, &'f Path),
-        copy: bool,
         cancelled: Option<&'f (dyn Fn() -> bool + Sync)>,
         digest: &'f mut ReadDigest,
     ) -> Self {
@@ -170,9 +162,7 @@ impl<'f> SourceTap<'f> {
             file,
             #[cfg(any(test, feature = "test-hooks"))]
             path,
-            copy: copy.then(Vec::new),
             digest,
-            eof: false,
             cancelled,
         }
     }
@@ -212,7 +202,6 @@ impl std::io::Read for SourceTap<'_> {
         let read = handle.read(buf)?;
         if read == 0 {
             if !buf.is_empty() {
-                self.eof = true;
                 self.digest.ended();
             }
             return Ok(0);
@@ -224,10 +213,6 @@ impl std::io::Read for SourceTap<'_> {
         );
         let bytes = &buf[..read];
         self.digest.feed(bytes);
-        if let Some(copy) = &mut self.copy {
-            let room = saturating_usize(FILE_TERMS_MAX_BYTES) - copy.len();
-            copy.extend_from_slice(&bytes[..read.min(room)]);
-        }
         Ok(read)
     }
 }
@@ -244,8 +229,6 @@ pub(super) struct FileOutcome {
     pub(super) binary: bool,
     /// The first NUL came before any text: nothing text-searchable was lost.
     pub(super) opaque: bool,
-    /// The searched bytes, when file-level terms are checked.
-    pub(super) copied: Option<CopiedRead>,
     /// A returned line was not UTF-8 (see [`CollectSink::not_utf8`]).
     pub(super) not_utf8: bool,
     /// A matched file starts with a UTF-8 byte-order mark the searcher
@@ -274,7 +257,6 @@ impl<M: Matcher> From<CollectSink<'_, M>> for FileOutcome {
             om_matches: sink.om_matches,
             binary: sink.binary_offset.is_some(),
             opaque: sink.binary_offset == Some(0),
-            copied: None,
             not_utf8: sink.not_utf8,
             utf8_bom: false,
             term_counts: sink.term_counts,
@@ -352,8 +334,6 @@ pub(super) struct FileSearcher<'a, M: Matcher> {
     /// Whether the caller cancelled the search, where a cancelled search
     /// stops files mid-way (a stream's does not: its files finish).
     pub(super) cancelled: Option<&'a (dyn Fn() -> bool + Sync)>,
-    /// Keep the read bytes for the file-level terms check.
-    pub(super) copy: bool,
     /// One matcher per searched term, counted per term by a count view
     /// (empty: no per-term counts).
     pub(super) terms: Vec<M>,
@@ -735,12 +715,11 @@ impl<M: Matcher> FileSearcher<'_, M> {
             return self.search_read_whole(file, path, work);
         }
         let work = self.work_for(file)?;
-        let mut tap = SourceTap::new((file, path), self.copy, self.cancelled, &mut self.read);
+        let mut tap = SourceTap::new((file, path), self.cancelled, &mut self.read);
         let mut sink = CollectSink::new(&self.matcher, work, (self.stop, self.held), &self.terms);
         sink.term_set = self.term_set;
         sink.cancelled = self.cancelled;
         sink.test_code = self.opts.test_code.as_ref().map(|scope| (scope, path));
-        sink.line_scope = self.opts.line_scope.as_ref().map(|scope| (scope, path));
         sink.source = Some(path);
         sink.inspect_deferred = self
             .opts
@@ -763,20 +742,9 @@ impl<M: Matcher> FileSearcher<'_, M> {
             .binary_offset
             .filter(|offset| *offset != 0 && *offset <= MAX_BINARY_PREFIX_BYTES);
         let Some(offset) = offset else {
-            let mut outcome = FileOutcome::from(sink);
-            outcome.copied = tap.copy.map(|bytes| CopiedRead {
-                bytes,
-                eof: tap.eof,
-                written: Vec::new(),
-            });
-            return Ok(outcome);
+            return Ok(FileOutcome::from(sink));
         };
         drop(buffered);
-        let copied = tap.copy.map(|bytes| CopiedRead {
-            bytes,
-            eof: tap.eof,
-            written: Vec::new(),
-        });
         // The rows come from this second read of the bytes before the NUL:
         // the file's digest is of it, read on from where it ends.
         let prefix = read_prefix(file, offset)?;
@@ -798,7 +766,6 @@ impl<M: Matcher> FileSearcher<'_, M> {
         prefix_sink.term_set = self.term_set;
         prefix_sink.cancelled = self.cancelled;
         prefix_sink.test_code = self.opts.test_code.as_ref().map(|scope| (scope, path));
-        prefix_sink.line_scope = self.opts.line_scope.as_ref().map(|scope| (scope, path));
         prefix_sink.source = Some(path);
         prefix_sink.inspect_deferred = self
             .opts
@@ -809,7 +776,6 @@ impl<M: Matcher> FileSearcher<'_, M> {
         let mut outcome = FileOutcome::from(prefix_sink);
         outcome.binary = true;
         outcome.opaque = is_leading_binary(&prefix, outcome.matched_lines > 0);
-        outcome.copied = copied;
         Ok(outcome)
     }
 

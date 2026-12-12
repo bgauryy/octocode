@@ -203,9 +203,9 @@ async fn commit_row_carries_its_sha_and_path_stat_files() {
     let file = &out["files"][0];
     assert_eq!(file["path"], "src/a.rs", "{out}");
     let patch = file["patch"].as_str().expect("patch");
-    assert!(patch.contains("10\t keep"), "{patch}");
-    assert!(patch.contains("11\t-old"), "{patch}");
-    assert!(patch.contains("11\t+new"), "{patch}");
+    assert!(patch.contains("10  keep"), "{patch}");
+    assert!(patch.contains("11 -old"), "{patch}");
+    assert!(patch.contains("11 +new"), "{patch}");
 }
 
 /// A commit read that names no section is the summary the contract states
@@ -664,11 +664,8 @@ async fn a_patches_read_returns_the_patches_and_the_sha_alone() {
     )
     .await;
     for (at, (path, patch)) in [
-        (
-            "src/a.rs",
-            "@@ -10,2 +10,2 @@\n10\t keep\n11\t-old\n11\t+new",
-        ),
-        ("docs/b.md", "@@ -1 +1 @@\n1\t-x\n1\t+y"),
+        ("src/a.rs", "@@ -10,2 +10,2 @@\n10  keep\n11 -old\n11 +new"),
+        ("docs/b.md", "@@ -1 +1 @@\n1 -x\n1 +y"),
     ]
     .into_iter()
     .enumerate()

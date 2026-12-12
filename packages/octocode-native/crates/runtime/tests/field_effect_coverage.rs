@@ -12,6 +12,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 const CONTRACT: &str = include_str!("../../../../octocode-config/contract/tool-contract.json");
+const PRESENTATION: &str =
+    include_str!("../../../../octocode-config/contract/cli-presentation.json");
 const COVERAGE: &str = include_str!("../../runtime-base/src/contracts/field-effect-coverage.json");
 
 fn json(text: &str) -> Value {
@@ -127,7 +129,10 @@ fn resolve<'a>(fields: &'a Value, common: &'a Value, path: &str) -> Option<&'a V
     common.get(top)
 }
 
-fn published_paths(contract: &Value, tool: &Value) -> BTreeSet<String> {
+/// The paths of `tool`'s query as native reads it, and of the row an agent
+/// sends over MCP: a tool whose row is one command (`rgCommand`) publishes a
+/// field its read query does not hold.
+fn published_paths(contract: &Value, presentation: &Value, tool: &Value) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     walk(
         contract,
@@ -136,6 +141,21 @@ fn published_paths(contract: &Value, tool: &Value) -> BTreeSet<String> {
         &mut Vec::new(),
         &mut out,
     );
+    let sent = presentation["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|entry| entry["name"] == tool["name"])
+        .map(|entry| &entry["mcp"]["inputSchema"]);
+    if let Some(input) = sent {
+        walk(
+            input,
+            &input["properties"]["queries"]["items"],
+            "",
+            &mut Vec::new(),
+            &mut out,
+        );
+    }
     out
 }
 
@@ -152,12 +172,13 @@ fn declared<'a>(coverage: &'a Value, name: &str) -> &'a Value {
 #[test]
 fn every_published_query_path_resolves_to_an_effect() {
     let (contract, coverage) = (json(CONTRACT), json(COVERAGE));
+    let presentation = json(PRESENTATION);
     let common = &coverage["common"]["fields"];
     let mut unresolved = Vec::new();
     for tool in contract["tools"].as_array().expect("tools") {
         let name = tool_name(tool);
         let fields = &declared(&coverage, name)["fields"];
-        for path in published_paths(&contract, tool) {
+        for path in published_paths(&contract, &presentation, tool) {
             if resolve(fields, common, &path).is_none() {
                 unresolved.push(format!("{name}: {path}"));
             }
@@ -220,6 +241,7 @@ fn collect_evidence<'a>(value: &'a Value, found: &mut Vec<&'a str>) {
 #[test]
 fn every_declared_key_names_a_published_query_path() {
     let (contract, coverage) = (json(CONTRACT), json(COVERAGE));
+    let presentation = json(PRESENTATION);
     let tools = contract["tools"].as_array().expect("tools");
     let names = tools.iter().map(tool_name).collect::<BTreeSet<_>>();
     for declared_tool in coverage["tools"].as_object().expect("tools").keys() {
@@ -231,7 +253,7 @@ fn every_declared_key_names_a_published_query_path() {
     let mut stale = Vec::new();
     for tool in tools {
         let name = tool_name(tool);
-        let paths = published_paths(&contract, tool);
+        let paths = published_paths(&contract, &presentation, tool);
         for key in declared(&coverage, name)["fields"]
             .as_object()
             .expect("fields")
@@ -246,7 +268,7 @@ fn every_declared_key_names_a_published_query_path() {
     for key in common.keys() {
         let everywhere = tools
             .iter()
-            .all(|tool| published_paths(&contract, tool).contains(key));
+            .all(|tool| published_paths(&contract, &presentation, tool).contains(key));
         if !everywhere {
             stale.push(format!("common: {key}"));
         }
@@ -337,7 +359,9 @@ fn is_production_rs_file(crates: &Path, file: &Path) -> bool {
 }
 
 /// Resolves `tool`'s native implementation crate and primary module under
-/// `crates/`, matching `skills-dev/octocode-dev/scripts/tool-inventory.mjs`.
+/// `crates/`, plus the `src` of every other crate whose manifest description
+/// names the tool (structureSearch's code-shape engine), matching
+/// `skills-dev/octocode-dev/scripts/tool-inventory.mjs`.
 fn resolve_tool_module(
     crates: &Path,
     tool: &str,
@@ -356,6 +380,20 @@ fn resolve_tool_module(
         .collect();
     crate_dirs.sort();
 
+    let word = regex::Regex::new(&format!(r"\b{}\b", regex::escape(tool))).expect("word regex");
+    let desc_re = regex::Regex::new(r#"(?m)^description\s*=\s*"([^"]*)""#).expect("desc regex");
+    let named: Vec<String> = crate_dirs
+        .iter()
+        .filter(|dir| {
+            let manifest =
+                std::fs::read_to_string(crates.join(dir).join("Cargo.toml")).unwrap_or_default();
+            desc_re
+                .captures(&manifest)
+                .and_then(|cap| cap.get(1))
+                .is_some_and(|desc| word.is_match(desc.as_str()))
+        })
+        .cloned()
+        .collect();
     let mut owner_crate = None;
     for dir in &crate_dirs {
         let base = crates.join(dir).join("src").join(&snake);
@@ -365,23 +403,9 @@ fn resolve_tool_module(
             break;
         }
     }
-    if owner_crate.is_none() {
-        let word = regex::Regex::new(&format!(r"\b{}\b", regex::escape(tool))).expect("word regex");
-        let desc_re = regex::Regex::new(r#"(?m)^description\s*=\s*"([^"]*)""#).expect("desc regex");
-        let named: Vec<String> = crate_dirs
-            .into_iter()
-            .filter(|dir| {
-                let manifest = std::fs::read_to_string(crates.join(dir).join("Cargo.toml"))
-                    .unwrap_or_default();
-                desc_re
-                    .captures(&manifest)
-                    .and_then(|cap| cap.get(1))
-                    .is_some_and(|desc| word.is_match(desc.as_str()))
-            })
-            .collect();
-        if named.len() == 1 {
-            owner_crate = named.into_iter().next();
-        }
+    let own_module = owner_crate.is_some();
+    if !own_module && named.len() == 1 {
+        owner_crate = named.first().cloned();
     }
     let owner_crate = owner_crate?;
     let crate_src = crates.join(&owner_crate).join("src");
@@ -396,12 +420,21 @@ fn resolve_tool_module(
             roots.push(path);
         }
     }
+    // A second engine: another crate whose description names the tool.
+    if own_module {
+        roots.extend(
+            named
+                .iter()
+                .filter(|dir| **dir != owner_crate)
+                .map(|dir| crates.join(dir).join("src")),
+        );
+    }
     // Shared source-view windowing (`localFetch` & `ghGetFileContent`) and
-    // structural AST rule compiler (`astSearch` `rule.*`).
+    // the structural rule compiler (`structureSearch` `rule.*`).
     if matches!(tool, "localFetch" | "ghGetFileContent") {
         roots.push(crates.join("tools-shared/src/source_view"));
     }
-    if tool == "astSearch" {
+    if tool == "structureSearch" {
         roots.push(crates.join("syntax/src/structural/octo"));
     }
     Some((owner_crate, roots))
@@ -410,6 +443,7 @@ fn resolve_tool_module(
 #[test]
 fn every_tool_resolves_to_native_module_and_wires_published_leaf_fields_in_production_source() {
     let (contract, coverage) = (json(CONTRACT), json(COVERAGE));
+    let presentation = json(PRESENTATION);
     let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("the crates directory");
@@ -457,7 +491,7 @@ fn every_tool_resolves_to_native_module_and_wires_published_leaf_fields_in_produ
             corpus.push('\n');
         }
 
-        for path in published_paths(&contract, tool) {
+        for path in published_paths(&contract, &presentation, tool) {
             let last_seg = path.rsplit('.').next().unwrap_or(&path);
             let leaf = last_seg.trim_end_matches(['[', ']', '{', '}']);
             if leaf.is_empty() {

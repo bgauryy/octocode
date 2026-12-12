@@ -85,13 +85,24 @@ fn anded_terms_are_sent_in_one_order() {
         assert_eq!(canonical_terms(spelling), canonical, "{spelling}");
         assert_eq!(canonical_terms(&format!("  {spelling}  ")), canonical);
     }
+    let second = respelled_terms(&spellings[0]).expect("a second spelling");
+    assert_ne!(second, canonical);
+    assert_eq!(canonical_terms(&second), canonical, "the same search");
     for term in terms {
-        assert!(
-            canonical.contains(term),
-            "{term} stays whole in {canonical}"
-        );
+        for spelled in [&canonical, &second] {
+            assert!(spelled.contains(term), "{term} stays whole in {spelled}");
+        }
     }
-    for as_written in ["b OR a", "b NOT a", "b and a", "(b a) c", "b \"open a"] {
+    for as_written in ["b OR a", "b NOT", "b and a", "(b a) c", "b \"open a"] {
         assert_eq!(canonical_terms(as_written), as_written);
+        assert_eq!(respelled_terms(as_written), None);
     }
+    // An exclusion keeps its term in either order.
+    let excluding = r#"b NOT "a c" repo:o/r"#;
+    assert_eq!(canonical_terms(excluding), excluding);
+    assert_eq!(
+        respelled_terms(excluding).as_deref(),
+        Some(r#"repo:o/r NOT "a c" b"#)
+    );
+    assert_eq!(respelled_terms("alone"), None);
 }

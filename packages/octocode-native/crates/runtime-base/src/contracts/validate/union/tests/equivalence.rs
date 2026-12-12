@@ -212,7 +212,13 @@ fn fast_union_acceptance_matches_the_reference_on_envelopes_sampled_at(stride: u
         } else {
             "/results/0/data/next/retry"
         };
-        let call = json!({"kind":kind,"tool":tool,"input":fixture["input"]});
+        // A call is published as agents write it: a text-query tool's rows
+        // as their text.
+        let mut input = fixture["input"].clone();
+        let target = crate::id::ToolId::from_name(&tool).expect("a tool");
+        crate::contracts::text_query::write_calls(target, &mut input, related)
+            .unwrap_or_else(|error| panic!("{tool}: {error}: {input}"));
+        let call = json!({"kind":kind,"tool":tool,"input":input});
         let output = output_with_call(call, related);
         cases.push((tool.clone(), output.clone(), true));
 

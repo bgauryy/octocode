@@ -6,9 +6,7 @@ fn localsearch_emits_structured_results() {
     let workspace = Workspace::new();
     let path = workspace.write("search.rs", "fn needle() {}\n");
     let query = serde_json::json!({"queries":[{
-        "matchString": ["needle"],
-        "path": path,
-        "view": "matchOnly"
+        "rgCommand": format!("rg -i -o needle '{}'", path.display())
     }]})
     .to_string();
     let output = workspace

@@ -17,6 +17,7 @@ pub(super) mod c_family;
 mod go;
 mod heritage;
 mod java_arity;
+mod modifiers;
 mod js_fallback;
 mod python;
 mod receiver;

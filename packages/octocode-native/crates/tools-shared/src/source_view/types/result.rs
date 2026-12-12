@@ -269,21 +269,27 @@ impl Serialize for PaginationWire<'_> {
     /// `total` dropped when it repeats `totalLines` and `outOfRange` added.
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let page = self.page;
-        // A selection's byte page names its source's bytes (`placed`).
-        let (unit, offset, total) = match (page.unit, page.placed) {
-            (ReadProgressUnit::Lines, _) => ("lines", page.offset, page.total_lines),
-            (ReadProgressUnit::Bytes, Some((offset, total))) => ("bytes", offset, total),
-            (ReadProgressUnit::Bytes, None) => ("bytes", page.offset, page.total_bytes),
+        // A selection's byte page names its source's bytes (`placed`); a line
+        // page of a read that pages a line in bytes states those bytes too.
+        let (unit, offset, length, total) = match (page.unit, page.placed, page.in_bytes) {
+            (ReadProgressUnit::Lines, _, Some(bytes)) => {
+                ("bytes", bytes.offset, bytes.length, bytes.total)
+            }
+            (ReadProgressUnit::Lines, _, None) => {
+                ("lines", page.offset, page.length, page.total_lines)
+            }
+            (ReadProgressUnit::Bytes, Some((offset, total)), _) => {
+                ("bytes", offset, page.length, total)
+            }
+            (ReadProgressUnit::Bytes, None, _) => {
+                ("bytes", page.offset, page.length, page.total_bytes)
+            }
         };
-        let mut facts = octocode_runtime_base::response::pages::SpanFacts::window(
-            unit,
-            offset,
-            page.length,
-            total,
-        )
-        .out_of_range(self.out_of_range)
-        .walked(page.has_more);
-        if page.unit == ReadProgressUnit::Lines && self.source_lines == Some(total) {
+        let mut facts =
+            octocode_runtime_base::response::pages::SpanFacts::window(unit, offset, length, total)
+                .out_of_range(self.out_of_range)
+                .walked(page.has_more);
+        if unit == "lines" && self.source_lines == Some(total) {
             facts = facts.without_total();
         }
         let block = facts.to_value();
@@ -356,9 +362,41 @@ impl LocalFetchResult {
         if !self.match_keys.is_empty() {
             map.serialize_entry("matchKeys", &crate::match_keys::MatchKeys(&self.match_keys))?;
         }
-        // A source match can cover several lines; its count is distinct.
+        // A source match can cover several lines; its count is distinct,
+        // unless the page's own hit rows state it.
+        let selected = selected.filter(|count| !self.hit_rows_state_count(*count));
         opt(map, "selectedMatchCount", &selected)?;
         Ok(())
+    }
+
+    /// `count` (occurrences) is what this page's `"<line>:"` rows state: the
+    /// rows are the exact text (no minified or outline view, located lines)
+    /// and show every hit, one occurrence each. Several on one line, a hit
+    /// line not shown, or hits on later pages make `count` exceed the shown
+    /// hit lines, so it stays; so does the count of a hit on a row without a
+    /// number: the continued piece of a line, or text the gutter does not
+    /// number ([`octocode_runtime_base::response::numbered::omits_bytes`]).
+    fn hit_rows_state_count(&self, count: usize) -> bool {
+        if !matches!(self.view, None | Some(ReadView::Content))
+            || self.source_line_ranges.is_empty()
+            || self.content.as_deref().is_some_and(|text| {
+                text.split_inclusive('\n')
+                    .any(octocode_runtime_base::response::numbered::omits_bytes)
+            })
+        {
+            return false;
+        }
+        let shown = |line: &usize| {
+            self.continues_line != Some(*line)
+                && self
+                    .source_line_ranges
+                    .iter()
+                    .any(|range| (range.start..=range.end).contains(line))
+        };
+        let mut hits = self.matched_lines.clone();
+        hits.sort_unstable();
+        hits.dedup();
+        count > 0 && count == hits.len() && hits.iter().all(shown)
     }
 
     /// `fact`, a fact of the whole read: stated on its first page only.

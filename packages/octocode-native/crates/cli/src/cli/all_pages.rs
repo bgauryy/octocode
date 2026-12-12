@@ -1,10 +1,13 @@
 //! `--all-pages`: run the call, then send each reply's top-level `next` to
 //! its tool until a reply has none, and print one reply whose `results` are
 //! the pages' rows joined once ([`join::Joiner`]): rows of one `index` in
-//! order, `rowPart` pieces as one row, `shared.data` applied to each row. Row
-//! `next.*` calls stay in their rows. A failed page ends the walk: the rows
-//! joined so far print with that page's error and its `next`, so no evidence
-//! is dropped silently. The walk mirrors the graph package's `readResponse`.
+//! order, `rowPart` pieces as one row (from the piece a cursor opened it at,
+//! the pieces before named as not read), each page's `shared.data` applied
+//! to its own rows and stated nowhere else, and every page's envelope
+//! `warnings` each once. Row `next.*` calls stay in their rows. A failed
+//! page ends the walk: the rows joined so far print with that page's error
+//! and its `next`, so no evidence is dropped silently. The walk mirrors the
+//! graph package's `readResponse`.
 mod join;
 
 use super::OutputMode;
@@ -50,7 +53,10 @@ async fn walk(
     input: Value,
     mode: OutputMode,
 ) -> u8 {
-    let query = input.clone();
+    // The request the rows answer: as sent, or for a walk that starts at a
+    // cursor, the request it continued (each row's own query at its index),
+    // so the joined rows print in its line format as one page of it does.
+    let mut query = input.clone();
     let mut pages: Vec<Value> = Vec::new();
     let mut seen = HashSet::new();
     let (mut call_tool, mut call_input) = (tool.to_owned(), input);
@@ -103,14 +109,19 @@ async fn walk(
             Answered::Exit(code) => return code,
         };
         let Ok(page) = serde_json::from_str::<Value>(&printed.body) else {
-            return printed.print(mode);
+            return printed.print();
         };
+        if pages.is_empty()
+            && let Some(continued) = &printed.continued
+        {
+            query.clone_from(continued);
+        }
         let failed = printed.exit > 1 || page.get("results").and_then(Value::as_array).is_none();
         if failed {
             // The first page prints as it came; a later one ends the walk with
             // the rows joined so far beside its error and its `next`.
             if pages.is_empty() {
-                return printed.print(mode);
+                return printed.print();
             }
             pages.push(page);
             return print_joined(tool, &pages, &query, printed.exit, mode);
@@ -144,7 +155,7 @@ pub(super) fn join_pages(tool: &str, pages: &[Value]) -> Result<Value, String> {
     let id = ToolId::from_name(tool).ok_or_else(|| format!("unknown tool {tool}"))?;
     let mut joiner = join::Joiner::new(id);
     let mut failure: Option<&Value> = None;
-    for page in pages {
+    for (at, page) in pages.iter().enumerate() {
         let Some(rows) = page.get("results").and_then(Value::as_array) else {
             failure = Some(page);
             break;
@@ -159,9 +170,11 @@ pub(super) fn join_pages(tool: &str, pages: &[Value]) -> Result<Value, String> {
                 }
                 _ => row.clone(),
             };
-            joiner.add(row)?;
+            // The walk's first page may open a split row at any piece.
+            joiner.add(row, at == 0)?;
         }
     }
+    let opened_inside = joiner.opened_inside().to_vec();
     let first = pages
         .first()
         .and_then(Value::as_object)
@@ -171,6 +184,13 @@ pub(super) fn join_pages(tool: &str, pages: &[Value]) -> Result<Value, String> {
         .into_iter()
         .filter(|(key, _)| !matches!(key.as_str(), "results" | "next" | "expiresAt" | "replayed"))
         .collect();
+    // Each page's `shared.data` is in that page's rows already.
+    if let Some(Value::Object(shared)) = reply.get_mut("shared") {
+        shared.remove("data");
+        if shared.is_empty() {
+            reply.remove("shared");
+        }
+    }
     let rows = if failure.is_some() {
         joiner.rows()
     } else {
@@ -178,9 +198,27 @@ pub(super) fn join_pages(tool: &str, pages: &[Value]) -> Result<Value, String> {
     };
     reply.insert("results".to_owned(), Value::Array(rows));
     reply.insert("pages".to_owned(), Value::from(pages.len()));
+    // Every page's own envelope warnings, each once: a warning a later
+    // page's rows share stands on that page's envelope alone. Then, a row the
+    // walk opened inside says the pieces before were not read.
+    let mut warnings: Vec<Value> = Vec::new();
+    for warning in pages
+        .iter()
+        .filter_map(|page| page.get("warnings")?.as_array())
+        .flatten()
+        .cloned()
+        .chain(opened_inside.into_iter().map(Value::from))
+    {
+        if !warnings.contains(&warning) {
+            warnings.push(warning);
+        }
+    }
+    if !warnings.is_empty() {
+        reply.insert("warnings".to_owned(), Value::Array(warnings));
+    }
     if let Some(failed) = failure.and_then(Value::as_object) {
         for (key, value) in failed {
-            if key != "results" {
+            if !matches!(key.as_str(), "results" | "warnings") {
                 reply.insert(key.clone(), value.clone());
             }
         }
@@ -199,7 +237,7 @@ fn print_joined(tool: &str, pages: &[Value], query: &Value, exit: u8, mode: Outp
             Printed::reply(tool, &reply, exit, mode.json, query, None, || {
                 reply.to_string()
             })
-            .print(mode)
+            .print()
         }
         Err(message) => refused(tool, pages, query, mode, &message),
     }
@@ -221,7 +259,7 @@ fn refused(tool: &str, pages: &[Value], query: &Value, mode: OutputMode, why: &s
     Printed::reply(tool, &reply, 1, mode.json, query, None, || {
         reply.to_string()
     })
-    .print(mode)
+    .print()
 }
 
 #[cfg(test)]

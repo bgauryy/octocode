@@ -3,7 +3,7 @@
 //! from its references.
 
 use super::bfs::Walk;
-use super::caller_names::ClassFacts;
+use super::caller_names::FileFacts;
 use super::public::public_edge;
 use super::{Expansion, HierarchyEdge};
 use crate::lsp_search::anchor::Position;
@@ -108,7 +108,7 @@ impl IncomingRecovery<'_, '_> {
         sources: &mut SourceCache<'p>,
         cancel: &dyn CancellationCheck,
         walk: &mut Walk<'p>,
-        class_facts: &mut ClassFacts,
+        file_facts: &mut FileFacts,
     ) -> Result<Option<Recovered>, LspFailure> {
         let paths = sources.policy();
         let mut answered = walk.answered_files();
@@ -244,7 +244,7 @@ impl IncomingRecovery<'_, '_> {
                 level: 1,
                 sites,
             };
-            let narrowed = class_facts.narrow(&edge, sources).await;
+            let narrowed = file_facts.narrow(&edge, sources).await;
             let mut item = public_edge(Expansion::IncomingCalls, &edge, narrowed.as_ref());
             item["source"] = json!(RECOVERED_FROM_REFERENCES);
             items.push(item);

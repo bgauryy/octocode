@@ -30,6 +30,17 @@ pub(crate) fn file_pagination(
 /// its list holds: the entry is charged one char less for it.
 pub(super) const FILE_ENTRY_CHARS: usize = "{\"path\":\"\",\"matches\":[]},".len() - 1;
 
+/// A whole hit line as a `minify` row shows it: without its indentation. A
+/// row of several lines (context) or of blanks alone stays as it is.
+pub(crate) fn minified(value: &str) -> &str {
+    let trimmed = value.trim_start_matches([' ', '\t']);
+    if value.contains('\n') || trimmed.is_empty() {
+        value
+    } else {
+        trimmed
+    }
+}
+
 /// Serialized chars of one match row as a page shows it, with its separator:
 /// the line-first hit string the response stage writes it as
 /// ([`octocode_runtime_base::response::symbol_outline::hit_text`]), its
@@ -63,10 +74,7 @@ pub(crate) fn row_chars_with_value(
         .last_line
         .filter(|&last| last > matched.line)
         .map_or(0, |last| ", to ".len() + digits(last));
-    let count_chars = matched
-        .count
-        .map_or(0, |count| ", count ".len() + digits(count));
-    let tags = column_chars + end_line_chars + count_chars;
+    let tags = column_chars + end_line_chars;
     let group = if tags > 0 {
         super::super::enclosing::TAG_GROUP_CHARS
     } else {
@@ -78,15 +86,14 @@ pub(crate) fn row_chars_with_value(
         + group
 }
 
-/// Whether `matched`'s hit string states a tag of its own (`col`, `to`,
-/// `count`), so its enclosing names join a tag group it opens already.
+/// Whether `matched`'s hit string states a tag of its own (`col`, `to`), so
+/// its enclosing names join a tag group it opens already.
 pub(super) fn row_tagged(
     matched: &octocode_engine::types::TextSearchMatch,
     span_columns: bool,
 ) -> bool {
     span_columns
         || matched.window_start.is_some()
-        || matched.count.is_some()
         || matched.last_line.is_some_and(|last| last > matched.line)
 }
 
@@ -121,6 +128,40 @@ pub(super) fn listed_file_chars(
         + terms
 }
 
+/// Serialized chars of one listed file as its page publishes it, named
+/// `shown` (its path, or its name inside a folder group): the entry string
+/// a files or count view's row becomes
+/// ([`summary_entry`](octocode_runtime_base::response::groups::summary_entry)),
+/// or its object when a sort time keeps it one (`sorted_at_chars`, its
+/// `,"modifiedAt":"…"`).
+pub(super) fn published_listed_chars(
+    file: &octocode_engine::types::TextSearchFile,
+    view: View,
+    shown: &str,
+    sorted_at_chars: usize,
+) -> usize {
+    if sorted_at_chars > 0 {
+        return listed_file_chars(file, view) - string_body_units(&file.path)
+            + string_body_units(shown)
+            + sorted_at_chars;
+    }
+    let counted = matches!(view, View::CountMatches | View::CountLines);
+    let terms: Vec<u64> = if counted {
+        file.term_counts
+            .iter()
+            .map(|count| u64::from(*count))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let entry = octocode_runtime_base::response::groups::summary_entry(
+        shown,
+        counted.then_some(u64::from(file.match_count)),
+        &terms,
+    );
+    "\"\"".len() + string_body_units(&entry)
+}
+
 /// Serialized chars of `n` in decimal.
 pub(super) fn digits(n: impl Into<u64>) -> usize {
     n.into().checked_ilog10().map_or(1, |log| log as usize + 1)
@@ -149,12 +190,21 @@ pub(super) fn fits_whole(
         // The declarations this file's entry lists so far.
         let mut listed = Listed::default();
         used <= budget
-            && file.matches.iter().all(|m| {
-                let name = match costs.name(index, file, m) {
+            && (0..file.matches.len()).all(|at| {
+                // A row that joins the one before it states no name.
+                if at > 0 && costs.joins(file, at) {
+                    used = used.saturating_add(
+                        costs
+                            .row_at(file, at)
+                            .saturating_sub(super::costs::JOINED_ROW_SAVES),
+                    );
+                    return used <= budget;
+                }
+                let name = match costs.name(index, file, at) {
                     RowName::Reserved if unpriced_free => RowName::None,
                     name => name,
                 };
-                used = used.saturating_add(costs.row(m) + listed.charge(name));
+                used = used.saturating_add(costs.row_at(file, at) + listed.charge(name));
                 used <= budget
             })
     })

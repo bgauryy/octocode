@@ -1,6 +1,7 @@
 //! Generated public tool contracts and transport-neutral input preparation.
 
 pub mod envelope;
+mod field_effects;
 pub(crate) mod generated;
 mod instructions;
 pub mod listing_roles;
@@ -8,6 +9,8 @@ mod normalize;
 mod prepare;
 mod private_state;
 pub mod query_limits;
+pub mod rg_command;
+pub mod text_query;
 pub use normalize::{BesideCursor, drop_unopened_page_size, normalized_input, read_beside_cursor};
 pub use private_state::{BRIEF_FIELDS, state_fields};
 pub(crate) mod output_fields;
@@ -26,7 +29,7 @@ pub use validate::{
 use crate::id::ToolId;
 pub(crate) use schema_facts::{
     additional_schemas, child_schemas, item_schemas, property_names, property_order,
-    property_schemas, resolve_ref,
+    property_schemas, required_sets, resolve_ref,
 };
 pub use schema_facts::{
     query_declares, query_schema_max, query_schema_number, query_schema_value, schema_keyword,
@@ -224,7 +227,7 @@ pub fn prepare_rows(
     tool_name: &str,
     input: serde_json::Value,
 ) -> Result<Vec<RowValidation>, ContractValidationError> {
-    prepare_rows_from(tool_name, input, false)
+    prepare_rows_from(tool_name, input, text_query::Caller::Agent)
 }
 
 /// Validate a complete request restored from the issued-cursor store.
@@ -232,19 +235,19 @@ pub fn prepare_saved_rows(
     tool_name: &str,
     input: serde_json::Value,
 ) -> Result<Vec<RowValidation>, ContractValidationError> {
-    prepare_rows_from(tool_name, input, true)
+    prepare_rows_from(tool_name, input, text_query::Caller::Saved)
 }
 
 fn prepare_rows_from(
     tool_name: &str,
     input: serde_json::Value,
-    saved: bool,
+    caller: text_query::Caller,
 ) -> Result<Vec<RowValidation>, ContractValidationError> {
-    let issues = prepare::envelope_issues(tool_name, &input, saved);
+    let issues = prepare::envelope_issues(tool_name, &input, caller == text_query::Caller::Saved);
     if !issues.is_empty() {
         return Err(ContractValidationError { issues });
     }
-    let (mut validated, batch) = validate::validate_batch(tool_name, input, saved)?;
+    let (mut validated, batch) = validate::validate_batch(tool_name, input, caller)?;
     let rows = match validated.get_mut("queries") {
         Some(serde_json::Value::Array(rows)) => std::mem::take(rows),
         _ => Vec::new(),
@@ -398,11 +401,17 @@ pub(crate) fn published_input_schema(tool: ToolId) -> Option<&'static serde_json
 
 /// `input` as the runtime runs it: the lenient readings its schema gives
 /// applied before validation (`exclude: "x"` becomes `["x"]`, a bare row is
-/// wrapped in `queries`). A caller that describes a finished call, such as
-/// the CLI's text output, reads this rather than what was sent.
+/// wrapped in `queries`), and a row written as its tool's one command read
+/// as the query the command states. A caller that describes a finished
+/// call, such as the CLI's text output, reads this rather than what was
+/// sent.
 #[must_use]
 pub fn input_as_run(tool_name: &str, input: serde_json::Value) -> serde_json::Value {
-    normalized_input(tool_name, input).0
+    let mut input = normalized_input(tool_name, input).0;
+    if let Some(tool) = crate::id::ToolId::from_name(tool_name) {
+        text_query::read_input(tool, &mut input);
+    }
+    input
 }
 
 /// The `<tool> --help` section of the CLI presentation tool `name`.

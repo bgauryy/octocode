@@ -1,4 +1,4 @@
-//! An astSearch row's `content` is inline source, not the caller's own words:
+//! A structureSearch row's `content` is inline source, not the caller's own words:
 //! bounded by the contract's limit of the field, never by a query string's,
 //! and redacted in place where a caller's word would be refused.
 use super::*;
@@ -9,13 +9,13 @@ use serde_json::json;
 const TOKEN: &str = "ghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
 
 fn policy() -> InputPolicy {
-    InputPolicy::of(ToolId::AstSearch)
+    InputPolicy::of(ToolId::StructureSearch)
 }
 
 fn limit() -> usize {
     match policy() {
         InputPolicy::LocalSnippet { content_limit } => content_limit,
-        other => panic!("astSearch rows take inline content: {other:?}"),
+        other => panic!("structureSearch rows take inline content: {other:?}"),
     }
 }
 
@@ -28,7 +28,7 @@ fn row(code: &str) -> Value {
 fn only_ast_search_rows_hold_inline_source() {
     for tool in ToolId::ALL {
         let snippet = matches!(InputPolicy::of(tool), InputPolicy::LocalSnippet { .. });
-        assert_eq!(snippet, tool == ToolId::AstSearch, "{tool:?}");
+        assert_eq!(snippet, tool == ToolId::StructureSearch, "{tool:?}");
     }
     // Source a read returned in one default page can be sent back whole.
     assert!(
@@ -54,7 +54,11 @@ fn a_credential_in_code_is_redacted_in_place_and_is_no_admitted_text() {
     assert!(own.occurs_in("typescript"));
     // The gate is the same on the shown text: a saved row opens unchanged.
     let again = security
-        .check_saved_input(checked.clone().into_value(), policy(), ToolId::AstSearch)
+        .check_saved_input(
+            checked.clone().into_value(),
+            policy(),
+            ToolId::StructureSearch,
+        )
         .expect("a saved snippet row");
     assert_eq!(again["content"], checked["content"]);
 }

@@ -13,3 +13,4 @@ mod sandbox;
 mod surface;
 mod symbol_leads;
 mod walks;
+mod written_paths;

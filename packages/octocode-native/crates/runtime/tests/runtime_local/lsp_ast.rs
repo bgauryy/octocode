@@ -1,4 +1,4 @@
-//! lspSearch server discovery and astSearch row paths through the runtime.
+//! lspSearch server discovery and structureSearch row paths through the runtime.
 
 use crate::support::{Workspace, call, row_data, row_status};
 use octocode_test_support::json_fixture;
@@ -267,7 +267,7 @@ async fn unsupported_ast_batch_keeps_indices_hints_and_executable_document_recov
     let response = runtime
         .run_mcp(
             "unsupported-batch".into(),
-            "astSearch".into(),
+            "structureSearch".into(),
             json!({"queries":[
                 {"operation":"notAnOperation","path":path},
                 {"operation":"syntaxTree","path":path}
@@ -286,7 +286,10 @@ async fn unsupported_ast_batch_keeps_indices_hints_and_executable_document_recov
     // schema, so no command), never a repeat of the allowed values.
     let message = rows[0]["data"]["error"].as_str().expect("error message");
     assert!(
-        message.contains("queries.0.operation") && message.contains("allowed: match"),
+        message.contains("queries.0.operation")
+            && ["tree", "files", "match", "syntaxTree", "symbols"]
+                .iter()
+                .all(|operation| message.contains(operation)),
         "{message}"
     );
     let hints = rows[0]["data"]["hints"].as_array().expect("call reference");
@@ -323,11 +326,11 @@ async fn ast_search_match_and_symbol_paths_are_executable() {
 
     let matched = call(
         &runtime,
-        "astSearch",
+        "structureSearch",
         json!({"operation":"match","path":scope,"parser":"rust","rule":{"pattern":"helper($A)"}}),
     )
     .await
-    .expect("astSearch match");
+    .expect("structureSearch match");
     let path = row_data(&matched)["files"][0]["path"]
         .as_str()
         .unwrap_or_else(|| panic!("match row path: {}", matched.structured_content));
@@ -339,11 +342,11 @@ async fn ast_search_match_and_symbol_paths_are_executable() {
 
     let symbols = call(
         &runtime,
-        "astSearch",
+        "structureSearch",
         json!({"operation":"symbols","path":scope}),
     )
     .await
-    .expect("astSearch symbols");
+    .expect("structureSearch symbols");
     let path = row_data(&symbols)["files"][0]["path"]
         .as_str()
         .unwrap_or_else(|| panic!("symbol row path: {}", symbols.structured_content));

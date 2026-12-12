@@ -351,7 +351,7 @@ fn block_reports_widened_declarations() {
     let body = serde_json::to_value(&result).expect("json");
     assert_eq!(
         body["blocks"],
-        json_fixture(r#"[{"symbolName": "first", "line": 3, "endLine": 5}]"#),
+        json_fixture(r#"[{"symbolName": "first", "kind": "function", "line": 3, "endLine": 5}]"#),
         "{body}"
     );
     let content = result.content.expect("content");

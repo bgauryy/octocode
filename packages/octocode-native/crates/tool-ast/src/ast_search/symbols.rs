@@ -1,4 +1,4 @@
-use octocode_contract_types::{AstSearchQuerySymbols, ErrorCode};
+use octocode_contract_types::{ErrorCode, StructureSearchQuerySymbols};
 use octocode_runtime_base::response::result::ToolError;
 use octocode_runtime_base::{execution::cancel::CancellationCheck, policy::path::PathPolicy};
 use serde_json::Value;
@@ -15,7 +15,6 @@ mod page;
 mod rows;
 mod select;
 
-use super::judged_rows::NamePlaces;
 use continuation::Continuation;
 #[cfg(test)]
 pub(super) use directory::WALKS;
@@ -34,62 +33,68 @@ use select::select;
 /// Engine-unit views over the generated `symbols` query.
 pub(crate) mod ast_search_query_symbols {
     use super::names::{NameEntry, NameFilter};
-    use octocode_contract_types::AstSearchQuerySymbols;
+    use octocode_contract_types::StructureSearchQuerySymbols;
     use octocode_engine::num::saturating_u32;
     use std::collections::BTreeMap;
-    pub(crate) fn language(query: &AstSearchQuerySymbols) -> Option<String> {
+    pub(crate) fn language(query: &StructureSearchQuerySymbols) -> Option<String> {
         query.parser.as_ref().map(ToString::to_string)
     }
     pub(crate) fn language_globs(
-        query: &AstSearchQuerySymbols,
+        query: &StructureSearchQuerySymbols,
     ) -> Option<BTreeMap<String, Vec<String>>> {
         query
             .parser_globs
             .as_ref()
             .map(octocode_tools_shared::ast_rule::parser_globs)
     }
-    pub(crate) fn kinds(query: &AstSearchQuerySymbols) -> Option<Vec<String>> {
+    pub(crate) fn kinds(query: &StructureSearchQuerySymbols) -> Option<Vec<String>> {
         (!query.symbol_kinds.is_empty())
             .then(|| query.symbol_kinds.iter().map(ToString::to_string).collect())
     }
-    pub(crate) fn exclude(query: &AstSearchQuerySymbols) -> Option<Vec<String>> {
+    pub(crate) fn exclude(query: &StructureSearchQuerySymbols) -> Option<Vec<String>> {
         octocode_tools_shared::variant_field::non_empty(&query.exclude)
     }
     /// The globs a directory outline keeps files by, relative to `path`.
-    pub(crate) fn include(query: &AstSearchQuerySymbols) -> Vec<String> {
+    pub(crate) fn include(query: &StructureSearchQuerySymbols) -> Vec<String> {
         query.include.iter().map(ToString::to_string).collect()
     }
+    /// The `extensions` an outlined file has one of.
+    pub(crate) fn extensions(
+        query: &StructureSearchQuerySymbols,
+    ) -> crate::ast_search::extension_filter::ExtensionFilter {
+        crate::ast_search::extension_filter::ExtensionFilter::of(&query.extensions)
+    }
     /// Leading files (walk order) an earlier window outlined.
-    pub(crate) fn scan_offset(query: &AstSearchQuerySymbols) -> u32 {
+    pub(crate) fn scan_offset(query: &StructureSearchQuerySymbols) -> u32 {
         query
             .scan_offset
             .map_or(0, |offset| saturating_u32(offset.get()))
     }
     /// The declaration levels the outline lists before the rest
     /// ([`super::depth`]); `None`: every level.
-    pub(crate) fn max_depth(query: &AstSearchQuerySymbols) -> Option<usize> {
+    pub(crate) fn max_depth(query: &StructureSearchQuerySymbols) -> Option<usize> {
         query
             .max_depth
             .map(|depth| octocode_engine::num::saturating_usize(depth.get()))
     }
     /// The outline row a page starts at (`rowOffset`; 0: the first),
     /// members counted.
-    pub(crate) fn row_offset(query: &AstSearchQuerySymbols) -> usize {
+    pub(crate) fn row_offset(query: &StructureSearchQuerySymbols) -> usize {
         query.row_offset.map_or(0, |offset| {
             octocode_engine::num::saturating_usize(offset.get())
         })
     }
     /// The query continues a page before it: its snapshot binds the outline.
-    pub(crate) fn continues(query: &AstSearchQuerySymbols) -> bool {
+    pub(crate) fn continues(query: &StructureSearchQuerySymbols) -> bool {
         query.row_offset.is_some()
     }
-    pub(crate) fn snapshot(query: &AstSearchQuerySymbols) -> Option<&str> {
+    pub(crate) fn snapshot(query: &StructureSearchQuerySymbols) -> Option<&str> {
         query.snapshot.as_deref().map(String::as_str)
     }
     /// The `name` filter: a string is a one-entry list. Each entry that
     /// equals some declaration name matches only equal names; otherwise it
     /// matches as a substring. All-lowercase text ignores case.
-    pub(super) fn name_filter(query: &AstSearchQuerySymbols) -> Option<NameFilter> {
+    pub(super) fn name_filter(query: &StructureSearchQuerySymbols) -> Option<NameFilter> {
         let filter = query.symbol_filter.as_ref()?;
         Some(NameFilter {
             entries: filter
@@ -103,22 +108,20 @@ pub(crate) mod ast_search_query_symbols {
 }
 
 /// The path the row outlines: the one it names, else the workspace root.
-pub(super) fn walk_path(q: &AstSearchQuerySymbols) -> &str {
+pub(super) fn walk_path(q: &StructureSearchQuerySymbols) -> &str {
     q.path
         .as_ref()
         .map_or(super::source::WALK_ROOT, |path| path.as_str())
 }
 
-/// One page of a symbols query, and where each of its rows was named
-/// ([`NamePlaces`]).
+/// One page of a symbols query.
 pub(crate) fn execute_symbols(
-    q: &AstSearchQuerySymbols,
+    q: &StructureSearchQuerySymbols,
     paths: &PathPolicy,
     cancel: &dyn CancellationCheck,
     response_window: Option<usize>,
-) -> Result<(Value, NamePlaces), ToolError> {
-    execute_symbols_proven(q, paths, cancel, response_window, &|| false)
-        .map(|(page, places, _)| (page, places))
+) -> Result<Value, ToolError> {
+    execute_symbols_proven(q, paths, cancel, response_window, &|| false).map(|(page, _)| page)
 }
 
 /// [`execute_symbols`], with, when `proven` asks for it once the page is
@@ -127,28 +130,27 @@ pub(crate) fn execute_symbols(
 /// scan, outside a `testCode` scope. A file's page, a scan the time budget
 /// cut and a filtering scope have none.
 pub(crate) fn execute_symbols_proven(
-    q: &AstSearchQuerySymbols,
+    q: &StructureSearchQuerySymbols,
     paths: &PathPolicy,
     cancel: &dyn CancellationCheck,
     response_window: Option<usize>,
     proven: &dyn Fn() -> bool,
-) -> Result<(Value, NamePlaces, Option<octocode_engine::stamp::Proof>), ToolError> {
-    run_symbols(q, paths, cancel, response_window, proven).map(|(page, places, proof)| {
+) -> Result<(Value, Option<octocode_engine::stamp::Proof>), ToolError> {
+    run_symbols(q, paths, cancel, response_window, proven).map(|(page, proof)| {
         (
             octocode_runtime_base::response::result::finished(page),
-            places,
             proof,
         )
     })
 }
 
 fn run_symbols(
-    q: &AstSearchQuerySymbols,
+    q: &StructureSearchQuerySymbols,
     paths: &PathPolicy,
     cancel: &dyn CancellationCheck,
     response_window: Option<usize>,
     proven: &dyn Fn() -> bool,
-) -> Result<(Value, NamePlaces, Option<octocode_engine::stamp::Proof>), ToolError> {
+) -> Result<(Value, Option<octocode_engine::stamp::Proof>), ToolError> {
     cancel.check().map_err(ToolError::cancelled)?;
     if let Some(unknown) = q
         .symbol_kinds
@@ -167,10 +169,16 @@ fn run_symbols(
     let p = paths.validate(path).map_err(super::errors::policy_error)?;
     let meta =
         std::fs::metadata(&p.canonical).map_err(|error| super::errors::io_error(path, error))?;
+    let only = ast_search_query_symbols::extensions(q);
+    if meta.is_file() && !only.keeps(&p.canonical) {
+        let mut page =
+            only.excluded_file(&octocode_runtime_base::response::result::query_row(q, &[]));
+        page["operation"] = Value::from("symbols");
+        return Ok((page, None));
+    }
     check_language_scope(q, &p.canonical, meta.is_file())?;
     if meta.is_file() {
-        return file_page(q, paths, &p.canonical, response_window, cancel)
-            .map(|(page, places)| (page, places, None));
+        return file_page(q, paths, &p.canonical, response_window, cancel).map(|page| (page, None));
     }
     let row_paths = super::RowPaths::new(paths, &p.canonical, false);
     let scoped = octocode_tools_shared::test_code::Scoped::of(q.test_code, paths);
@@ -189,11 +197,10 @@ fn run_symbols(
         return Ok((
             octocode_runtime_base::response::result::stale_snapshot(
                 octocode_runtime_base::response::result::restart_query(
-                    octocode_runtime_base::id::ToolId::AstSearch,
+                    octocode_runtime_base::id::ToolId::StructureSearch,
                     &octocode_runtime_base::response::result::query_row(q, &[]),
                 ),
             ),
-            NamePlaces::default(),
             None,
         ));
     }
@@ -208,7 +215,7 @@ fn run_symbols(
             Ok::<_, ToolError>(Arc::new(set))
         })?,
     };
-    let (mut page, places) = render_page(q, &set, row_paths, response_window, cancel)?;
+    let mut page = render_page(q, &set, row_paths, response_window, cancel)?;
     if stored.is_none() && page["calls"]["nextPage"].is_object() {
         continuation.remember(q, &set);
     }
@@ -219,18 +226,18 @@ fn run_symbols(
         && proven())
     .then(|| continuation.proof(paths, &dirs))
     .flatten();
-    Ok((page, places, proof))
+    Ok((page, proof))
 }
 
 /// One page of a single file's outline; the first page that has more stores
 /// the set the later ones page.
 fn file_page(
-    q: &AstSearchQuerySymbols,
+    q: &StructureSearchQuerySymbols,
     paths: &PathPolicy,
     file: &std::path::Path,
     response_window: Option<usize>,
     cancel: &dyn CancellationCheck,
-) -> Result<(Value, NamePlaces), ToolError> {
+) -> Result<Value, ToolError> {
     let row_paths = super::RowPaths::new(paths, file, true);
     let scoped = octocode_tools_shared::test_code::Scoped::of(q.test_code, paths);
     let started = octocode_engine::stamp::settle_clock();
@@ -242,21 +249,21 @@ fn file_page(
             let display_path = row_paths.delivered(&file.to_string_lossy());
             let outline = match outline_file(q, (file, &display_path), scoped.as_ref(), cancel)? {
                 Ok(outline) => outline,
-                Err(terminal) => return Ok((terminal, NamePlaces::default())),
+                Err(terminal) => return Ok(terminal),
             };
             Arc::new(select(q, file, outline, row_paths, cancel)?)
         }
     };
-    let (page, places) = render_page(q, &set, row_paths, response_window, cancel)?;
+    let page = render_page(q, &set, row_paths, response_window, cancel)?;
     if stored.is_none() && page["calls"]["nextPage"].is_object() {
         continuation.remember(q, &set);
     }
-    Ok((page, places))
+    Ok(page)
 }
 
 /// A directory reads each file by `parserGlobs`, else its extension:
 /// `parser`, one file's grammar, does not apply, and the page says so.
-fn note_directory_parser(q: &AstSearchQuerySymbols, page: &mut serde_json::Value) {
+fn note_directory_parser(q: &StructureSearchQuerySymbols, page: &mut serde_json::Value) {
     if let Some(parser) = ast_search_query_symbols::language(q) {
         octocode_runtime_base::response::paging::push_notice(
             page,
@@ -271,7 +278,7 @@ fn note_directory_parser(q: &AstSearchQuerySymbols, page: &mut serde_json::Value
 /// a directory with `parser` still reads each file by its extension
 /// ([`note_directory_parser`]).
 fn check_language_scope(
-    q: &AstSearchQuerySymbols,
+    q: &StructureSearchQuerySymbols,
     canonical: &std::path::Path,
     is_file: bool,
 ) -> Result<(), ToolError> {

@@ -4,7 +4,7 @@
 use super::*;
 use octocode_test_support::json_fixture;
 
-/// A `languageGlobs` refusal keeps its declared code in astSearch: it reads
+/// A `languageGlobs` refusal keeps its declared code in structureSearch: it reads
 /// the engine's typed scan error.
 #[test]
 fn a_bad_language_glob_is_refused_with_its_declared_code() {
@@ -14,7 +14,7 @@ fn a_bad_language_glob_is_refused_with_its_declared_code() {
     let canonical = &root.0.canonicalize().expect("root");
     assert!(
         octocode_runtime_base::contracts::validate_query(
-            "astSearch",
+            "structureSearch",
             json!({"operation":"symbols","path":root.0,"parserGlobs":{"no-such-grammar":["*.x"]}})
         )
         .is_err()

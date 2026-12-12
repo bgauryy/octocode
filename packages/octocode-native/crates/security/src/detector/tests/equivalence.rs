@@ -5,7 +5,9 @@
 
 use super::super::prescan::prescan_candidates;
 use super::super::regex_forms::{Classes, ascii_classes, ascii_word_boundaries};
+use super::super::scan::{Reading, Value, judged};
 use super::*;
+use regex_automata::Anchored;
 use std::sync::OnceLock;
 
 /// Each pattern in both forms, compiled by the `regex` crate on first use as
@@ -56,40 +58,59 @@ impl RegexCrate {
     fn spans(&self, text: &str, form: ValueForm) -> Vec<SecretSpan> {
         let classes = Classes::of(text);
         let mut found = Vec::new();
+        let (source, blanks) = (text, escapes::as_blanks(text));
         for idx in prescan_candidates(text).iter() {
-            let regex = self.regex(idx, classes);
-            let groups = named(regex, |name| name.starts_with(SECRET_GROUP));
-            let templates = named(regex, |name| name.starts_with(TEMPLATE_GROUP));
-            let bare = if form == ValueForm::Code {
-                named(regex, |name| name == BARE_GROUP)
-            } else {
-                Vec::new()
+            let text = match &blanks {
+                Some(blanks) if !PATTERNS[idx].reads_escapes() => blanks,
+                _ => source,
             };
-            let mut keep = |secret: regex::Match<'_>| {
-                if !secret.is_empty() && !is_hidden(secret.as_str()) {
+            let regex = self.regex(idx, classes);
+            let secret = named(regex, |name| name.starts_with(SECRET_GROUP));
+            let template = named(regex, |name| name.starts_with(TEMPLATE_GROUP));
+            let bare = named(regex, |name| name.starts_with(BARE_GROUP));
+            let login = named(regex, |name| name == LOGIN_GROUP);
+            let next_line = named(regex, |name| name == NEXT_LINE_GROUP);
+            let keep = |range: Range<usize>| {
+                if !range.is_empty() && !is_hidden(&text[range.clone()]) {
                     found.push(SecretSpan {
-                        range: secret.range(),
+                        range,
                         pattern: idx,
                     });
                 }
             };
-            if groups.is_empty() {
-                regex.find_iter(text).for_each(&mut keep);
+            if secret.is_empty() {
+                regex.find_iter(text).map(|hit| hit.range()).for_each(keep);
                 continue;
             }
-            for captures in regex.captures_iter(text) {
-                let took = |group: &usize| captures.get(*group).is_some();
-                if bare.iter().any(took) || templates.iter().any(took) {
-                    continue;
+            let read = |from: usize, anchored: Anchored| {
+                let captures = regex.captures_at(text, from)?;
+                let whole = captures.get(0)?;
+                if anchored == Anchored::Yes && whole.start() != from {
+                    return None;
                 }
-                if let Some(secret) = groups
-                    .iter()
-                    .find_map(|&group| captures.get(group))
-                    .or_else(|| captures.get(0))
-                {
-                    keep(secret);
-                }
-            }
+                let first = |groups: &[usize]| {
+                    groups
+                        .iter()
+                        .find_map(|&at| captures.get(at))
+                        .map(|hit| hit.range())
+                };
+                let (value, range) = match (first(&bare), first(&template)) {
+                    (Some(hit), _) if form == ValueForm::Code => (Value::Exempt, hit),
+                    (Some(hit), _) => (Value::Bare, hit),
+                    (None, Some(hit)) => (Value::Exempt, hit),
+                    (None, None) => {
+                        let range = first(&secret).unwrap_or(whole.range());
+                        let (login, next) = (first(&login).is_some(), first(&next_line).is_some());
+                        (judged(text, range.clone(), login, next), range)
+                    }
+                };
+                Some(Reading {
+                    start: whole.start(),
+                    range,
+                    value,
+                })
+            };
+            scan::secrets(text, read, keep);
         }
         found.sort_by_key(|span| (span.range.start, span.pattern));
         let mut joined: Vec<SecretSpan> = Vec::with_capacity(found.len());
@@ -132,6 +153,7 @@ fn fixtures() -> Vec<String> {
         include_str!("../../patterns/workspace_and_messaging.rs"),
         include_str!("../../sanitizer/tests.rs"),
         include_str!("corpus.rs"),
+        include_str!("exempt.rs"),
         include_str!("key_armor.rs"),
         include_str!("labelled.rs"),
         include_str!("versions.rs"),

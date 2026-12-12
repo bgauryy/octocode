@@ -6,7 +6,7 @@ use crate::id::ToolId;
 use serde_json::{Map, Value};
 
 use ToolId::{
-    ArtifactSearch, AstSearch, GhGetFileContent, GhGetHistoryItem, GhSearchCode, GhSearchHistory,
+    ArtifactSearch, GhGetFileContent, GhGetHistoryItem, GhSearchCode, GhSearchHistory,
     GhSearchRepo, GhStructure, GraphBuild, GraphQuery, LocalFetch, LocalSearch, LspSearch,
     SecurityCheck, StructureSearch,
 };
@@ -26,7 +26,7 @@ const EMITTERS: &[(&str, &[ToolId])] = &[
     ("cfgNegatedFeatures", &[LspSearch]),
     ("closingReferenceLimit", &[GhGetHistoryItem]),
     ("contextClipped", &[GhGetHistoryItem]),
-    ("deadline", &[AstSearch]),
+    ("deadline", &[StructureSearch]),
     ("declarationClipped", &[LspSearch]),
     ("definitionHopFailed", &[LspSearch]),
     ("diagnosticsNotPublished", &[LspSearch]),
@@ -34,15 +34,15 @@ const EMITTERS: &[(&str, &[ToolId])] = &[
     ("dynamicDispatch", &[LspSearch]),
     (
         "filesSkipped",
-        &[LocalSearch, AstSearch, GraphQuery, GhSearchHistory],
+        &[LocalSearch, StructureSearch, GraphQuery, GhSearchHistory],
     ),
-    ("filesUnevaluated", &[AstSearch, LspSearch, StructureSearch]),
+    ("filesUnevaluated", &[StructureSearch, LspSearch]),
     (
         "fileTooLarge",
         &[
             LocalSearch,
             LocalFetch,
-            AstSearch,
+            StructureSearch,
             LspSearch,
             GhSearchCode,
             GhSearchHistory,
@@ -67,7 +67,7 @@ const EMITTERS: &[(&str, &[ToolId])] = &[
     ("materializeIncomplete", &[GhStructure]),
     ("noCompileDatabase", &[LspSearch]),
     ("noProject", &[LspSearch]),
-    ("parseRecovered", &[AstSearch]),
+    ("parseRecovered", &[StructureSearch]),
     ("partialTreeFailures", &[GhStructure]),
     ("patchUnavailable", &[GhGetHistoryItem]),
     ("providerBatchLimit", &[GhGetHistoryItem]),
@@ -97,7 +97,7 @@ const EMITTERS: &[(&str, &[ToolId])] = &[
             LocalSearch,
             LocalFetch,
             GhGetFileContent,
-            AstSearch,
+            StructureSearch,
             GraphBuild,
         ],
     ),

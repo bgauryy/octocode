@@ -79,10 +79,6 @@
       "description": "Structure Search (conditional: requires OCTOCODE_ENABLE_LOCAL, or OCTOCODE_TOOLS_PRESET=full or local)"
     },
     {
-      "name": "astSearch",
-      "description": "AST Search (conditional: requires OCTOCODE_ENABLE_LOCAL, or OCTOCODE_TOOLS_PRESET=full or local)"
-    },
-    {
       "name": "localFetch",
       "description": "Local Fetch Content (conditional: requires OCTOCODE_ENABLE_LOCAL, or OCTOCODE_TOOLS_PRESET=full or local)"
     },

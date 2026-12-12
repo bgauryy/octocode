@@ -26,7 +26,7 @@ const MAX_ARRAY_LENGTH: usize = crate::id::MAX_INPUT_ARRAY_ITEMS;
 const MAX_DEPTH: usize = 20;
 /// The field of a clasify row that holds the evidence under judgment.
 const EVIDENCE: &str = "content";
-/// The field of an astSearch row that holds inline source in place of a file.
+/// The field of a structureSearch row that holds inline source in place of a file.
 const SNIPPET: &str = "content";
 
 /// The one field of a row whose text is source or evidence, not the
@@ -115,7 +115,7 @@ impl Deref for CheckedQuery {
 pub struct Admitted(Vec<String>);
 
 impl Admitted {
-    /// The strings of `rows`. A clasify row's `content` and an astSearch
+    /// The strings of `rows`. A clasify row's `content` and a structureSearch
     /// row's `code` are evidence the gate redacts, not text it admits, a saved
     /// row's private progress is state the gate leaves unjudged, and path
     /// fields (which the input gate admits even when a filename holds a
@@ -270,7 +270,7 @@ pub enum InputPolicy {
     /// Every other string is the caller's own words (`questions`, `background`,
     /// a source's address), where a credential is refused as in any query.
     ClasifyEvidence { content_limit: usize },
-    /// An astSearch row: a local row ([`InputPolicy::LocalQuery`]) whose
+    /// A structureSearch row: a local row ([`InputPolicy::LocalQuery`]) whose
     /// `content` is inline source standing in for a file. It may be as long as
     /// `content_limit` characters (the contract's own bound of the field), and
     /// a credential inside it is redacted in place, as a read of a file with
@@ -288,7 +288,7 @@ impl InputPolicy {
                 content_limit: crate::id::clasify_policy::REQUEST_BYTES,
             };
         }
-        let snippet_limit = (tool == crate::id::ToolId::AstSearch)
+        let snippet_limit = (tool == crate::id::ToolId::StructureSearch)
             .then(|| crate::contracts::query_schema_number(tool, None, SNIPPET, "maxLength"))
             .flatten();
         match snippet_limit {
@@ -802,7 +802,7 @@ fn snippet_limit(limit: usize) -> String {
 }
 
 /// A walk's refusals as field issues, so they isolate and render like any
-/// other invalid field. Only a row's evidence (clasify `content`, astSearch
+/// other invalid field. Only a row's evidence (clasify `content`, structureSearch
 /// `code`) may be redacted in place. Any other rewritten value would silently change what a
 /// tool reads or what a question asks, and leak the placeholder into
 /// continuations.

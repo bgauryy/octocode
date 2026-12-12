@@ -217,7 +217,8 @@ async fn rows_carry_creation_date_as_a_detail_and_counts_as_stats() {
 }
 
 /// owner+repo reads that one repository from the repository endpoint: one
-/// row with its language and default branch, no search request, no page.
+/// row with its language and default branch, no search request, no page, as
+/// `get` and as a search that only names it.
 #[tokio::test]
 async fn owner_and_repo_return_that_repository_without_searching() {
     let server = MockServer::builder().start().await;
@@ -240,34 +241,36 @@ async fn owner_and_repo_return_that_repository_without_searching() {
         ),
     )
     .await;
-    let out = run(
-        &server,
-        json_fixture(r#"{"owner": "sindresorhus", "repo": "is", "operation": "get"}"#),
-    )
-    .await;
-    assert_eq!(
-        listed(&out.data),
-        json_fixture(
-            r#"[
-                {
-                    "owner": "sindresorhus",
-                    "repo": "is",
-                    "stars": 1700,
-                    "language": "TypeScript",
-                    "pushedAt": "2026-09-01T00:00:00Z",
-                    "description": "Type check values",
-                    "defaultBranch": "main"
-                }
-            ]"#
-        ),
-        "{}",
-        out.data
-    );
-    assert!(out.data.get("pagination").is_none(), "{}", out.data);
-    // No page and no lead: the row is the answer (an evidence row serves no
-    // optional call), and the description routes to ghStructure.
-    assert!(out.data.get("related").is_none(), "{}", out.data);
-    assert!(out.data.get("next").is_none(), "{}", out.data);
+    for operation in ["get", "search"] {
+        let out = run(
+            &server,
+            json!({"owner": "sindresorhus", "repo": "is", "operation": operation}),
+        )
+        .await;
+        assert_eq!(
+            listed(&out.data),
+            json_fixture(
+                r#"[
+                    {
+                        "owner": "sindresorhus",
+                        "repo": "is",
+                        "stars": 1700,
+                        "language": "TypeScript",
+                        "pushedAt": "2026-09-01T00:00:00Z",
+                        "description": "Type check values",
+                        "defaultBranch": "main"
+                    }
+                ]"#
+            ),
+            "{}",
+            out.data
+        );
+        assert!(out.data.get("pagination").is_none(), "{}", out.data);
+        // No page and no lead: the row is the answer (an evidence row serves no
+        // optional call), and the description routes to ghStructure.
+        assert!(out.data.get("related").is_none(), "{}", out.data);
+        assert!(out.data.get("next").is_none(), "{}", out.data);
+    }
 }
 
 /// Anchors: a search row carries exactly the next hop's coordinates

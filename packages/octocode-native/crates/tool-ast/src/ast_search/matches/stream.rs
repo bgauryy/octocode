@@ -3,17 +3,17 @@
 //! as many as the response budget holds as published: each row with the
 //! declaration it names ([`super::enclosing`]), a file's header on each page
 //! its matches are on, page 1's census. A walk-order scan window ends at a
-//! start of its pages as the scan priced them ([`PageFill`]), so page 1
-//! reads only the files it needs; a published page, which also lists the
-//! declarations its rows name, ends there or before, and the window's next
-//! page shows the rest. Walking the pages lists every match exactly once,
-//! whatever budget reads each page. The file views (`files`,
-//! `countMatches`) page their files by page number.
+//! start of its pages as they are published ([`PageFill`]), so page 1
+//! reads only the files it needs and every page it shows is full. Walking
+//! the pages lists every match exactly once, whatever budget reads each
+//! page. The file views (`files`, `countMatches`) page their files by page
+//! number.
 use super::enclosing::{At, Outline};
 use super::groups::Built;
 use super::query::MatchQuery;
 use super::types::Group;
 use octocode_runtime_base::response::pages::PageFacts;
+use octocode_syntax::structural::MatchName;
 use serde_json::{Map, Value};
 use std::ops::Range;
 
@@ -35,16 +35,105 @@ pub(super) struct StreamPage {
     pub(super) next_row: Option<u64>,
 }
 
-/// The files of `sizes` one page lists from `start`: the most whose sizes fit
-/// `budget`, at most `limit`; at least one, so a walk always moves.
-fn fill(sizes: &[usize], start: usize, limit: usize, budget: usize) -> Range<usize> {
-    let mut used = 0usize;
+/// A file view's row as its page publishes it: its flat entry's chars
+/// (`Group::chars`), its directory as delivered, and its chars as a name in
+/// that directory's folder group
+/// ([`octocode_runtime_base::response::groups::group_rows`]).
+pub(super) struct ListedFile {
+    pub(super) flat: usize,
+    pub(super) dir: String,
+    pub(super) named: usize,
+}
+
+/// Each file view row of `groups` ([`ListedFile`]), its path as delivered.
+pub(super) fn listed(groups: &[Group], row_paths: super::super::RowPaths<'_>) -> Vec<ListedFile> {
+    use octocode_engine::json_size::string_body_units;
+    groups
+        .iter()
+        .map(|group| {
+            let delivered = row_paths.delivered(group.row["path"].as_str().unwrap_or_default());
+            let (dir, name) = octocode_runtime_base::response::groups::split(&delivered);
+            ListedFile {
+                flat: group.chars,
+                dir: dir.to_owned(),
+                named: group
+                    .chars
+                    .saturating_sub(string_body_units(&delivered))
+                    .saturating_add(string_body_units(name)),
+            }
+        })
+        .collect()
+}
+
+/// How a file view groups its page's files by directory: by directory in
+/// path order (the order only names them), in runs over the match-count
+/// rank, as localSearch's file views do.
+pub(super) fn listed_order(q: MatchQuery<'_>) -> octocode_runtime_base::response::groups::Order {
+    use octocode_runtime_base::response::groups::Order;
+    if q.sort() == Some("matchCount") {
+        Order::Runs
+    } else {
+        Order::Merged
+    }
+}
+
+/// What a file view's page publishes so far: its entries flat, or grouped
+/// by directory where that is shorter.
+struct ListedCost<'a> {
+    order: octocode_runtime_base::response::groups::Order,
+    flat: usize,
+    grouped: usize,
+    seen: std::collections::HashSet<&'a str>,
+    last: Option<&'a str>,
+}
+
+impl<'a> ListedCost<'a> {
+    fn new(order: octocode_runtime_base::response::groups::Order) -> Self {
+        Self {
+            order,
+            flat: 0,
+            grouped: 0,
+            seen: std::collections::HashSet::new(),
+            last: None,
+        }
+    }
+
+    /// The page's chars with `entry` added.
+    fn add(&mut self, entry: &'a ListedFile) -> usize {
+        use octocode_runtime_base::response::groups::{Order, folder_header_chars};
+        self.flat = self.flat.saturating_add(entry.flat);
+        let opens = match self.order {
+            Order::Merged => self.seen.insert(&entry.dir),
+            Order::Runs => self.last != Some(entry.dir.as_str()),
+        };
+        if opens {
+            // The header's comma is the one its last member carries.
+            self.grouped = self
+                .grouped
+                .saturating_add(folder_header_chars(&entry.dir).saturating_sub(1));
+        }
+        self.last = Some(&entry.dir);
+        self.grouped = self.grouped.saturating_add(entry.named);
+        self.flat.min(self.grouped)
+    }
+}
+
+/// The files of `listed` one page lists from `start`: the most whose page,
+/// as published ([`ListedCost`]) with `census` beside it, fits `budget`, at
+/// most `limit`; at least one, so a walk always moves.
+fn fill_listed(
+    listed: &[ListedFile],
+    start: usize,
+    (limit, budget, census): (usize, usize, usize),
+    order: octocode_runtime_base::response::groups::Order,
+) -> Range<usize> {
+    let mut cost = ListedCost::new(order);
     let mut end = start;
-    while let Some(size) = sizes.get(end) {
-        if end > start && (end - start >= limit || used.saturating_add(*size) > budget) {
+    while let Some(entry) = listed.get(end) {
+        let used = cost.add(entry).saturating_add(census);
+        if end > start && (end - start >= limit || used > budget) {
             break;
         }
-        used = used.saturating_add(*size);
         end += 1;
     }
     start..end
@@ -52,35 +141,37 @@ fn fill(sizes: &[usize], start: usize, limit: usize, budget: usize) -> Range<usi
 
 /// The file views' page from `q`'s row offset (the walk's; this window's
 /// files follow the `before` files the windows before it listed): the files
-/// that fill `budget` from there, at most `limit` on page 1. A window's
-/// first page also carries the scan's census (`census` characters), charged
-/// to its first file. A page past the last is empty and flagged out of
-/// range.
+/// whose page, as published (flat, or grouped by directory where that is
+/// shorter), fills `budget` from there, at most `limit` on page 1. A
+/// window's first page also carries the scan's census (`census`
+/// characters). A page past the last is empty and flagged out of range.
 pub(super) fn file_page(
     q: MatchQuery<'_>,
-    groups: &[Group],
+    listed: &[ListedFile],
     (budget, census, before): (usize, usize, u64),
 ) -> StreamPage {
     let budget = budget.max(1);
     let local = usize::try_from(q.row_offset().saturating_sub(before)).unwrap_or(usize::MAX);
-    let mut sizes = groups.iter().map(|group| group.chars).collect::<Vec<_>>();
-    if let Some(first) = sizes.first_mut().filter(|_| !q.continues()) {
-        *first = first.saturating_add(census);
-    }
+    let census = if q.continues() { 0 } else { census };
+    let order = listed_order(q);
     let limit = page_limit(q);
-    let window = if local < sizes.len() {
-        fill(&sizes, local, limit, budget)
+    let cut = |start: usize, limit: usize| {
+        let census = if start == 0 { census } else { 0 };
+        fill_listed(listed, start, (limit, budget, census), order)
+    };
+    let window = if local < listed.len() {
+        cut(local, limit)
     } else {
-        sizes.len()..sizes.len()
+        listed.len()..listed.len()
     };
     let mut pages = 0;
     let mut at = 0;
-    while at < sizes.len() {
-        at = fill(&sizes, at, if at == 0 { limit } else { usize::MAX }, budget).end;
+    while at < listed.len() {
+        at = cut(at, if at == 0 { limit } else { usize::MAX }).end;
         pages += 1;
     }
     let offset = before.saturating_add(window.start as u64);
-    let walked = before.saturating_add(sizes.len() as u64);
+    let walked = before.saturating_add(listed.len() as u64);
     let length = window.len() as u64;
     let more = offset.saturating_add(length) < walked;
     let facts = PageFacts::open(
@@ -90,11 +181,18 @@ pub(super) fn file_page(
     )
     .with_unit("files")
     .with_total(usize::try_from(walked).unwrap_or(usize::MAX))
-    .out_of_range(local >= sizes.len() && !sizes.is_empty());
+    .out_of_range(local >= listed.len() && !listed.is_empty());
     StreamPage {
         // A file over the budget takes a page alone, which the response
         // pager splits into row parts.
-        oversized: sizes[window.clone()].iter().any(|size| *size > budget),
+        // Only a page's first file can outgrow it ([`fill_listed`]).
+        oversized: listed
+            .get(window.start)
+            .filter(|_| !window.is_empty())
+            .is_some_and(|first| {
+                let census = if window.start == 0 { census } else { 0 };
+                first.flat.saturating_add(census) > budget
+            }),
         window,
         pages: pages.max(1),
         more,
@@ -108,9 +206,12 @@ type Place = (usize, usize);
 
 /// The scan's own page cut, fed one match at a time in stream order: a page
 /// closes before the match that would pass `limit` matches or the `budget`,
-/// each match priced as the scan priced it and a file's header charged on
-/// each page its matches are on. It says where the scan's window may end
-/// ([`PageFill`]); a published page ([`cut_content`]) holds no more.
+/// each match charged what its published page adds for it: its price, the
+/// column and `enclosing` tag it states and the declaration it names the
+/// first time the page lists it ([`MatchName`]), and its file's header on
+/// each page its matches are on, as [`cut_content`] charges them. It says
+/// where the scan's window may end ([`PageFill`]); the published pages end
+/// at the same starts.
 struct PriceCut {
     limit: usize,
     budget: usize,
@@ -118,8 +219,9 @@ struct PriceCut {
     starts: Vec<Place>,
     used: usize,
     count: usize,
-    /// The file the open page's last match is in.
-    open: Option<usize>,
+    /// The file the open page's last match is in, and the declarations
+    /// the page lists of it so far.
+    open: Option<(usize, Listed)>,
 }
 
 impl PriceCut {
@@ -134,20 +236,48 @@ impl PriceCut {
         }
     }
 
-    /// Match `index` of file `file`, of `size`, whose file's header is
-    /// `header`.
-    fn push(&mut self, (file, index): Place, header: usize, size: usize) {
-        let header_on = |open: Option<usize>| if open == Some(file) { 0 } else { header };
+    /// What match `name` of file `file`, of `size`, whose file's header is
+    /// `header`, adds to the open page.
+    fn cost(&self, file: usize, header: usize, size: usize, name: MatchName) -> usize {
+        let listed = self
+            .open
+            .as_ref()
+            .filter(|(open, _)| *open == file)
+            .map(|(_, listed)| listed);
+        let header = if listed.is_some() { 0 } else { header };
+        let named = name.owner.map_or(0, |owner| {
+            Listed::cost(
+                listed.map_or(&[][..], |listed| &listed.0),
+                owner,
+                name.listed,
+            )
+        });
+        size.saturating_add(header)
+            .saturating_add(named)
+            .saturating_add(name.column as usize)
+    }
+
+    /// Match `index` of file `file`, of `size` and `name`, whose file's
+    /// header is `header`.
+    fn push(&mut self, (file, index): Place, header: usize, size: usize, name: MatchName) {
+        let mut cost = self.cost(file, header, size, name);
         if self.count > 0
-            && (self.count >= self.limit
-                || self.used.saturating_add(size + header_on(self.open)) > self.budget)
+            && (self.count >= self.limit || self.used.saturating_add(cost) > self.budget)
         {
             self.starts.push((file, index));
             (self.used, self.count, self.open) = (0, 0, None);
+            cost = self.cost(file, header, size, name);
         }
-        self.used = self.used.saturating_add(size + header_on(self.open));
+        self.used = self.used.saturating_add(cost);
         self.count += 1;
-        self.open = Some(file);
+        let listed = match self.open.take() {
+            Some((open, listed)) if open == file => listed,
+            _ => Listed::default(),
+        };
+        let (_, listed) = self.open.insert((file, listed));
+        if let Some(owner) = name.owner {
+            listed.note(owner);
+        }
     }
 }
 
@@ -200,7 +330,7 @@ pub(super) fn census_reserve(budget: usize) -> usize {
     budget / 8
 }
 
-/// What fills a walk-order content window's pages, as the scan priced them
+/// What fills a walk-order content window's pages, as they are published
 /// ([`PriceCut`]). A scan in walk order lists its files in stream order, so
 /// the files it evaluated so far say where its pages start: the scan can
 /// end at one, and the files past it are another window's
@@ -234,19 +364,19 @@ impl PageFill {
     }
 
     /// Add the next file with matches, at `position` from the window's first
-    /// candidate: its header and its matches' sizes (the window's first file
-    /// from its carry on).
+    /// candidate: its header and each match's size and name (the window's
+    /// first file from its carry on).
     pub(super) fn add(
         &mut self,
         position: usize,
         header: usize,
-        sizes: impl IntoIterator<Item = usize>,
+        matches: impl IntoIterator<Item = (usize, MatchName)>,
     ) {
         let from = if position == 0 { self.carry } else { 0 };
         let file = self.positions.len();
-        for (index, size) in sizes.into_iter().enumerate().skip(from) {
+        for (index, (size, name)) in matches.into_iter().enumerate().skip(from) {
             let size = size.saturating_add(std::mem::take(&mut self.reserve));
-            self.cut.push((file, index), header, size);
+            self.cut.push((file, index), header, size, name);
         }
         self.positions.push(position);
     }
@@ -335,8 +465,12 @@ pub(super) fn cut_content(
                 .zip(row_start(file, index))
                 .map_or(0, |(outline, place)| listed.add(outline, place));
             let header = if end == from { group.chars } else { 0 };
+            let column = file.rows.as_ref().map_or(0, |rows| {
+                super::groups::column_chars(rows, index, &file.view)
+            });
             let cost = group.sizes[index]
                 .saturating_add(names)
+                .saturating_add(column)
                 .saturating_add(header);
             if count > 0 && (count >= limit || used.saturating_add(cost) > budget) {
                 if end > from {
@@ -364,26 +498,43 @@ fn row_start(file: &Built, index: usize) -> Option<At> {
         .map(|row| row.node.start)
 }
 
-/// The declarations one file lists on a page so far.
+/// The declarations one file lists on a page so far, by outline index.
 #[derive(Default)]
 struct Listed(Vec<usize>);
 
 impl Listed {
-    /// What the row starting at `place` adds as published: its `enclosing`
-    /// field and the declaration it sits in, when not listed yet on this
-    /// page.
+    /// What a row in declaration `owner` (listing it takes `listed` chars)
+    /// adds as published beside the declarations `known` already listed:
+    /// its `enclosing` tag (` (in N)`, [`super::enclosing::NAMED_ROW_CHARS`]
+    /// at one digit), and the declaration when it is not listed yet.
+    fn cost(known: &[usize], owner: u32, listed: u32) -> usize {
+        let owner = owner as usize;
+        let (index, added) = match known.iter().position(|known| *known == owner) {
+            Some(index) => (index, 0),
+            None => (known.len(), listed as usize),
+        };
+        added + super::enclosing::NAMED_ROW_CHARS - 1 + index.to_string().len()
+    }
+
+    /// List declaration `owner`, once.
+    fn note(&mut self, owner: u32) {
+        let owner = owner as usize;
+        if !self.0.contains(&owner) {
+            self.0.push(owner);
+        }
+    }
+
+    /// What the row starting at `place` adds as published ([`Self::cost`]),
+    /// listing its declaration.
     fn add(&mut self, outline: &Outline, place: At) -> usize {
         let Some(owner) = outline.owner_at(place) else {
             return 0;
         };
-        let (index, added) = match self.0.iter().position(|known| *known == owner) {
-            Some(index) => (index, 0),
-            None => {
-                self.0.push(owner);
-                (self.0.len() - 1, outline.listed_chars(owner))
-            }
-        };
-        added + ",\"enclosing\":".len() + index.to_string().len()
+        let owner = octocode_engine::num::saturating_u32(owner);
+        let listed = octocode_engine::num::saturating_u32(outline.listed_chars(owner as usize));
+        let cost = Self::cost(&self.0, owner, listed);
+        self.note(owner);
+        cost
     }
 }
 

@@ -268,7 +268,6 @@ fn walk_spans(
 ) -> (Vec<(usize, usize)>, Vec<usize>, Option<usize>) {
     let long_lines = Some(LongLines {
         match_windows: windows,
-        placement: None,
     });
     let budget = LineBudget::bytes(LINE_PAGE_BYTES);
     let mut query: LocalFetchQuery =
@@ -390,7 +389,6 @@ fn only_a_line_longer_than_a_byte_page_is_walked_match_first_or_filled() {
         None,
         Some(LongLines {
             match_windows: &windows,
-            placement: None,
         }),
         Edges::WHOLE,
         Gaps::ByText,
@@ -404,10 +402,7 @@ fn only_a_line_longer_than_a_byte_page_is_walked_match_first_or_filled() {
         &query,
         budget,
         None,
-        Some(LongLines {
-            match_windows: &[],
-            placement: None,
-        }),
+        Some(LongLines { match_windows: &[] }),
         Edges::WHOLE,
         Gaps::ByText,
     );

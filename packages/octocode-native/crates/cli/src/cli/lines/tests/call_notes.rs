@@ -322,7 +322,7 @@ fn a_list_of_objects_in_a_note_prints_as_text_not_json() {
                 "severity": "info",
                 "stage": "match",
                 "message": "The pattern matches the path as written: 1 more match(es) in 1 file(s).",
-                "recovery": "The related astSearch rule with `any` lists every spelling found."
+                "recovery": "The related structureSearch rule with `any` lists every spelling found."
             }
         ]"#,
     );
@@ -356,7 +356,7 @@ fn a_list_of_objects_in_a_note_prints_as_text_not_json() {
                     .expect("queries")
                     .push(first);
             }
-            let notes = render(ToolId::AstSearch, &result, &asked, None)
+            let notes = render(ToolId::StructureSearch, &result, &asked, None)
                 .expect("text")
                 .notes;
             assert!(

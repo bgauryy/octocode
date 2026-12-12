@@ -107,14 +107,21 @@ fn fixture() -> tempfile::TempDir {
 #[test]
 fn every_page_but_the_last_holds_all_its_budget_allows() {
     let root = fixture();
-    for sort in ["traversal", "path"] {
-        for window in [6_000usize, 9_000] {
-            let budget = octocode_runtime_base::response::page_windows::page_budget(Some(window));
+    // Minified rows are shorter: the fixture pages more than twice at the
+    // narrower window only.
+    let cases: [(&str, bool, &[usize]); 3] = [
+        ("traversal", false, &[6_000, 8_000]),
+        ("path", false, &[6_000, 8_000]),
+        ("traversal", true, &[6_000]),
+    ];
+    for (sort, minify, windows) in cases {
+        for &window in windows {
+            let budget = crate::local_search::executor::plain_entry_budget(window);
             let (walk, pages) = walk_search(
                 root.path(),
                 serde_json::json!({
                     "path": root.path(), "matchString": ["let "],
-                    "sort": {"by": sort, "order": "asc"}
+                    "sort": {"by": sort, "order": "asc"}, "minify": minify
                 }),
                 Some(window),
             );
@@ -133,7 +140,7 @@ fn every_page_but_the_last_holds_all_its_budget_allows() {
                 let next = opening_row(&pair[1]) + opening_split_charge(&pair[1]);
                 assert!(
                     used + next > budget,
-                    "{sort} {window} page {}: {used} of {budget} chars leaves room for the next page's first row ({next})",
+                    "{sort} minify {minify} {window} page {}: {used} of {budget} chars leaves room for the next page's first row ({next})",
                     at + 1
                 );
             }
@@ -153,9 +160,7 @@ fn a_result_whose_published_rows_fit_the_budget_is_one_reply() {
     let needed = items(&whole[0]);
     // The narrowest window whose budget holds every published row.
     let window = (needed..)
-        .find(|window| {
-            octocode_runtime_base::response::page_windows::page_budget(Some(*window)) >= needed
-        })
+        .find(|window| crate::local_search::executor::plain_entry_budget(*window) >= needed)
         .expect("a window");
     let (walk, pages) = walk_search(root.path(), start, Some(window));
     assert!(!walk.rows.is_empty());
@@ -187,7 +192,7 @@ fn huge_files_and_lines_page_within_budget_and_reach_every_hit_once() {
     )
     .expect("long line");
     let window = 2_500;
-    let budget = octocode_runtime_base::response::page_windows::page_budget(Some(window));
+    let budget = crate::local_search::executor::plain_entry_budget(window);
     let (walk, pages) = walk_search(
         root.path(),
         serde_json::json!({"path": root.path(), "matchString": ["needle"]}),
@@ -232,5 +237,249 @@ fn huge_files_and_lines_page_within_budget_and_reach_every_hit_once() {
                 hit["value"].as_str().map_or(0, str::len)
             );
         }
+    }
+}
+
+/// Chars `entry` (a next page's first published file entry) would add to
+/// `page` as the page publishes it: its item alone inside a folder group the
+/// page already opened, else the entry whole.
+fn appended_chars(page: &serde_json::Value, entry: &serde_json::Value) -> usize {
+    let Some((key, first)) = entry
+        .as_object()
+        .and_then(|group| group.iter().next())
+        .and_then(|(key, items)| Some((key, items.as_array()?.first()?)))
+    else {
+        return entry_chars(entry);
+    };
+    let joins = published_files(page)
+        .iter()
+        .filter_map(serde_json::Value::as_object)
+        .any(|group| group.contains_key(key));
+    if joins {
+        entry_chars(first)
+    } else {
+        entry_chars(&serde_json::json!({ key: [first] }))
+    }
+}
+
+/// A list or count page is full as a content page is: its entries are
+/// priced as the reply publishes them (`"name (n)"` strings in folder
+/// groups), so the file that opens the next page would not have fit this
+/// one.
+#[test]
+fn every_list_page_but_the_last_holds_all_its_budget_allows() {
+    let root = tempfile::tempdir().expect("fixture");
+    for dir in 0..20 {
+        let folder = root.path().join(format!("pkg_{dir:02}/src/module"));
+        fs::create_dir_all(&folder).expect("folder");
+        for file in 0..60 {
+            let body = "needle here\n".repeat(1 + (file % 7));
+            fs::write(folder.join(format!("handler_{file:03}.ts")), body).expect("file");
+        }
+    }
+    let mut short = Vec::new();
+    for view in ["files", "countLines", "countMatches"] {
+        for window in [3_000usize, 8_000] {
+            let budget = crate::local_search::executor::plain_entry_budget(window);
+            let (walk, pages) = walk_search(
+                root.path(),
+                serde_json::json!({"path": root.path(), "matchString": ["needle"], "view": view}),
+                Some(window),
+            );
+            assert!(!walk.rows.is_empty());
+            assert!(pages.len() > 2, "{view} {window}: the fixture pages");
+            for (at, pair) in pages.windows(2).enumerate() {
+                let used = items(&pair[0]);
+                assert!(
+                    used <= budget,
+                    "{view} {window} page {}: {used} > {budget}",
+                    at + 1
+                );
+                let opening = published_files(&pair[1]);
+                let next = appended_chars(&pair[0], opening.first().expect("a next page's file"));
+                if used + next <= budget {
+                    short.push(format!(
+                        "{view} {window} page {}: {used} of {budget} chars leaves room for the next page's first file ({next})",
+                        at + 1
+                    ));
+                }
+            }
+        }
+    }
+    assert!(short.is_empty(), "{}", short.join("\n"));
+}
+
+/// A page whose row discloses a long `skippedPaths` (a credential file
+/// withheld in each of many long-named directories) still fits its window
+/// and fills it: the cut reserves the row its scan measured, each path as
+/// the response names it, not a fixed share.
+#[test]
+fn a_page_beside_a_long_skipped_paths_list_fits_its_window() {
+    let root = tempfile::tempdir().expect("fixture");
+    for dir in 0..24 {
+        let folder = root.path().join(format!(
+            "service_{dir:02}_{}/config/testdata",
+            "x".repeat(150)
+        ));
+        fs::create_dir_all(&folder).expect("folder");
+        fs::write(folder.join("credentials.json"), "{}\n").expect("withheld");
+        for file in 0..5 {
+            fs::write(
+                folder.join(format!("notes_{file}.txt")),
+                "needle here\n".repeat(4),
+            )
+            .expect("file");
+        }
+    }
+    let (policy, _) = crate::test_support::policy_for(root.path());
+    let window = 8_000;
+    let mut widest_skipped = 0;
+    for view in ["content", "files", "countMatches"] {
+        let asked =
+            serde_json::json!({"path": root.path(), "matchString": ["needle"], "view": view});
+        let (walk, pages) = walk_search(root.path(), asked.clone(), Some(window));
+        assert!(!walk.rows.is_empty());
+        // Each page as the response delivers it: repeated fields hoisted,
+        // paths named as rows name them.
+        let delivered = pages
+            .iter()
+            .map(|page| {
+                let published =
+                    octocode_runtime_base::test_support::published(ToolId::LocalSearch, page);
+                let mut data = published["results"][0]["data"].clone();
+                if let Some(fields) = data.as_object_mut() {
+                    octocode_runtime_base::response::hoist::apply_on(ToolId::LocalSearch, fields);
+                }
+                octocode_runtime_base::response::paths::shown_paths(
+                    false, &mut data, &policy, &asked,
+                );
+                data
+            })
+            .collect::<Vec<_>>();
+        let entry_sizes = delivered
+            .iter()
+            .flat_map(|data| data["files"].as_array().cloned().unwrap_or_default())
+            .map(|entry| entry_chars(&entry))
+            .collect::<Vec<_>>();
+        let widest_entry = entry_sizes.iter().copied().max().unwrap_or(0);
+        for (at, data) in delivered.iter().enumerate() {
+            let skipped = data.get("skippedPaths").map_or(0, |skipped| {
+                ",\"skippedPaths\":".len() + utf16_units(skipped).expect("size")
+            });
+            widest_skipped = widest_skipped.max(skipped);
+            let row = utf16_units(data).expect("size");
+            assert!(
+                row <= window,
+                "{view} page {}: {row} chars > {window}",
+                at + 1
+            );
+            // A page with a next one leaves no room for another entry.
+            if at + 1 < delivered.len() {
+                let rows = data["files"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(entry_chars)
+                    .sum::<usize>();
+                let budget = crate::local_search::executor::plain_entry_budget(window);
+                assert!(
+                    rows + skipped + widest_entry > budget,
+                    "{view} page {}: {rows} chars of entries and {skipped} of skippedPaths leave room for a {widest_entry}-char entry in {budget}",
+                    at + 1
+                );
+            }
+        }
+    }
+    // More than a fixed row reserve would have left it.
+    assert!(
+        widest_skipped > octocode_runtime_base::response::page_windows::ROW_SKELETON_CHARS,
+        "the fixture withholds many paths ({widest_skipped} chars)"
+    );
+}
+
+/// A minified row is its hit line without indentation, and no row names a
+/// declaration or key path; without `minify` the same search names them.
+#[test]
+fn a_minified_row_is_its_line_without_indentation_or_names() {
+    let root = tempfile::tempdir().expect("fixture");
+    fs::write(root.path().join("hot.rs"), let_heavy_rust("handler", 3)).expect("source");
+    fs::write(
+        root.path().join("app.json"),
+        "{\n  \"server\": {\n    \"let \": 1\n  }\n}\n",
+    )
+    .expect("config");
+    let files = |minify: bool| {
+        let (_, pages) = walk_search(
+            root.path(),
+            serde_json::json!({"path": root.path(), "matchString": ["let "], "minify": minify}),
+            Some(200_000),
+        );
+        assert_eq!(pages.len(), 1);
+        published_files(&pages[0])
+    };
+    let named = files(false);
+    assert!(named.iter().any(|file| file.get("declarations").is_some()));
+    assert!(named.iter().any(|file| file.get("matchKeys").is_some()));
+    let lean = files(true);
+    assert_eq!(lean.len(), named.len(), "minify shows every hit file");
+    for file in &lean {
+        assert!(file.get("declarations").is_none(), "{file}");
+        assert!(file.get("matchKeys").is_none(), "{file}");
+        for row in file["matches"].as_array().expect("rows") {
+            let text = row.as_str().expect("a hit string");
+            let (_, value) = text.split_once(':').expect("line:text");
+            assert!(!value.starts_with([' ', '\t']), "{text}");
+            assert!(!text.contains(" (in "), "{text}");
+        }
+    }
+}
+
+/// Context windows of nearby hits share lines, and the reply shows each
+/// line once (one numbered block per run of lines): a page cut charges a
+/// hit only the lines its window adds, so every page but the last holds
+/// all its budget allows. Charged its whole window, a hit amid dense hits
+/// pays for lines its neighbours already show, and its page stops early.
+#[test]
+fn context_pages_fill_their_budget_when_windows_overlap() {
+    let root = tempfile::tempdir().expect("fixture");
+    // A hit on every other line: each -C 3 window overlaps its neighbours'.
+    let body = (0..600)
+        .map(|n| {
+            if n % 2 == 0 {
+                format!("    let needle_{n:04} = compute({n:04});\n")
+            } else {
+                format!("    other_call_{n:04}();\n")
+            }
+        })
+        .collect::<String>();
+    fs::write(
+        root.path().join("dense.rs"),
+        format!("fn main() {{\n{body}}}\n"),
+    )
+    .expect("source");
+    let window = 8_000;
+    let budget = crate::local_search::executor::plain_entry_budget(window);
+    let (walk, pages) = walk_search(
+        root.path(),
+        serde_json::json!({
+            "path": root.path(), "matchString": ["needle"],
+            "contextLines": {"before": 3, "after": 3}
+        }),
+        Some(window),
+    );
+    assert!(!walk.rows.is_empty());
+    assert!(pages.len() > 2, "the fixture pages: {}", pages.len());
+    // One hit adds at most its own line and the lines after it up to the
+    // next hit's: two numbered lines, with their gutters and separators.
+    let widest_line = body.lines().map(str::len).max().unwrap_or(0);
+    let unit = 2 * (widest_line + "10000:\\n".len()) + "\"\",".len();
+    for (at, page) in pages[..pages.len() - 1].iter().enumerate() {
+        let used = items(page);
+        assert!(used <= budget, "page {}: {used} > {budget}", at + 1);
+        assert!(
+            used + unit > budget,
+            "page {}: {used} of {budget} chars leaves room for another hit ({unit})",
+            at + 1
+        );
     }
 }

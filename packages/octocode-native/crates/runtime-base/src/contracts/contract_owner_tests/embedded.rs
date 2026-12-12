@@ -55,7 +55,7 @@ fn every_classification_notice_comes_from_the_contract() {
 fn syntax_operation_is_rejected_without_core_alias() {
     assert!(
         validate_built_query(
-            "astSearch",
+            "structureSearch",
             json_fixture(r#"{"operation": "syntax", "path": "/tmp/lib.rs"}"#),
         )
         .is_err()

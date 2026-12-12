@@ -31,7 +31,7 @@ pub(super) use rows::group_by_file;
 use rows::location_sort_key;
 use shaping::{DECLARATION_CLIPPED, location_payload};
 pub(super) use shaping::{
-    RECOVERED_ALIAS, apply_context_lines, cap_declaration_content, compact_location, judge_content,
+    RECOVERED_ALIAS, apply_context_lines, cap_declaration_content, compact_location,
     public_location,
 };
 #[cfg(test)]
@@ -228,7 +228,8 @@ struct LocationShape<'a> {
     provider: &'a str,
     salt: Option<&'a str>,
     budget: usize,
-    /// The scanner that redacts the source a byte window is cut from.
+    /// The content policy of the view localFetch serves, where a byte
+    /// window's continuation resumes ([`byte_window`]).
     security: &'a octocode_runtime_base::security::ContentSecurity,
     /// Resolves what each call or reference of the page targets.
     dispatch: Option<&'a super::through::Dispatch<'a>>,
@@ -255,7 +256,7 @@ async fn location_page(
     ) else {
         return snapshot_changed(query);
     };
-    let row = page_of(query, sources, shape.security, &walked, start).await;
+    let row = page_of(query, sources, &walked, start).await;
     kept::keep(&row, &walked, &sources.policy().identity());
     row
 }
@@ -341,7 +342,6 @@ async fn walked(
 async fn page_of(
     query: &LspSearchQuery,
     sources: &mut SourceCache<'_>,
-    security: &octocode_runtime_base::security::ContentSecurity,
     walked: &kept::Walked,
     start: usize,
 ) -> Value {
@@ -404,14 +404,12 @@ async fn page_of(
         Vec::new();
     let mut line_reads: Vec<Value> = Vec::new();
     let mut unsealed: Vec<byte_window::Unsealed> = Vec::new();
-    // Placeholders the judged sources put in this page's quoted lines.
-    let mut redacted = 0;
     let (key, rows) = if grouped {
-        // Grouped by directory once the row is judged (`render::served_forms`);
-        // a page counts its file summaries.
+        // Grouped by directory once the row is finished
+        // (`render::served_forms`); a page counts its file summaries.
         ("files", json!(page))
     } else {
-        for (location, index) in page.iter_mut().zip(range.clone()) {
+        for (location, index) in page.iter_mut().zip(range) {
             let read = match windows.get(index).cloned().flatten() {
                 Some(window) => {
                     line_reads.extend(window.related);
@@ -424,20 +422,12 @@ async fn page_of(
             };
             declaration_reads.extend(read);
         }
-        let (judged, added) = judge_content(&mut page, sources, security).await;
-        redacted += added;
-        let files = super::scope::judged_files();
         let page = page
             .into_iter()
-            .zip(judged)
             .zip(shares_line)
-            .map(|((location, judged), shares_line)| {
+            .map(|(location, shares_line)| {
                 let mut location = public_location(location);
                 enclosing::finish_folded(&mut location);
-                // The numbered text is the judged lines with their numbers.
-                if let (Some(judged), Some(content)) = (judged, location["value"].as_str()) {
-                    files.show(judged.path(), content);
-                }
                 if shares_line {
                     octocode_tools_shared::same_line::mark(&mut location);
                 }
@@ -474,9 +464,6 @@ async fn page_of(
             &mut row,
             super::through::unresolved_warning(*unresolved),
         );
-    }
-    if redacted > 0 {
-        octocode_runtime_base::security::mark_redacted(&mut row);
     }
     offer_next_page(query, &mut row, next_page);
     // A clipped body is a partial row with its reason; the reads reach the

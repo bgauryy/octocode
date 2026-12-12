@@ -12,10 +12,9 @@ Renames and what changed per tool, for comparing a tool across versions.
 | — | ghGetHistoryItem | GitHub | New. Read one PR, issue, commit or compare range, picking sections such as files, patches or reviews. |
 | npmSearch | artifactSearch | Packages | Package versions, dependencies and release source repository. |
 | localSearchCode | localSearch | Local | Renamed. Text and regex search with ranked files. |
-| localViewStructure | structureSearch | Local | Renamed. Tree view and find-by-name. |
+| localViewStructure | structureSearch | Local | Renamed. Tree view and find-by-name; also declarations, symbol outlines and structural matches. |
 | localGetFileContent | localFetch | Local | Renamed. Read a known file or region, with an rg -n style line gutter. |
 | lspGetSemantics | lspSearch | Local | Renamed. Callers, references, types and diagnostics from a language server. |
-| — | astSearch | Local | New. Declarations, symbol outlines and structural matches. |
 | — | clasify | Semantic | New. Classifies large reads and wide search results with a provider model; listed only when its provider answers at startup. |
 | ghCloneRepo | ghCloneRepo | CLI only | Kept in the CLI; not listed by the MCP server. |
 | localFindDeadCode | — | Retired | No longer in the MCP tool list. |

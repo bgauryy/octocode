@@ -70,7 +70,7 @@ Octocode follows one core principle: tools carry their own operational rules, re
 
 | Architectural layer | Octocode component | How an autonomous system uses it |
 |:--|:--|:--|
-| **Source, history, packages, advisories** | `octocode-mcp` ([MCP](OCTOCODE_MCP.md), [CLI](OCTOCODE_CLI.md), [Tools](OCTOCODE_TOOLS.md)) | Binds 15 engine tools across local workspaces (`structureSearch`, `localSearch`, `localFetch`, `astSearch`, `lspSearch`), GitHub (`ghSearchRepo`, `ghSearchCode`, `ghStructure`, `ghGetFileContent`, `ghSearchHistory`, `ghGetHistoryItem`, `ghCloneRepo`), registries (`artifactSearch`), and advisories (`securityCheck`). Isolates each worker lane with `OCTOCODE_TOOLS_PRESET` or `TOOLS_TO_RUN` ([Configuration](CONFIGURATION.md#tool-presets)). |
+| **Source, history, packages, advisories** | `octocode-mcp` ([MCP](OCTOCODE_MCP.md), [CLI](OCTOCODE_CLI.md), [Tools](OCTOCODE_TOOLS.md)) | Binds 14 engine tools across local workspaces (`structureSearch`, `localSearch`, `localFetch`, `lspSearch`), GitHub (`ghSearchRepo`, `ghSearchCode`, `ghStructure`, `ghGetFileContent`, `ghSearchHistory`, `ghGetHistoryItem`, `ghCloneRepo`), registries (`artifactSearch`), and advisories (`securityCheck`). Isolates each worker lane with `OCTOCODE_TOOLS_PRESET` or `TOOLS_TO_RUN` ([Configuration](CONFIGURATION.md#tool-presets)). |
 | **Topology and dependency graph** | `@octocodeai/octocode-graph` ([Code graph](OCTOCODE_GRAPH.md)) | Serves `build_graph`, `query_graph`, `refresh_graph`, `diff_graph`, `check_graph`, and `link_graph` over `octocode-graph mcp` (plus CLI `graphBuild` and `graphQuery`) for callers, module boundaries, cycles, co-change, and change impact. |
 | **Semantic scouting on unread hits** | `clasify` ([Classification](OCTOCODE_CLASIFY.md)) | Runs bounded pre-read checks (`evaluate` and `sections` with `noul`, `choice`, `score`, `predicates`, and `maxRequests`) over search hits, files, images, or URLs, returning `next.read` continuations to verify deciding lines in source. |
 | **Live browser and UI observation** | `@octocodeai/octocode-browser-tools` ([Browser tools](../packages/octocode-browser-tools/README.md)) | Exposes isolated Chrome DevTools inspection (`open`, `run`, `flow`, `check`, `query`, `cdp`) for rendered DOM, network/HAR captures, console errors, source-mapped stacks, and code coverage. |
@@ -386,7 +386,7 @@ Using Octocode's presets and tool filters ([Configuration](CONFIGURATION.md#tool
 | Lane (`capability`) | MCP server & environment filter | Bound tools | Typical entry anchors & turn cap |
 |:--|:--|:--|:--|
 | `code-scout-remote` | `octocode-mcp` with `OCTOCODE_TOOLS_PRESET=github`, `DISABLE_TOOLS=ghSearchHistory,ghGetHistoryItem`, `OCTOCODE_STORAGE_MODE=memory` | `ghSearchRepo`, `ghSearchCode`, `ghStructure`, `ghGetFileContent` | `owner/repo`, symbol, path, error string · 6 turns |
-| `code-scout-local` | `octocode-mcp` with `OCTOCODE_TOOLS_PRESET=local` (zero network egress; pair with `OCTOCODE_ENABLE_CLONE=true` when cloning remote repositories) | `structureSearch`, `localSearch`, `localFetch`, `astSearch`, `lspSearch` (+ `ghCloneRepo`) | Local workspace path, symbol, type · 6 turns |
+| `code-scout-local` | `octocode-mcp` with `OCTOCODE_TOOLS_PRESET=local` (zero network egress; pair with `OCTOCODE_ENABLE_CLONE=true` when cloning remote repositories) | `structureSearch`, `localSearch`, `localFetch`, `lspSearch` (+ `ghCloneRepo`) | Local workspace path, symbol, type · 6 turns |
 | `history-specialist` | `octocode-mcp` with `TOOLS_TO_RUN=ghSearchHistory,ghGetHistoryItem,ghGetFileContent` | `ghSearchHistory`, `ghGetHistoryItem`, `ghGetFileContent` | `owner/repo`, path, PR number, commit SHA · 5 turns |
 | `package-security` | `octocode-mcp` with `TOOLS_TO_RUN=artifactSearch,securityCheck,ghStructure,ghGetFileContent`, `OCTOCODE_ENABLE_SECURITY=true` | `artifactSearch`, `securityCheck`, `ghStructure`, `ghGetFileContent` | Package name, version, lockfile, CVE/GHSA · 4 turns |
 | `topology-graph` | `npx -y @octocodeai/octocode-graph mcp` | `query_graph`, `diff_graph`, `check_graph`, `link_graph` (`build_graph`/`refresh_graph` in indexing jobs) | Workspace graph path, module, symbol · 4 turns |
@@ -467,7 +467,7 @@ Research agents hallucinate most dangerously by stretching real evidence across 
 
 | Evidence dimension | Establishes | Never establishes | Provider in stack |
 |:--|:--|:--|:--|
-| **Source code** | Exact logic and types at a specific revision | Production deployment or live execution | `octocode-mcp` (`local*`, `astSearch`, `lspSearch`, `ghSearchCode`, `ghGetFileContent`) |
+| **Source code** | Exact logic and types at a specific revision | Production deployment or live execution | `octocode-mcp` (`local*`, `structureSearch`, `lspSearch`, `ghSearchCode`, `ghGetFileContent`) |
 | **Change history** | When, why, and by whom code changed | Release adoption or live rollout state | `octocode-mcp` (`ghSearchHistory`, `ghGetHistoryItem`) |
 | **Packages & advisories** | Published artifact coordinates, provenance, known CVEs | Complete absence of undisclosed vulnerabilities | `octocode-mcp` (`artifactSearch`, `securityCheck`) |
 | **Topology / graph** | Static callers, importers, cycles, module boundaries | Live traffic volume, latency, or runtime health | `@octocodeai/octocode-graph` (`query_graph`, `diff_graph`, `check_graph`) |
@@ -501,11 +501,11 @@ Every tool envelope—and every normalized adapter wrapping Octocode's [result r
 
 **Summary:** Binding code tools does not make an agent an accurate code reader. Six methodological rules belong in every code lane's prompt—and ship ready-made in the [`octocode-research`](../skills/octocode-research/SKILL.md) skill.
 
-1. **Treat stages as a progression, not a rigid ritual:** *Frame → Structure (`structureSearch` / `ghStructure`) → Search (`localSearch` / `ghSearchCode`) → Filter large hit sets (`clasify`) → Narrow syntax/semantics (`astSearch` / `lspSearch` / `query_graph`) → Read exact bytes (`localFetch` / `ghGetFileContent`) → Prove.* When you already hold an exact path and symbol anchor, skip directly to the read and note skipped stages.
+1. **Treat stages as a progression, not a rigid ritual:** *Frame → Structure (`structureSearch` / `ghStructure`) → Search (`localSearch` / `ghSearchCode`) → Filter large hit sets (`clasify`) → Narrow syntax/semantics (`structureSearch` `match` / `lspSearch` / `query_graph`) → Read exact bytes (`localFetch` / `ghGetFileContent`) → Prove.* When you already hold an exact path and symbol anchor, skip directly to the read and note skipped stages.
 2. **Match the Octocode tool to the claim type:**
    - Layout and file presence → `structureSearch` or `ghStructure`
    - Literal strings, constants, configuration keys → `localSearch` or `ghSearchCode`
-   - Syntactic patterns (calls, decorators, shapes) → `astSearch`
+   - Syntactic patterns (calls, decorators, shapes) → `structureSearch` `match`
    - Type-checked definitions, references, call hierarchy → `lspSearch`
    - Cross-module importers, cycles, change reach → `octocode-graph` (`query_graph`, `diff_graph`)
    - Byte-level behavioral proof → `localFetch` or `ghGetFileContent` (citing exact `startLine`–`endLine` and revision SHA)
@@ -517,7 +517,7 @@ Every tool envelope—and every normalized adapter wrapping Octocode's [result r
 
 **Cloud-stateless versus isolated-checkout deployments:**
 - *Stateless cloud workers* run `OCTOCODE_TOOLS_PRESET=github` with `OCTOCODE_STORAGE_MODE=memory` and pair remote GitHub reads with `@octocodeai/octocode-graph` (`query_graph`) so workers need zero host disk checkouts.
-- *Isolated-checkout workers* enable `ghCloneRepo` + `OCTOCODE_TOOLS_PRESET=local` (and `OCTOCODE_LSP_TRUST_FETCHED_CODE=true` inside disposable sandboxes; [Security](SECURITY.md#trust-for-project-code)) to unlock full `lspSearch` call hierarchies and `astSearch` over cloned repositories.
+- *Isolated-checkout workers* enable `ghCloneRepo` + `OCTOCODE_TOOLS_PRESET=local` (and `OCTOCODE_LSP_TRUST_FETCHED_CODE=true` inside disposable sandboxes; [Security](SECURITY.md#trust-for-project-code)) to unlock full `lspSearch` call hierarchies and `structureSearch` `match` over cloned repositories.
 
 `[stance]` **Author lane prompts against capabilities rather than hardcoded tool names** where possible: tool schemas and server instructions supply exact parameter names at bind time, keeping lane prompts resilient across major engine upgrades ([Octocode 20 upgrade](V20.md)).
 

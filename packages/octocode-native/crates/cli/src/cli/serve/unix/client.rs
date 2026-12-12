@@ -89,7 +89,7 @@ pub(in crate::cli) async fn call(
 ) -> Option<u8> {
     let remote = Remote::resolve_cli(loaded, mode.json)?;
     match remote.call_cli(tool, input, mode.json, true).await? {
-        Answered::Printed(printed) => Some((*printed).print(mode)),
+        Answered::Printed(printed) => Some((*printed).print()),
         Answered::Exit(code) => Some(code),
     }
 }

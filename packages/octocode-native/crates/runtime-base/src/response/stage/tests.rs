@@ -184,6 +184,56 @@ fn a_warning_every_row_states_is_said_once_and_the_rest_stay_on_their_rows() {
     );
 }
 
+/// A value is left out only beside the field it repeats, as served: a
+/// references row's `matchCount` repeats `pagination.total` on one page of
+/// several; the one page that holds every reference has no `pagination`, and
+/// a floor states no `total`, so there the row states its count. A tool that
+/// sizes a row measures what it serves.
+#[test]
+fn a_count_is_left_out_only_beside_the_total_it_repeats() {
+    let row = |pagination: Value| {
+        json!({
+            "matchedFiles": 1,
+            "files": [{"path": "src/lib.rs", "matchCount": 8, "matchedLines": [1, 2, 3]}],
+            "matchCount": 8,
+            "pagination": pagination,
+        })
+    };
+    let served = |row: Value| {
+        let mut response = crate::test_support::staged_response(ToolId::LspSearch, vec![row]);
+        response["results"][0]["data"].take()
+    };
+    for (page, block) in [
+        (
+            "the one page",
+            json_fixture(
+                r#"{"unit": "matches", "offset": 0, "length": 8, "total": 8, "hasMore": false}"#,
+            ),
+        ),
+        (
+            "a floor",
+            json_fixture(
+                r#"{"unit": "matches", "offset": 0, "length": 3, "total": 8, "countScope": "loaded", "hasMore": true}"#,
+            ),
+        ),
+    ] {
+        let row = row(block);
+        let data = served(row.clone());
+        assert!(data.get("pagination").is_none(), "{page}: {data}");
+        assert_eq!(data["matchCount"], 8, "{page}: {data}");
+        assert_eq!(
+            crate::response::read_share::published_row_chars(ToolId::LspSearch, &row),
+            octocode_engine::json_size::utf16_units(&data).expect("size"),
+            "{page}: sized as served: {data}"
+        );
+    }
+    let data = served(row(json_fixture(
+        r#"{"unit": "matches", "offset": 0, "length": 3, "total": 8, "hasMore": true}"#,
+    )));
+    assert_eq!(data["pagination"]["total"], 8, "{data}");
+    assert!(data.get("matchCount").is_none(), "said once: {data}");
+}
+
 /// A saved page whose content no longer matches the snapshot its cursor
 /// names (the stored response changed under it) cannot be cut: that is a
 /// page to restart, not a failure of the worker.

@@ -104,6 +104,21 @@ impl NativeLspClient {
         ))
     }
 
+    /// Whether `file_path` is open on this server and a caller's wait after
+    /// its open ended short of a timeout ([`Self::open_document_and_wait`]):
+    /// the load that open may have started is over, so a request on the file
+    /// owes no load wait, whatever work the server begins later.
+    pub fn has_loaded_document(&self, file_path: &str) -> bool {
+        let Ok(uri) = crate::uri::path_to_uri(file_path) else {
+            return false;
+        };
+        self.inner
+            .open_docs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .waited(&uri)
+    }
+
     /// What the server says is wrong with it right now: while it does, what it
     /// answers may be incomplete or wrong.
     pub fn health(&self) -> Option<ServerHealth> {
@@ -283,8 +298,7 @@ impl NativeLspClient {
             Some(Readiness::ProgressIdle | Readiness::SilentServer) => return true,
         };
         let left = deadline.map(|deadline| {
-            let left = deadline.saturating_duration_since(self.inner.clock.now());
-            u32::try_from(left.as_millis()).unwrap_or(u32::MAX)
+            u32::try_from(self.inner.clock.millis_until(deadline)).unwrap_or(u32::MAX)
         });
         let budget = left.map_or(owed, |left| owed.min(left));
         let _activity = self.lease();

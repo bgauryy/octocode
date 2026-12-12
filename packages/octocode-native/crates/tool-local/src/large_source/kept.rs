@@ -6,11 +6,13 @@
 //! A match scan's hit lines are kept beside its pass. They are a pure function
 //! of the bytes the digest names and of the whole read, so their key holds all
 //! of it, with the scanner; they are served only while [`current`] holds.
+use super::error::ReadError;
 use super::hits::KeptHits;
-use super::proven::Proven;
+use super::proven::{Extent, Proven};
 use super::window::Opened;
 use octocode_contract_types::LocalFetchQuery;
 use octocode_engine::stamp::{SourceStamp, cache_stamp};
+use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::security::scan::ContentScan;
 use octocode_tools_shared::page_memo::PageMemo;
 use octocode_tools_shared::source_view::local_fetch_query;
@@ -25,6 +27,9 @@ pub(super) struct Kept {
 
 static STORE: PageMemo<Arc<Kept>> = PageMemo::new();
 static HITS: PageMemo<Arc<KeptHits>> = PageMemo::reusable();
+/// Where the lines of a read that pages a line in bytes sit in its source: a
+/// later page of it does not read their edges again.
+static EXTENTS: PageMemo<Extent> = PageMemo::new();
 
 fn policy(scan: &dyn ContentScan) -> Option<String> {
     Some(format!("{:?}", scan.kept()?.limits()))
@@ -139,4 +144,31 @@ pub(super) fn keep_hits(
         let bytes = hits.weight();
         HITS.put(slot(&key, path), policy, bytes, Arc::new(hits));
     }
+}
+
+/// The [`Extent`] of lines `first..=last` in `source`, whose bytes `proven`
+/// proved with their `total_lines` lines: a pure function of the bytes its
+/// digest names, so it is found once and kept by them.
+pub(super) fn extent(
+    source: &Opened<'_>,
+    (proven, total_lines): (&Proven, usize),
+    (first, last): (usize, usize),
+    cancel: &impl CancellationCheck,
+) -> Result<Option<Extent>, ReadError> {
+    let lines = (first, last.min(total_lines));
+    let key = slot(
+        &serde_json::json!([proven.digest, lines]).to_string(),
+        source.path,
+    );
+    let policy = policy(source.scan);
+    if let Some(policy) = &policy
+        && let Some(extent) = EXTENTS.get(&key, policy, |extent| *extent)
+    {
+        return Ok(Some(extent));
+    }
+    let extent = proven.extent(source.file, lines, total_lines, cancel)?;
+    if let (Some(policy), Some(extent)) = (policy, extent) {
+        EXTENTS.put(key, policy, std::mem::size_of::<Extent>(), extent);
+    }
+    Ok(extent)
 }

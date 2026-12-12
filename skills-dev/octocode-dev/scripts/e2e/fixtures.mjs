@@ -250,17 +250,22 @@ export function unnumbered(content) {
 }
 
 /**
- * A `[hits]` lead row as `{start, end, name, hits}`: `S-E:name (hits a, b)` for a run of hits inside one
- * declaration, `F:(hits a, b)` (no end, no name) for a run outside any. Undefined for any other row.
+ * A `[hits]` lead row as `{start, end, name, hits}`: on a paged read `S-E:name (hits a, b)` for a run of hits
+ * inside one declaration, `F:(hits a, b)` (no end, no name) for a run outside any; on a one-page read `S-E:name`
+ * (no hits: the body shows each). Undefined for any other row.
  */
 export function hitsLeadRow(row) {
-  const parts = /^(\d+)(?:-(\d+))?:(.*?) ?\(hits (\d+(?:, \d+)*)\)$/.exec(row);
-  return parts
+  const parts = /^(\d+)(?:-(\d+))?:(.*?)(?: ?\(hits (\d+(?:, \d+)*)\))?$/.exec(
+    row
+  );
+  return parts &&
+    (parts[4] !== undefined || (parts[2] !== undefined && parts[3]))
     ? {
         start: Number(parts[1]),
         end: parts[2] === undefined ? undefined : Number(parts[2]),
         name: parts[3] || undefined,
-        hits: parts[4].split(', ').map(Number),
+        hits:
+          parts[4] === undefined ? undefined : parts[4].split(', ').map(Number),
       }
     : undefined;
 }
@@ -382,7 +387,7 @@ export function declarationRow(row) {
 }
 
 /**
- * A match of a hit list (localSearch, astSearch, lspSearch) as its rows `{line, mark, text, tags}`. A hit alone is
+ * A match of a hit list (localSearch, structureSearch match, lspSearch) as its rows `{line, mark, text, tags}`. A hit alone is
  * `N:text[ (tags)]`; a hit with context is its numbered window alone (`N-text` context rows, the hit's own `N:` row
  * carrying its tags). A one-line `A-B:kind name (tags)` string is a call or symbol row (`mark: 'span'`, with
  * `end`, `kind` and `name`). An object (a diagnostic, or an older build's row) is one `:` row of its `line` and

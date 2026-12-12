@@ -388,6 +388,7 @@ fn an_expired_entry_is_never_served_before_a_sweep() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::<String>::new(CacheConfig::derived(), Some(dir.path().into()));
     store.put_confirmed(key("old", "x"), "v".into(), 1, volatile(60));
+    assert!(store.get(&key("old", "x")).is_some(), "served while fresh");
     age_disk_entries(dir.path(), 120);
     assert!(store.get(&key("old", "x")).is_none());
 }

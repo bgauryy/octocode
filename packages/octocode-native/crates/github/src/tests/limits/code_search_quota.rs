@@ -27,6 +27,7 @@ async fn search(
                 page: 1,
                 per_page: 5,
                 include_fragments: false,
+                spelling: crate::Spelling::First,
             },
             context,
         )

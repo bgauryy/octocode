@@ -65,7 +65,6 @@ impl<M: Matcher> CollectSink<'_, M> {
                 match_len,
                 value_digest: TextSearchMatch::digest_of(&value),
                 value,
-                count: None,
                 rank: Some(declaration::line_rank(bytes, start)),
                 window_start,
             });
@@ -133,7 +132,6 @@ impl<M: Matcher> CollectSink<'_, M> {
                 match_len: saturating_u32(shown.len()),
                 value_digest: TextSearchMatch::digest_of(&value),
                 value,
-                count: None,
                 rank: None,
                 window_start: None,
             };

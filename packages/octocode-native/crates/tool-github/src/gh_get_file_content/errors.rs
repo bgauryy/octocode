@@ -161,6 +161,26 @@ pub(crate) const LISTED_NOT_READ_HINT: &str =
 pub(crate) const OLD_NAME_NOT_READ_HINT: &str =
     "The tree lists this path, but its read under the repository's old name answered not found.";
 
+/// The one file `at.path` can mean, with the warning of the read that takes
+/// it: the path in another letter case, or the path of the listing entry sent
+/// whole. `None` when the path differs otherwise or the repository was renamed.
+pub(crate) fn one_spelling(at: &RepoPath<'_>, located: &Located) -> Option<(String, String)> {
+    let path = located
+        .found
+        .file
+        .as_deref()
+        .filter(|path| *path != at.path)?;
+    if located.renamed {
+        return None;
+    }
+    let said = if located.found.listing_entry {
+        octocode_tools_shared::root_read::listing_entry_note(path)
+    } else {
+        crate::gh_shared::failure::read_in_its_case(at.path, path)
+    };
+    Some((path.to_owned(), said))
+}
+
 /// A path that did not resolve: the case-corrected file, the nearest
 /// existing directory, or (without a walk answer) the parent directory. A
 /// file the walk found under the very path asked is no case difference:

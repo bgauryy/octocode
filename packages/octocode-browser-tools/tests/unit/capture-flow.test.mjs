@@ -65,11 +65,7 @@ test('native Octocode can search the capture files and fetch exact evidence', ()
       OCTOCODE_NATIVE_BIN: nativeBin,
     };
     const scope = {
-      path: result.files[0],
-      includeHidden: true,
-      includeIgnored: true,
-      matchString: ['Needle'],
-      regexEngine: 'literal',
+      rgCommand: `rg --hidden --no-ignore -F Needle '${result.files[0]}'`,
     };
     const found = spawnSync(
       process.execPath,

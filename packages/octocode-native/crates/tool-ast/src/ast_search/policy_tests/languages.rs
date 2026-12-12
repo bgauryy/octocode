@@ -8,7 +8,7 @@ fn lang_type_is_validated_and_intersected_with_include() {
     let root = Fixture::new();
     root.write("a.ts", "oldCall(x);\n");
     root.write("b.py", "oldCall(x)\n");
-    assert!(octocode_runtime_base::contracts::validate_query("astSearch", json!({"operation":"match","path":root.0,"parser":"klingon","rule":{"pattern":"oldCall($A)"}})).is_err());
+    assert!(octocode_runtime_base::contracts::validate_query("structureSearch", json!({"operation":"match","path":root.0,"parser":"klingon","rule":{"pattern":"oldCall($A)"}})).is_err());
 
     let out = run(
         &root.0,
@@ -37,8 +37,14 @@ fn lang_type_is_validated_and_intersected_with_include() {
         json!({"operation":"match","path":root.0.join("notes.txt"),"rule":{"pattern":"oldCall($A)"}}),
     )
     .expect("unsupported single file");
-    assert_eq!(unsupported["isPartial"], true, "{unsupported}");
-    assert_ne!(unsupported["status"], "empty", "{unsupported}");
+    // A file no grammar reads is named as a directory scan names it.
+    assert_eq!(unsupported["status"], "empty", "{unsupported}");
+    assert_eq!(unsupported["files"], json!([]), "{unsupported}");
+    assert_eq!(
+        unsupported["skippedFormats"],
+        json!({"txt": 1}),
+        "{unsupported}"
+    );
 }
 
 #[test]

@@ -377,11 +377,29 @@ impl GitHubServices {
                     .iter()
                     .any(|&group| at_refs[group].0.same_ref(target))
             };
+            // Nor is a file that read answered at the very commit its ref
+            // resolved to: the same question has the same answer there. One
+            // that answered of another commit (the ref moved in between)
+            // proves nothing at this one.
+            let spoken_for =
+                |target: &gh_get_file_content::WarmTarget, path: &str, commit: &str| {
+                    at_refs.iter().enumerate().any(|(group, (read, _))| {
+                        read.same_ref(target) && ahead.spoke_for(group, path, commit)
+                    })
+                };
             let commits = warm
                 .files
                 .iter()
                 .filter(|(target, _)| !unanswered(target))
-                .filter_map(|(target, paths)| Some((target, paths, commit_of(target)?)))
+                .filter_map(|(target, paths)| {
+                    let commit = commit_of(target)?;
+                    let paths = paths
+                        .iter()
+                        .filter(|path| !spoken_for(target, path, &commit))
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    (!paths.is_empty()).then_some((target, paths, commit))
+                })
                 .collect::<Vec<_>>();
             let groups = commits
                 .iter()

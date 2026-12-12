@@ -298,7 +298,7 @@ fn text_search_query(name: &str, path: &str) -> Option<LocalSearchQueryContent> 
     let pattern = octocode_engine::text::word_pattern(name);
     Some(LocalSearchQueryContent {
         case_mode: CaseMode::Sensitive,
-        regex_engine: RegexEngine::Rust,
+        regex_engine: Some(RegexEngine::Rust),
         ..octocode_tools_shared::source_view::extraction::text_search_query(path, &[&pattern])?
     })
 }

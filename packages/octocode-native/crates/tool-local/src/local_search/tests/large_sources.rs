@@ -128,8 +128,7 @@ fn a_row_of_a_source_past_the_whole_file_ceiling_is_the_reads_line() {
                     r#"{
                         "matchString": ["[\"`][^\"`]*[\"`]"],
                         "regexEngine": "rust",
-                        "view": "matchOnly",
-                        "limit": 40
+                        "view": "matchOnly"
                     }"#,
                 ),
             ),

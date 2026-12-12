@@ -81,7 +81,6 @@ mod fs_query;
 pub(crate) mod fs_resume;
 mod graph_scan;
 mod ignore;
-mod line_scope;
 mod local_index;
 mod test_code;
 mod text_search;
@@ -94,14 +93,12 @@ pub use fs_query::{
 pub use fs_resume::{WalkCursor, WalkTally};
 pub use graph_scan::{GraphFactsScanDiagnostic, GraphFactsScanOptions, GraphLanguageGlob};
 pub use ignore::IgnorePolicy;
-pub use line_scope::{LineScope, LineSpansOfBytes};
 pub use local_index::{IndexPersistence, PersistedFileIndex, PersistedFilter};
 pub use test_code::{PathTest, TestCodeExcluded, TestCodeScope, WHOLE_FILE, wholly_left_out};
 pub use text_search::{
     BinaryExtensionCount, CapReason, CaseRule, DECLARATION_RANK, DeferredInspector, FileCounts,
     GrownFile, InspectDeferred, JudgeHeld, JudgeHeldSource, JudgeSource, PatternSyntax, RowWindow,
     SearchContext, SearchOutput, SearchSort, SearchedSource, ServedText, SourceJudge, SourceValues,
-    SpanValues, TextSearchFile, TextSearchMatch, TextSearchOptions, TextSearchResult,
-    TextSearchStats,
+    TextSearchFile, TextSearchMatch, TextSearchOptions, TextSearchResult, TextSearchStats,
 };
 pub use walk_snapshot::{SkipReason, SnapshotStep, WalkSnapshot};

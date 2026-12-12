@@ -65,7 +65,7 @@ async fn local_page_channels_walk_exactly_once() {
             "localSearch",
             json_fixture(
                 r#"{
-                    "queries": [{"path": "src", "matchString": ["caller"]}],
+                    "queries": [{"rgCommand": "rg -i caller src"}],
                     "responseChars": 1000
                 }"#,
             ),

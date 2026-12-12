@@ -4,9 +4,9 @@ Load to ask for the least that answers, or to judge unread material with `clasif
 
 | Needed evidence | Select |
 |---|---|
-| File names | `localSearch view:files`; `ghSearchCode fields:[path]`; `structureSearch view:paths` |
-| Counts or distinct values | `localSearch` `view:"countLines"`, `view:"countMatches"` (whole scope, exact totals; a content page's total is a floor until its scan covered the scope), or `view:"matchOnly"` + `unique:"count"` |
-| Outline | `localFetch view:symbols`; large code: filtered `astSearch` symbols |
+| File names | `localSearch` `{"rgCommand":"rg -l …"}`; `ghSearchCode fields:[path]`; `structureSearch view:paths` |
+| Counts or distinct values | `localSearch` `{"rgCommand":"rg -c …"}` (lines per file) or `rg --count-matches …` (whole scope, exact totals; a content page's total is a floor until its scan covered the scope); distinct values: `rg -o …`, counted over every page |
+| Outline | `localFetch view:symbols`; large code: filtered `structureSearch` symbols |
 | One declaration | Unique `matchString` + `block:true`, or AST span → `ranges` |
 | Neighboring lines | `matchString` + `contextLines`; reuse search case, whole-word and regex options |
 | Several known spans | One `ranges:[{startLine,endLine},…]` read |

@@ -8,27 +8,6 @@ use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::query_row;
 use serde_json::{Value, json};
 
-/// Keywords are ANDed literal terms: a bare GitHub boolean operator (`OR`,
-/// `NOT`, `AND`, as GitHub spells them) standing as a word of a keyword
-/// would be searched as a word (quoted into a phrase) and silently empty
-/// the search, so it is refused, naming the operator and the one way to ask
-/// for alternatives.
-pub fn reject_boolean_keywords<S: AsRef<str>>(keywords: &[S]) -> Result<(), ProviderError> {
-    let operator = keywords
-        .iter()
-        .flat_map(|keyword| keyword.as_ref().split_whitespace())
-        .find_map(|word| ["OR", "NOT", "AND"].into_iter().find(|op| word == *op));
-    match operator {
-        Some(operator) => Err(ProviderError::new(
-            ProviderErrorKind::Validation,
-            format!(
-                "keywords are ANDed literal terms; {operator} is no operator here: run one search per alternative"
-            ),
-        )),
-        None => Ok(()),
-    }
-}
-
 /// Results GitHub search reaches for one query, however many match.
 pub(crate) const SEARCH_RESULT_CAP: usize = octocode_github::SEARCH_RESULT_CAP;
 

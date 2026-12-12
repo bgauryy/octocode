@@ -71,6 +71,7 @@ mod edges;
 mod kept_matches;
 mod kept_pass;
 mod long_lines;
+mod page_cost;
 mod reads;
 mod scans;
 mod secrets;

@@ -40,7 +40,7 @@ Load when classifying code as dead, duplicate, kludge, bloat, or tangled structu
 
 ## Spaghetti
 
-Next step depends on flags, nested special cases, or cross-phase jumps; a long straight procedure is not spaghetti. High confidence only after reading the body, `astSearch` on its branch, loop, try shape, and `lspSearch` callers for passed flags; length, one `if`, or size proves nothing.
+Next step depends on flags, nested special cases, or cross-phase jumps; a long straight procedure is not spaghetti. High confidence only after reading the body, `structureSearch` `match` on its branch, loop, try shape, and `lspSearch` callers for passed flags; length, one `if`, or size proves nothing.
 
 - Branch proven unreachable by callers, entrypoints, config → remove; move a phase without adding a branch.
 - Else report class `spaghetti` (not safe to delete) with file, line range, signals: inner nested branch decides a different job (fused phases); boolean, mode, or enum set in one region, read in a distant branch; decision retested after a branch settled it; exception, labeled break, or callback jumping phases; cleanup typechecks only after a new flag, wrapper, condition, or copy (weaving).

@@ -120,7 +120,7 @@ async fn a_key_behind_any_lead_is_hidden_in_every_read_and_search_row() {
         let around = call(
             &runtime,
             "localSearch",
-            json!({"path": path, "matchString": ["PRIVATE KEY"], "view": "content", "contextLines": {"before": 3, "after": 3}}),
+            json!({"rgCommand": format!("rg -C 3 'PRIVATE KEY' '{}'", path.display())}),
         )
         .await
         .expect("search");
@@ -131,11 +131,11 @@ async fn a_key_behind_any_lead_is_hidden_in_every_read_and_search_row() {
             "{lead:?}: {data}"
         );
         assert_eq!(data["redacted"], Value::Bool(true), "{lead:?}: {data}");
-        for view in ["content", "matchOnly"] {
+        for flags in ["", "-o"] {
             let found = call(
                 &runtime,
                 "localSearch",
-                json!({"path": path, "matchString": [&BODY[1][..20]], "view": view}),
+                json!({"rgCommand": format!("rg -F {flags} '{}' '{}'", &BODY[1][..20], path.display())}),
             )
             .await
             .expect("search");
@@ -170,7 +170,7 @@ async fn bulleted_prose_and_a_file_tree_are_served_as_written() {
     let found = call(
         &runtime,
         "localSearch",
-        json!({"path": path, "matchString": ["•", "├──"], "view": "content"}),
+        json!({"rgCommand": format!("rg -i -e '•' -e '├──' '{}'", path.display())}),
     )
     .await
     .expect("search");

@@ -1,7 +1,7 @@
 //! A streamed window's page mapped back to the whole file: positions,
 //! totals, digest, out-of-range pages and continuations.
 
-use super::window::WindowSpan;
+use super::window::{Selection, WindowSpan};
 use super::{Streamed, WINDOW_LINES, line_chunk_query};
 use octocode_contract_types::{LocalFetchQuery, ReadProgressUnit};
 use octocode_engine::num::saturating_usize;
@@ -43,6 +43,7 @@ pub(super) fn past_end_row(
             next_offset: None,
             resume_line: None,
             placed: None,
+            in_bytes: None,
         }),
         out_of_range: true,
         next: Some(next),
@@ -92,12 +93,14 @@ pub(super) fn join_warning(warnings: &mut Vec<String>, warning: String) {
 /// `next_offset` (counted in the read's own lines: the file's for a
 /// `chunked` read, the range's otherwise), so the next window starts where
 /// the page ended and the offset never resets at a window boundary. A byte
-/// page continues in the bytes of the lines its window was cut from (its
-/// offset counts from their start, as an in-memory read's does).
+/// page continues in the bytes the read selects (the range's from its first
+/// line, the file's for a chunk), as an in-memory read's does, when the pass
+/// placed its window in them (`selection`); else in the bytes of the lines
+/// its window was cut from.
 pub(super) fn continue_window(
     q: &LocalFetchQuery,
     result: &mut LocalFetchResult,
-    streamed: &Streamed,
+    (streamed, selection): (&Streamed, Selection),
     span: WindowSpan,
     next_offset: Option<usize>,
 ) -> Result<(), String> {
@@ -112,16 +115,35 @@ pub(super) fn continue_window(
     {
         local_fetch_query::set_path(&mut inner.query, local_fetch_query::path(q))
             .map_err(|error| error.to_string())?;
-        // The byte pages count from the window's first line and run to the
-        // read's last line (the file's for a chunk, the range's otherwise), not
-        // the window's: the line walk they hand back to goes on to that line.
+        // The byte pages run to the read's last line (the file's for a chunk,
+        // the range's otherwise), not the window's: the line walk they hand
+        // back to goes on to that line. They count from the read's first line
+        // (the file's for a chunk), the window's offset moved by the bytes of
+        // the lines before the window.
         let read_last = if chunked {
             streamed.total_lines
         } else {
             span.requested_last.min(streamed.total_lines)
         };
-        local_fetch_query::set_line_span(&mut inner.query, span.first, read_last)
+        let read_first = if chunked { 1 } else { span.origin };
+        let before = selection
+            .start
+            .zip(streamed.file.at)
+            .and_then(|(start, at)| at.checked_sub(start));
+        let offset = local_fetch_query::offset(&inner.query).unwrap_or(0);
+        let (first, offset) = match before {
+            Some(before) => (read_first, offset + before),
+            None => (span.first, offset),
+        };
+        local_fetch_query::set_line_span(&mut inner.query, first, read_last)
             .map_err(|error| error.to_string())?;
+        local_fetch_query::set_progress(
+            &mut inner.query,
+            Some(octocode_contract_types::ReadProgress {
+                unit: ReadProgressUnit::Bytes,
+                offset: wire_count(offset),
+            }),
+        );
         local_fetch_query::set_snapshot(&mut inner.query, Some(snapshot))
             .map_err(|error| error.to_string())?;
         return Ok(());
@@ -156,6 +178,70 @@ pub(super) fn continue_window(
         (None, None) => {}
     }
     Ok(())
+}
+
+/// A page of a read that pages a line in bytes, stated in the bytes the read
+/// selects as it serves them (`selection`: the whole file for a chunk), as an
+/// in-memory read states every page of such a read: a byte page at its place
+/// among them, a line page (file lines `served`) as the bytes of its lines.
+/// Every window and continuation of the read then counts in one coordinate,
+/// under the selection's one total. Only the stated window changes: the
+/// page's continuation keeps its own offsets.
+pub(super) fn state_in_selection(
+    result: &mut LocalFetchResult,
+    streamed: &Streamed,
+    served: (usize, usize),
+    selection: Selection,
+) {
+    let (Some(at), Some(start), Some(end)) = (streamed.file.at, selection.start, selection.end)
+    else {
+        return;
+    };
+    let (Some(total), false) = (end.checked_sub(start), result.out_of_range) else {
+        return;
+    };
+    let Some(page) = result.pagination.as_mut() else {
+        return;
+    };
+    match page.unit {
+        // Its offset counts from the window's requested lines' first byte.
+        ReadProgressUnit::Bytes => {
+            page.placed = (at + page.offset)
+                .checked_sub(start)
+                .map(|offset| (offset, total));
+        }
+        ReadProgressUnit::Lines => {
+            // The window holds its lines from its first byte on.
+            let window = streamed.window.as_slice();
+            let Some(first) = served
+                .0
+                .checked_sub(streamed.first)
+                .and_then(|lines| advance_lines(window, 0, lines))
+            else {
+                return;
+            };
+            let last = advance_lines(window, first, (served.1 + 1).saturating_sub(served.0))
+                .unwrap_or(window.len());
+            let Some(offset) = (at + streamed.origin.base + first).checked_sub(start) else {
+                return;
+            };
+            page.in_bytes = Some(octocode_tools_shared::source_view::types::ByteWindow {
+                offset,
+                length: last - first,
+                total,
+            });
+        }
+    }
+}
+
+/// The byte of `window` where the line `count` lines after the one starting
+/// at `at` starts (its length after its last line), or `None` past that.
+fn advance_lines(window: &[u8], mut at: usize, count: usize) -> Option<usize> {
+    for _ in 0..count {
+        let rest = window.get(at..).filter(|rest| !rest.is_empty())?;
+        at = memchr::memchr(b'\n', rest).map_or(window.len(), |end| at + end + 1);
+    }
+    Some(at)
 }
 
 /// The first and last file lines a page served.

@@ -253,10 +253,13 @@ fn walk_lines(
         let content = page.content.clone().expect("a page");
         match &page.pagination {
             Some(bytes) if bytes.unit == ReadProgressUnit::Bytes => {
+                // The window the page states: a page cut from a window of
+                // the range states its place in the range's bytes.
+                let offset = bytes.placed.map_or(bytes.offset, |(offset, _)| offset);
                 if let Some(expected) = expected {
-                    assert_eq!(bytes.offset, expected, "page {at}: no gap and no repeat");
+                    assert_eq!(offset, expected, "page {at}: no gap and no repeat");
                 }
-                expected = bytes.has_more.then_some(bytes.offset + bytes.length);
+                expected = bytes.has_more.then_some(offset + bytes.length);
             }
             _ => expected = None,
         }
@@ -401,4 +404,164 @@ fn a_whole_file_walk_reaches_every_line_once_across_a_long_line() {
     assert_eq!(last_line, total, "the walk reaches the file's last line");
     assert_eq!(shown.len(), text.len(), "every byte once");
     assert!(shown == text, "the source, byte for byte");
+}
+
+/// `query` of `file` walked by every emitted continuation under the row
+/// `share`: each page's wire `pagination`, the file's `totalLines`, and the
+/// pages' text joined.
+fn wire_walk(
+    file: &tempfile::NamedTempFile,
+    query: LocalFetchQuery,
+    share: Option<usize>,
+) -> (Vec<serde_json::Value>, Option<u64>, String) {
+    let (mut next, mut windows, mut total_lines, mut shown) =
+        (query, Vec::new(), None, String::new());
+    loop {
+        let page = fetch(file, &next, share);
+        assert_eq!(page.status, ReadStatus::Success, "{page:?}");
+        let wire = serde_json::to_value(&page).expect("row");
+        total_lines = total_lines.or_else(|| wire["totalLines"].as_u64());
+        windows.push(wire["pagination"].clone());
+        shown.push_str(page.content.as_deref().unwrap_or_default());
+        let Some(call) = page.next.and_then(|next| next.continue_window) else {
+            return (windows, total_lines, shown);
+        };
+        next = call.query;
+        assert!(windows.len() < 5_000, "the walk ends");
+    }
+}
+
+/// A streamed read with a line too long for a line page states every page in
+/// one coordinate, the bytes it selects as served, as an in-memory read of it
+/// does: one `unit` and one `total` (the selected lines' sealed size), each
+/// page starting where the page before it ended, the first at 0 and the last
+/// at the total, whichever window, chunk or byte continuation served it (review: a chunk window's
+/// byte page counted the window's bytes, its continuation the bytes from that
+/// window's first line, and the line pages after it the lines from there, so
+/// the walk changed total twice and repeated offsets). A redaction that
+/// lengthens its line is counted as the bytes it shows.
+#[test]
+fn a_streamed_read_states_every_page_in_the_bytes_it_selects() {
+    let short: String = (1..=200).map(|n| format!("short line {n}\n")).collect();
+    let cookie = format!("Cookie: {}\n", "JSESSIONID=v; ".repeat(20));
+    for head in [short.clone(), format!("{short}{cookie}")] {
+        let mut text = head.clone();
+        let long_line = text.lines().count() + 1;
+        text.push_str(&"z".repeat(40_000));
+        text.push('\n');
+        let mut line = long_line + 1;
+        while text.len() < past_whole() || line < 2 * WINDOW_LINES + long_line {
+            text.push_str(&format!("tail line number {line:07} with padding text\n"));
+            line += 1;
+        }
+        let file = temp(text.as_bytes());
+        // A settled file's pass is kept: later pages read from it.
+        octocode_engine::stamp::settle_written_so_far();
+        let sealed = octocode_tools_shared::source_view::prepare::sealed_view(
+            text.as_bytes(),
+            file.path(),
+            &octocode_runtime_base::security::ContentSecurity::new(),
+        )
+        .expect("sealed")
+        .text
+        .into_owned();
+        assert_eq!(
+            sealed.len() > text.len(),
+            head.contains("Cookie"),
+            "only the cookie's redactions lengthen the view"
+        );
+        let total_lines = line - 1;
+        for (first, last) in [
+            (1, total_lines),
+            (long_line - 50, total_lines),
+            (long_line - 100, long_line + 100),
+            (long_line, long_line),
+        ] {
+            let selected: String = sealed
+                .split_inclusive('\n')
+                .skip(first - 1)
+                .take(last + 1 - first)
+                .collect();
+            let read = if first == 1 && last == total_lines {
+                serde_json::json!({"path":file.path()})
+            } else {
+                serde_json::json!({"path":file.path(),"ranges":[{"startLine":first,"endLine":last}]})
+            };
+            for share in [None, Some(20_000)] {
+                let (windows, file_lines, shown) = wire_walk(&file, query(read.clone()), share);
+                let at = format!("lines {first}-{last} at {share:?}: {windows:?}");
+                let units: std::collections::BTreeSet<&str> = windows
+                    .iter()
+                    .map(|page| page["unit"].as_str().expect("a text window"))
+                    .collect();
+                assert_eq!(units.len(), 1, "one unit, {at}");
+                let totals: std::collections::BTreeSet<u64> = windows
+                    .iter()
+                    .map(|page| page["total"].as_u64().or(file_lines).expect("a total"))
+                    .collect();
+                assert_eq!(totals.len(), 1, "one total, {at}");
+                let total = *totals.first().expect("a total");
+                assert_eq!(
+                    total,
+                    selected.len() as u64,
+                    "the selection's served bytes, {at}"
+                );
+                let mut end = 0;
+                for page in &windows {
+                    assert_eq!(page["offset"].as_u64(), Some(end), "contiguous, {at}");
+                    end += page["length"].as_u64().expect("length");
+                }
+                assert_eq!(end, total, "the walk ends at its total, {at}");
+                assert!(shown == selected, "the served selection, once, {at}");
+            }
+        }
+    }
+}
+
+/// A streamed read of several `ranges` whose middle one holds a line too
+/// long for a line page reaches every selected row once, in order, as an
+/// in-memory read of the same ranges does.
+#[test]
+fn a_streamed_multi_range_walk_reaches_every_selected_row_once() {
+    let mut lines: Vec<String> = (1..=100)
+        .map(|n| match n {
+            50 => (0..4_500).map(|at| format!("{at:08};")).collect(),
+            _ => format!("line {n}"),
+        })
+        .collect();
+    let mut size: usize = lines.iter().map(|line| line.len() + 1).sum();
+    while size < past_whole() {
+        let line = format!("tail line number {:07} with padding text", lines.len() + 1);
+        size += line.len() + 1;
+        lines.push(line);
+    }
+    let file = temp(format!("{}\n", lines.join("\n")).as_bytes());
+    octocode_engine::stamp::settle_written_so_far();
+    for ranges in [
+        vec![(1, 5), (45, 55), (90, 95)],
+        vec![(1, 5), (10, 12), (45, 55), (90, 95)],
+    ] {
+        let selected: Vec<&str> = ranges
+            .iter()
+            .flat_map(|&(first, last)| lines[first - 1..last].iter().map(String::as_str))
+            .collect();
+        let read = query(serde_json::json!({
+            "path": file.path(),
+            "ranges": ranges
+                .iter()
+                .map(|&(first, last)| serde_json::json!({"startLine": first, "endLine": last}))
+                .collect::<Vec<_>>(),
+        }));
+        for share in [None, Some(20_000)] {
+            let (windows, _, shown) = wire_walk(&file, read.clone(), share);
+            let rows: Vec<&str> = shown
+                .lines()
+                .filter(|line| !(line.starts_with("... [lines ") && line.ends_with("] ...")))
+                .collect();
+            assert_eq!(
+                rows, selected,
+                "every selected row once, in order, {ranges:?} at {share:?}: {windows:?}"
+            );
+        }
+    }
 }

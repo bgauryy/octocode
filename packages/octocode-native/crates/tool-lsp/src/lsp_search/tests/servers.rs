@@ -225,7 +225,7 @@ async fn markdown_without_a_server_offers_supported_source_recovery() {
     let result = run_row(row, &paths, &super::super::LspExecutionConfig::with_path()).await;
     assert_eq!(result["errorCode"], "serverUnavailable", "{result}");
     let message = result["error"].as_str().expect("error");
-    assert!(!message.contains("astSearch"), "{result}");
+    assert!(!message.contains("structureSearch"), "{result}");
     assert!(
         message.contains("localSearch") && message.contains("localFetch"),
         "{result}"
@@ -434,8 +434,8 @@ async fn workspace_symbols_are_filed_under_their_files() {
     assert!(rows >= 3 && seen.len() >= 2, "{result}");
 }
 
-/// Declaration kinds speak the vocabulary localSearch and astSearch name the
-/// same declaration with (the syntax declaration kinds astSearch's
+/// Declaration kinds speak the vocabulary localSearch and structureSearch name the
+/// same declaration with (the syntax declaration kinds structureSearch's
 /// symbolKinds takes): a type alias is `type`, a trait `trait`, a data
 /// member `property`.
 #[test]

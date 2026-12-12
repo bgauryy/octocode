@@ -40,9 +40,9 @@ scorecard; their owners keep the details.
 
 ## Rules
 
-- **Scripts own exact, repeated work; you own the judgment.** Pins, page walks, transcript tallies and the graph
-  battery run as checked-in scripts (`dev pin`, `dev walk`, `harness-tally.mjs`, `battery.mjs`). Call the tool,
-  read the answer, decide; do not write throwaway drivers that hard-code inputs.
+- **You check, not a script.** Ask a real question, call the tool, read the answer, decide, and follow what looks
+  wrong. The lists here are prompts for that review, not boxes to tick: skip what does not apply and add what the
+  change makes likely. `dev e2e` is a regression test of known cases; passing it does not replace the review.
 - **Judge the output, not an exit code.** For each call ask: is the answer right, is it on page 1, can the
   next call be made from what is shown, is anything there that the question did not need?
 - **Compare against the lean alternative an expert writes** (`gh … --json/--jq`, `rg -o`, `sed -n`,
@@ -180,14 +180,15 @@ Run first: `dev e2e --tier all --bin <release pin>` ([e2e.mjs](../../skills-dev/
 every tool's cases through the CLI and one MCP session, compares the two, walks every top-level `next`, checks answers
 against the fixture text, `gh api`, the npm registry and OSV, checks listing per preset and flag and the output
 contracts, and fails on any listed `operation` or `view` value no case sends. Exit 0 is required; exit 2 names a
-check this machine could not run. The items below are what it does not cover: behavior judged by reading, on both
+check this machine could not run. GitHub and registry answers come from disk (`dev tape`); the release run adds
+`--live` once, the check that the providers still answer as recorded. The items below are what it does not cover: behavior judged by reading, on both
 surfaces. The per-tool sections below list the calls.
 
 - [ ] Every `operation` and `view` value `schema <tool>` lists, at least once; a value without a visible
   effect is a defect.
 - [ ] Every lead a response prints (`next.*`, `related[]`, hint calls) runs unchanged, is accepted and moves
   the question on; none returns to a call already made.
-- [ ] Languages: one file per language the repository holds. `astSearch` `symbols` lists its declarations,
+- [ ] Languages: one file per language the repository holds. `structureSearch` `symbols` lists its declarations,
   a call pattern finds its calls, `localFetch` `view: symbols` agrees, and with an installed server
   `lspSearch` `definition` and `references` land on the right lines. CommonJS: references to the export of
   `test-utils/fixtures/lsp/cjs-noconfig/a.cjs` find the `require` use in `b.cjs`, not unrelated text.
@@ -236,13 +237,12 @@ surfaces. The per-tool sections below list the calls.
 ### Per tool
 
 #### localSearch
-- Calls: content search in a folder; `view: files`, `filesWithout`, `countMatches` with `limit` and
-  `sort:{"by":"matchCount","order":"desc"}` (sorted by count); `matchOnly` with a regex; `contextLines`; `wholeWord`; `include`/`exclude`; a term that only matches
-  as a regex (expect a hint).
-- Look for: hits grouped by file with line numbers, in walk (name) order; on a content page that has more, no `pagination.total` and no `matchCount` are stated; a hit in a line over 4 KB shows a window with its column.
+- Calls (one `rgCommand` each): content search in a folder (`rg -n PATTERN folder`); `-l` and `--files-without-match`; `-c` (lines per file); `-o` with a regex; `-C 1`; `-w`; `-g GLOB` and `-g '!GLOB'`; `-t TYPE`; a term with regex metacharacters, once with `-F` and once as a regex; `-P` for a lookaround.
+- Look for: hits grouped by file with line numbers, in walk (name) order, or in `--sort path` / `--sortr modified` order when asked; on a content page that has more, a top-level `next` continues it and no `pagination.total` is stated; a hit in a line over 4 KB shows a window with its column.
   Follow the related `localFetch` call to read the whole line. Expect one range per clipped line, grouped by file,
   and no full-line read for ordinary hits.
   Empty rows carry `files: []` and `filesScanned`, no zero counters.
+- Removed: `limit` and the sort by `matchCount` left localSearch; counts come from `-c`, and pages end by response size alone.
 - Compare: the expert command and what "better" means are in [COMPARISONS.md](COMPARISONS.md#localsearch).
 
 #### localFetch
@@ -261,15 +261,15 @@ surfaces. The per-tool sections below list the calls.
   a ranked row's path pasted into `localFetch`.
 - Look for: every directory has its own row; a metric sort shows that one value per row; the parent and child
   filters give different listings.
-- Compare: the expert command and what "better" means are in [COMPARISONS.md](COMPARISONS.md#structuresearch).
-
-#### astSearch
-- Calls: `operation: symbols` on a file and a folder; `match` with a `rule` (kind + has/inside); a bare call
-  pattern `f($$$A)` in Rust where only `x.f(…)` exists; `syntaxTree`.
+- Code-shape calls: `operation: symbols` on a file and a folder; `match` with a `rule` (kind + has/inside); a
+  bare call pattern `f($$$A)` in Rust where only `x.f(…)` exists; `syntaxTree`; a listing field (`nameRegex`)
+  on a `match` row and a `rule` on a `files` row.
 - Look for: matches only of the shape asked (no comments or strings); an empty bare pattern says how many
-  receiver calls exist and offers the rule call.
+  receiver calls exist and offers the rule call; each form refuses the other forms' fields, naming the
+  operations that take them.
 - On a line with two different matching calls, each hit gives its 1-based UTF-16 column, including when a page boundary separates the hits.
-- Compare: the expert command and what "better" means are in [COMPARISONS.md](COMPARISONS.md#astsearch).
+- Compare: the expert commands and what "better" means are in [COMPARISONS.md](COMPARISONS.md#structuresearch)
+  and [code shape](COMPARISONS.md#structuresearch-code-shape).
 
 #### lspSearch
 - Calls: `references`, `definition`, `callers`, `hover`, `documentSymbols`, `workspaceSymbol` on a TS and a
@@ -398,7 +398,7 @@ MCP server. Pass means the behavior below; anything else is a defect with the ca
 
 | Check | Provoke it with | Pass when |
 |---|---|---|
-| **Partial redaction** | a fake token, key and password inside ordinary source lines; a line of several MB that holds one | only the secret part becomes a `[REDACTED-…]` marker; the rest of the line stays; the same marker appears in every view (`localSearch` hits, `matchOnly`, `localFetch` whole, `ranges`, `compact`, `symbols`, a byte window) and on every page, with offsets counted on the redacted text |
+| **Partial redaction** | a fake token, key and password inside ordinary source lines; a line of several MB that holds one | only the secret part becomes a `[REDACTED-…]` marker; the rest of the line stays; the same marker appears in every view (`localSearch` hits, `-o` matched text, `localFetch` whole, `ranges`, `compact`, `symbols`, a byte window) and on every page, with offsets counted on the redacted text |
 | **Large-file masking** | a multi-MB file and a minified one-line file with secrets at the start, middle and end, read in small `responseChars` pages | each page is redacted as it streams; no page or window boundary splits a secret so that part of it shows |
 | **Credential files withheld** | `.env`, `id_rsa`, a credentials store and their backups beside normal files | discovery and reads withhold them by name and say so; a `credentials/` folder of ordinary docs stays readable; graph builds and `clasify` withhold them too |
 | **Symlinks** | a symlink inside the workspace that points outside it, or at a credential file | the target is not read; the refusal names the real reason |

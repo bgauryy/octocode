@@ -7,7 +7,7 @@ use super::query::MatchQuery;
 use super::reads::row_file;
 use super::rows::push_diagnostic;
 use super::types::{ScannedFile, Scope};
-use octocode_contract_types::AstSearchQueryMatch0;
+use octocode_contract_types::StructureSearchQueryMatch;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
 use serde_json::{Value, json};
@@ -36,7 +36,7 @@ fn without_kind(rule: &Value) -> Option<(String, Value)> {
 /// so the file is matched once more for them.
 fn kinds_in(
     file: &ScannedFile,
-    query: &AstSearchQueryMatch0,
+    query: &StructureSearchQueryMatch,
     scope: &Scope,
 ) -> Option<BTreeSet<String>> {
     let kinds = |found: &[octocode_syntax::structural::StructuralDetailedMatch]| {
@@ -50,7 +50,7 @@ fn kinds_in(
     }
     let path = row_file(scope, &json!({"path": file.path}))?;
     let bytes = scope.parse_source(&path).ok()??;
-    let source = super::super::source::matched_text(&path, &bytes).ok()?;
+    let source = super::super::source::parse_text(&path, &bytes).ok()?;
     let parser = Some(file.parser.as_str()).filter(|parser| !parser.is_empty());
     let found = octocode_syntax::structural::search_detailed(
         &source,

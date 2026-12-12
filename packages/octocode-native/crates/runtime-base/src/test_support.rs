@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 // Contract, lead and page-walk checks; the integration tests include the same
 // file (tests/support), so both kinds of test assert one way.
+use crate::contracts::text_query::read_query;
 use crate::contracts::{partial_reasons, validate, validate_output};
 pub mod billing;
 pub mod checks;
@@ -203,6 +204,9 @@ fn publish_for_assertion(tool: &str, output: &Value) -> Value {
         .iter()
         .all(|lead| lead.kind != "continue" || lead.query.get("cursor").is_some())
     {
+        let tool = ToolId::from_name(tool).expect("tool");
+        crate::response::continuations::write_published_text(&mut output, tool)
+            .expect("every published call has its written form");
         return output;
     }
     crate::response::continuations::finalize(

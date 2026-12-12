@@ -24,16 +24,20 @@ pub struct OwnerListing {
 /// them it filters them and keeps reading provider pages until `enough` says
 /// the kept rows fill the page or the listing ends (no Link next): the
 /// request's own cancellation and the transport's pacing bound the reads,
-/// not a page count.
+/// not a page count. A read that goes on past full pages asks for pages that
+/// double in size up to GitHub's largest, so rows the filter leaves out cost
+/// a few requests however small `per` is. A short page with more behind it
+/// keeps the size: a row's place follows from full pages alone, and a larger
+/// page that starts elsewhere would repeat rows.
 pub async fn owner_listing(
     provider: &GitHubProvider,
     (owner, order): (&str, &str),
-    archive: octocode_contract_types::GitHubArchive,
+    archive: octocode_contract_types::KeptRepositories,
     (offset, per): (usize, usize),
     context: &RequestContext,
     enough: &mut (dyn Enough + Send),
 ) -> Result<OwnerListing, ProviderError> {
-    let per = per.max(1);
+    let mut per = per.max(1);
     let mut listing = OwnerListing {
         kept: Vec::new(),
         filtered: Vec::new(),
@@ -63,15 +67,31 @@ pub async fn owner_listing(
         if !has_next || enough.holds(&listing.kept) {
             return Ok(listing);
         }
-        provider_page += 1;
+        (provider_page, per) = if read == per {
+            page_after(provider_page, per)
+        } else {
+            (provider_page + 1, per)
+        };
+    }
+}
+
+/// The provider page (its number and size) that reads on past the full page
+/// `page` of `per` rows: twice the size where a page of that size starts there and
+/// GitHub serves it, else the next page of the same size.
+fn page_after(page: usize, per: usize) -> (usize, usize) {
+    let doubled = per * 2;
+    if page.is_multiple_of(2) && doubled <= octocode_github::MAX_PER_PAGE {
+        (page / 2 + 1, doubled)
+    } else {
+        (page + 1, per)
     }
 }
 
 /// Whether the archive filter keeps `item`.
-fn kept(archive: octocode_contract_types::GitHubArchive, item: &RepositorySearchItem) -> bool {
+fn kept(archive: octocode_contract_types::KeptRepositories, item: &RepositorySearchItem) -> bool {
     match archive {
-        octocode_contract_types::GitHubArchive::Include => true,
-        octocode_contract_types::GitHubArchive::Only => item.archived,
-        octocode_contract_types::GitHubArchive::Exclude => !item.archived,
+        octocode_contract_types::KeptRepositories::Include => true,
+        octocode_contract_types::KeptRepositories::Only => item.archived,
+        octocode_contract_types::KeptRepositories::Exclude => !item.archived,
     }
 }

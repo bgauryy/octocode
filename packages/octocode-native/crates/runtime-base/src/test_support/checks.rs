@@ -4,7 +4,10 @@
     clippy::panic,
     reason = "fixtures for tests, compiled only for them (`test`, `test-support`): a broken fixture fails its test at once"
 )]
-use super::{partial_reasons, publish_for_assertion, validate_output, validate_test_input};
+use super::{
+    ToolId, partial_reasons, publish_for_assertion, read_query, validate_output,
+    validate_test_input,
+};
 use serde_json::Value;
 
 /// No text of `response` says what a partial reason means: a row carries the
@@ -244,13 +247,32 @@ pub fn assert_absent(value: &Value, needle: &str) {
 }
 
 /// Every string under a `path` key of `value`, at any depth (leads included),
-/// in document order.
+/// in document order. A call's query written as its tool's one command is
+/// read as the query it states, so the path the command names counts.
 pub fn paths_in(value: &Value) -> Vec<String> {
     fn visit(value: &Value, out: &mut Vec<String>) {
         match value {
             Value::Array(items) => items.iter().for_each(|item| visit(item, out)),
             Value::Object(map) => {
+                let call = map
+                    .get("tool")
+                    .and_then(Value::as_str)
+                    .and_then(ToolId::from_name)
+                    .zip(
+                        map.get("input")
+                            .and_then(|input| input.get("queries"))
+                            .and_then(Value::as_array),
+                    );
+                if let Some((tool, queries)) = call {
+                    for query in queries {
+                        visit(&read_query(tool, query), out);
+                    }
+                }
                 for (key, child) in map {
+                    if key == "input" && call.is_some() {
+                        // Read above, its queries as their tool reads them.
+                        continue;
+                    }
                     if key == "path"
                         && let Some(path) = child.as_str()
                     {

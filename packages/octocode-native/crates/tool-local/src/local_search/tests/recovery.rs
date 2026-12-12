@@ -234,6 +234,6 @@ fn a_regex_match_limit_names_the_engine_as_the_query_sends_it() {
     assert!(error.message.contains("matching limit"), "{error:?}");
     assert_names_declared_query_fields(
         octocode_runtime_base::id::ToolId::LocalSearch,
-        &error.message,
+        &error.hints.join(" "),
     );
 }

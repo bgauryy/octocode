@@ -1,12 +1,11 @@
 //! The engine walk a local search query asks for.
 use crate::local_search::local_search_query::Multiline;
-use crate::local_search::local_search_query::Unique;
 use crate::local_search::local_search_query::View;
 use octocode_contract_types::CaseMode;
 use octocode_contract_types::LocalSearchQuery;
 use octocode_contract_types::RegexEngine;
 use octocode_engine::types::{
-    CaseRule, PatternSyntax, SearchOutput, SourceValues, SpanValues, TextSearchOptions,
+    CaseRule, PatternSyntax, SearchOutput, SourceValues, TextSearchOptions,
 };
 
 use super::super::super::local_search_query;
@@ -52,8 +51,6 @@ pub(crate) fn search_options(
         pattern: local_search_query::pattern(query).to_owned(),
         terms: None,
         test_code: None,
-        line_scope: local_search_query::key_path(query)
-            .map(crate::local_search::key_scope::line_scope),
         syntax: match local_search_query::regex_mode(query) {
             RegexEngine::Literal => PatternSyntax::Literal,
             RegexEngine::Rust => PatternSyntax::Regex,
@@ -69,34 +66,15 @@ pub(crate) fn search_options(
         multiline: Some(multiline != Multiline::Off),
         multiline_dotall: Some(multiline == Multiline::Dotall),
         output: match view {
-            // A ranking's candidates are the files with a hit.
-            View::Files | View::Relevance => SearchOutput::FilesWithMatch,
+            View::Files => SearchOutput::FilesWithMatch,
             View::FilesWithout => SearchOutput::FilesWithoutMatch,
             View::CountLines => SearchOutput::CountLines,
             View::CountMatches => SearchOutput::CountMatches,
-            View::MatchOnly => SearchOutput::Spans(match local_search_query::unique(query) {
-                Unique::Off => SpanValues::Every,
-                Unique::List => SpanValues::Unique,
-                Unique::Count => SpanValues::Counted,
-            }),
+            View::MatchOnly => SearchOutput::Spans,
             View::Content => SearchOutput::Lines,
         },
         context: local_search_query::context(query),
         lang_type: local_search_query::file_type(query).map(str::to_owned),
-        file_contains_all: Some(
-            local_search_query::file_has(query)
-                .iter()
-                .map(std::string::ToString::to_string)
-                .collect(),
-        )
-        .filter(|terms: &Vec<String>| !terms.is_empty()),
-        file_contains_none: Some(
-            local_search_query::file_lacks(query)
-                .iter()
-                .map(std::string::ToString::to_string)
-                .collect(),
-        )
-        .filter(|terms: &Vec<String>| !terms.is_empty()),
         include: Some(local_search_query::include(query).to_vec())
             .filter(|include| !include.is_empty()),
         // Credential-named files are withheld, and generated files skipped
@@ -113,8 +91,7 @@ pub(crate) fn search_options(
         // The call's own rules, set where the search is planned.
         global_ignore: octocode_engine::search::walk::GlobalIgnore::default(),
         max_depth: local_search_query::max_depth(query),
-        // The engine owns the order: a matchCount order ranks files by their
-        // occurrences in every view, a files view's too.
+        // The engine owns the order.
         sort: local_search_query::sort(query),
         sort_reverse: local_search_query::reverse(query),
         // Every matched file is collected, in the engine sort order above:
@@ -128,7 +105,9 @@ pub(crate) fn search_options(
         // A scan small enough to store for later pages keeps the digest of
         // each matched file from the read that searched it (see `manifest`).
         values: SourceValues::Deferred,
-        inspect_deferred: Some(super::super::super::verify::scan_inspector()),
+        inspect_deferred: Some(super::super::super::verify::scan_inspector(
+            local_search_query::minify(query),
+        )),
         // A content row of a line no byte page of a read is sure to hold
         // whole shows the text around each hit, as a read's match walk of
         // that line does; the line whole is that read's.

@@ -70,7 +70,8 @@ test('changes to real examples fail for stale fields and invalid plan operations
   await assert.rejects(
     validateExample({
       ...native,
-      body: native.body.replaceAll('matchString', 'pattern'),
+      // The field localSearch took before its one command: refused.
+      body: native.body.replaceAll('rgCommand', 'matchString'),
     })
   );
   const run = examples.find(

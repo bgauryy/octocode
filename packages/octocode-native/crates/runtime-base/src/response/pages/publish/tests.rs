@@ -1,6 +1,7 @@
 use super::*;
 use octocode_test_support::json_fixture;
-use serde_json::json;
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 
 #[test]
 fn a_complete_first_page_states_no_block_and_every_other_page_does() {
@@ -165,24 +166,23 @@ fn a_section_block_that_counts_rows_states_no_unit() {
 
 #[test]
 fn reasons_the_rows_share_state_each_row_partial_once() {
-    // Every row's reasons went to `shared.data`, which each row reads: no
-    // row states `isPartial` beside them.
-    let mut output = json_fixture(
-        r#"{
-            "results": [
-                {"index": 0, "data": {"isPartial": true, "artifacts": [1]}},
-                {"index": 1, "data": {"isPartial": true, "artifacts": [2]}}
-            ],
-            "shared": {"data": {"partialReasons": ["providerResultCap"]}}
-        }"#,
+    // The reasons every row states go to `shared.data`, which each row
+    // reads: no row states `isPartial` beside them.
+    let row = |path: &str| {
+        json!({"isPartial": true, "partialReasons": ["parseRecovered"], "matchCount": 1,
+            "files": [{"path": path, "matches": [{"line": 1, "value": "x"}]}]})
+    };
+    let output = crate::test_support::staged_response(
+        ToolId::StructureSearch,
+        vec![row("a.rs"), row("b.rs")],
     );
-    publish_rows(&mut output);
     for row in output["results"].as_array().expect("rows") {
         assert!(row["data"].get("isPartial").is_none(), "{output}");
     }
     assert_eq!(
         output["shared"]["data"]["partialReasons"],
-        json_fixture(r#"["providerResultCap"]"#)
+        json_fixture(r#"["parseRecovered"]"#),
+        "{output}"
     );
 }
 
@@ -730,4 +730,402 @@ fn echo_units_are_what_dropping_the_echoes_removes() {
         );
     }
     assert!(removed_any);
+}
+
+/// A run or a job read on a fresh page drops what echoes its call but keeps
+/// what its own output branch requires (`runId`), so the published reply
+/// validates against its own schema (pallets/flask run 48678934728).
+#[test]
+fn a_run_or_job_read_keeps_the_members_its_branch_requires() {
+    let run = 48_678_934_728_u64;
+    let job = 136_000_000_001_u64;
+    for query in [
+        json!({"operation": "workflowRun", "owner": "pallets", "repo": "flask", "runId": run}),
+        json!({"operation": "workflowRun", "owner": "pallets", "repo": "flask", "runId": run, "jobId": job}),
+    ] {
+        let mut data = json!({"owner": "pallets", "repo": "flask", "runId": run});
+        if query.get("jobId").is_some() {
+            data["jobId"] = json!(job);
+        }
+        let mut reply = json!({"results": [{"index": 0, "data": data}]});
+        crate::contracts::validate_output("ghGetHistoryItem", &reply).expect("valid before");
+        drop_echoes(
+            ToolId::GhGetHistoryItem,
+            &mut reply,
+            std::slice::from_ref(&query),
+            &[0],
+        );
+        assert_eq!(
+            reply["results"][0]["data"],
+            json!({"runId": run}),
+            "{query}"
+        );
+        crate::contracts::validate_output("ghGetHistoryItem", &reply)
+            .unwrap_or_else(|error| panic!("{query}: {error:?}"));
+    }
+}
+
+/// The object branches a row's `data` may take, each with its own and its
+/// parents' `required` and `properties`, through references and unions.
+fn data_branches(schema: &Value, defs: &Value, depth: usize) -> Vec<Map<String, Value>> {
+    let schema = crate::contracts::resolve_ref(schema, defs);
+    let Some(own) = schema.as_object() else {
+        return Vec::new();
+    };
+    let mut base = Map::new();
+    for key in ["properties", "required"] {
+        if let Some(value) = own.get(key) {
+            base.insert(key.into(), value.clone());
+        }
+    }
+    let merge = |into: &Map<String, Value>, part: &Map<String, Value>| {
+        let mut merged = into.clone();
+        let mut properties = merged
+            .get("properties")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        properties.extend(
+            part.get("properties")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default(),
+        );
+        let mut required: Vec<Value> = merged
+            .get("required")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for name in part
+            .get("required")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if !required.contains(name) {
+                required.push(name.clone());
+            }
+        }
+        merged.insert("properties".into(), Value::Object(properties));
+        merged.insert("required".into(), Value::Array(required));
+        merged
+    };
+    let mut out = vec![base];
+    if depth > 12 {
+        return out;
+    }
+    for part in own
+        .get("allOf")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let parts = data_branches(part, defs, depth + 1);
+        out = out
+            .iter()
+            .flat_map(|have| parts.iter().map(|part| merge(have, part)))
+            .collect();
+    }
+    for key in ["anyOf", "oneOf"] {
+        if let Some(branches) = own.get(key).and_then(Value::as_array) {
+            let parts: Vec<_> = branches
+                .iter()
+                .flat_map(|branch| data_branches(branch, defs, depth + 1))
+                .collect();
+            out = out
+                .iter()
+                .flat_map(|have| parts.iter().map(|part| merge(have, part)))
+                .collect();
+        }
+    }
+    out
+}
+
+/// The least value `schema` admits: its const or first enum member, each
+/// required member of an object, the fewest items a list needs.
+fn least_value(schema: &Value, defs: &Value, depth: usize) -> Option<Value> {
+    if depth > 12 {
+        return None;
+    }
+    let schema = crate::contracts::resolve_ref(schema, defs);
+    if let Some(value) = schema.get("const") {
+        return Some(value.clone());
+    }
+    if let Some(first) = schema
+        .get("enum")
+        .and_then(Value::as_array)
+        .and_then(|all| all.first())
+    {
+        return Some(first.clone());
+    }
+    for key in ["anyOf", "oneOf"] {
+        if let Some(branches) = schema.get(key).and_then(Value::as_array) {
+            return branches
+                .iter()
+                .find_map(|branch| least_value(branch, defs, depth + 1));
+        }
+    }
+    if let Some(parts) = schema.get("allOf").and_then(Value::as_array) {
+        let mut merged = Map::new();
+        for part in parts {
+            match least_value(part, defs, depth + 1)? {
+                Value::Object(members) => merged.extend(members),
+                other => return Some(other),
+            }
+        }
+        return Some(Value::Object(merged));
+    }
+    let kind = match schema.get("type") {
+        Some(Value::String(kind)) => kind.as_str(),
+        Some(Value::Array(kinds)) => kinds
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|kind| *kind != "null")?,
+        _ if schema.get("properties").is_some() => "object",
+        _ => return Some(json!({})),
+    };
+    let least = |key: &str| schema.get(key).and_then(Value::as_u64).unwrap_or(0);
+    Some(match kind {
+        "string" => json!("x".repeat(usize::try_from(least("minLength").max(1)).ok()?)),
+        "integer" | "number" => json!(
+            schema
+                .get("minimum")
+                .and_then(Value::as_i64)
+                .unwrap_or(1)
+                .max(0)
+        ),
+        "boolean" => json!(true),
+        "null" => Value::Null,
+        "array" => {
+            let item = schema.get("items").map_or(Some(json!("x")), |items| {
+                least_value(items, defs, depth + 1)
+            })?;
+            Value::Array(vec![item; usize::try_from(least("minItems")).ok()?])
+        }
+        _ => {
+            let mut members = Map::new();
+            for name in schema
+                .get("required")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let name = name.as_str()?;
+                let member = schema
+                    .pointer(&format!("/properties/{name}"))
+                    .unwrap_or(&Value::Null);
+                members.insert(name.into(), least_value(member, defs, depth + 1)?);
+            }
+            Value::Object(members)
+        }
+    })
+}
+
+/// Every tool's fresh reply validates against its own schema once its echoes
+/// are dropped, and restates only what it cannot do without: taking out any
+/// one echo left makes every form refuse the row. Each data branch's least
+/// row, and its row with every member it declares (a run's `pullRequests`
+/// numbers beside another form's records), with every member the query
+/// declares stated by the call too.
+#[test]
+fn every_tool_s_fresh_reply_validates_and_restates_only_what_it_needs() {
+    let mut swept = 0;
+    for tool in ToolId::ALL {
+        let contract = crate::contracts::tool_contract(tool).expect("embedded contract");
+        let schema = &contract["outputSchema"];
+        let defs = &schema["$defs"];
+        let datas: Vec<&Value> = crate::contracts::property_schemas(schema, defs, "results")
+            .into_iter()
+            .flat_map(|results| crate::contracts::item_schemas(results, defs))
+            .flat_map(|row| crate::contracts::property_schemas(row, defs, "data"))
+            .collect();
+        let branches: Vec<Map<String, Value>> = datas
+            .iter()
+            .flat_map(|data| data_branches(data, defs, 0))
+            .collect();
+        let required_of = |branch: &Map<String, Value>| -> Vec<String> {
+            branch
+                .get("required")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        };
+        let valid = |row: &Value| {
+            crate::contracts::validate_output(
+                tool.as_str(),
+                &json!({"results": [{"index": 0, "data": row}]}),
+            )
+            .is_ok()
+        };
+        for (branch, whole) in branches
+            .iter()
+            .flat_map(|branch| [(branch, false), (branch, true)])
+        {
+            let properties = branch
+                .get("properties")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let required = required_of(branch);
+            let mut row = Map::new();
+            for name in &required {
+                let Some(value) = properties
+                    .get(name)
+                    .and_then(|member| least_value(member, defs, 0))
+                else {
+                    continue;
+                };
+                row.insert(name.clone(), value);
+            }
+            if !valid(&Value::Object(row.clone())) {
+                continue;
+            }
+            let operation = row
+                .get("operation")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let asked = |name: &str| {
+                tool.echo_query_field(name, operation.as_deref())
+                    .filter(|field| crate::contracts::query_declares(tool, field))
+                    .map(str::to_owned)
+            };
+            // Every member the call may state, the row restates; the whole row
+            // states the branch's other members too.
+            for (name, member) in &properties {
+                if row.contains_key(name) || !(whole || asked(name).is_some()) {
+                    continue;
+                }
+                if let Some(value) = least_value(member, defs, 0) {
+                    row.insert(name.clone(), value);
+                    if !valid(&Value::Object(row.clone())) {
+                        row.shift_remove(name);
+                    }
+                }
+            }
+            let mut query = Map::new();
+            for (name, value) in &row {
+                if let Some(field) = asked(name) {
+                    query.insert(field, value.clone());
+                }
+            }
+            if query.is_empty() {
+                continue;
+            }
+            let query = Value::Object(query);
+            let mut reply = json!({"results": [{"index": 0, "data": row.clone()}]});
+            drop_echoes(tool, &mut reply, std::slice::from_ref(&query), &[0]);
+            let published = &reply["results"][0]["data"];
+            assert!(
+                valid(published),
+                "{tool:?}: {} -> {published} fails its schema",
+                Value::Object(row.clone())
+            );
+            // Each echo left is one no form accepts the row without.
+            for (name, value) in published.as_object().into_iter().flatten() {
+                if asked(name).is_none_or(|field| query.get(field) != Some(value)) {
+                    continue;
+                }
+                let mut without = published.clone();
+                if let Some(data) = without.as_object_mut() {
+                    data.shift_remove(name);
+                }
+                assert!(
+                    !valid(&without),
+                    "{tool:?}: {name} echoes the call and the row stands without it: {published}"
+                );
+            }
+            swept += 1;
+        }
+    }
+    assert!(swept >= ToolId::ALL.len(), "swept {swept} branches");
+}
+
+/// A run read of a pull request's run holds the run's `pullRequests` numbers,
+/// the member another form requires as records: `runId` stays, because no
+/// form accepts the row without it.
+#[test]
+fn a_run_that_names_its_pull_requests_keeps_its_run_id() {
+    let query = json!({"operation": "workflowRun", "owner": "o", "repo": "r", "runId": 7});
+    let mut reply = json!({"results": [{"index": 0, "data": {
+        "runId": 7, "status": "completed", "pullRequests": [12],
+    }}]});
+    drop_echoes(
+        ToolId::GhGetHistoryItem,
+        &mut reply,
+        std::slice::from_ref(&query),
+        &[0],
+    );
+    assert_eq!(reply["results"][0]["data"]["runId"], 7, "{reply}");
+    crate::contracts::validate_output("ghGetHistoryItem", &reply).expect("a valid run reply");
+}
+
+/// Every field the contract types as a page block, by name: `false` for one
+/// block, `true` for a map of named blocks.
+fn declared_blocks() -> BTreeMap<String, bool> {
+    let is_block = |schema: &Value| schema["title"] == "Pagination";
+    let mut blocks = BTreeMap::new();
+    for tool in ToolId::ALL {
+        let schema = &crate::contracts::tool_contract(tool).expect("contract")["outputSchema"];
+        let defs = &schema["$defs"];
+        let mut open = vec![schema];
+        let mut seen = BTreeSet::new();
+        while let Some(node) = open.pop() {
+            let node = crate::contracts::resolve_ref(node, defs);
+            if !seen.insert(std::ptr::from_ref(node)) {
+                continue;
+            }
+            match node {
+                Value::Array(items) => open.extend(items),
+                Value::Object(fields) => {
+                    let properties = fields.get("properties").and_then(Value::as_object);
+                    for (name, property) in properties.into_iter().flatten() {
+                        let holds = |schemas: Vec<&Value>| {
+                            schemas
+                                .into_iter()
+                                .any(|schema| is_block(crate::contracts::resolve_ref(schema, defs)))
+                        };
+                        if holds(vec![property]) {
+                            blocks.insert(name.clone(), false);
+                        } else if holds(crate::contracts::additional_schemas(property, defs)) {
+                            blocks.insert(name.clone(), true);
+                        }
+                    }
+                    open.extend(fields.values());
+                }
+                _ => {}
+            }
+        }
+    }
+    blocks
+}
+
+/// The contract decides which fields are page blocks, and the publisher
+/// serves every one of them: what shaping kept in a block (`hasMore`, a
+/// cursor) never reaches the caller, whose schema refuses it.
+#[test]
+fn every_block_the_contract_declares_is_served() {
+    let declared = declared_blocks();
+    assert!(declared.values().any(|map| *map), "{declared:?}");
+    assert!(declared.values().any(|map| !*map), "{declared:?}");
+    let served = json!({"unit": "chars", "offset": 0, "length": 5, "total": 9});
+    for (name, map) in declared {
+        let mut shaped = served.clone();
+        shaped["hasMore"] = json!(true);
+        shaped["nextOffset"] = json!(5);
+        shaped["nextPage"] = json!(2);
+        let of = |block: Value| if map { json!({"body": block}) } else { block };
+        // On the row itself and on a row nested in it.
+        let mut output = json!({"results": [{"index": 0, "data": {
+            &name: of(shaped.clone()), "rows": [{ &name: of(shaped) }]
+        }}]});
+        publish_rows(&mut output);
+        assert_eq!(
+            output["results"][0]["data"],
+            json!({ &name: of(served.clone()), "rows": [{ &name: of(served.clone()) }] }),
+            "{name}"
+        );
+    }
 }

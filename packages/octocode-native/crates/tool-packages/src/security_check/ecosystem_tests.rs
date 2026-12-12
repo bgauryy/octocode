@@ -38,7 +38,8 @@ fn collect_ecosystem_enum(node: &serde_json::Value, found: &mut Vec<String>) {
     }
 }
 
-fn every_ecosystem() -> Vec<Ecosystem> {
+/// The contract's `ecosystem` values, so a new one joins every sweep.
+pub(in crate::security_check) fn every_ecosystem() -> Vec<Ecosystem> {
     enum_values()
         .iter()
         .map(|name| serde_json::from_value(serde_json::json!(name)).expect("an enum value"))

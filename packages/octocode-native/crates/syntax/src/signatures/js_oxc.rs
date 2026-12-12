@@ -60,7 +60,9 @@ use super::{
     js_oxc_references::{CountTarget, mark_type_use_only, value_reference_counts},
     js_oxc_shared::SpanPositions,
 };
-use octocode_engine::graph::{GraphFactEdge, GraphFactExport, GraphFactsDocument, GraphRange};
+use octocode_engine::graph::{
+    GraphFactEdge, GraphFactExport, GraphFactsDocument, GraphModifier, GraphRange,
+};
 
 pub(super) mod call_sites;
 mod callers;
@@ -75,7 +77,7 @@ mod walk;
 
 use dialect::{is_oxc_dialect, on_oxc_worker, source_type_for, with_js_program};
 pub(crate) use local_binding::local_binding_scope;
-use outline::{declared_types_of, mark_member_exports, module_outline, push_heritage_edges};
+use outline::{declared_types_of, mark_member_exports, module_outline};
 use validity::assess_recovery;
 use walk::{
     collect_callback_calls, collect_member_functions, collect_program, push_defined_exports,
@@ -101,12 +103,40 @@ struct DocumentSymbol {
     params: Option<String>,
     #[serde(skip)]
     returns: Option<String>,
+    /// The modifiers its header writes.
+    #[serde(skip)]
+    modifiers: Vec<GraphModifier>,
+    /// The types its `extends`/`implements` clauses name.
+    #[serde(skip)]
+    bases: Vec<Base>,
+}
+
+/// One base type a class or interface names (`Base`, `ns.Base`: as written,
+/// without type arguments).
+struct Base {
+    /// `extends` or `implements`.
+    relation: &'static str,
+    to: String,
+    /// 1-based line of the base type reference.
+    line: u32,
 }
 
 impl DocumentSymbol {
     /// This symbol with the signature `function` writes.
     fn with_signature(mut self, signature: (Option<String>, Option<String>)) -> Self {
         (self.params, self.returns) = signature;
+        self
+    }
+
+    /// This symbol with the modifiers whose condition holds.
+    fn with_modifiers(mut self, written: &[(bool, GraphModifier)]) -> Self {
+        self.modifiers.extend(
+            written
+                .iter()
+                .filter(|(holds, _)| *holds)
+                .map(|(_, modifier)| *modifier),
+        );
+        self.modifiers.sort_unstable();
         self
     }
 }
@@ -175,8 +205,8 @@ fn extract_graph_facts_with_metadata_inner(
 
 /// The graph facts of a parse that kept its tokens: all of them when `whole`,
 /// else only what module references need (declarations, imports, exports and
-/// CommonJS loads), without calls, heritage, declared types, argument sites
-/// and reference counts.
+/// CommonJS loads), without calls, declared types, argument sites and
+/// reference counts.
 fn graph_facts_of(
     ext: String,
     parser_ret: oxc_parser::ParserReturn<'_>,
@@ -221,9 +251,8 @@ fn graph_facts_of(
         }
 
         let mut calls = Vec::new();
-        let mut heritage = Vec::new();
         if whole {
-            collect_program_calls(&parser_ret.program, &line_index, &mut calls, &mut heritage);
+            collect_program_calls(&parser_ret.program, &line_index, &mut calls);
         }
         assess_recovery(&parser_ret, &line_index, &mut declarations, &mut calls);
         if job_cancelled() {
@@ -261,7 +290,6 @@ fn graph_facts_of(
         }
         super::js_oxc_calls::mark_local_calls(&semantic, &declarations, &common_js, &mut calls);
         link_calls(file_path, &declarations, &mut calls, &mut edges);
-        push_heritage_edges(&declarations, heritage, &mut edges);
         let base = super::native_graph_facts(
             ext,
             file_path,

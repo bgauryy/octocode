@@ -57,10 +57,7 @@ pub(super) struct CollectResult {
     pub(super) binary_files: Vec<String>,
     pub(super) binary_file_count: u32,
     pub(super) skipped_binary_count: u32,
-    pub(super) file_terms_dropped: u32,
     pub(super) depth_cut_dirs: u32,
-    /// Files the line scope left out unread.
-    pub(super) scope_left_out: u32,
     /// Skipped binary files per lowercased extension, most files first.
     pub(super) skipped_binary_extensions: Vec<BinaryExtensionCount>,
     /// The caller cancelled the search before the walk finished (`cancelled`).
@@ -89,9 +86,7 @@ pub(super) struct CollectState {
     pub(super) binary_files: Mutex<Vec<String>>,
     pub(super) binary_file_count: AtomicU64,
     pub(super) skipped_binary_count: AtomicU32,
-    pub(super) file_terms_dropped: AtomicU32,
     pub(super) depth_cut_dirs: AtomicU32,
-    pub(super) scope_left_out: AtomicU32,
     pub(super) skipped_binary_extensions: Mutex<HashMap<String, (u32, BTreeSet<String>)>>,
     pub(super) cancelled: AtomicBool,
     /// Set when the walk must end now (cancellation, or a PCRE2 window's end).
@@ -127,9 +122,7 @@ impl CollectState {
             binary_files: Mutex::new(Vec::new()),
             binary_file_count: AtomicU64::new(0),
             skipped_binary_count: AtomicU32::new(0),
-            file_terms_dropped: AtomicU32::new(0),
             depth_cut_dirs: AtomicU32::new(0),
-            scope_left_out: AtomicU32::new(0),
             skipped_binary_extensions: Mutex::new(HashMap::new()),
             cancelled: AtomicBool::new(false),
             stop: AtomicBool::new(false),
@@ -256,9 +249,7 @@ impl CollectState {
             },
             binary_file_count: saturating_u32(self.binary_file_count.load(Ordering::Relaxed)),
             skipped_binary_count: self.skipped_binary_count.load(Ordering::Relaxed),
-            file_terms_dropped: self.file_terms_dropped.load(Ordering::Relaxed),
             depth_cut_dirs: self.depth_cut_dirs.load(Ordering::Relaxed),
-            scope_left_out: self.scope_left_out.load(Ordering::Relaxed),
             skipped_binary_extensions: {
                 let groups = self
                     .skipped_binary_extensions
@@ -319,11 +310,7 @@ impl CollectResult {
         self.skipped_binary_count = self
             .skipped_binary_count
             .saturating_add(later.skipped_binary_count);
-        self.file_terms_dropped = self
-            .file_terms_dropped
-            .saturating_add(later.file_terms_dropped);
         self.depth_cut_dirs = self.depth_cut_dirs.saturating_add(later.depth_cut_dirs);
-        self.scope_left_out = self.scope_left_out.saturating_add(later.scope_left_out);
         for group in later.skipped_binary_extensions {
             match self
                 .skipped_binary_extensions

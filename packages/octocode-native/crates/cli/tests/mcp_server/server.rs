@@ -103,7 +103,7 @@ impl Server {
 
 pub(super) fn local_search(path: &str) -> Value {
     json!({"name": "localSearch", "arguments": {"queries": [{
-        "matchString": ["needle"], "path": path
+        "rgCommand": format!("rg -i needle '{path}'")
     }]}})
 }
 

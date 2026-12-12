@@ -3,7 +3,6 @@
 use super::TextSearchPathFilter;
 use super::collect::WorkerRecs;
 use super::file_search::{FileOutcome, FileSearcher};
-use super::file_terms::FileTerms;
 use super::state::{CollectState, FileRec};
 use super::walk_rule::{Selection, capture_sort_time};
 use crate::search::walk::{EntryRule, Probe, Skipped};
@@ -41,7 +40,6 @@ pub(super) struct WalkScope<'a> {
     pub(super) max_file_bytes: u64,
     /// Files-without-match: keep unmatched files instead of matched ones.
     pub(super) keep_unmatched: bool,
-    pub(super) file_terms: Option<FileTerms>,
     /// Which files the search's judge need not judge.
     pub(super) judge_gate: super::judge_gate::JudgeGate,
     /// Optional stamp-verified trigram candidate filter for clean settled files.
@@ -85,7 +83,7 @@ impl WalkScope<'_> {
     ) -> WalkState {
         match self.admit(dent, path_filter) {
             Ok(dent) => {
-                self.search_entry(self.state, dent.path(), files, worker_recs);
+                self.search_reported(self.state, dent.path(), path_filter, files, worker_recs);
                 WalkState::Continue
             }
             Err(walk_state) => walk_state,
@@ -101,6 +99,21 @@ impl WalkScope<'_> {
         worker_recs: &mut WorkerRecs<'_>,
     ) {
         let _ = self.search_entry_stamped(state, path, None, files, worker_recs);
+    }
+
+    /// [`Self::search_entry`], reporting to `path_filter` the stamp the
+    /// search read `path` at ([`TextSearchPathFilter::searched`]).
+    pub(super) fn search_reported<M: Matcher>(
+        &self,
+        state: &CollectState,
+        path: &Path,
+        path_filter: &dyn TextSearchPathFilter,
+        files: &mut FileSearcher<'_, M>,
+        worker_recs: &mut WorkerRecs<'_>,
+    ) {
+        if let Some(stamp) = self.search_entry_stamped(state, path, None, files, worker_recs) {
+            path_filter.searched(path, stamp);
+        }
     }
 
     /// [`Self::search_entry`] returning the pre-read [`crate::stamp::SourceStamp`]
@@ -129,16 +142,6 @@ impl WalkScope<'_> {
                 state.test_files_excluded.fetch_add(1, Ordering::Relaxed);
                 return known_stamp;
             }
-        }
-        // A line scope leaves out, unread, every file it cannot hold a kept
-        // line of.
-        if opts
-            .line_scope
-            .as_ref()
-            .is_some_and(|scope| !(scope.holds)(path))
-        {
-            state.scope_left_out.fetch_add(1, Ordering::Relaxed);
-            return known_stamp;
         }
         if !self.keep_unmatched
             && let Some(trigrams) = &self.trigrams
@@ -204,15 +207,6 @@ impl WalkScope<'_> {
             return opened_stamp;
         }
 
-        let copied = outcome.copied;
-        if self
-            .file_terms
-            .as_ref()
-            .is_some_and(|terms| !terms.pass(copied, &file))
-        {
-            state.file_terms_dropped.fetch_add(1, Ordering::Relaxed);
-            return opened_stamp;
-        }
         // Every kept file, a stopped walk's too, carries the digest of the
         // bytes its values were made from.
         let source = opts

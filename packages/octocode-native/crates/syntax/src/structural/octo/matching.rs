@@ -65,7 +65,7 @@ type StampedHotTreeKey = (String, usize);
 const HOT_TREE_SOURCE_BYTE_CAP: usize = 512 * 1024;
 
 /// Bounded cross-call tree cache drawing on [`octocode_engine::memory::MEMORY`]: keeps
-/// parsed syntax trees so consecutive `astSearch` queries over overlapping
+/// parsed syntax trees so consecutive `structureSearch` queries over overlapping
 /// candidate files clone `tree_sitter::Tree` (`ts_tree_copy`, $O(1)$) instead
 /// of re-parsing unchanged bytes.
 static HOT_TREES: octocode_io::memo::Memo<HotTreeKey, HotTree> =
@@ -259,12 +259,16 @@ type SharedTrees<'a> = (
 /// Each kept match or price with its node's [`SourceOrder`].
 enum Kept<'a> {
     Matches(Vec<(SourceOrder, MatchWithKind)>),
+    /// Each price with its match's start (line, column).
     Priced(
         &'a (dyn Fn(&StructuralDetailedMatch) -> u32 + Sync),
-        Vec<(SourceOrder, u32)>,
+        Vec<(SourceOrder, PricedAt)>,
     ),
     Counted(u32),
 }
+
+/// A match's price and its start (line, column).
+type PricedAt = (u32, (u32, u32));
 
 /// Where a matched node sits in its file: by start, an enclosing node
 /// first. The walk reaches a macro body's re-parsed parts after the body's
@@ -395,12 +399,10 @@ impl<'a> Found<'a> {
                     }
                 };
                 let found = MatchWithKind::new(node, matched);
+                let detailed = StructuralDetailedMatch::from_match(found.matched, found.node_kind);
                 prices.push((
                     source_order(node),
-                    price(&StructuralDetailedMatch::from_match(
-                        found.matched,
-                        found.node_kind,
-                    )),
+                    (price(&detailed), (detailed.start_line, detailed.start_col)),
                 ));
             }
             Kept::Counted(count) => *count = count.saturating_add(1),
@@ -440,17 +442,24 @@ impl<'a> Found<'a> {
         }
     }
 
-    /// What a file keeps, as the detailed shape.
-    pub(in crate::structural) fn into_file_matches(self) -> FileMatches {
+    /// What a file keeps, as the detailed shape, with each priced match's
+    /// start (line, column) in the same order (none for matches not priced).
+    pub(in crate::structural) fn into_file_matches_at(self) -> (FileMatches, Vec<(u32, u32)>) {
         match self.kept {
-            Kept::Matches(matches) => FileMatches::Held(
-                in_source_order(matches)
-                    .into_iter()
-                    .map(|m| StructuralDetailedMatch::from_match(m.matched, m.node_kind))
-                    .collect(),
+            Kept::Matches(matches) => (
+                FileMatches::Held(
+                    in_source_order(matches)
+                        .into_iter()
+                        .map(|m| StructuralDetailedMatch::from_match(m.matched, m.node_kind))
+                        .collect(),
+                ),
+                Vec::new(),
             ),
-            Kept::Priced(_, prices) => FileMatches::Priced(in_source_order(prices)),
-            Kept::Counted(count) => FileMatches::Counted(count),
+            Kept::Priced(_, prices) => {
+                let (prices, starts) = in_source_order(prices).into_iter().unzip();
+                (FileMatches::Priced(prices), starts)
+            }
+            Kept::Counted(count) => (FileMatches::Counted(count), Vec::new()),
         }
     }
 }

@@ -198,15 +198,20 @@ async fn exact(
         // here: a bracketed range is not a published version).
         Some(wanted) => {
             let published = listed_versions(&clean);
-            if !published.iter().any(|version| version == wanted) {
+            // Maven publishes versions that start with a `v` too, so the
+            // version as written comes first.
+            let listed = [wanted, super::versions::bare(wanted)]
+                .into_iter()
+                .find(|wanted| published.iter().any(|version| version == wanted));
+            let Some(listed) = listed else {
                 return Err(super::versions::version_not_found(
                     ArtifactType::Maven,
                     &artifact.package_name,
                     wanted,
                     &published,
                 ));
-            }
-            Some(wanted.to_owned())
+            };
+            Some(listed.to_owned())
         }
         // `<release>` is the last deployment, a milestone or release candidate
         // as easily as a final release. A stable one stands: it, not the

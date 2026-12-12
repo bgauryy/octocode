@@ -110,7 +110,15 @@ pub(super) fn fetch_ranges(
         };
         let (start, end) = (span.first, span.requested_last);
         let part_share = text_left.map(|left| left + around.unwrap_or(0));
-        let mut part = serve_window(&one, streamed, span, source, part_share, security, cancel);
+        let mut part = serve_window(
+            &one,
+            streamed,
+            (span, super::window::Selection::UNPLACED),
+            source,
+            part_share,
+            security,
+            cancel,
+        );
         if part.status == ReadStatus::Error {
             return part;
         }

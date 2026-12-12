@@ -1,4 +1,4 @@
-//! Structural rule plumbing shared by the AST tools: which grammars a scope
+//! Structural rule plumbing shared by structureSearch code-shape rows and the graph: which grammars a scope
 //! holds, the compile probe, grammar inference, one invalid-pattern error,
 //! and the language globs a graph-facts scan takes.
 
@@ -78,7 +78,7 @@ pub fn is_compile_failure(diagnostic: &octocode_syntax::structural::StructuralDi
 
 /// Recovery for `invalidPattern`, in both tools: the code covers a
 /// pattern that parses as no node and a rule object that does not decode.
-pub const INVALID_PATTERN_HINT: &str = "Make each pattern one parseable node and each rule a rule object; astSearch operation:\"syntaxTree\" shows the shape.";
+pub const INVALID_PATTERN_HINT: &str = "Make each pattern one parseable node and each rule a rule object; structureSearch operation:\"syntaxTree\" shows the shape.";
 
 /// Recovery of an engine structural diagnostic. The engine names no tool or
 /// contract field, so a diagnostic whose repair is another tool or a field
@@ -356,7 +356,7 @@ pub fn rank_grammars(seen: BTreeMap<String, usize>) -> Vec<(String, BTreeSet<Str
 }
 
 /// The one message for a `language` no structural grammar answers to
-/// (astSearch, error code `languageUnsupported`).
+/// (structureSearch, error code `languageUnsupported`).
 pub fn unsupported_language_message(language: &str) -> String {
     format!(
         "language \"{language}\" is not a supported structural grammar. Use a language name, id, or extension such as \"typescript\", \"rust\", or \"py\"."

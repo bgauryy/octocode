@@ -97,14 +97,6 @@ fn a_span_in_a_key_block_shows_the_placeholder_a_read_shows() {
         ),
         json_fixture(
             r#"{
-                "matchString": ["[A-Za-z0-9+/=]{30,}"],
-                "regexEngine": "rust",
-                "view": "matchOnly",
-                "unique": "list"
-            }"#,
-        ),
-        json_fixture(
-            r#"{
                 "matchString": ["KEY-----\\n.*\\n.*"],
                 "regexEngine": "rust",
                 "multiline": "on",

@@ -330,7 +330,7 @@ fn a_string_is_judged_by_the_string_form_of_its_union() {
             "rule": {"kind": "x", "nthChild": "junk"}
         }"#,
     );
-    let shown = first_error("astSearch", row);
+    let shown = first_error("structureSearch", row);
     assert!(shown.contains("an integer or An+B"), "{shown}");
     assert!(!shown.contains("Expected number"), "{shown}");
 }

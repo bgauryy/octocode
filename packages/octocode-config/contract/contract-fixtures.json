@@ -2048,7 +2048,6 @@
           "matchString": [
             "expire"
           ],
-          "regexEngine": "literal",
           "caseMode": "smart",
           "ranges": [
             {
@@ -2151,7 +2150,6 @@
           "matchString": [
             "expire"
           ],
-          "regexEngine": "literal",
           "caseMode": "smart",
           "wholeWord": false,
           "view": "content",
@@ -2164,7 +2162,7 @@
     }
   },
   {
-    "id": "local-search.unique",
+    "id": "local-search.match-only",
     "tool": "localSearch",
     "accepted": true,
     "input": {
@@ -2174,8 +2172,7 @@
           "matchString": [
             "expire"
           ],
-          "view": "matchOnly",
-          "unique": "count"
+          "view": "matchOnly"
         }
       ]
     },
@@ -2191,11 +2188,9 @@
           "matchString": [
             "expire"
           ],
-          "regexEngine": "literal",
           "caseMode": "smart",
           "wholeWord": false,
-          "view": "matchOnly",
-          "unique": "count"
+          "view": "matchOnly"
         }
       ]
     }
@@ -2211,11 +2206,11 @@
           "matchString": [
             "expire"
           ],
-          "fileHas": [
-            "Cache"
+          "include": [
+            "*.ts"
           ],
-          "fileLacks": [
-            "deprecated"
+          "exclude": [
+            "vendor/**"
           ],
           "sort": {
             "by": "path",
@@ -2228,6 +2223,12 @@
       "queries": [
         {
           "path": "src",
+          "include": [
+            "*.ts"
+          ],
+          "exclude": [
+            "vendor/**"
+          ],
           "multiline": "off",
           "sort": {
             "by": "path",
@@ -2236,15 +2237,8 @@
           "matchString": [
             "expire"
           ],
-          "regexEngine": "literal",
           "caseMode": "smart",
           "wholeWord": false,
-          "fileHas": [
-            "Cache"
-          ],
-          "fileLacks": [
-            "deprecated"
-          ],
           "view": "content",
           "contextLines": {
             "before": 0,
@@ -2255,7 +2249,7 @@
     }
   },
   {
-    "id": "local-search.unique-view",
+    "id": "local-search.no-rg-flag",
     "tool": "localSearch",
     "accepted": false,
     "input": {
@@ -2265,8 +2259,7 @@
           "matchString": [
             "expire"
           ],
-          "view": "files",
-          "unique": "list"
+          "limit": 5
         }
       ]
     }
@@ -2603,7 +2596,7 @@
   },
   {
     "id": "ast-search.ordinal-boundary-0",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "input": {
       "queries": [
         {
@@ -2635,7 +2628,7 @@
   },
   {
     "id": "ast-search.ordinal-boundary-1",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "input": {
       "queries": [
         {
@@ -2667,7 +2660,7 @@
   },
   {
     "id": "ast-search.ordinal-boundary-2",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "input": {
       "queries": [
         {
@@ -2699,7 +2692,7 @@
   },
   {
     "id": "ast-search.ordinal-boundary-3",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "input": {
       "queries": [
         {
@@ -2731,7 +2724,7 @@
   },
   {
     "id": "ast-search.ordinal-boundary-4",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "input": {
       "queries": [
         {
@@ -2747,7 +2740,7 @@
   },
   {
     "id": "ast-search.ordinal-boundary-5",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "input": {
       "queries": [
         {
@@ -2763,7 +2756,7 @@
   },
   {
     "id": "ast-search.ordinal-boundary-6",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "input": {
       "queries": [
         {
@@ -2779,7 +2772,7 @@
   },
   {
     "id": "ast-search.ordinal-boundary-7",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "input": {
       "queries": [
         {
@@ -3567,7 +3560,6 @@
           "matchString": [
             "expire"
           ],
-          "regexEngine": "literal",
           "caseMode": "insensitive",
           "contextLines": {
             "before": 0,
@@ -3990,7 +3982,7 @@
   },
   {
     "id": "relaxed.ast.scope-line-only",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": true,
     "input": {
       "queries": [
@@ -4636,7 +4628,6 @@
             "before": 0,
             "after": 0
           },
-          "regexEngine": "literal",
           "caseMode": "smart"
         }
       ]
@@ -4779,7 +4770,7 @@
   },
   {
     "id": "ast-search.valid-relations",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": true,
     "input": {
       "queries": [
@@ -4829,7 +4820,7 @@
   },
   {
     "id": "ast-search.depth-boundary",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": true,
     "input": {
       "queries": [
@@ -5113,7 +5104,7 @@
   },
   {
     "id": "ast-search.depth-overflow",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5257,7 +5248,7 @@
   },
   {
     "id": "ast-search.ordinal-overflow",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5273,7 +5264,7 @@
   },
   {
     "id": "ast-search.empty-relation",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5291,7 +5282,7 @@
   },
   {
     "id": "ast-search.empty-scope",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5317,7 +5308,7 @@
   },
   {
     "id": "ast-search.match",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": true,
     "input": {
       "queries": [
@@ -5351,7 +5342,7 @@
   },
   {
     "id": "ast-search.syntax-tree",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": true,
     "input": {
       "queries": [
@@ -5374,7 +5365,7 @@
   },
   {
     "id": "ast-search.symbols",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": true,
     "input": {
       "queries": [
@@ -5409,7 +5400,7 @@
   },
   {
     "id": "ast-search.scope-order",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5435,7 +5426,7 @@
   },
   {
     "id": "ast-search.nth-child",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5451,7 +5442,7 @@
   },
   {
     "id": "ast-search.relational-field",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5470,7 +5461,7 @@
   },
   {
     "id": "ast-search.bare-field",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5487,7 +5478,7 @@
   },
   {
     "id": "ast-search.bare-stop",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5504,7 +5495,7 @@
   },
   {
     "id": "ast-search.rule-range",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5527,7 +5518,7 @@
   },
   {
     "id": "ast-search.utility-reference",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5543,7 +5534,7 @@
   },
   {
     "id": "ast-search.context-selector",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5561,7 +5552,7 @@
   },
   {
     "id": "ast-search.stop-utility",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5583,7 +5574,7 @@
   },
   {
     "id": "ast-search.nested-utility",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5606,7 +5597,7 @@
   },
   {
     "id": "ast-search.wrapped-rule",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -6503,10 +6494,7 @@
           "source": {
             "tool": "localSearch",
             "query": {
-              "path": "src",
-              "matchString": [
-                "retry"
-              ]
+              "rgCommand": "rg retry src"
             }
           },
           "questions": {
@@ -6531,10 +6519,7 @@
           "source": {
             "tool": "localSearch",
             "query": {
-              "path": "src",
-              "matchString": [
-                "retry"
-              ]
+              "rgCommand": "rg retry src"
             }
           }
         }
@@ -6555,11 +6540,38 @@
           "source": {
             "tool": "localSearch",
             "query": {
+              "rgCommand": "rg retry src",
+              "owner": "o"
+            }
+          },
+          "questions": {
+            "relevant": {
+              "type": "noul",
+              "instructions": "Does the text require a restart?"
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "clasify.unit-source-structured-search",
+    "tool": "clasify",
+    "accepted": false,
+    "messages": [
+      "query is the row a direct localSearch call takes."
+    ],
+    "input": {
+      "queries": [
+        {
+          "operation": "evaluate",
+          "source": {
+            "tool": "localSearch",
+            "query": {
               "path": "src",
               "matchString": [
                 "retry"
-              ],
-              "owner": "o"
+              ]
             }
           },
           "questions": {
@@ -6677,10 +6689,7 @@
           "source": {
             "tool": "localSearch",
             "query": {
-              "path": "src",
-              "matchString": [
-                "retry"
-              ]
+              "rgCommand": "rg retry src"
             }
           },
           "each": true,
@@ -6707,10 +6716,7 @@
           "source": {
             "tool": "localSearch",
             "query": {
-              "path": "src",
-              "matchString": [
-                "retry"
-              ]
+              "rgCommand": "rg retry src"
             }
           }
         }
@@ -7635,50 +7641,6 @@
   {
     "id": "structureSearch.old-snapshot",
     "tool": "structureSearch",
-    "input": {
-      "responseSnapshot": "saved"
-    },
-    "accepted": false
-  },
-  {
-    "id": "astSearch.resume",
-    "tool": "astSearch",
-    "input": {
-      "cursor": "returned-cursor"
-    },
-    "accepted": true,
-    "normalized": {
-      "cursor": "returned-cursor"
-    }
-  },
-  {
-    "id": "astSearch.resume-with-queries",
-    "tool": "astSearch",
-    "input": {
-      "cursor": "returned-cursor",
-      "queries": [
-        {}
-      ]
-    },
-    "accepted": false
-  },
-  {
-    "id": "astSearch.bare-row",
-    "tool": "astSearch",
-    "input": {},
-    "accepted": false
-  },
-  {
-    "id": "astSearch.empty-batch",
-    "tool": "astSearch",
-    "input": {
-      "queries": []
-    },
-    "accepted": false
-  },
-  {
-    "id": "astSearch.old-snapshot",
-    "tool": "astSearch",
     "input": {
       "responseSnapshot": "saved"
     },

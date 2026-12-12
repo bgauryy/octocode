@@ -15,7 +15,7 @@ async fn schema_availability_is_independent_of_invocation_prerequisites() {
                 command.arg("__graph");
             }
             command
-                .args(["schema", tool])
+                .args(["schema", tool, "--json"])
                 .env("OCTOCODE_TYPESAFE_HOST", server.uri())
                 .env("OCTOCODE_ENABLE_LOCAL", "false")
                 .env("OCTOCODE_ENABLE_CLONE", "false")

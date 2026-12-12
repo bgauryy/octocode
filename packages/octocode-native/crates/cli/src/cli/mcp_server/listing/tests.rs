@@ -186,10 +186,13 @@ fn tools_list_serves_the_core_published_definitions_byte_for_byte() {
             let wire = serde_json::to_value(&served).expect("serialized tool");
             let mut expected = mcp.clone();
             expected["name"] = json!(name);
-            // A listing instruction, never served: every tool is listed here,
-            // so each gated clause stays in the description.
+            // Listing instructions, never served: every tool is listed here,
+            // so each gated clause stays in the description and each gated
+            // operation in the input schema.
             if let Some(entry) = expected.as_object_mut() {
-                entry.remove("gatedClauses");
+                for key in ["gatedClauses", "gatedOperations", "gatedViews"] {
+                    entry.remove(key);
+                }
             }
             // The one runtime addition: the language servers this host has,
             // and ghStructure's readOnlyHint when materialize is exposed.
@@ -363,7 +366,7 @@ fn a_gated_clause_is_served_only_while_its_tool_is_listed() {
     let clauses = gated_clauses();
     assert!(!clauses.is_empty(), "the contract gates no clause");
     let all = presentation_tools();
-    for (tool, needs, text) in clauses {
+    for (tool, needs, text) in clauses.clone() {
         let description = |listed: &[&str]| {
             let listing =
                 build(presentation(), &catalog(listed, json!({}), json!([]))).expect("listing");
@@ -384,7 +387,109 @@ fn a_gated_clause_is_served_only_while_its_tool_is_listed() {
         assert!(description(&with).contains(&text), "{tool} with {needs}");
         let lean = description(&without);
         assert!(!lean.contains(&needs), "{tool} still names {needs}: {lean}");
-        assert_eq!(lean, description(&with).replacen(&text, "", 1), "{tool}");
+        // Every clause of the tool that needs it goes, and nothing else.
+        let ungated = clauses
+            .iter()
+            .filter(|(of, need, _)| *of == tool && *need == needs)
+            .fold(description(&with), |rest, (_, _, clause)| {
+                rest.replacen(clause.as_str(), "", 1)
+            });
+        assert_eq!(lean, ungated, "{tool}");
+    }
+}
+
+/// Every operation an entry of `presentation` gates on another tool: the tool
+/// that carries it, the tool it needs and the operation.
+fn gated_operations() -> Vec<(String, String, String)> {
+    presentation()["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .flat_map(|tool| {
+            let name = tool["name"].as_str().expect("name").to_owned();
+            tool["mcp"]["gatedOperations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(move |gate| {
+                    (
+                        name.clone(),
+                        gate["needs"].as_str().expect("needs").to_owned(),
+                        gate["operation"].as_str().expect("operation").to_owned(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// The operations a listed input schema offers its queries.
+fn operations(entry: &Value) -> Vec<String> {
+    let query = &entry["inputSchema"]["properties"]["queries"]["items"];
+    let variants = query["anyOf"].as_array().or(query["oneOf"].as_array());
+    let mut found = variants
+        .into_iter()
+        .flatten()
+        .chain(std::iter::once(query))
+        .flat_map(|row| {
+            let operation = &row["properties"]["operation"];
+            operation["enum"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .chain(operation.get("const").cloned())
+        })
+        .filter_map(|value| value.as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+/// A query operation that runs on another tool is offered only while that
+/// tool is listed: without it the listed schema has no such operation, with
+/// it the schema is the one core published.
+#[test]
+fn a_gated_operation_is_listed_only_while_its_tool_is_listed() {
+    let gates = gated_operations();
+    assert!(!gates.is_empty(), "the contract gates no operation");
+    let all = presentation_tools();
+    for (tool, needs, operation) in gates {
+        let entry = |listed: &[&str]| {
+            let listing =
+                build(presentation(), &catalog(listed, json!({}), json!([]))).expect("listing");
+            listing
+                .tools
+                .iter()
+                .find(|entry| entry["name"] == tool.as_str())
+                .expect("tool")
+                .clone()
+        };
+        let with: Vec<&str> = all.iter().map(String::as_str).collect();
+        let without: Vec<&str> = with.iter().copied().filter(|name| *name != needs).collect();
+        let full = entry(&with);
+        let lean = entry(&without);
+        for served in [&full, &lean] {
+            assert!(served.get("gatedOperations").is_none(), "{tool}");
+            assert!(served.get("gatedViews").is_none(), "{tool}");
+        }
+        assert!(
+            operations(&full).contains(&operation),
+            "{tool} with {needs}"
+        );
+        assert!(
+            !operations(&lean).contains(&operation),
+            "{tool} still offers {operation} without {needs}"
+        );
+        assert!(
+            operations(&lean).len() < operations(&full).len(),
+            "{tool}: the lean schema keeps every other operation"
+        );
+        assert!(
+            !lean["inputSchema"].to_string().contains(&needs),
+            "{tool} still names {needs}"
+        );
     }
 }
 

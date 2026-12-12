@@ -28,13 +28,7 @@ pub(super) async fn run_page(
     // A later page of a location walk is cut from the answer its first page
     // computed on whichever rung, while that is kept: nothing is asked
     // (`locations::kept`).
-    if let Some(row) = locations::later_page(
-        query,
-        &mut SourceCache::new(paths),
-        &execution_config.security,
-    )
-    .await
-    {
+    if let Some(row) = locations::later_page(query, &mut SourceCache::new(paths)).await {
         return Ok(with_next(query, row));
     }
     let fell_back = match (ide::Request {

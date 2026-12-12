@@ -167,11 +167,23 @@ pub(crate) fn emptiable_at(tool: ToolId, pointer: &str, value: &serde_json::Valu
 /// Whether `tool`'s output schema reaches row pointer `pointer` and, on
 /// every schema reaching it, bounds the value with none of `bounds`.
 fn unbounded_at(tool: ToolId, pointer: &str, bounds: &[&str]) -> bool {
-    use super::schema_facts::{child_schemas, item_schemas, property_schemas};
-    let Ok(contract) = super::tool_contract(tool) else {
+    let Some((at, defs)) = schemas_at(tool, pointer) else {
         return false;
     };
-    let schema = &contract["outputSchema"];
+    !at.is_empty()
+        && at
+            .iter()
+            .all(|schema| !bounds_value(schema, defs, bounds, &mut Vec::new()))
+}
+
+/// Every schema of `tool`'s output that reaches row pointer `pointer`, with
+/// the definitions their references name; `None` without a contract.
+fn schemas_at(
+    tool: ToolId,
+    pointer: &str,
+) -> Option<(Vec<&'static serde_json::Value>, &'static serde_json::Value)> {
+    use super::schema_facts::{child_schemas, item_schemas, property_schemas};
+    let schema = &super::tool_contract(tool).ok()?["outputSchema"];
     let defs = &schema["$defs"];
     let mut at = property_schemas(schema, defs, "results")
         .into_iter()
@@ -194,10 +206,7 @@ fn unbounded_at(tool: ToolId, pointer: &str, bounds: &[&str]) -> bool {
             })
             .collect();
     }
-    !at.is_empty()
-        && at
-            .iter()
-            .all(|schema| !bounds_value(schema, defs, bounds, &mut Vec::new()))
+    Some((at, defs))
 }
 
 /// Whether `schema`, through references and composition branches, bounds a
@@ -273,6 +282,31 @@ pub(crate) fn executable_call(map: &serde_json::Map<String, serde_json::Value>) 
     map.contains_key("tool") && map.contains_key("input")
 }
 
+/// The member sets each form of `tool`'s row `data` requires
+/// ([`super::required_sets`]): a row takes a form only while it holds that
+/// form's whole set, so it validates while it keeps every set it holds.
+#[must_use]
+pub(crate) fn data_required_sets(tool: ToolId) -> &'static [std::collections::BTreeSet<String>] {
+    static SETS: [std::sync::OnceLock<Vec<std::collections::BTreeSet<String>>>; ToolId::ALL.len()] =
+        [const { std::sync::OnceLock::new() }; ToolId::ALL.len()];
+    SETS[tool.index()].get_or_init(|| {
+        let Ok(contract) = super::tool_contract(tool) else {
+            return Vec::new();
+        };
+        let schema = &contract["outputSchema"];
+        let defs = &schema["$defs"];
+        let mut sets: Vec<_> = super::property_schemas(schema, defs, "results")
+            .into_iter()
+            .flat_map(|results| super::item_schemas(results, defs))
+            .flat_map(|row| super::property_schemas(row, defs, "data"))
+            .flat_map(|data| super::required_sets(data, defs))
+            .collect();
+        sets.sort();
+        sets.dedup();
+        sets
+    })
+}
+
 pub(crate) struct PageContextFields {
     tool: ToolId,
     /// The declared page-context pointers, with the collection references.
@@ -340,7 +374,7 @@ impl PageContextFields {
 
     /// Drop from the later part `row` (a result row) each member at the row
     /// pointers `restated`, required evidence [`Self::keep_later`] kept
-    /// whole, that the part validates without: another output variant
+    /// whole or emptied, that the part validates without: another output variant
     /// admits it absent (a localSearch part holding `files` needs no
     /// `matchCount`), so the row's first part alone states it. Each is
     /// tried in turn, and stays where the part needs it; a part that does

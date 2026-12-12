@@ -96,7 +96,7 @@ fn python_import_site(text: &str) -> bool {
 /// Whether `line` (1-based) of `source`, a file of `path`, is an import or
 /// re-export item (Rust `use`, TS/JS `import`/`export … from`, Python
 /// `import`/`from … import`). Other languages: never.
-pub(super) fn is_import_site(path: &str, source: &Source, line: usize) -> bool {
+pub(in crate::lsp_search) fn is_import_site(path: &str, source: &Source, line: usize) -> bool {
     if line == 0 {
         return false;
     }

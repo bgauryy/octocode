@@ -5,6 +5,9 @@
 use super::super::publish::published_chars;
 use super::*;
 
+/// The tree, every entry modified at one time: a page states a time its rows
+/// share once, so a tree written across a second's boundary would end a page
+/// at the first row of the next second.
 fn tree(root: &Fixture) {
     for dir in ["alpha", "beta/deep", "gamma", "delta/one/two"] {
         for n in 0..40 {
@@ -12,6 +15,19 @@ fn tree(root: &Fixture) {
         }
     }
     root.write("top.md", "t\n");
+    stamp(&root.0);
+}
+
+fn stamp(path: &std::path::Path) {
+    if path.is_dir() {
+        for entry in std::fs::read_dir(path).expect("fixture dir") {
+            stamp(&entry.expect("fixture entry").path());
+        }
+    }
+    let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    std::fs::File::open(path)
+        .and_then(|entry| entry.set_modified(modified))
+        .expect("stamp the fixture");
 }
 
 fn queries(root: &Fixture) -> Vec<Value> {

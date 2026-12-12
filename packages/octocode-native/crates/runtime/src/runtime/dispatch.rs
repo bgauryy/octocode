@@ -5,14 +5,13 @@ use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::policy::path::PathPolicy;
 use octocode_runtime_base::response::outcome::{DomainResult, Upstream};
 
-use octocode_contract_types::{
-    AstSearchQuery, ErrorCode, LocalFetchQuery, LocalSearchQuery, StructureSearchQuery,
-};
+use octocode_contract_types::{ErrorCode, LocalFetchQuery, LocalSearchQuery, StructureSearchQuery};
 use octocode_io::retry::classify_status;
 use octocode_runtime_base::security::ContentSecurity;
 use octocode_tool_ast::ast_search::execute_ast_with_index;
 use octocode_tool_local::local_search::{SearchStatus, execute_local_search_with_index};
 use octocode_tool_local::structure_search::execute_structure_with_index;
+use octocode_tools_shared::structure_rows::Engine;
 use serde_json::Value;
 
 /// The runtime-owned services a local row runs against.
@@ -99,13 +98,13 @@ pub(super) fn execute_local(
         }
         ToolId::LocalFetch => {
             let request = parsed!(LocalFetchQuery);
-            let result = octocode_tool_local::local_fetch::execute_local_fetch(
+            let result = octocode_tool_local::local_fetch::execute_local_fetch_with(
                 &request,
                 paths,
                 security,
                 context,
-                context.response_window,
-                clasify,
+                (context.response_window, clasify),
+                &regex_fallback(query),
             );
             let status = result.status.row_status();
             let source_digest = result.source_sha256.clone();
@@ -145,51 +144,55 @@ pub(super) fn execute_local(
                 Err(error) => Ok(error.into()),
             }
         }
-        ToolId::StructureSearch => {
-            let request = parsed!(StructureSearchQuery);
-            let index_store = local_index.map(|store| {
-                store.as_ref() as &dyn octocode_engine::search::trigram_index::IndexPersistence
-            });
-            Ok(
-                match execute_structure_with_index(
-                    &request,
-                    paths,
-                    security,
-                    context,
-                    context.response_window,
-                    index_store,
-                ) {
-                    Ok(data) => value_result(data),
-                    Err(error) => error.into(),
-                },
-            )
-        }
-        ToolId::AstSearch => {
-            let request = parsed!(AstSearchQuery);
-            let (security, judged) = security.for_request();
-            let store_arc = local_index.map(|store| {
-                std::sync::Arc::clone(store)
-                    as std::sync::Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>
-            });
-            Ok(
-                match execute_ast_with_index(
-                    crate::build_identity::BUILD_IDENTITY,
-                    &request,
-                    paths,
-                    &security,
-                    context,
-                    context.response_window,
-                    store_arc.as_ref(),
-                ) {
-                    Ok(data) => {
-                        let mut row = value_result(data);
-                        row.judged = judged.leaves();
-                        row
-                    }
-                    Err(error) => error.into(),
-                },
-            )
-        }
+        // One tool, two engines: a listing walks names and passes the output
+        // gate; a code-shape row parses source and serves it as written (the
+        // path policy decides which files it reads).
+        ToolId::StructureSearch => match Engine::from(parsed!(StructureSearchQuery)) {
+            Engine::Listing(request) => {
+                let index_store = local_index.map(|store| {
+                    store.as_ref() as &dyn octocode_engine::search::trigram_index::IndexPersistence
+                });
+                Ok(
+                    match execute_structure_with_index(
+                        &request,
+                        paths,
+                        security,
+                        context,
+                        context.response_window,
+                        index_store,
+                    ) {
+                        Ok(data) => value_result(data),
+                        Err(error) => error.into(),
+                    },
+                )
+            }
+            Engine::CodeShape(request) => {
+                let store_arc = local_index.map(|store| {
+                    std::sync::Arc::clone(store)
+                        as std::sync::Arc<
+                            dyn octocode_engine::search::trigram_index::IndexPersistence,
+                        >
+                });
+                Ok(
+                    match execute_ast_with_index(
+                        crate::build_identity::BUILD_IDENTITY,
+                        &request,
+                        paths,
+                        context,
+                        context.response_window,
+                        store_arc.as_ref(),
+                    ) {
+                        Ok(data) => {
+                            let mut row = value_result(data);
+                            row.judged =
+                                octocode_runtime_base::security::JudgedLeaves::as_written();
+                            row
+                        }
+                        Err(error) => error.into(),
+                    },
+                )
+            }
+        },
         ToolId::GhSearchRepo
         | ToolId::GhSearchCode
         | ToolId::GhStructure
@@ -201,6 +204,17 @@ pub(super) fn execute_local(
         | ToolId::SecurityCheck
         | ToolId::LspSearch
         | ToolId::Clasify => Err(ExecutionError::UnroutedTool),
+    }
+}
+
+/// A literal `matchString` entry that no line holds as text reads as the regex
+/// it holds, unless the row sent `regexEngine`: what was sent is what runs.
+pub(crate) fn regex_fallback(query: &Value) -> octocode_tools_shared::source_view::RegexFallback {
+    use octocode_tools_shared::source_view::RegexFallback;
+    if query.get("regexEngine").is_some() {
+        RegexFallback::Off
+    } else {
+        RegexFallback::Allowed
     }
 }
 

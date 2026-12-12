@@ -1,7 +1,8 @@
 //! The one hoist stage: what a response repeats is stated once, as the
 //! tool's output contract plans it ([`plan`]). It runs on the sanitized
-//! envelope, before validation and paging (`stage::settle`), so it only
-//! moves or drops values the output gate already sealed, the validator
+//! envelope, after its page blocks take their public shape (an omitted value
+//! repeats one that is served) and before validation and paging
+//! (`stage::settle`), so it only moves or drops values the output gate already sealed, the validator
 //! checks the hoisted shape, and every saved page replays it. In order:
 //! 1. omitted values (F3, [`omit`]): a field holding the value the contract
 //!    derives (a constant, another field, a template over one);
@@ -190,7 +191,7 @@ fn state_row(tool: ToolId, plan: &plan::Plan, data: &mut Value) {
     let context = page_context_fields(tool);
     holder::apply(&plan.holders, data, &|pointer| context.at(pointer));
     outline::apply(&plan.outline, data);
-    hits::apply(&plan.hits, data);
+    hits::apply(&plan.hits, &plan.hit_named, data);
 }
 
 #[cfg(test)]

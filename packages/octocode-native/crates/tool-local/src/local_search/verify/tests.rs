@@ -149,7 +149,6 @@ fn guard_source_secrets_opens_cold_whole_source_once_and_tracks_exact_rewritten_
                 value: "let plain = 42;".to_owned(),
                 deferred: None,
                 value_digest: TextSearchMatch::digest_of("let plain = 42;"),
-                count: None,
                 rank: Some(0),
                 window_start: None,
             },
@@ -165,7 +164,6 @@ fn guard_source_secrets_opens_cold_whole_source_once_and_tracks_exact_rewritten_
                 value_digest: TextSearchMatch::digest_of(&format!(
                     "let token = \"{secret_token}\";"
                 )),
-                count: None,
                 rank: Some(0),
                 window_start: None,
             },
@@ -238,7 +236,6 @@ fn verify_shown_parallelizes_cold_shown_files_and_folds_errors_and_redactions_in
                     value: "needle".to_owned(),
                     deferred: None,
                     value_digest: TextSearchMatch::digest_of("needle"),
-                    count: None,
                     rank: Some(0),
                     window_start: None,
                 }],
@@ -276,7 +273,6 @@ fn verify_shown_parallelizes_cold_shown_files_and_folds_errors_and_redactions_in
                 value: line.clone(),
                 deferred: None,
                 value_digest: TextSearchMatch::digest_of(&line),
-                count: None,
                 rank: Some(0),
                 window_start: None,
             }],

@@ -345,7 +345,7 @@ pub(super) fn workspace_symbols(
 
 /// A first page the server's cap filled without a symbol named exactly
 /// `name`: the cap may have cut it, so the row says so and leads to the
-/// declarations of that name across the scope (astSearch symbols).
+/// declarations of that name across the scope (structureSearch symbols).
 pub(super) fn capped_without_exact(
     row: &mut Value,
     query: &LspSearchQuery,
@@ -358,7 +358,7 @@ pub(super) fn capped_without_exact(
     octocode_runtime_base::response::paging::push_warnings(
         row,
         Some(format!(
-            "No listed symbol is named `{name}` exactly; the cap may have cut it: the related astSearch lists the declarations of that name."
+            "No listed symbol is named `{name}` exactly; the cap may have cut it: the related structureSearch lists the declarations of that name."
         )),
     );
     let mut lead = serde_json::json!({
@@ -372,7 +372,7 @@ pub(super) fn capped_without_exact(
     octocode_runtime_base::response::result::attach_related(
         row,
         octocode_runtime_base::response::result::Continuation::related(
-            octocode_runtime_base::id::ToolId::AstSearch,
+            octocode_runtime_base::id::ToolId::StructureSearch,
             lead,
         )
         .required()

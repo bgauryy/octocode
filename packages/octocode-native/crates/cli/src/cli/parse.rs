@@ -16,7 +16,7 @@ pub(super) fn emit_error(code: ErrorCode, message: &str, mode: impl Into<OutputM
     if mode.json {
         write_json(&envelope);
     }
-    if !mode.json || mode.tells_stderr() {
+    if !mode.json {
         eprintln!("{}", envelope["error"].as_str().unwrap_or_default());
     }
 }
@@ -33,22 +33,10 @@ pub(super) fn error_envelope(code: ErrorCode, message: &str, details: &[&str]) -
     envelope
 }
 
-/// `schema` prints JSON Schema, so it answers a pipe in JSON; every other
-/// command prints text unless `--json` asks for JSON.
-pub(super) fn answers_pipe_in_json(name: &str) -> bool {
-    name == "schema"
-}
-
-/// How a parse error is reported: as JSON for `--json` anywhere, or for
-/// `schema` on a pipe; as text on stderr otherwise.
+/// How a parse error is reported: as JSON for `--json` anywhere; as text on
+/// stderr otherwise.
 pub(super) fn parse_error_mode(argv: &[std::ffi::OsString]) -> OutputMode {
-    let json_flag = argv.iter().any(|arg| arg == "--json");
-    let command = argv
-        .iter()
-        .skip(1)
-        .filter_map(|arg| arg.to_str())
-        .find(|arg| !arg.starts_with('-'));
-    OutputMode::new(json_flag, command.is_some_and(answers_pipe_in_json))
+    OutputMode::from(argv.iter().any(|arg| arg == "--json"))
 }
 
 /// Clap's diagnostic without its "to pass '-L' as a value, use '-- -L'" tip:
@@ -219,9 +207,6 @@ where
                 envelope["error"] = json!(format!("{message}; {note}"));
             }
             write_json(&envelope);
-            if mode.tells_stderr() {
-                print_clap_error(&error);
-            }
             Err(2)
         }
     }

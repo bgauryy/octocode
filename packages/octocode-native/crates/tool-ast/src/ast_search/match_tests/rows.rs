@@ -241,11 +241,11 @@ fn list_captures_are_withheld_by_default_and_expand_on_request() {
     );
 }
 
-/// A single-file match parses the file as a directory scan does: raw.
-/// Redacting first shifted columns and could erase a matched row; values
-/// are still redacted in the output.
+/// A single-file match parses the file as a directory scan does, as
+/// written: the same rows and positions, a secret-shaped value (fake)
+/// included.
 #[test]
-fn single_file_match_keeps_redacted_rows_and_directory_positions() {
+fn single_file_match_keeps_written_rows_and_directory_positions() {
     let root = Fixture::new();
     let source = root.0.join("k.ts");
     std::fs::write(
@@ -267,6 +267,12 @@ fn single_file_match_keeps_redacted_rows_and_directory_positions() {
     let directory = rows(&root.0);
     assert_eq!(single.len(), 2, "{single:?}");
     assert_eq!(single, directory);
+    assert!(
+        json!(single)
+            .to_string()
+            .contains("ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789"),
+        "{single:?}"
+    );
 }
 
 /// A multi-line match with a body block shows its header (text before the

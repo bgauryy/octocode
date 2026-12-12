@@ -13,7 +13,7 @@ async fn ast_search_error_rows_name_workspace_relative_paths() {
     let runtime = workspace.runtime(&[]);
     let outcome = support::run(
         &runtime,
-        "astSearch",
+        "structureSearch",
         json_fixture(r#"{"operation": "symbols", "path": "sub/dir/Cargo.toml"}"#),
     )
     .await;
@@ -37,7 +37,7 @@ async fn ast_search_matches_name_workspace_relative_paths() {
     let runtime = workspace.runtime(&[]);
     let outcome = support::run(
         &runtime,
-        "astSearch",
+        "structureSearch",
         json_fixture(
             r#"{
                 "operation": "match",

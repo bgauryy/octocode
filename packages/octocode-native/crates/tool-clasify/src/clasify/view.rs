@@ -20,13 +20,15 @@
 //! - the answering `model`;
 //! - image provenance, except the pixel sizes a `box` maps to;
 //! - a section's `id`, `kind`, `name`, `context` and byte range, and the
-//!   `status` wrapper of an answered cell;
+//!   `status` wrapper of an answered cell (a section left with its lines and
+//!   plain nouls is one line);
 //! - quiet units in rows without predicates, which stay counted in
 //!   `coverage.quiet` and named in a warning. A predicate summary keeps its
 //!   scores so using them costs no further requests;
 //! - a `sections` lead that is longer than the source it would split.
 use octocode_contract_types::ClasifyChannel;
 use octocode_runtime_base::id::ToolId;
+use octocode_runtime_base::response::token_line::token_line;
 use serde_json::{Map, Value, json};
 
 /// The fields of an answer that say how its value was reached.
@@ -248,15 +250,18 @@ fn parts(fields: &mut Map<String, Value>) {
     resource_sections(fields);
 }
 
-/// One resource of a `sections` row: each section is its lines and answers.
+/// One resource of a `sections` row: each section is its lines and answers,
+/// on one line where [`section_line`] spells it.
 fn resource_sections(resource: &mut Map<String, Value>) {
-    for section in resource
+    for row in resource
         .get_mut("sections")
         .and_then(Value::as_array_mut)
         .into_iter()
         .flatten()
-        .filter_map(Value::as_object_mut)
     {
+        let Some(section) = row.as_object_mut() else {
+            continue;
+        };
         for field in SECTION_DETAIL {
             section.shift_remove(field);
         }
@@ -271,7 +276,44 @@ fn resource_sections(resource: &mut Map<String, Value>) {
         {
             cell(value);
         }
+        if let Some(line) = section_line(section) {
+            *row = Value::String(line);
+        }
     }
+}
+
+/// A summary section as `"<startLine>[-<endLine>] <question>=<noul>..."`, the
+/// end left out when it is the start. `None`: the section says more than its
+/// lines and one plain noul per question, so it stays the object.
+fn section_line(section: &Map<String, Value>) -> Option<String> {
+    let stated = |fields: &Map<String, Value>, known: &[&str]| {
+        fields.len() == known.len() && known.iter().all(|field| fields.contains_key(*field))
+    };
+    let target = section.get("target")?.as_object()?;
+    let lines = target.get("lines")?.as_object()?;
+    let answers = section.get("answers")?.as_object()?;
+    if !stated(section, &["target", "answers"])
+        || !stated(target, &["lines"])
+        || !stated(lines, &["startLine", "endLine"])
+        || answers.is_empty()
+    {
+        return None;
+    }
+    let nouls = answers
+        .iter()
+        .map(|(question, cell)| {
+            let cell = cell.as_object().filter(|cell| stated(cell, &["noul"]))?;
+            let noul = cell["noul"].is_number().then(|| cell["noul"].clone())?;
+            Some((question.clone(), noul))
+        })
+        .collect::<Option<Map<_, _>>>()?;
+    let (start, end) = (lines["startLine"].as_u64()?, lines["endLine"].as_u64()?);
+    let span = if start == end {
+        start.to_string()
+    } else {
+        format!("{start}-{end}")
+    };
+    token_line(&span, &nouls, &[], "")
 }
 
 /// A plan's spend as an evaluation states it, when every request reported

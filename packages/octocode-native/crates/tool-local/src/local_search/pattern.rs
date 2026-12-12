@@ -19,7 +19,7 @@ pub(super) fn check_expression(query: &LocalSearchQuery, pattern: &str) -> Resul
     {
         return Err(ToolError::new(
             ErrorCode::InvalidPattern,
-            "matchString matches a line break; set multiline to on to search across lines.",
+            "The pattern matches a line break; add -U to search across lines.",
         ));
     }
     if mode == RegexEngine::Literal {
@@ -53,26 +53,26 @@ pub(super) fn check_expression(query: &LocalSearchQuery, pattern: &str) -> Resul
 }
 
 /// The pattern is valid for PCRE2 only (a look-around, a backreference).
-pub(super) const NEEDS_PCRE2_HINT: &str = "The pattern uses a feature only the PCRE2 engine has (the error names it): set regexEngine to pcre2 and keep matchString unchanged.";
+pub(super) const NEEDS_PCRE2_HINT: &str = "The pattern uses a feature only the PCRE2 engine has (the error names it): add -P and keep the pattern unchanged.";
 
 /// The pattern compiles in neither regex engine.
-pub(super) const MALFORMED_REGEX_HINT: &str = "Correct the regex named in the error. If the intended match is literal text, set regexEngine to literal and keep matchString unchanged.";
+pub(super) const MALFORMED_REGEX_HINT: &str = "Correct the regex named in the error. If the intended match is literal text, add -F and keep the pattern unchanged.";
 
-/// `fileType` names a type of ripgrep's default table, as the walk selects
+/// `-t` names a type of ripgrep's default table, as the walk selects
 /// it. A name that is none is refused with the types whose files it names
-/// (`rs` names files of type `rust`), or the field that selects by name.
+/// (`rs` names files of type `rust`), or the flag that selects by name.
 pub(super) fn check_file_type(query: &LocalSearchQuery) -> Result<(), ToolError> {
     let Some(name) = local_search_query::file_type(query).filter(|name| !name.is_empty()) else {
         return Ok(());
     };
-    let Err(reason) = octocode_tools_shared::leads::unparsed::select_file_type(name) else {
+    let Err(reason) = octocode_engine::search::file_types::select_file_type(name) else {
         return Ok(());
     };
     let mut error = ToolError::new(ErrorCode::InvalidInput, reason);
     let types = octocode_tools_shared::leads::unparsed::file_types_of(&format!("x.{name}"));
     error.hints.push(if types.is_empty() {
         format!(
-            "fileType takes a ripgrep type name, and none holds files named *.{name}; select them by name with include: [\"*.{name}\"]."
+            "-t takes a ripgrep type name, and none holds files named *.{name}; select them by name with -g '*.{name}'."
         )
     } else {
         let quoted = types
@@ -80,7 +80,7 @@ pub(super) fn check_file_type(query: &LocalSearchQuery) -> Result<(), ToolError>
             .map(|name| format!("\"{name}\""))
             .collect::<Vec<_>>();
         format!(
-            "fileType takes a ripgrep type name, not an extension: files named *.{name} are of type {}.",
+            "-t takes a ripgrep type name, not an extension: files named *.{name} are of type {}.",
             quoted.join(" or ")
         )
     });
@@ -110,5 +110,5 @@ pub(super) fn regex_error_message(match_string: &str, raw: Option<&str>) -> Stri
         },
         None => reason.to_owned(),
     };
-    format!("Invalid regex matchString `{match_string}`: {reason}")
+    format!("Invalid regex `{match_string}`: {reason}")
 }

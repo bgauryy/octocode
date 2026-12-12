@@ -83,3 +83,105 @@ async fn hit_lines_hold_a_keyword_or_an_alternative() {
         out.data
     );
 }
+
+/// The terms of each code search `server` was sent.
+async fn searches(server: &MockServer) -> Vec<String> {
+    server
+        .received_requests()
+        .await
+        .expect("recorded")
+        .iter()
+        .filter(|request| request.url.path() == "/api/v3/search/code")
+        .filter_map(|request| {
+            let (_, terms) = request.url.query_pairs().find(|(key, _)| key == "q")?;
+            Some(terms.into_owned())
+        })
+        .collect()
+}
+
+/// A keyword holding `OR` may be code, so it is searched as text first;
+/// where no file holds it, the same call searches its alternatives and says
+/// so. `OR` as a keyword of its own is no text: only the alternatives are
+/// searched.
+#[tokio::test]
+async fn a_spelled_or_is_searched_as_its_alternatives() {
+    for (keywords, as_text) in [
+        (json!(["xa OR yb"]), true),
+        (json!(["xa", "OR", "yb"]), false),
+    ] {
+        let server = MockServer::builder().start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v3/search/code"))
+            .and(query_param_contains("q", "OR"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    json!({"total_count": 0, "incomplete_results": false, "items": []}),
+                ),
+            )
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        // The empty page checks whether the repository was renamed.
+        Mock::given(method("GET"))
+            .and(path("/api/v3/repos/a/b"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "full_name": "a/b", "default_branch": "main", "archived": false
+            })))
+            .mount(&server)
+            .await;
+        for (term, found) in [("xa", "one.rs"), ("yb", "two.rs")] {
+            Mock::given(method("GET"))
+                .and(path("/api/v3/search/code"))
+                .and(query_param_contains("q", term))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "total_count": 1, "incomplete_results": false, "items": [item(found)]
+                })))
+                .with_priority(2)
+                .mount(&server)
+                .await;
+        }
+        let out = run_code(
+            &server,
+            json!({"owner": "a", "repo": "b", "keywords": keywords, "matchIn": ["path"]}),
+        )
+        .await
+        .expect("a page");
+        let mut paths = paths_of(&out);
+        paths.sort();
+        assert_eq!(paths, ["one.rs", "two.rs"], "{}", out.data);
+        let warnings = out.data["warnings"].to_string();
+        assert!(
+            warnings.contains("matchString") && warnings.contains("OR"),
+            "{}",
+            out.data
+        );
+        let sent = searches(&server).await;
+        assert_eq!(
+            sent.iter().any(|terms| terms.contains("OR")),
+            as_text,
+            "{sent:?}"
+        );
+    }
+}
+
+/// A file that holds the text answers it: no alternative is searched.
+#[tokio::test]
+async fn a_held_or_phrase_is_text() {
+    let server = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/search/code"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "total_count": 1, "incomplete_results": false, "items": [item("one.sql")]
+        })))
+        .mount(&server)
+        .await;
+    let out = run_code(
+        &server,
+        json!({"owner": "a", "repo": "b", "keywords": ["xa OR yb"], "matchIn": ["path"]}),
+    )
+    .await
+    .expect("a page");
+    assert_eq!(paths_of(&out), ["one.sql"], "{}", out.data);
+    assert!(out.data.get("warnings").is_none(), "{}", out.data);
+    assert_eq!(searches(&server).await.len(), 1);
+}

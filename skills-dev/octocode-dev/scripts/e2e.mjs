@@ -8,6 +8,8 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { isMainModule } from './lib/entrypoint.mjs';
 import { stagedBinary } from './pin.mjs';
+import { githubToken } from './lib/github-token.mjs';
+import { serveTape, tapeSummary } from './providers/tape.mjs';
 import {
   Run,
   environment,
@@ -28,16 +30,19 @@ import { graphMapCases } from './e2e/graph-map.mjs';
 import { surfaceCases } from './e2e/surface.mjs';
 import { securityCases } from './e2e/security.mjs';
 
-const HELP = `Usage: node skills-dev/octocode-dev/scripts/e2e.mjs [--bin <binary>] [--tier local|github|all] [--only tool,...] [--keep]   (\`dev e2e\`)
+const HELP = `Usage: node skills-dev/octocode-dev/scripts/e2e.mjs [--bin <binary>] [--tier local|github|all] [--only tool,...] [--offline|--live] [--keep]   (\`dev e2e\`)
 
 Runs every tool's end-to-end cases on one binary (default: the staged host build; pass a \`dev pin\` path for a
 release): each call through one MCP session and through the CLI, parity between them, every top-level next
 walked (dev walk), answers compared with the fixture text, \`gh api\`, the npm registry or OSV.
 
   --tier local   local tools, surface and settings, clasify without billing, the graph CLI; offline (default)
-  --tier github  GitHub readers, artifactSearch, securityCheck, ghCloneRepo; needs \`gh auth token\` and the network
+  --tier github  GitHub readers, artifactSearch, securityCheck, ghCloneRepo; provider answers come from the tape
+                 (\`dev tape\`), and one it does not hold is asked once (needs \`gh auth token\` and the network)
   --tier all     both
   --only A,B     only the cases of these tools (coverage is then not judged)
+  --offline      fail on an answer the tape does not hold instead of asking for it
+  --live         ask the providers for everything: the check that what is recorded is still true
   --keep         keep the run's home, workspace and temp folders (the ledger is always kept)
 
 Writes .octocode/tmp/e2e/<run>/ledger.json (every call, both replies' parity, every check) and prints one row per
@@ -63,11 +68,15 @@ export async function main(argv = process.argv.slice(2)) {
       bin: { type: 'string' },
       tier: { type: 'string', default: 'local' },
       only: { type: 'string' },
+      offline: { type: 'boolean', default: false },
+      live: { type: 'boolean', default: false },
       keep: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h' },
     },
   });
   if (values.help) return (console.log(HELP), 0);
+  if (values.offline && values.live)
+    return (console.error('--offline and --live exclude each other'), 2);
   if (!['local', 'github', 'all'].includes(values.tier))
     return (
       console.error(`--tier takes local, github or all, not ${values.tier}`),
@@ -91,10 +100,17 @@ export async function main(argv = process.argv.slice(2)) {
 
   const dirs = runDirectory();
   writeFixtures(dirs.work);
+  const mode = values.offline ? 'offline' : 'auto';
+  const tape =
+    values.tier === 'local' || values.live
+      ? undefined
+      : await serveTape({ tmp: dirs.tmp, mode });
+  // The checks' own look at a provider (`gh api`, the registries) is recorded beside the tools'.
+  if (tape) process.env.OCTOCODE_TAPE = mode;
   const token =
     values.tier === 'local'
       ? undefined
-      : spawnSync('gh', ['auth', 'token'], { encoding: 'utf8' }).stdout.trim();
+      : (tape?.env.GITHUB_TOKEN ?? githubToken());
   const env = environment({
     ...dirs,
     extra: {
@@ -102,6 +118,7 @@ export async function main(argv = process.argv.slice(2)) {
       OCTOCODE_ENABLE_SECURITY: 'true',
       OCTOCODE_ENABLE_CLONE: 'true',
       ...(token ? { GITHUB_TOKEN: token } : {}),
+      ...tape?.env,
     },
   });
   const version = spawnSync(bin, ['--version'], {
@@ -160,6 +177,8 @@ export async function main(argv = process.argv.slice(2)) {
         env,
         encoding: 'utf8',
       }).status === 0;
+    // The tape's process names the run folder too: it reports and ends before the sweep.
+    run.providers = await tape?.close();
     const stopped = stopProcessesNaming(dirs.dir);
     run.cleanup = {
       mcpExitedOnClose: exited,
@@ -176,6 +195,7 @@ export async function main(argv = process.argv.slice(2)) {
         tier: values.tier,
         cases: run.cases,
         cleanup: run.cleanup,
+        providers: run.providers ?? (values.tier === 'local' ? 'none' : 'live'),
         summary,
       },
       null,
@@ -203,6 +223,7 @@ export async function main(argv = process.argv.slice(2)) {
         `UNVERIFIED ${entry.tool} · ${entry.id} · ${item.name}: ${item.why}`
       );
   }
+  if (run.providers) console.log(`\n${tapeSummary(run.providers)}`);
   console.log(`\nledger: ${path.join(dirs.dir, 'ledger.json')}`);
   return summary.failed ? 1 : summary.unverified ? 2 : 0;
 }

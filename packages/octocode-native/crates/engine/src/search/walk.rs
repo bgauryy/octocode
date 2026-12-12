@@ -8,7 +8,7 @@
 //! files of the directories above the walked root. `includeIgnored` lifts
 //! every source at once.
 //!
-//! Where an entry is decided: localSearch and astSearch build
+//! Where an entry is decided: localSearch and structureSearch build
 //! [`walk_builder`] with [`IgnorePolicy::ALL`], so the walker itself drops
 //! nothing for ignore or dot rules, and decide each entry in their entry
 //! filter: `EntryRule::skips` (`walk/entry_rule.rs`) asks

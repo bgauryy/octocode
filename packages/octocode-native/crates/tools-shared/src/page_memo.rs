@@ -532,19 +532,6 @@ impl<T: ?Sized + Send + Sync + 'static> PageMemo<Proven<T>> {
         )
     }
 
-    /// Pin or project the value stored for `snapshot` under `policy` while the
-    /// underlying memo shard's shared read lock is held, then verify its
-    /// [`Proof`] after releasing the lock. If the proof fails, `pinned` drops
-    /// before the stale entry is evicted.
-    pub fn current_with<R>(
-        &self,
-        snapshot: &str,
-        policy: &str,
-        pin: impl FnOnce(&Arc<T>) -> R,
-    ) -> Option<R> {
-        self.try_current_with(snapshot, policy, |value| Some(pin(value)))
-    }
-
     /// Fallibly pin or project the value stored for `snapshot` under `policy`
     /// while the underlying memo shard's shared read lock is held, then verify
     /// its [`Proof`] after releasing the lock. When `try_pin` returns `None`,
@@ -626,10 +613,22 @@ impl Watch<'_> {
         fn directory<'p>(source: &'p Path, root: &Path) -> Option<&'p Path> {
             source.parent().filter(|parent| parent.starts_with(root))
         }
+        /// A path's bytes: what orders and deduplicates the paths.
+        fn bytes(path: &Path) -> &[u8] {
+            path.as_os_str().as_encoded_bytes()
+        }
         let root = self.root;
-        // Deduplicated borrowed, so each shared parent is copied once.
-        let mut paths = std::collections::BTreeSet::<&Path>::new();
-        paths.insert(root);
+        // Borrowed, then deduplicated by their bytes, so each shared parent
+        // is copied once: an ordered set compares paths component by
+        // component, and a walk's sources each bring their directory.
+        let mut paths = Vec::<&Path>::with_capacity(
+            self.sources
+                .len()
+                .saturating_mul(2)
+                .saturating_add(taken.len())
+                + 1,
+        );
+        paths.push(root);
         paths.extend(
             taken
                 .iter()
@@ -637,7 +636,7 @@ impl Watch<'_> {
         );
         for source in self.sources {
             paths.extend(directory(source, root));
-            paths.insert(source);
+            paths.push(source);
         }
         let mut presence = self
             .markers
@@ -646,11 +645,13 @@ impl Watch<'_> {
             .collect::<Vec<_>>();
         for rule in self.rules {
             if exists(rule) {
-                paths.insert(rule);
+                paths.push(rule);
             } else {
                 presence.push((rule.clone(), false));
             }
         }
+        paths.sort_unstable_by(|left, right| bytes(left).cmp(bytes(right)));
+        paths.dedup_by(|left, right| bytes(left) == bytes(right));
         let paths = paths.into_iter().map(Path::to_path_buf).collect::<Vec<_>>();
         Some(Proof::capture_with_taken(paths, taken, link, settled_before)?.with_presence(presence))
     }

@@ -207,6 +207,26 @@ async fn run_tree(
         .await);
     }
     let found = locate_path(provider, &at, context).await;
+    // One folder differs from the path only in case: it is listed, at the
+    // commit the failed listing resolved, and the page says so.
+    if let Some(path) = found
+        .as_ref()
+        .filter(|found| found.file.is_none() && renamed.is_none())
+        .map(|found| found.directory.as_str())
+        .filter(|path| *path != at.path && path.eq_ignore_ascii_case(at.path))
+        && let Ok(query) = octocode_runtime_base::response::result::edited_query(
+            query,
+            &serde_json::json!({"path": path, "ref": at.reference}),
+        )
+        && let Ok(mut page) =
+            execute_tree(provider, &query, context, home, blobs, (&mut None, window)).await
+    {
+        octocode_runtime_base::response::paging::push_warnings(
+            &mut page.data,
+            [crate::gh_shared::failure::read_in_its_case(at.path, path)],
+        );
+        return Ok(page);
+    }
     Err(path_failure(error, &at, requested, query.max_depth, found))
 }
 

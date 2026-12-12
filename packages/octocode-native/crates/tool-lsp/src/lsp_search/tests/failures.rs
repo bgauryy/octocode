@@ -284,6 +284,50 @@ fn clangd_invalid_ast_is_a_non_retryable_setup_failure_naming_the_fix() {
     );
 }
 
+/// gopls answers code 0 `no package metadata for file <uri>` for a file no
+/// package holds (its build tags exclude it, or it lies outside every
+/// module). Asking again repeats it, so it is the same setup failure as
+/// clangd's, its tip naming the build tags; any other code-0 answer stays a
+/// retryable request failure.
+#[test]
+fn gopls_file_outside_every_package_is_a_non_retryable_setup_failure() {
+    use octocode_engine::error::{Error, RpcError};
+    let rpc = |code: i64, message: &str| {
+        LspFailure::from(Error::rpc(RpcError::from_value(serde_json::json!({
+            "code": code,
+            "message": message
+        }))))
+    };
+    let outside = rpc(
+        0,
+        "no package metadata for file file:///repo/model/labels/labels_slicelabels.go",
+    );
+    assert_eq!(
+        (outside.code, outside.retryable, outside.lexical_fallback),
+        (ErrorCode::MissingConfiguration, false, false)
+    );
+    let hint = tip(&outside, &serde_json::Value::Null);
+    assert!(!hint.contains("Retry once"), "{hint}");
+    assert!(hint.contains("GOFLAGS=-tags="), "{hint}");
+    assert!(
+        outside.message.contains("labels_slicelabels.go"),
+        "{}",
+        outside.message
+    );
+
+    let other = rpc(0, "something else broke");
+    assert_eq!(
+        (other.code, other.retryable),
+        (ErrorCode::RequestFailed, true)
+    );
+    let other_code = rpc(-32603, "no package metadata for file file:///repo/main.go");
+    assert_eq!(
+        (other_code.code, other_code.retryable),
+        (ErrorCode::RequestFailed, true),
+        "only gopls's code-0 answer is the no-package answer"
+    );
+}
+
 /// A failure's tip names only fields the caller's query can carry: the
 /// schema's `workspaceRoot` is for `workspaceSymbol` without a path, so a
 /// tip for any other operation must not send the caller to narrow it.
@@ -335,7 +379,7 @@ fn failure_tips_never_name_workspace_root_outside_workspace_symbol() {
 fn a_timeout_tip_names_a_retry_and_the_tools_that_work_without_the_server() {
     let timeout = LspFailure::from_engine(&octocode_engine::error::Error::timeout("slow"));
     let text = tip(&timeout, &serde_json::Value::Null);
-    for tool in ["Retry", "astSearch", "localSearch", "localFetch"] {
+    for tool in ["Retry", "structureSearch", "localSearch", "localFetch"] {
         assert!(text.contains(tool), "{text}");
     }
 }
@@ -382,7 +426,7 @@ fn each_failure_code_gets_its_own_tip_naming_retry_and_the_fallback() {
         )
     }) {
         let text = tip(failure, &serde_json::Value::Null);
-        for word in ["Retry once if retryable", "astSearch", "localFetch"] {
+        for word in ["Retry once if retryable", "structureSearch", "localFetch"] {
             assert!(text.contains(word), "{word}: {text}");
         }
     }

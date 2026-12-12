@@ -125,7 +125,7 @@ fn page_context_resolves_by_row_pointer() {
     assert_eq!(fetch.at("/data/path"), Some(PageContext::Optional));
     assert_eq!(fetch.at("/data/related/0/input/queries/0/content"), None);
     assert_eq!(fetch.at("/data/pagination"), Some(PageContext::Optional));
-    let outline = page_context_fields(ToolId::AstSearch);
+    let outline = page_context_fields(ToolId::StructureSearch);
     assert_eq!(
         outline.at("/data/symbols/3/members/0/members/1/exported"),
         outline.at("/data/symbols/0/exported"),
@@ -151,7 +151,7 @@ fn optional_collection_slots_sit_at_fixed_places() {
     for tool in [
         ToolId::LocalSearch,
         ToolId::StructureSearch,
-        ToolId::AstSearch,
+        ToolId::StructureSearch,
     ] {
         let context = page_context_fields(tool);
         assert!(context.optional_paths.contains("/data/skippedPaths"));
@@ -162,4 +162,155 @@ fn optional_collection_slots_sit_at_fixed_places() {
         );
         assert!(!context.optional_paths.contains("/data/files"));
     }
+}
+
+/// The field that says how a row reads (`/data/operation`: match, symbols,
+/// sections, …) names the row: a later part of a split row keeps it whole
+/// on every tool whose output schema states it, so a part read alone (a
+/// cursor page) prints and reads as its operation.
+#[test]
+fn a_later_part_keeps_the_row_s_operation_whole_on_every_tool() {
+    use crate::contracts::schema_facts::{item_schemas, property_schemas};
+    // The tools whose row `data` declares `operation` (an open record that
+    // only admits it does not state it).
+    let declares = |tool: ToolId| {
+        let contract = crate::contracts::tool_contract(tool).expect("embedded contract");
+        let schema = &contract["outputSchema"];
+        let defs = &schema["$defs"];
+        property_schemas(schema, defs, "results")
+            .into_iter()
+            .flat_map(|results| item_schemas(results, defs))
+            .flat_map(|row| property_schemas(row, defs, "data"))
+            .any(|data| !property_schemas(data, defs, "operation").is_empty())
+    };
+    let mut stated = Vec::new();
+    for tool in ToolId::ALL {
+        if !declares(tool) {
+            continue;
+        }
+        stated.push(tool);
+        let named = serde_json::json!("match");
+        let mut later = named.clone();
+        let kept = page_context_fields(tool).keep_later("/data/operation", &mut later);
+        assert!(
+            kept && later == named,
+            "{tool:?}: a later part drops or empties the row's operation ({later})"
+        );
+    }
+    assert!(stated.contains(&ToolId::StructureSearch), "{stated:?}");
+    assert!(!stated.contains(&ToolId::GhSearchCode), "{stated:?}");
+}
+
+/// The field that names a GitHub row's file (`ghGetFileContent` `path`) or
+/// the branch or tag it read (`ghStructure`, `ghCloneRepo` `ref`) names the
+/// row, not the page: a later part of a split row keeps it whole, as a
+/// cursor page restates it, so a part read alone is citable on its own.
+#[test]
+fn a_later_part_keeps_the_github_row_s_path_and_ref_whole() {
+    for (tool, pointer, value) in [
+        (ToolId::GhGetFileContent, "/data/path", "src/flask/app.py"),
+        (ToolId::GhStructure, "/data/ref", "main"),
+        (ToolId::GhCloneRepo, "/data/ref", "main"),
+    ] {
+        let named = serde_json::json!(value);
+        let mut later = named.clone();
+        let kept = page_context_fields(tool).keep_later(pointer, &mut later);
+        assert!(
+            kept && later == named,
+            "{tool:?}: a later part drops or empties {pointer} ({later})"
+        );
+    }
+}
+
+/// The required strings that say something about the row or element holding
+/// them, by name: delivered once, so a later part states them empty. Every
+/// other required string names its holder.
+const DESCRIBES: &[&str] = &[
+    "answer",
+    "author",
+    "category",
+    "choice",
+    "content",
+    "contents",
+    "createdAt",
+    "defaultBranch",
+    "description",
+    "error",
+    "kind",
+    "message",
+    "node",
+    "note",
+    "range",
+    "reason",
+    "releaseDate",
+    "state",
+    "title",
+    "type",
+    "value",
+    "vector",
+    "via",
+    "why",
+];
+
+/// Whether a schema of `tool`'s output at row pointer `pointer` is a string.
+fn holds_text(tool: ToolId, pointer: &str) -> bool {
+    fn text(schema: &serde_json::Value, defs: &serde_json::Value, depth: usize) -> bool {
+        let schema = crate::contracts::resolve_ref(schema, defs);
+        schema["type"] == "string"
+            || (depth < 16
+                && ["anyOf", "oneOf", "allOf"].iter().any(|key| {
+                    schema[*key]
+                        .as_array()
+                        .is_some_and(|forms| forms.iter().any(|form| text(form, defs, depth + 1)))
+                }))
+    }
+    schemas_at(tool, pointer)
+        .is_some_and(|(at, defs)| at.iter().any(|schema| text(schema, defs, 0)))
+}
+
+/// A name (a checkout's `path`, a repository's `repo`, a credited `login`)
+/// says what a part of a split row belongs to, so no tool's later part
+/// blanks one: a required string is either an identity core declares, whole
+/// on every part, or one of [`DESCRIBES`].
+#[test]
+fn a_later_part_blanks_no_name_on_any_tool() {
+    let (mut blanked, mut described) = (Vec::new(), std::collections::BTreeSet::new());
+    for tool in ToolId::ALL {
+        let contract = crate::contracts::tool_contract(tool).expect("embedded contract");
+        let fields = page_context_fields(tool);
+        for declared in contract["pageContextFields"]["requiredEvidence"]
+            .as_array()
+            .expect("required evidence list")
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+        {
+            let pointer = declared.replace('*', "0");
+            let mut later = serde_json::json!("a name");
+            if !holds_text(tool, &pointer)
+                || fields.repeats_whole(&pointer)
+                || !fields.keep_later(&pointer, &mut later)
+                || later != ""
+            {
+                continue;
+            }
+            let name = declared.rsplit('/').next().unwrap_or_default();
+            if DESCRIBES.contains(&name) {
+                described.insert(name);
+            } else {
+                blanked.push(format!("{tool:?} {declared}"));
+            }
+        }
+    }
+    assert!(
+        blanked.is_empty(),
+        "a later part blanks these names; declare them identity in core, or list a description: {blanked:#?}"
+    );
+    let unused: Vec<_> = DESCRIBES
+        .iter()
+        .filter(|name| !described.contains(*name))
+        .collect();
+    assert!(
+        unused.is_empty(),
+        "no tool states these (delete): {unused:?}"
+    );
 }

@@ -13,7 +13,13 @@ async fn matching_and_context_have_the_same_meaning_in_search_and_reads() {
     let runtime = workspace.runtime(&[]);
     for (mode, expected) in [("sensitive", vec![5]), ("insensitive", vec![2, 5])] {
         for tool in ["localSearch", "localFetch"] {
-            let result=call(&runtime,tool,json!({"path":path,"matchString":["needle"],"caseMode":mode,"regexEngine":"literal","contextLines":{"before":1,"after":0}})).await.expect("query executes");
+            let query = if tool == "localSearch" {
+                let case = if mode == "sensitive" { "-s" } else { "-i" };
+                json!({"rgCommand": format!("rg -F {case} -B 1 needle '{}'", path.display())})
+            } else {
+                json!({"path":path,"matchString":["needle"],"caseMode":mode,"regexEngine":"literal","contextLines":{"before":1,"after":0}})
+            };
+            let result = call(&runtime, tool, query).await.expect("query executes");
             let data = &crate::support::hit_objects(row_data(&result));
             let content = if tool == "localFetch" {
                 data["content"].as_str().expect("source").to_owned()
@@ -66,27 +72,32 @@ async fn shared_walk_filters_select_the_same_files_in_text_structure_and_ast() {
     for (tool, mut query) in [
         (
             "localSearch",
-            json_fixture(r#"{"matchString": ["needle"], "view": "files"}"#),
+            json!({"rgCommand": format!(
+                "rg -l -F -i -g 'src/**/*.rs' -g '!**/drop.rs' -g '!src/nested/**' needle '{}'",
+                workspace.workspace.display()
+            )}),
         ),
         (
             "structureSearch",
             json_fixture(r#"{"operation": "files", "entryType": "file"}"#),
         ),
         (
-            "astSearch",
+            "structureSearch",
             json_fixture(
                 r#"{
                     "operation": "match",
                     "parser": "rust",
                     "rule": {"pattern": "pub fn needle() {}"},
-                    "view": "files"
+                    "view": "paths"
                 }"#,
             ),
         ),
     ] {
-        query["path"] = json!(workspace.workspace);
-        query["include"] = json_fixture(r#"["src/**/*.rs"]"#);
-        query["exclude"] = json_fixture(r#"["**/drop.rs", "src/nested/**"]"#);
+        if tool != "localSearch" {
+            query["path"] = json!(workspace.workspace);
+            query["include"] = json_fixture(r#"["src/**/*.rs"]"#);
+            query["exclude"] = json_fixture(r#"["**/drop.rs", "src/nested/**"]"#);
+        }
         let result = call(&runtime, tool, query).await.expect("filtered walk");
         let data = row_data(&result);
         let paths = if tool == "structureSearch" {

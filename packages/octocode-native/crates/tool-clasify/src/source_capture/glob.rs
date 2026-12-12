@@ -316,7 +316,7 @@ fn matching(
             let row = json!({"operation":"files","path":if base.is_empty() { "." } else { base.as_str() },
                 "include":include,"entryType":"file"});
             let mut lifted = row.clone();
-            octocode_tools_shared::empty_walk::lift(&mut lifted, &causes);
+            octocode_tools_shared::empty_walk::lift(ToolId::StructureSearch, &mut lifted, &causes);
             octocode_runtime_base::contracts::validate_built_query(ToolId::StructureSearch.as_str(), lifted)
                 .ok()
                 .map(|_| octocode_tools_shared::leads::skipped::lead(ToolId::StructureSearch, &row, &causes))

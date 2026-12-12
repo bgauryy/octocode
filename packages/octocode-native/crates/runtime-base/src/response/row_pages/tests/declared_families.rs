@@ -333,7 +333,7 @@ fn shared_skipped_entries_page_once_with_required_coverage_context() {
         .collect::<Vec<_>>();
     for tool in [
         ToolId::StructureSearch,
-        ToolId::AstSearch,
+        ToolId::StructureSearch,
         ToolId::LocalSearch,
     ] {
         let mut seen = Vec::new();
@@ -374,7 +374,7 @@ fn unparsed_entries_page_once_on_every_tool_that_lists_them() {
         .collect::<Vec<_>>();
     for (tool, data) in [
         (
-            ToolId::AstSearch,
+            ToolId::StructureSearch,
             json!({"files":[],"skippedPaths":{"entries":entries,"sampled":true}}),
         ),
         (
@@ -417,7 +417,7 @@ fn file_pages_carry_skipped_entries_only_where_they_are_delivered() {
     let entries = json_fixture(r#"[{"path": "ignored", "cause": "ignored"}]"#);
     for tool in [
         ToolId::StructureSearch,
-        ToolId::AstSearch,
+        ToolId::StructureSearch,
         ToolId::LocalSearch,
     ] {
         let (mut seen_files, mut seen_entries) = (Vec::new(), Vec::new());

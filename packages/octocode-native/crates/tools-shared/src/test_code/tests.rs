@@ -92,6 +92,38 @@ fn spelling_mounts_and_cargo_targets_still_mark_test_code() {
     }
 }
 
+/// A Cargo test target that a production `#[path]` mount also compiles into
+/// the crate is production: the mount outranks the target's place in
+/// `tests/`, as a plain build's root outranks a test target's. One no
+/// production module mounts, or only a gated one does, stays test code.
+#[test]
+fn a_test_target_mounted_by_production_is_production() {
+    let root = Fixture::new();
+    root.write(
+        "Cargo.toml",
+        "[package]\nname = \"c\"\nedition = \"2021\"\n",
+    );
+    root.write(
+        "src/lib.rs",
+        "#[path = \"../tests/support.rs\"]\npub mod support;\n#[cfg(test)]\n#[path = \"../tests/gated.rs\"]\nmod gated;\n",
+    );
+    for (file, test) in [
+        ("tests/support.rs", false),
+        ("tests/gated.rs", true),
+        ("tests/it.rs", true),
+    ] {
+        let path = root.write(file, "pub fn f() {}\n");
+        let index = index(&root);
+        assert_eq!(index.test_path(&path), test, "{file}");
+        assert_eq!(index.test_path_unread(&path), test, "{file} unread");
+        assert_eq!(
+            *index.spans(&path) == vec![WHOLE_FILE],
+            test,
+            "{file} spans"
+        );
+    }
+}
+
 /// A file a plain build compiles through any parent is production: test code
 /// only when every mount of it is test. Both orders of the parents, a gated and
 /// an ungated mount in one parent, and a spelled name all hold.
@@ -364,6 +396,74 @@ fn rust_test_items_files_and_mounted_modules_are_test_code() {
     let gated = root.write("src/gated.rs", "#![cfg(test)]\nfn only_in_tests() {}\n");
     let spans = index.spans(&gated);
     assert!(in_spans(&spans, 1) && in_spans(&spans, 2), "{spans:?}");
+}
+
+/// Test code is what compiles only under test: a `cfg` whose predicate
+/// holds only when `test` is set (`test`, `all(test, …)`). A `cfg` that also
+/// compiles outside tests (`any(test, feature = "…")`, a support module
+/// other crates' tests build with the feature) is production, by every
+/// verdict: a module it mounts, whatever the file is called, an item it
+/// gates, the directory of such a module's children, and the verdict a
+/// walk takes from module roots alone.
+#[test]
+fn a_cfg_that_also_compiles_outside_tests_is_production_in_every_verdict() {
+    for (predicate, test_only) in [
+        ("test", true),
+        ("all(test, unix)", true),
+        ("any(test, feature = \"test-support\")", false),
+        ("any(test, unix)", false),
+    ] {
+        let root = Fixture::new();
+        root.write(
+            "src/lib.rs",
+            format!(
+                "pub mod api;\n#[cfg({predicate})]\npub mod support_tests;\n#[cfg({predicate})]\nmod inline {{\n    fn t() {{}}\n}}\npub fn run() {{}}\n"
+            ),
+        );
+        let lib = root.0.join("src/lib.rs");
+        let mounted = root.write(
+            "src/support_tests.rs",
+            "pub mod child;\npub fn fixture() {}\n",
+        );
+        let child = root.write("src/support_tests/child.rs", "pub fn nested() {}\n");
+        let index = index(&root);
+        let shown = |what: &str| format!("cfg({predicate}): {what}");
+        for (path, what) in [(&mounted, "the mounted file"), (&child, "its child")] {
+            assert_eq!(index.test_path(path), test_only, "{}", shown(what));
+            assert_eq!(
+                index.spans(path).contains(&WHOLE_FILE),
+                test_only,
+                "{}",
+                shown(what)
+            );
+            let by_roots = TestCodeIndex::new(&workspace_policy(&root.0));
+            assert_eq!(
+                by_roots.test_path_unread(path),
+                test_only,
+                "{}",
+                shown(what)
+            );
+        }
+        assert_eq!(
+            index.test_dir(&root.0.join("src/support_tests")),
+            test_only,
+            "{}",
+            shown("the child directory")
+        );
+        let spans = index.spans(&lib);
+        let inline = 5;
+        assert_eq!(
+            in_spans(&spans, inline),
+            test_only,
+            "{}: {spans:?}",
+            shown("inline item")
+        );
+        assert!(
+            !in_spans(&spans, 8),
+            "{}: {spans:?}",
+            shown("production fn")
+        );
+    }
 }
 
 /// A well-formed file's test spans come from the linear scan alone: no

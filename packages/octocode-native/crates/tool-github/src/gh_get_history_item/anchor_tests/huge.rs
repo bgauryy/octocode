@@ -90,7 +90,7 @@ async fn a_hit_deep_in_a_huge_patch_is_on_page_one_with_its_line() {
     assert!(
         file["patch"]
             .as_str()
-            .is_some_and(|patch| patch.contains("250000\t+the needle line")),
+            .is_some_and(|patch| patch.contains("250000 +the needle line")),
         "the hit and its new-side line: {file}"
     );
 }
@@ -117,10 +117,10 @@ async fn a_huge_patch_walks_in_bounded_pages_exactly_once() {
     }
     let text = pages.iter().map(patch_text).collect::<String>();
     for line in [1, 99_999, 200_000] {
-        let added = format!("{line}\t+line {line}\n");
+        let added = format!("{line} +line {line}\n");
         assert_eq!(text.matches(&added).count(), 1, "line {line} once");
     }
-    assert_eq!(text.matches("\t+line ").count(), lines);
+    assert_eq!(text.matches(" +line ").count(), lines);
 }
 
 #[tokio::test]

@@ -43,6 +43,7 @@ impl Kind {
         let context = with_token("t", Duration::from_secs(5), 1 << 22);
         let history = HistoryRequest {
             query: query.into(),
+            advanced: false,
             page,
             per_page,
             sort: None,
@@ -56,6 +57,7 @@ impl Kind {
                         query: query.into(),
                         page,
                         per_page,
+                        spelling: crate::Spelling::First,
                     },
                     &context,
                 )

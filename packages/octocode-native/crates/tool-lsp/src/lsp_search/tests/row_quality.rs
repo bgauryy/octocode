@@ -230,6 +230,14 @@ fn related_search_paths(row: &Value) -> Vec<String> {
                 .cloned()
                 .unwrap_or_default()
         })
+        // A lead's query as localSearch reads it: its command's path.
+        .map(|query| {
+            octocode_runtime_base::contracts::text_query::read_query(
+                octocode_runtime_base::id::ToolId::LocalSearch,
+                &query,
+            )
+            .into_owned()
+        })
         .filter_map(|query| query["path"].as_str().map(str::to_owned))
         .collect()
 }

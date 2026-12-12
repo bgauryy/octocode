@@ -73,7 +73,7 @@ async fn every_page_and_its_saved_replay_is_json_text() {
     let walked = walk_pages(
         &runtime,
         "localSearch",
-        json!({"queries":[{"path":file,"matchString":["needle"]}],"responseChars":900}),
+        json!({"queries":[{"rgCommand": format!("rg -i needle '{}'", file.display())}],"responseChars":900}),
     )
     .await;
     assert!(walked.len() > 1, "the search pages");

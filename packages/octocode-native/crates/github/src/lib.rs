@@ -40,8 +40,8 @@ pub use budget::{
     AuthAdmission, ClientWait, ClientWaitKind, GitHubBudget, GitHubPacing, GitLimiter, LimiterKey,
 };
 pub use content::{
-    ContentRequest, ContentResponse, FILES_PER_REQUEST, FilesAtCommit, FilesAtRef, GitHubProvider,
-    ReadAhead, Submodule, decode_content, is_full_sha,
+    BLOB_TEXT_BYTES, ContentRequest, ContentResponse, FILES_PER_REQUEST, FilesAtCommit, FilesAtRef,
+    GitHubProvider, ReadAhead, Submodule, decode_content, is_full_sha,
 };
 pub use endpoint::{
     Deployment, GitHubEndpoint, api_base_for_host, credential_host, is_loopback, names_localhost,
@@ -52,15 +52,15 @@ pub use history::{CommitListRequest, HistoryPage, HistoryRequest, PullListReques
 pub use octocode_io::credentials::{CredentialSource, ResolvedCredential};
 pub use partition::Partition;
 pub use query_syntax::{
-    canonical_terms, qualifier_value, quote_search_keyword, search_phrase, unquoted_search_keyword,
-    validate_person_name,
+    canonical_terms, qualifier_value, quote_search_keyword, respelled_terms, search_phrase,
+    unquoted_search_keyword, validate_person_name,
 };
 pub use ref_memo::{RefMemo, SettleOnDrop};
 pub use refs::{NamedRef, RefKind, RefMatch, RefPage, TagObject, TagRef};
 pub use search::{
     CodeSearchItem, CodeSearchPage, CodeSearchRequest, RepositoryMetadata, RepositorySearchItem,
-    RepositorySearchPage, RepositorySearchRequest, SEARCH_RESULT_CAP, SearchRepository, TextMatch,
-    TreeEntry, TreeRequest, TreeResponse,
+    RepositorySearchPage, RepositorySearchRequest, SEARCH_RESULT_CAP, SearchRepository, Spelling,
+    TextMatch, TreeEntry, TreeRequest, TreeResponse,
 };
 pub use security::{
     AdvisoryCredit, AdvisoryCvss, AdvisoryCwe, AdvisoryEpss, AdvisoryPackage, AdvisoryPage,

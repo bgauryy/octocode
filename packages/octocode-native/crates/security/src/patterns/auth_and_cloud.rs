@@ -45,15 +45,15 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "auth0ClientSecret",
-        regex: r###"(?i)\b['"]?(?:AUTH0|auth0)_?(?:CLIENT|client)?_?(?:SECRET|secret)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-zA-Z0-9_-]{32,64})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:AUTH0|auth0)_?(?:CLIENT|client)?_?(?:SECRET|secret)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-zA-Z0-9_-]{32,64})['"]?\b"###,
     },
     SecretPattern {
         name: "auth0ManagementToken",
-        regex: r###"(?i)\b['"]?(?:AUTH0|auth0)_?(?:MANAGEMENT|management|MGMT)?_?(?:API)?_?(?:TOKEN|token)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>eyJ[a-zA-Z0-9_-]{50,})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:AUTH0|auth0)_?(?:MANAGEMENT|management|MGMT)?_?(?:API)?_?(?:TOKEN|token)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>eyJ[a-zA-Z0-9_-]{50,})['"]?\b"###,
     },
     SecretPattern {
         name: "supertokensApiKey",
-        regex: r###"(?i)\b['"]?(?:SUPERTOKENS|supertokens)_?(?:API|api)?_?(?:KEY|key)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-zA-Z0-9_-]{30,})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:SUPERTOKENS|supertokens)_?(?:API|api)?_?(?:KEY|key)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-zA-Z0-9_-]{30,})['"]?\b"###,
     },
     SecretPattern {
         name: "basicAuthHeader",
@@ -97,12 +97,12 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
         // that ends in `+` or `/` is matched whole. A placeholder's opener
         // (`$`, `{`, `<`, `%`, `[`) is no such touch: a template names the
         // value and holds none of it.
-        regex: r###"\b['"]?(?:AWS|aws|Aws)?_?(?:SECRET|secret|Secret)_?(?:ACCESS|access|Access)_?(?:KEY|key|Key)['"]?\s*(?::|=>|=)\s*[^\s\w$%<\[{+/=]*(?P<secret>[A-Za-z0-9/+=]{40})(?:[^A-Za-z0-9_+/=]|\z)"###,
+        regex: r###"\b['"]?(?:AWS|aws|Aws)?_?(?:SECRET|secret|Secret)_?(?:ACCESS|access|Access)_?(?:KEY|key|Key)(?:\\*["'`])?\s*(?::|=>|=)\s*[^\s\w$%<\[{+/=]*(?P<secret>[A-Za-z0-9/+=]{40})(?:[^A-Za-z0-9_+/=]|\z)"###,
     },
     SecretPattern {
         name: "awsSessionToken",
         // Its value is touched and ended as `awsSecretAccessKey`'s is.
-        regex: r###"\b['"]?(?:AWS|aws|Aws)?_?(?:SESSION|session|Session)_?(?:TOKEN|token|Token)['"]?\s*(?::|=>|=)\s*[^\s\w$%<\[{+/=]*(?P<secret>[A-Za-z0-9/+=]{200,})(?:[^A-Za-z0-9_+/=]|\z)"###,
+        regex: r###"\b['"]?(?:AWS|aws|Aws)?_?(?:SESSION|session|Session)_?(?:TOKEN|token|Token)(?:\\*["'`])?\s*(?::|=>|=)\s*[^\s\w$%<\[{+/=]*(?P<secret>[A-Za-z0-9/+=]{200,})(?:[^A-Za-z0-9_+/=]|\z)"###,
     },
     SecretPattern {
         name: "googleApiKey",
@@ -110,7 +110,7 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "googleOAuthClientSecret",
-        regex: r###""client_secret":\s*"(?P<secret>[a-zA-Z0-9-_]{24})""###,
+        regex: r###""client_secret\\*":\s*\\*"(?P<secret>[a-zA-Z0-9-_]{24})\\*""###,
     },
     SecretPattern {
         name: "azureStorageConnectionString",

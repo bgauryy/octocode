@@ -77,7 +77,7 @@ fn an_omitted_value_reads_back_as_the_gate_sealed_it() {
     let symbol = json!({"symbolName": token(), "kind": "function", "line": 3,
         "testIdentity": {"framework": "rust", "name": token(), "parameterized": false, "kind": "declaration"}});
     let stated = hoisted_after_the_gate(
-        ToolId::AstSearch,
+        ToolId::StructureSearch,
         json!({"results": [{"index": 0, "data": {"files": [{"path": "a.rs", "symbols": [symbol]}]}}]}),
     );
     assert!(!leaks(&stated), "{stated}");
@@ -120,7 +120,7 @@ fn groups_and_outline_strings_are_judged_as_the_text_they_carry() {
 /// Q5 (fix-lsp's finding): a detector that reads a value only where it starts
 /// its text (`PrivateKey = <key>`) hides it in a `symbolName` leaf; the
 /// stage joins outline strings from the sealed leaves, so the string keeps
-/// the redaction. astSearch symbols, lspSearch documentSymbols and
+/// the redaction. structureSearch symbols, lspSearch documentSymbols and
 /// localSearch declarations, each formed by the stage.
 #[test]
 fn outline_strings_are_joined_from_the_sealed_declarations() {

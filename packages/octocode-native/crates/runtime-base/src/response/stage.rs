@@ -76,10 +76,12 @@ fn settle_value(
     crate::response::numbered::number_read_rows(tool, structured);
     // A listing publishes each directory's entries as one folder group.
     super::hoist::folder_groups(tool, structured);
-    // What the rows repeat is stated once, as the contract plans it, before
-    // validation checks the hoisted shape and paging cuts it.
-    super::hoist::apply(tool, structured);
+    // Each row takes its public paging shape first: what it repeats is
+    // stated once, as the contract plans it, only beside a value that is
+    // served (a complete page's `total` is not). Validation then checks the
+    // hoisted shape and paging cuts it.
     super::pages::publish_rows(structured);
+    super::hoist::apply(tool, structured);
     super::key_order::order_rows(tool, structured);
     // Validate the complete, sanitized rows before deriving error state or a
     // pagination snapshot from them.

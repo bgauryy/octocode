@@ -318,3 +318,43 @@ fn react_wrapped_default_export_records_the_component() {
         );
     }
 }
+
+/// `import(expr)` is a load like any other: one whose path a constant holds
+/// links, and one built at run time is listed with its reason, so a file
+/// loaded that way is a stated gap and never a silent one.
+#[test]
+fn a_dynamic_import_with_a_computed_path_is_a_stated_load() {
+    let src = "const plugin = './plugin.js';\nexport async function load(name) {\n  await import('./literal.js');\n  await import(`./plain.js`);\n  await import(plugin);\n  await import(`./${name}.js`);\n  return import(name);\n}\n";
+    let facts = graph(src, "loader.ts");
+    let loads = facts["commonJs"]
+        .as_array()
+        .expect("loads")
+        .iter()
+        .map(|load| {
+            (
+                load["kind"].as_str().expect("kind"),
+                load["line"].as_u64().expect("line"),
+                load["specifier"].as_str(),
+                load["reason"].as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let computed = Some("non-literal-specifier");
+    assert_eq!(
+        loads,
+        [
+            ("dynamic-import", 4, Some("./plain.js"), None),
+            ("dynamic-import", 5, Some("./plugin.js"), None),
+            ("dynamic-import", 6, None, computed),
+            ("dynamic-import", 7, None, computed),
+        ]
+    );
+    // The literal one stays the one call fact it was.
+    let calls = facts["calls"].as_array().expect("calls");
+    let literal = calls
+        .iter()
+        .filter(|call| call["kind"] == "dynamic-import")
+        .map(|call| call["callee"].as_str().expect("callee"))
+        .collect::<Vec<_>>();
+    assert_eq!(literal, ["./literal.js"]);
+}

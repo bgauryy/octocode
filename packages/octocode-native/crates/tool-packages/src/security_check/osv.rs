@@ -440,7 +440,7 @@ mod imports;
 mod versions;
 mod walk;
 
-pub(super) use versions::written_ranges_clear;
+pub(super) use versions::{is_whole_tag, written_ranges_clear};
 
 #[cfg(test)]
 mod tests;

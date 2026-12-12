@@ -13,6 +13,7 @@ fn code_search_request() -> CodeSearchRequest {
         query: "secret org:acme".into(),
         page: 1,
         per_page: 10,
+        spelling: crate::Spelling::First,
     }
 }
 
@@ -42,6 +43,21 @@ async fn code_search_uses_each_request_credential() {
             .await
             .expect("search");
     }
+    let sent: Vec<_> = server
+        .received_requests()
+        .await
+        .expect("recorded requests")
+        .iter()
+        .map(|request| {
+            let header = request.headers.get("authorization")?;
+            Some(header.to_str().expect("ascii").to_owned())
+        })
+        .collect();
+    let bearer = |token: &str| Some(format!("Bearer {token}"));
+    assert_eq!(
+        sent,
+        [bearer("alice"), bearer("alice"), bearer("bob"), None]
+    );
 }
 
 /// `confirm_user` reads `/users/{login}` for each call; a 404 is the typed missing user, and a
@@ -151,6 +167,7 @@ async fn incomplete_repository_and_history_pages_keep_partiality_on_every_read()
             .search_issues(
                 &HistoryRequest {
                     query: "repo:o/r".into(),
+                    advanced: false,
                     page: 1,
                     per_page: 10,
                     sort: None,

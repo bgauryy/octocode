@@ -103,7 +103,12 @@ pub(crate) mod receiver_fields;
 /// keep their parse assessment when a sibling contains parser recovery.
 /// v45: a Go type declaration states `struct` or `interface` when it
 /// declares one, as gopls does, else `type`.
-pub const GRAPH_FACTS_SCHEMA_VERSION: u32 = 45;
+/// v46: a declaration lists the modifiers its header writes (`modifiers`:
+/// `static`, `abstract`, `async`, a generator, a getter or setter), and a
+/// JS/TS name bound to a class (`const A = class extends B {}`) states the
+/// class's bases; an `import(..)` whose path is no string literal is a load
+/// (`commonJs`), with the path its constant holds or the reason it has none.
+pub const GRAPH_FACTS_SCHEMA_VERSION: u32 = 46;
 
 /// The declaration kinds an `extends`/`implements` clause can name or
 /// declare: the nodes of a type hierarchy. One list for the graph's linking

@@ -1,4 +1,6 @@
-use octocode_contract_types::{GhSearchRepoQuery, GhSearchRepoQuerySearchFilters, GitHubArchive};
+use octocode_contract_types::{
+    GhSearchRepoQuery, GhSearchRepoQuerySearchFilters, KeptRepositories,
+};
 
 pub(super) fn owner(q: &GhSearchRepoQuery) -> Option<&str> {
     match q {
@@ -13,6 +15,18 @@ pub(super) fn repo(q: &GhSearchRepoQuery) -> Option<&str> {
         GhSearchRepoQuery::Get(q) => Some(&q.repo),
         GhSearchRepoQuery::List(_) => None,
     }
+}
+/// The one repository `q` reads and nothing else: a `get`, or a search that
+/// only names it, which that repository answers whatever its archive state.
+pub(super) fn exact(q: &GhSearchRepoQuery) -> Option<(&str, &str)> {
+    let narrowed = match q {
+        GhSearchRepoQuery::Search(q) => {
+            !q.keywords.is_empty() || !q.match_in.is_empty() || q.filters.is_some()
+        }
+        GhSearchRepoQuery::List(_) => true,
+        GhSearchRepoQuery::Get(_) => false,
+    };
+    (!narrowed).then(|| owner(q).zip(repo(q)))?
 }
 /// Where the page starts in GitHub's order (rows the walk's earlier pages
 /// passed, an owner listing's archive-filtered rows included); 0 on a first
@@ -50,13 +64,26 @@ pub(super) fn filters(q: &GhSearchRepoQuery) -> Option<&GhSearchRepoQuerySearchF
         _ => None,
     }
 }
-pub(super) fn archive(q: &GhSearchRepoQuery) -> GitHubArchive {
+pub(super) fn archive(q: &GhSearchRepoQuery) -> KeptRepositories {
     match q {
         GhSearchRepoQuery::Search(q) => q.filters.as_ref().and_then(|f| f.archive),
         GhSearchRepoQuery::List(q) => q.filters.as_ref().and_then(|f| f.archive),
-        GhSearchRepoQuery::Get(_) => Some(GitHubArchive::Include),
+        GhSearchRepoQuery::Get(_) => Some(KeptRepositories::Include),
     }
-    .unwrap_or(GitHubArchive::Exclude)
+    .unwrap_or(KeptRepositories::Exclude)
+}
+/// What a search does with forks: GitHub leaves them out unless asked, and a
+/// search of one owner's repositories asks, its rows marking each.
+pub(super) fn fork(q: &GhSearchRepoQuery) -> KeptRepositories {
+    let asked = match q {
+        GhSearchRepoQuery::Search(q) => q.filters.as_ref().and_then(|f| f.fork),
+        GhSearchRepoQuery::List(_) | GhSearchRepoQuery::Get(_) => Some(KeptRepositories::Include),
+    };
+    asked.unwrap_or(if owner(q).is_some() {
+        KeptRepositories::Include
+    } else {
+        KeptRepositories::Exclude
+    })
 }
 pub(super) fn keywords(q: &GhSearchRepoQuery) -> Vec<String> {
     match q {
@@ -74,8 +101,8 @@ pub(super) fn order(q: &GhSearchRepoQuery) -> &str {
     }
 }
 /// The row field the rows are ordered by, when a default row leaves it to
-/// `fields`: an owner listing's push time, or a search's forks or update
-/// time (`stars` is on every row; a help-wanted count is on none).
+/// `fields`: a push time or a search's forks (`stars` is on every row; a
+/// help-wanted count is on none).
 pub(super) fn sorted_detail(q: &GhSearchRepoQuery) -> Option<&'static str> {
     let q = match q {
         GhSearchRepoQuery::List(_) => return Some("pushedAt"),
@@ -84,7 +111,7 @@ pub(super) fn sorted_detail(q: &GhSearchRepoQuery) -> Option<&'static str> {
     };
     match serde_json::to_value(&q.sort).ok()?["by"].as_str()? {
         "forks" => Some("forks"),
-        "updatedAt" => Some("updatedAt"),
+        "pushedAt" => Some("pushedAt"),
         _ => None,
     }
 }
@@ -98,7 +125,8 @@ pub(super) fn search_sort(q: &GhSearchRepoQuery) -> Option<String> {
         "stars" => "stars",
         "forks" => "forks",
         "helpWantedIssueCount" => "help-wanted-issues",
-        "updatedAt" => "updated",
+        // GitHub's `updated` search order is push time (live, 2026-12-12).
+        "pushedAt" => "updated",
         _ => return None,
     };
     Some(format!("{by}:{}", value["order"].as_str()?))

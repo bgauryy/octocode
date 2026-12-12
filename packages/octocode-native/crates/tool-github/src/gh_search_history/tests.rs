@@ -18,7 +18,7 @@ fn search(q: &GhSearchHistoryQuery) -> Result<HistorySearch, ProviderError> {
 }
 
 fn build_query(q: &GhSearchHistoryQuery) -> Result<String, ProviderError> {
-    query::build_query(&search(q)?)
+    query::build_query(&search(q)?, octocode_github::Deployment::Cloud).map(|search| search.terms)
 }
 
 fn should_use_search_for_prs(q: &GhSearchHistoryQuery) -> bool {

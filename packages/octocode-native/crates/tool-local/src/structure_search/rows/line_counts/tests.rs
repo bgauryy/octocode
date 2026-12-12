@@ -216,14 +216,11 @@ fn line_count_reuses_indexed_source_lines_without_reopening_file() {
 }
 
 #[test]
-fn line_count_reuses_whole_sources_and_judged_sources_without_reopening_file() {
+fn line_count_reuses_whole_sources_without_reopening_file() {
     let root = tempfile::tempdir().expect("root");
     let whole = root.path().join("whole.rs");
-    let judged = root.path().join("judged.rs");
     let whole_bytes = b"let a = 1;\nlet b = 2;\nlet c = 3;\nlet d = 4;\n";
-    let judged_text = "pub fn one() {}\npub fn two() {}\n";
     std::fs::write(&whole, whole_bytes).expect("write whole");
-    std::fs::write(&judged, judged_text).expect("write judged");
 
     octocode_engine::stamp::with_settled_through(Some(std::time::SystemTime::now()), || {
         let security = octocode_runtime_base::security::ContentSecurity::new();
@@ -237,12 +234,6 @@ fn line_count_reuses_whole_sources_and_judged_sources_without_reopening_file() {
                 redacted_text: None,
             },
         );
-        let canonical_judged = std::fs::canonicalize(&judged).expect("canonical");
-        let _ = octocode_tools_shared::judged_rows::judged_text_cached_at(
-            judged_text,
-            &canonical_judged,
-            &security,
-        );
 
         let paths = octocode_runtime_base::test_support::workspace_policy(root.path());
         let never = &octocode_runtime_base::execution::cancel::NeverCancel;
@@ -252,13 +243,9 @@ fn line_count_reuses_whole_sources_and_judged_sources_without_reopening_file() {
             Some(Lines::Counted(4))
         );
         assert_eq!(
-            line_count(&judged, &paths, never).expect("judged count"),
-            Some(Lines::Counted(2))
-        );
-        assert_eq!(
             line_count_reads(root.path()) - before,
             0,
-            "files present in WHOLE_SOURCES or STAMPED_JUDGED_SOURCES must incur 0 disk reads"
+            "a file present in WHOLE_SOURCES must incur 0 disk reads"
         );
     });
 }

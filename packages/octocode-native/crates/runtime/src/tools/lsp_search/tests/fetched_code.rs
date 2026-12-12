@@ -158,7 +158,7 @@ fn assert_refused(row: &Value, world: &World) {
     for named in [
         "run code from the repository",
         "localSearch",
-        "astSearch",
+        "structureSearch",
         "graphQuery",
         trust.path,
         trust.env_name().expect("bound"),

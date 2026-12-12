@@ -161,7 +161,7 @@ pub(in crate::gh_search_code) fn path_mode_given_code(query: &GhSearchCodeQuery)
     !query
         .match_in
         .contains(&GhSearchCodeQueryMatchInItem::Content)
-        && query.keywords.iter().any(|keyword| {
+        && super::super::query::wanted(query).iter().any(|keyword| {
             keyword
                 .trim()
                 .chars()

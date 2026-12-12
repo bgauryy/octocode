@@ -175,7 +175,7 @@ async fn a_deep_syntax_tree_walk_reaches_every_node_once_from_every_start_full_m
     a_deep_syntax_tree_walk(true).await;
 }
 
-/// A small `responseChars` sizes every page (astSearch pages follow the
+/// A small `responseChars` sizes every page (structureSearch pages follow the
 /// caller's size, `rowPageWindow`): no page is split into row parts, and
 /// the walk still reaches every row once, from either spelling.
 /// The row ids of one page of a walk.

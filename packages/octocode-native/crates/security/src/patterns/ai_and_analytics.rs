@@ -60,15 +60,15 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "deepseekApiKey",
-        regex: r###"\b['"]?(?:DEEPSEEK|deepseek|DeepSeek)_?(?:API|api)?_?(?:KEY|key)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>sk-[a-zA-Z0-9]{32,64})['"]?\b"###,
+        regex: r###"\b['"]?(?:DEEPSEEK|deepseek|DeepSeek)_?(?:API|api)?_?(?:KEY|key)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>sk-[a-zA-Z0-9]{32,64})['"]?\b"###,
     },
     SecretPattern {
         name: "togetherApiKey",
-        regex: r###"\b['"]?(?:TOGETHER|together)_?(?:API|api)?_?(?:KEY|key)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-zA-Z0-9]{40,64})['"]?\b"###,
+        regex: r###"\b['"]?(?:TOGETHER|together)_?(?:API|api)?_?(?:KEY|key)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-zA-Z0-9]{40,64})['"]?\b"###,
     },
     SecretPattern {
         name: "fireworksApiKey",
-        regex: r###"\b['"]?(?:FIREWORKS|fireworks)_?(?:API|api)?_?(?:KEY|key)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-zA-Z0-9]{40,64})['"]?\b"###,
+        regex: r###"\b['"]?(?:FIREWORKS|fireworks)_?(?:API|api)?_?(?:KEY|key)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-zA-Z0-9]{40,64})['"]?\b"###,
     },
     SecretPattern {
         name: "xaiApiKey",
@@ -84,11 +84,11 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "ai21ApiKey",
-        regex: r###"\b['"]?(?:AI21|ai21)_?(?:API|api)?_?(?:KEY|key)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-zA-Z0-9]{40,64})['"]?\b"###,
+        regex: r###"\b['"]?(?:AI21|ai21)_?(?:API|api)?_?(?:KEY|key)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-zA-Z0-9]{40,64})['"]?\b"###,
     },
     SecretPattern {
         name: "stabilityApiKey",
-        regex: r###"\b['"]?(?:STABILITY|stability|Stability)_?(?:AI|ai)?_?(?:API|api)?_?(?:KEY|key)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>sk-[a-zA-Z0-9]{48,})['"]?\b"###,
+        regex: r###"\b['"]?(?:STABILITY|stability|Stability)_?(?:AI|ai)?_?(?:API|api)?_?(?:KEY|key)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>sk-[a-zA-Z0-9]{48,})['"]?\b"###,
     },
     SecretPattern {
         name: "voyageApiKey",
@@ -96,11 +96,11 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "elevenLabsApiKey",
-        regex: r###"(?i)\b['"]?(?:ELEVENLABS|elevenlabs)_?(?:API|api)?_?(?:KEY|key)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-zA-Z0-9]{32,})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:ELEVENLABS|elevenlabs)_?(?:API|api)?_?(?:KEY|key)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-zA-Z0-9]{32,})['"]?\b"###,
     },
     SecretPattern {
         name: "assemblyaiApiKey",
-        regex: r###"\b['"]?(?:ASSEMBLYAI|assemblyai|AssemblyAI)_?(?:API|api)?_?(?:KEY|key)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-f0-9]{32})['"]?\b"###,
+        regex: r###"\b['"]?(?:ASSEMBLYAI|assemblyai|AssemblyAI)_?(?:API|api)?_?(?:KEY|key)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-f0-9]{32})['"]?\b"###,
     },
     SecretPattern {
         name: "pineconeApiKeyPrefixed",
@@ -108,7 +108,7 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "cometApiKey",
-        regex: r###"\b['"]?(?:COMET|comet)_?(?:API|api)?_?(?:KEY|key)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-zA-Z0-9]{32,64})['"]?\b"###,
+        regex: r###"\b['"]?(?:COMET|comet)_?(?:API|api)?_?(?:KEY|key)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-zA-Z0-9]{32,64})['"]?\b"###,
     },
     SecretPattern {
         name: "langchainApiKey",
@@ -116,7 +116,7 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "unstructuredApiKey",
-        regex: r###"\b['"]?(?:UNSTRUCTURED|unstructured)_?(?:API|api)?_?(?:KEY|key)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-zA-Z0-9]{32,})['"]?\b"###,
+        regex: r###"\b['"]?(?:UNSTRUCTURED|unstructured)_?(?:API|api)?_?(?:KEY|key)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-zA-Z0-9]{32,})['"]?\b"###,
     },
     SecretPattern {
         name: "vercelToken",
@@ -140,7 +140,7 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "datadogApiKey",
-        regex: r###"(?i)\bdatadog[\s\w]*(?:api|app)[\s\w]*key[\s:=]*["']?(?P<secret>[a-f0-9]{32,40})\b"###,
+        regex: r###"(?i)\bdatadog[\s\w]*(?:api|app)[\s\w]*key(?:\\*["'`])?[\s:=]*(?:\\*["'`])?(?P<secret>[a-f0-9]{32,40})\b"###,
     },
     SecretPattern {
         name: "honeycombApiKey",

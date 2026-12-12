@@ -20,8 +20,10 @@ fn a_directory_hint_names_only_offered_leads_by_tool() {
                 listed,
                 "{hint}"
             );
-            assert!(
-                hint.contains("narrow path, include or the pattern"),
+            assert!(hint.contains("narrow path, -g or the pattern"), "{hint}");
+            assert_eq!(
+                crate::local_search::tests::agent_words::unsendable(&hint),
+                Vec::<String>::new(),
                 "{hint}"
             );
             for key in INTERNAL_KEYS {
@@ -44,6 +46,16 @@ fn a_matching_limit_in_every_file_is_an_execution_failure() {
     let error = super::unreadable_scope(&stats);
     assert_eq!(error.code, super::ErrorCode::ExecutionFailed, "{error:?}");
     assert!(error.message.contains("matching limit"), "{error:?}");
+    // The correction is the hint's, in the command's own terms: the Rust
+    // engine, which an rgCommand reaches by dropping -P.
+    let [hint] = error.hints.as_slice() else {
+        panic!("one hint: {error:?}")
+    };
+    assert!(
+        hint.contains(octocode_engine::types::PatternSyntax::Regex.as_query()),
+        "{hint}"
+    );
+    assert!(hint.contains("drop -P"), "{hint}");
 }
 
 /// A one-file refusal names its localFetch lead by tool.

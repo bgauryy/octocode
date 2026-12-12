@@ -2,7 +2,7 @@ use super::*;
 use crate::test_support::ls_query;
 use crate::test_support::policy_for;
 use crate::test_support::search_in;
-use octocode_contract_types::{LocalSearchQuery, StructureSearchQuery};
+use octocode_contract_types::LocalSearchQuery;
 
 use octocode_runtime_base::{
     execution::cancel::NeverCancel, policy::path::PathPolicy, security::ContentSecurity,
@@ -138,6 +138,23 @@ fn stored_page_after(
     )
 }
 
+/// The smallest response window, in steps of 25 chars, whose page 1 of
+/// `request` passes `page_one`: pages are cut by size alone, so a test that
+/// needs a page to end at a given row finds the window that ends it there.
+fn window_where(
+    request: &LocalSearchQuery,
+    (policy, security): (&PathPolicy, &ContentSecurity),
+    page_one: impl Fn(&serde_json::Value) -> bool,
+) -> usize {
+    (1..=2_000)
+        .map(|step| step * 25)
+        .find(|window| {
+            let page = search_in(request, policy, security, Some(*window)).expect("page 1");
+            page_one(&page.to_row().expect("row"))
+        })
+        .unwrap_or_else(|| panic!("no window up to 50 000 chars ends page 1 as asked"))
+}
+
 fn values(result: &LocalSearchResult) -> String {
     serde_json::to_string(&result.files).expect("files serialize")
 }
@@ -206,7 +223,8 @@ fn list_structure(
     policy: &PathPolicy,
     security: &ContentSecurity,
 ) -> String {
-    let query: StructureSearchQuery = serde_json::from_value(query).expect("structureSearch query");
+    let query: octocode_tools_shared::structure_rows::ListingRow =
+        serde_json::from_value(query).expect("structureSearch query");
     crate::structure_search::execute_structure(&query, policy, security, &NeverCancel, None)
         .expect("listing runs")
         .to_string()
@@ -313,6 +331,7 @@ fn one_recovery(row: &serde_json::Value) -> Option<serde_json::Value> {
     calls.pop().map(|call| call.query["queries"][0].clone())
 }
 
+pub(super) mod agent_words;
 mod binaries;
 mod build_identity;
 mod changed;
@@ -321,20 +340,17 @@ mod empty_pages;
 mod fill;
 mod guidance_by_row_type;
 mod large_sources;
-mod limit;
 mod long_line_rows;
 mod match_list;
+mod one_line_windows;
 mod output_fields;
 mod pages;
 mod recovery;
 mod regex_reading;
-mod relevance;
-mod relevance_quality;
 mod row_facts;
 mod scope;
 mod secrets;
 mod seek;
-mod sort_match_count;
 mod sort_times;
 #[cfg(unix)]
 mod special_files;

@@ -20,8 +20,8 @@ mod scan;
 const OVERRIDES: &str = "\
 artifactSearch notFound: names packageName and ecosystem as the registry spells them; the shared hint is about paths
 artifactSearch securityValidationFailed: the message names the refused registryUrl host and the setting that permits it
-astSearch fileTooLarge: the row's own hint and lead name only readers that serve the file's length
-astSearch languageUnsupported: names when parser applies, beside the text fallbacks
+structureSearch fileTooLarge: the row's own hint and lead name only readers that serve the file's length
+structureSearch languageUnsupported: names when parser applies, beside the text fallbacks
 ghGetFileContent languageUnsupported: the shared hint names local tools; the related[] plain read is the recovery
 ghGetFileContent largeSourceWindowOnly: the shared hint names localSearch and localFetch, which cannot read a GitHub file; the message names the matchString read
 ghGetHistoryItem notFound: a missing item is a number or ref, not a path: the shared path-listing hint does not apply

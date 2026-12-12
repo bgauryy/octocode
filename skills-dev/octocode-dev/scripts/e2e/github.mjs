@@ -1,6 +1,6 @@
 // GitHub tier: the GitHub readers, artifactSearch, securityCheck and ghCloneRepo against the provider's own answer
 // (`gh api`, the npm registry, OSV), at pinned tags and commits wherever the target can move.
-import { spawnSync } from 'node:child_process';
+import { tapedCommand, tapedFetch } from '../providers/tape.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { data, errorOf, rows } from './harness.mjs';
@@ -20,7 +20,7 @@ export function ghApi(endpoint, { paginate = false } = {}) {
     endpoint,
     ...(paginate ? ['--paginate', '--slurp'] : []),
   ];
-  const ran = spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 2 ** 28 });
+  const ran = tapedCommand('gh', args);
   if (ran.status !== 0)
     throw new Error(
       `gh ${args.join(' ')} failed: ${ran.stderr.trim().slice(0, 300)}`
@@ -310,13 +310,16 @@ export const githubCases = [
         text(data(symbols)).includes('main'),
         data(symbols)
       );
-      const refused = await run.call('ghGetFileContent', {
-        queries: [repo({ path: 'Cargo.toml', ref: TAG, startLine: 1 })],
+      const span = await run.call('ghGetFileContent', {
+        queries: [
+          repo({ path: 'Cargo.toml', ref: TAG, startLine: 2, endLine: 3 }),
+        ],
       });
       run.check(
-        'a row-level startLine names ranges',
-        errorOf(refused) && text(refused).includes('ranges'),
-        refused
+        'startLine and endLine beside path read exactly those lines, and say so',
+        /^2:.*\n3:[^\n]*\n?$/.test(data(span).content ?? '') &&
+          text(span).includes('startLine as ranges[0].startLine'),
+        span
       );
     },
   ],
@@ -501,7 +504,7 @@ export const githubCases = [
     'resolve and search against the registry',
     async run => {
       const registry = await (
-        await fetch('https://registry.npmjs.org/zod/3.22.4')
+        await tapedFetch('https://registry.npmjs.org/zod/3.22.4')
       ).json();
       const resolve = await run.call('artifactSearch', {
         queries: [
@@ -549,9 +552,18 @@ export const githubCases = [
           },
         ],
       });
+      // A summary hit is an ArtifactLine ("<name>[@<version>] …") or, when
+      // a value spells no token, the row object naming its package.
+      const hits = data(search)?.artifacts ?? [];
       run.check(
         'search returns packages',
-        !errorOf(search) && /"(name|packageName)":/.test(text(data(search))),
+        !errorOf(search) &&
+          hits.length > 0 &&
+          hits.every(hit =>
+            typeof hit === 'string'
+              ? /^\S+/.test(hit)
+              : typeof hit?.packageName === 'string'
+          ),
         data(search)
       );
     },
@@ -561,7 +573,7 @@ export const githubCases = [
     'every operation; verdicts against OSV',
     async run => {
       const osv = await (
-        await fetch('https://api.osv.dev/v1/query', {
+        await tapedFetch('https://api.osv.dev/v1/query', {
           method: 'POST',
           body: JSON.stringify({
             package: { name: 'lodash', ecosystem: 'npm' },

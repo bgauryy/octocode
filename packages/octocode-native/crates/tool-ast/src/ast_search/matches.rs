@@ -16,9 +16,27 @@ use scope::{Inapplicable, compile_in_grammars, infer_grammar, resolve_scope};
 use serde_json::Value;
 use snapshot::{interrupted_rescan, match_snapshot_under};
 
+/// Chars a page's files may take: the response window less the row around
+/// them ([`super::rows_budget`]); page 1's census and the diagnostics are
+/// measured where a page is cut.
+fn content_budget(response_window: Option<usize>, q: MatchQuery<'_>, paths: &PathPolicy) -> usize {
+    super::rows_budget(response_window, (&q.to_value(), paths), 0, q.provenance())
+}
+
+/// [`content_budget`] of a canonical match `row` under `window` in the
+/// workspace `root`, opened as a call opens it.
+#[cfg(test)]
+pub(super) fn content_budget_of(root: &std::path::Path, window: usize, row: &Value) -> usize {
+    let row = octocode_runtime_base::test_support::opened(ToolId::StructureSearch, row);
+    let query: octocode_contract_types::StructureSearchQueryMatch =
+        serde_json::from_value(row).expect("canonical match row");
+    let (paths, _) = octocode_runtime_base::test_support::simple_policy(root);
+    content_budget(Some(window), MatchQuery::Content(&query), &paths)
+}
+
 /// The views that list files, not matches.
 fn file_list(q: MatchQuery<'_>) -> bool {
-    matches!(q.result_view().as_deref(), Some("files" | "countMatches"))
+    matches!(q.result_view().as_deref(), Some("paths" | "countMatches"))
 }
 
 /// The size a match's row adds to its page.
@@ -27,21 +45,37 @@ fn row_chars(row: &MatchRow) -> usize {
 }
 
 /// The size of a match row `value` as the response states it: without the
-/// capture columns its judging drops
-/// ([`super::judged_rows::drop_capture_columns`]) and the values the hoist
-/// stage omits ([`octocode_runtime_base::response::hoist::apply_at`]). The
-/// declaration it names is priced where a page lists it
-/// ([`stream::cut_content`]).
+/// positions the response drops ([`super::placed_rows::drop_placing_positions`]:
+/// a lean row's start column and clip mark, each capture's column) and the
+/// values the hoist stage omits
+/// ([`octocode_runtime_base::response::hoist::apply_at`]), as the hit string
+/// the response turns it into
+/// ([`octocode_runtime_base::response::symbol_outline::hit_text`]). What
+/// depends on the page is priced where a page lists the row
+/// ([`stream::cut_content`]): the start column a row on a shared or long line
+/// keeps ([`groups::column_chars`]), the declaration it names and its
+/// `enclosing` tag as a string states it ([`enclosing::NAMED_ROW_CHARS`]); a
+/// row that stays an object is charged the difference to its `enclosing`
+/// field.
 fn stated_chars(mut value: Value) -> usize {
     if let Some(row) = value.as_object_mut() {
-        super::judged_rows::drop_capture_columns(row);
+        row.remove(rows::WINDOWED);
+        if rows::is_lean(row) {
+            row.remove("column");
+            row.remove("clipped");
+        }
+        super::placed_rows::drop_capture_columns(row);
     }
     octocode_runtime_base::response::hoist::apply_at(
-        ToolId::AstSearch,
+        ToolId::StructureSearch,
         "/data/files/*/matches/*",
         &mut value,
     );
-    octocode_engine::json_size::utf16_units(&value).unwrap_or(0) + 1
+    let size = |value: &Value| octocode_engine::json_size::utf16_units(value).unwrap_or(0) + 1;
+    match octocode_runtime_base::response::symbol_outline::hit_text(&value) {
+        Some(text) => size(&Value::String(text)),
+        None => size(&value) + enclosing::OBJECT_TAG_EXTRA_CHARS,
+    }
 }
 
 /// A match's row under `q`'s row shape.
@@ -50,7 +84,12 @@ fn match_row(
     m: &StructuralDetailedMatch,
     cancel: &dyn CancellationCheck,
 ) -> Result<MatchRow, ToolError> {
-    match_value(m, q.capture_text().unwrap_or(false), q.provenance(), cancel)
+    match_value(
+        m,
+        q.capture_text().unwrap_or(false),
+        (q.provenance(), q.content().is_none()),
+        cancel,
+    )
 }
 
 /// The row price of a match under `q`'s row shape.
@@ -65,19 +104,24 @@ fn match_price(
 /// What a directory scan keeps of each match: a file view needs only the
 /// counts; a match view prices every row (a window's pages are cut from the
 /// prices) and rebuilds only the rows of the page it shows, and with
-/// `pages` (its page starts, and whether it resumes inside the file the
+/// `pages` (its page starts, the names of its matches and whether it resumes inside the file the
 /// window before ended in) ends at a start of its pages
 /// ([`scan::Keeps::Page`]).
 fn demand<'a>(
     q: MatchQuery<'_>,
     price: &'a (dyn Fn(&StructuralDetailedMatch) -> u32 + Sync),
-    pages: Option<(&'a octocode_syntax::structural::PageStarts<'a>, bool)>,
+    pages: Option<(
+        &'a octocode_syntax::structural::PageStarts<'a>,
+        &'a octocode_syntax::structural::MatchNames<'a>,
+        bool,
+    )>,
 ) -> StructuralDemand<'a> {
     match pages {
         _ if file_list(q) => StructuralDemand::Count,
-        Some((page_starts, resumes_inside)) => {
+        Some((page_starts, names, resumes_inside)) => {
             StructuralDemand::Paged(octocode_syntax::structural::PagedWindow {
                 price,
+                names,
                 page_starts,
                 resumes_inside,
             })
@@ -107,7 +151,21 @@ pub(super) fn execute_match_with_index(
     >,
 ) -> Result<Value, ToolError> {
     run_match_under_with_index(build, q, paths, cancel, response_window, index_store)
+        .map(stated_match)
         .map(octocode_runtime_base::response::result::finished)
+}
+
+/// A match row states its operation, as a symbols or syntaxTree row does:
+/// a page read through a cursor, which names no request, says what it is
+/// by it (the fresh page drops it, an echo of its query). A failed row
+/// (a restart) states its error alone.
+fn stated_match(mut out: Value) -> Value {
+    if out.get("status").and_then(Value::as_str) != Some("error")
+        && let Some(row) = out.as_object_mut()
+    {
+        row.shift_insert(0, "operation".to_owned(), Value::from("match"));
+    }
+    out
 }
 
 /// A window past the first whose candidates before it are not the ones the
@@ -163,7 +221,7 @@ fn fresh_window(
     let moved = || {
         Fresh::Answered(octocode_runtime_base::response::result::stale_snapshot(
             octocode_runtime_base::response::result::restart_query(
-                ToolId::AstSearch,
+                ToolId::StructureSearch,
                 &q.to_value(),
             ),
         ))
@@ -214,8 +272,11 @@ fn run_match_under_with_index(
 ) -> Result<Value, ToolError> {
     cancel.check().map_err(ToolError::cancelled)?;
     let scope = resolve_scope(q, paths, cancel)?;
+    if scope.is_file && !scope.only.keeps(&scope.canonical) {
+        return Ok(scope.only.excluded_file(&q.to_value()));
+    }
     let continues = q.continues();
-    let budget = octocode_runtime_base::response::page_windows::page_budget(response_window);
+    let budget = content_budget(response_window, q, paths);
     let key = scan_key(q, paths);
     // A continuation page reuses the scan its first page stored when nothing
     // it read changed; the snapshot below still decides whether it serves.
@@ -298,7 +359,7 @@ fn run_match_under_with_index(
         }
         return Ok(octocode_runtime_base::response::result::stale_snapshot(
             octocode_runtime_base::response::result::restart_query(
-                ToolId::AstSearch,
+                ToolId::StructureSearch,
                 &q.to_value(),
             ),
         ));
@@ -327,14 +388,19 @@ fn run_match_under_with_index(
         .recovered_bodies
         .respelled(|shown| row_paths.delivered(shown));
     let bounds = window_bounds(before, &scan);
-    let mut census = render::Census::of(q, &scope, &scan, &grouped)?;
+    // The diagnostics a page states, every file that raised one named, are
+    // measured, not reserved: a published page holds that much less.
+    let budget = budget
+        .saturating_sub(render::diagnostics_chars(q, &scope, &scan, &grouped))
+        .max(1);
+    let mut census = render::Census::of(q, (&scope, row_paths.policy()), &scan, &grouped)?;
     let rows = page_rows::PageRows {
         snapshot: &snapshot,
         key: &key,
         proved: !fresh,
     };
     let page = if file_list(q) {
-        Ok(census.page(q, &scan, &grouped, (budget, before)))
+        Ok(census.page(q, &scan, &grouped, (budget, before, row_paths)))
     } else {
         let census = census.content_chars(q, &scan, &grouped, (budget, before));
         content_page(
@@ -367,7 +433,7 @@ fn run_match_under_with_index(
             }
             return Ok(octocode_runtime_base::response::result::stale_snapshot(
                 octocode_runtime_base::response::result::restart_query(
-                    ToolId::AstSearch,
+                    ToolId::StructureSearch,
                     &q.to_value(),
                 ),
             ));
@@ -380,7 +446,17 @@ fn run_match_under_with_index(
         // No file of the whole scope parses the query (even one the literal
         // prefilter would leave unread): only an initial whole-scope scan can
         // say so. A window cut short counts what it met and scans onward.
-        return Err(ToolError::new(error.code, error.message.clone()));
+        let compiles = |rule: &serde_json::Value| {
+            scan.census.keys().any(|extension| {
+                let parser = std::collections::BTreeSet::from([extension.clone()]);
+                octocode_tools_shared::ast_rule::compile_check(&parser, None, Some(rule)).is_ok()
+            })
+        };
+        return Err(continuations::body_lead(
+            ToolError::new(error.code, error.message.clone()),
+            q,
+            &compiles,
+        ));
     }
     // A window with no rows and no continuation states absence, so it names the
     // skipped walks though the scan's first page already did.
@@ -490,7 +566,14 @@ fn content_page(
     let local = q.row_offset().saturating_sub(before.before);
     let offset = before.before.saturating_add(local);
     let walked = before.before.saturating_add(total as u64);
-    let census = if q.continues() { 0 } else { census };
+    // The walk's page 1 holds at least the room its scan cut it with for
+    // the census ([`stream::census_reserve`]): it ends where the scan's
+    // page 1 did, so the window's later pages are the scan's, each full.
+    let census = match (q.continues(), q.scan_offset()) {
+        (true, _) => 0,
+        (false, 0) => census.max(stream::census_reserve(budget)),
+        (false, _) => census,
+    };
     let limit = stream::page_limit(q);
     let Some(start) = usize::try_from(local)
         .ok()
@@ -607,6 +690,7 @@ mod standing;
 mod stream;
 mod types;
 pub(super) use query::MatchQuery;
+pub(super) use rows::{WINDOWED, is_lean};
 
 #[cfg(test)]
 mod interrupted_rescan_tests;
@@ -633,6 +717,8 @@ mod concurrent_scan_tests;
 mod build_identity_tests;
 #[cfg(test)]
 mod demand_tests;
+#[cfg(test)]
+mod fill_tests;
 
 #[cfg(test)]
 mod page_rows_tests;

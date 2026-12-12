@@ -2,7 +2,8 @@
 //! hit, count or listing in any localSearch view, so a regex walk over a
 //! hidden value learns nothing of it; ordinary text counts as a read's
 //! `matchString` counts it, and the placeholders a read shows, text it
-//! wrote, count in no view. All key material and secrets are fabricated.
+//! wrote, count in no view. structureSearch code shape matches the source
+//! as written. All key material and secrets are fabricated.
 
 use crate::support::{Workspace, call, query_path};
 use octocode_test_support::json_fixture;
@@ -39,6 +40,40 @@ fn hits(data: &Value) -> u64 {
     count
 }
 
+/// The flag that selects a localSearch view in an `rg` command line.
+fn view_flag(view: &str) -> &'static str {
+    match view {
+        "content" => "",
+        "matchOnly" => "-o",
+        "files" => "-l",
+        "countLines" => "-c",
+        "countMatches" => "--count-matches",
+        other => panic!("{other}"),
+    }
+}
+
+/// One localSearch row: `rg <flags> '<pattern>' '<path>'`.
+fn search(path: &std::path::Path, flags: &str, pattern: &str) -> Value {
+    json!({"rgCommand": format!("rg {flags} '{pattern}' '{}'", path.display())})
+}
+
+/// How many matches a localFetch `matchString` read states: its
+/// `selectedMatchCount`, or, where that is absent, one per `"<line>:"` row it
+/// shows (the output contract's rule).
+fn match_count(read: &Value) -> u64 {
+    read["selectedMatchCount"].as_u64().unwrap_or_else(|| {
+        read["content"]
+            .as_str()
+            .unwrap_or_default()
+            .lines()
+            .filter(|row| {
+                row.split_once(':')
+                    .is_some_and(|(line, _)| line.parse::<u64>().is_ok())
+            })
+            .count() as u64
+    })
+}
+
 #[tokio::test]
 async fn a_search_never_matches_what_a_read_withholds() {
     let workspace = Workspace::new();
@@ -46,7 +81,6 @@ async fn a_search_never_matches_what_a_read_withholds() {
     let runtime = workspace.runtime(&[]);
     let run = |tool: &'static str, query: Value| {
         let runtime = &runtime;
-        let query = query_path(&path, query);
         async move {
             let outcome = call(runtime, tool, query.clone())
                 .await
@@ -71,44 +105,31 @@ async fn a_search_never_matches_what_a_read_withholds() {
         "Hx8vQ2m",
     ] {
         for view in VIEWS {
-            let query = json!({"matchString": [pattern], "regexEngine": "rust", "view": view});
-            let data = run("localSearch", query.clone()).await;
+            let query = search(&path, view_flag(view), pattern);
+            let data = run("localSearch", query).await;
             assert_eq!(hits(&data), 0, "{pattern} {view}: {data}");
         }
     }
     // What surrounds a hidden value does not see it either: a lookahead
     // into it, or a file-level term spelling it.
-    let ahead = json_fixture(
-        r#"{
-            "matchString": ["\\w+ = \"(?=ghp_Hx8vQ)"],
-            "regexEngine": "pcre2",
-            "view": "countMatches"
-        }"#,
-    );
+    let ahead = search(&path, "-P --count-matches", r#"\w+ = "(?=ghp_Hx8vQ)"#);
     assert_eq!(hits(&run("localSearch", ahead).await), 0);
-    let term = json_fixture(
-        r#"{
-            "matchString": ["hello"],
-            "fileHas": ["Hx8vQ2m"],
-            "view": "files"
-        }"#,
-    );
-    assert_eq!(hits(&run("localSearch", term).await), 0);
 
     // Ordinary text on the same lines counts in every view as a read's
     // matchString counts it.
     for pattern in ["hello", "db_password"] {
         let fetched = run(
             "localFetch",
-            json!({"matchString": [pattern], "regexEngine": "rust"}),
+            query_path(
+                &path,
+                json!({"matchString": [pattern], "regexEngine": "rust"}),
+            ),
         )
         .await;
-        let read = fetched["selectedMatchCount"]
-            .as_u64()
-            .unwrap_or_else(|| panic!("{pattern}: {fetched}"));
+        let read = match_count(&fetched);
         assert!(read > 0, "{pattern}: {fetched}");
         for view in VIEWS {
-            let query = json!({"matchString": [pattern], "regexEngine": "rust", "view": view});
+            let query = search(&path, view_flag(view), pattern);
             let data = run("localSearch", query).await;
             let count = match view {
                 "countLines" => data["matchedLineCount"].as_u64().unwrap_or(0),
@@ -122,7 +143,7 @@ async fn a_search_never_matches_what_a_read_withholds() {
     // spelling in any view, and the empty row says masked secrets are not
     // searched.
     let placeholder = "\\[REDACTED-";
-    let shown = run("localFetch", json!({})).await;
+    let shown = run("localFetch", query_path(&path, json!({}))).await;
     assert!(
         shown["content"]
             .as_str()
@@ -131,14 +152,17 @@ async fn a_search_never_matches_what_a_read_withholds() {
     );
     let fetched = run(
         "localFetch",
-        json!({"matchString": [placeholder], "regexEngine": "rust"}),
+        query_path(
+            &path,
+            json!({"matchString": [placeholder], "regexEngine": "rust"}),
+        ),
     )
     .await;
     assert_eq!(fetched["content"], "", "{fetched}");
     assert!(fetched.get("selectedMatchCount").is_none(), "{fetched}");
     for view in VIEWS {
-        let query = json!({"matchString": [placeholder], "regexEngine": "rust", "view": view});
-        let outcome = call(&runtime, "localSearch", query_path(&path, query.clone()))
+        let query = search(&path, view_flag(view), placeholder);
+        let outcome = call(&runtime, "localSearch", query.clone())
             .await
             .unwrap_or_else(|error| panic!("{query}: {error:?}"));
         let served = outcome.structured_content.into_value();
@@ -162,12 +186,12 @@ async fn a_search_never_matches_what_a_read_withholds() {
 /// an ordinary literal and a declaration that follows it.
 const SCRIPT: &str = "const greeting = \"hello\";\nconst db_password = \"ghp_Hx8vQ2mLp9Zr4Tn7Wk3BdHx8vQ2mLp9Zr4Tn\";\nconst after = 1;\n";
 
-/// astSearch matches the text a read serves: a `regex` walk over a hidden
-/// value, or a `follows` rule that depends on it, finds nothing in the match
-/// and count views, for the file alone and for its directory; an ordinary
-/// match keeps its line and column.
+/// structureSearch matches the source as written: a `regex` walk over a
+/// value a read hides, or a `follows` rule that depends on it, finds the
+/// value's own text in the match and count views, for the file alone and for
+/// its directory; an ordinary match keeps its line and column.
 #[tokio::test]
-async fn an_ast_match_never_reads_what_a_read_withholds() {
+async fn an_ast_match_reads_the_source_as_written() {
     let workspace = Workspace::new();
     let path = workspace.write("ast/app.js", SCRIPT);
     let dir = path.parent().expect("dir").to_owned();
@@ -176,29 +200,41 @@ async fn an_ast_match_never_reads_what_a_read_withholds() {
         let runtime = &runtime;
         let query = query_path(target, query);
         async move {
-            let outcome = call(runtime, "astSearch", query.clone())
+            let outcome = call(runtime, "structureSearch", query.clone())
                 .await
-                .unwrap_or_else(|error| panic!("astSearch {query}: {error:?}"));
+                .unwrap_or_else(|error| panic!("structureSearch {query}: {error:?}"));
             let output = outcome.structured_content.into_value();
             assert!(
                 output.pointer("/results/0/data/errorCode").is_none(),
-                "astSearch {query}: {output}"
+                "structureSearch {query}: {output}"
             );
             output["results"][0]["data"].clone()
         }
     };
     let follows = |regex: &str| json!({"kind":"lexical_declaration","follows":{"kind":"lexical_declaration","has":{"kind":"string_fragment","regex":regex,"stopBy":"end"}}});
-    for rule in [
-        json_fixture(r#"{"kind": "string_fragment", "regex": "^ghp_Hx8v[A-M]"}"#),
-        json_fixture(r#"{"kind": "string_fragment", "regex": "^ghp_Hx8v[N-Z]"}"#),
-        follows("^ghp_Hx8v[A-M]"),
-        follows("^ghp_Hx8v[N-Z]"),
+    // The value starts `ghp_Hx8vQ`: `Q` lies in N-Z.
+    for (rule, found) in [
+        (
+            json_fixture(r#"{"kind": "string_fragment", "regex": "^ghp_Hx8v[A-M]"}"#),
+            0,
+        ),
+        (
+            json_fixture(r#"{"kind": "string_fragment", "regex": "^ghp_Hx8v[N-Z]"}"#),
+            1,
+        ),
+        (follows("^ghp_Hx8v[A-M]"), 0),
+        (follows("^ghp_Hx8v[N-Z]"), 1),
     ] {
         for target in [path.as_path(), dir.as_path()] {
             for view in ["content", "countMatches"] {
                 let query = json!({"operation":"match","rule":rule,"view":view});
                 let data = run(target, query).await;
-                assert_eq!(hits(&data), 0, "{rule} {view} {}: {data}", target.display());
+                assert_eq!(
+                    hits(&data),
+                    found,
+                    "{rule} {view} {}: {data}",
+                    target.display()
+                );
             }
         }
     }
@@ -239,16 +275,7 @@ async fn a_numbered_armor_line_keeps_its_number() {
     let workspace = Workspace::new();
     let path = workspace.write("fx/mid.log", &text);
     let runtime = workspace.runtime(&[]);
-    let query = query_path(
-        &path,
-        json_fixture(
-            r#"{
-                "matchString": ["BEGIN|END"],
-                "regexEngine": "rust",
-                "contextLines": {"before": 0, "after": 2}
-            }"#,
-        ),
-    );
+    let query = search(&path, "-A 2", "BEGIN|END");
     let output = call(&runtime, "localSearch", query)
         .await
         .expect("search")
@@ -284,10 +311,7 @@ async fn match_only_empty_matches_end_with_their_line() {
     let runtime = workspace.runtime(&[]);
     let run = |pattern: &'static str| {
         let runtime = &runtime;
-        let query = query_path(
-            &path,
-            json!({"matchString": [pattern], "regexEngine": "rust", "view": "matchOnly"}),
-        );
+        let query = search(&path, "-o -i", pattern);
         async move {
             crate::support::hit_objects(
                 &call(runtime, "localSearch", query)

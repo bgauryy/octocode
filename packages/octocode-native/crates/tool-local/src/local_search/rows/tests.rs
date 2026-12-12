@@ -15,7 +15,6 @@ fn row(first_line: u32, line: u32, value: &str) -> SearchMatch {
         end_line: None,
         match_lines: None,
         match_spans: Vec::new(),
-        count: None,
         enclosing: None,
         declaration: None,
     }

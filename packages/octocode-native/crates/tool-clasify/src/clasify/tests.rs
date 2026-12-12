@@ -640,7 +640,7 @@ fn every_bound_refusal_is_a_row_the_output_contract_takes() {
     let local = |path: &str| json!({"tool":"localFetch","query":{"path":path}});
     let row = |query: Value| super::rows::parse_rows(&[query], None).remove(0);
     let search = row(json!({"operation":"evaluate","questions":questions,
-        "source":{"tool":"localSearch","query":{"path":".","matchString":["x"]}}}));
+        "source":{"tool":"localSearch","query":{"rgCommand":"rg x"}}}));
     let whole = row(json!({"operation":"evaluate","questions":questions,"source":local("big.md")}));
     let sections = row(json!({"operation":"sections","questions":questions,
         "resources":{"docs":local("docs/a.md")}}));
@@ -738,7 +738,7 @@ fn a_refusal_priced_at_whole_windows_says_why() {
     let rows = super::rows::parse_rows(
         &[json!({
             "operation": "evaluate",
-            "source": {"tool": "localSearch", "query": {"path": ".", "matchString": ["x"]}},
+            "source": {"tool": "localSearch", "query": {"rgCommand": "rg x"}},
             "questions": {"q": {"type": "noul", "instructions": "Is it?"}}
         })],
         None,

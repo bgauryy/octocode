@@ -35,7 +35,7 @@ fn lead_rules(out: &Value) -> Vec<Value> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|call| call["tool"] == "astSearch")
+        .filter(|call| call["tool"] == "structureSearch")
         .filter_map(|call| call["input"]["queries"][0].get("rule").cloned())
         .collect()
 }
@@ -84,7 +84,7 @@ fn an_unnamed_census_counts_the_nodes_that_contain_the_longest_name() {
         ],
         "{out}"
     );
-    let lead = &checks::related_call(&out, "astSearch", |input| {
+    let lead = &checks::related_call(&out, "structureSearch", |input| {
         input["queries"][0]["rule"]
             == json_fixture(r#"{"kind": "function_item", "regex": "Config"}"#)
     })["input"]["queries"][0];
@@ -168,7 +168,7 @@ fn a_wrapper_spelled_name_is_counted_in_the_wrapper() {
         ],
         "{out}"
     );
-    let lead = &checks::related_call(&out, "astSearch", |input| {
+    let lead = &checks::related_call(&out, "structureSearch", |input| {
         input["queries"][0]["rule"] == census
     })["input"]["queries"][0];
     assert_eq!(
@@ -334,7 +334,7 @@ fn a_wrapped_pattern_names_its_wrapper_in_every_note() {
     assert!(!text.contains("holds none"), "{text}");
     assert_eq!(lead_rules(&census), [any_parent], "{census}");
     assert!(
-        checks::find_related_call(&census, "astSearch", |input| {
+        checks::find_related_call(&census, "structureSearch", |input| {
             input["queries"][0]["operation"] == "symbols"
         })
         .is_none(),
@@ -383,7 +383,7 @@ fn a_cut_census_states_what_it_did_not_count() {
     );
 }
 
-/// The `astSearch` listing leads of a row, in key order: a `match` lead by
+/// The `structureSearch` listing leads of a row, in key order: a `match` lead by
 /// its rule, a `symbols` lead by its operation (the `syntaxTree` view is
 /// not a listing).
 fn leads(out: &Value) -> Vec<Value> {
@@ -391,7 +391,7 @@ fn leads(out: &Value) -> Vec<Value> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|call| call["tool"] == "astSearch")
+        .filter(|call| call["tool"] == "structureSearch")
         .filter(|call| call["input"]["queries"][0]["operation"] != "syntaxTree")
         .map(|call| {
             let query = &call["input"]["queries"][0];

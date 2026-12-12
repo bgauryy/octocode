@@ -608,7 +608,7 @@ function nodeTab() {
     ${edgeSection('Imports', by('imports', 'source'), 'target')}${edgeSection('Imported by', by('imports', 'target'), 'source')}
     ${edgeSection('Calls into other files', by('calls', 'source'), 'target')}${edgeSection('Called from', by('calls', 'target'), 'source')}
     <h2>Declarations <span>${syms.length}</span></h2><table>${visibleSymbols.map(s => symbolRow(id, s, counts.get(s.id) ?? { out: 0, inn: 0 })).join('')}</table>${more('functions', syms.length)}
-    <h2>AST outline <span>astSearch symbols</span></h2>${astBlock(id)}`;
+    <h2>AST outline <span>structureSearch symbols</span></h2>${astBlock(id)}`;
 }
 
 const TABS: Record<TabName, () => string> = {

@@ -3,7 +3,6 @@ mod coverage;
 pub mod cursor;
 mod enclosing;
 pub mod executor;
-pub mod key_scope;
 mod layout;
 mod leads;
 mod local_search_query;

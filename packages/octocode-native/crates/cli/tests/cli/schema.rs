@@ -1,34 +1,63 @@
 use super::*;
 
+/// The stored lean-protocols signature of each query row `name` may serve:
+/// its whole row, or one without an operation whose tool is unlisted.
+fn served_signatures(name: &str) -> Vec<&'static str> {
+    let presentation = octocode_runtime_base::contracts::cli_presentation().expect("presentation");
+    let tool = presentation["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .find(|tool| tool["name"] == name)
+        .expect("presented");
+    let lean = &tool["lean"];
+    std::iter::once(&lean["query"])
+        .chain(
+            lean["gated"]
+                .as_object()
+                .into_iter()
+                .flat_map(|gated| gated.values()),
+        )
+        .filter_map(|row| row["signature"].as_str())
+        .collect()
+}
+
+/// Every listed tool's fields: its signature in the full text catalog and in
+/// `schema <tool>`; the same row as JSON Schema with `--json`.
 #[test]
 fn schema_catalog_lists_enabled_tools_with_discoverable_fields() {
     let workspace = Workspace::new();
-    let output = workspace
-        .cli()
-        .env("OCTOCODE_STORAGE_MODE", "persistent")
-        .args(["schema", "--view", "full"])
-        .output()
-        .expect("catalog");
-    assert!(output.status.success(), "{}", stderr(&output));
-    let catalog: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
-    let tools = catalog["tools"].as_array().expect("tools");
-    assert_eq!(catalog["toolCount"], tools.len());
-    for tool in tools {
-        assert!(
-            tool["fields"]
-                .as_str()
-                .is_some_and(|fields| !fields.is_empty() && fields != "[]"),
-            "{tool}"
-        );
-        let name = tool["name"].as_str().expect("name");
+    let schema = |args: &[&str]| {
         let output = workspace
             .cli()
             .env("OCTOCODE_STORAGE_MODE", "persistent")
-            .args(["schema", name])
+            .args(args)
             .output()
-            .expect("tool schema");
-        assert!(output.status.success(), "{name}: {}", stdout(&output));
-        let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+            .expect("schema");
+        assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+        stdout(&output).to_owned()
+    };
+    let catalog: serde_json::Value =
+        serde_json::from_str(&schema(&["schema", "--view", "full", "--json"])).expect("JSON");
+    let full = schema(&["schema", "--view", "full"]);
+    assert!(
+        serde_json::from_str::<serde_json::Value>(&full).is_err(),
+        "{full}"
+    );
+    let tools = catalog["tools"].as_array().expect("tools");
+    assert_eq!(catalog["toolCount"], tools.len());
+    for tool in tools {
+        assert!(tool.get("fields").is_none(), "{tool}");
+        let name = tool["name"].as_str().expect("name");
+        let shown = schema(&["schema", name]);
+        let signature = served_signatures(name)
+            .into_iter()
+            .find(|signature| shown.trim_end().ends_with(signature))
+            .unwrap_or_else(|| panic!("{name}: {shown}"));
+        assert!(full.contains(signature), "{name}");
+        assert!(!shown.contains("Not enabled here"), "{name}: {shown}");
+        let value: serde_json::Value =
+            serde_json::from_str(&schema(&["schema", name, "--json"])).expect("JSON");
         assert_eq!(value["availability"]["enabled"], true, "{value}");
         assert!(value["querySchema"].is_object(), "{value}");
     }
@@ -45,9 +74,19 @@ fn schema_lists_clasify_only_with_a_key() {
         if let Some(key) = key {
             command.env("OCTOCODE_TYPESAFE_KEY", key);
         }
-        let output = command.args(args).output().expect("schema");
+        let output = command.args(args).arg("--json").output().expect("schema");
         assert!(output.status.success(), "{args:?}: {}", stdout(&output));
         serde_json::from_slice::<serde_json::Value>(&output.stdout).expect("JSON")
+    };
+    let text = |key: Option<&str>| {
+        let mut command = workspace.cli();
+        command.env("OCTOCODE_STORAGE_MODE", "persistent");
+        if let Some(key) = key {
+            command.env("OCTOCODE_TYPESAFE_KEY", key);
+        }
+        let output = command.arg("schema").output().expect("schema");
+        assert!(output.status.success(), "{}", stderr(&output));
+        stdout(&output).to_owned()
     };
     let presentation = octocode_runtime_base::contracts::cli_presentation().expect("presentation");
     let scout = presentation["instructions"]["blocks"]
@@ -68,6 +107,7 @@ fn schema_lists_clasify_only_with_a_key() {
     ] {
         let compact = run(key, &["schema"]);
         let full = run(key, &["schema", "--view", "full"]);
+        assert_eq!(text(key).contains("\nclasify ("), listed, "{key:?}");
         for catalog in [&compact, &full] {
             let tools = catalog["tools"].as_array().expect("tools");
             let names: Vec<_> = tools
@@ -108,14 +148,14 @@ fn schema_flow_prints_the_tool_flow_guide() {
         .expect("flow");
     assert!(flow.status.success(), "{}", stderr(&flow));
     assert_eq!(stdout(&flow), support::tool_flow_guide());
-    let output = workspace
-        .cli()
-        .args(["schema", "--view", "full"])
-        .output()
-        .expect("catalog");
-    let catalog: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
-    let text = catalog["instructions"].as_str().expect("instructions");
-    assert!(!text.contains("octocode://"), "{text}");
+    for args in [
+        vec!["schema", "--view", "full"],
+        vec!["schema", "--view", "full", "--json"],
+    ] {
+        let output = workspace.cli().args(&args).output().expect("catalog");
+        assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+        assert!(!stdout(&output).contains("octocode://"), "{args:?}");
+    }
     let bad = workspace
         .cli()
         .args(["schema", "localSearch", "--view", "flow"])
@@ -128,27 +168,40 @@ fn schema_flow_prints_the_tool_flow_guide() {
 fn schema_views_and_help_examples_are_usable_without_node() {
     let workspace = Workspace::new();
     workspace.write("src/example.ts", "export function registerHandler() {}\n");
-    let query = |args: &[&str]| {
+    let shown = |args: &[&str]| {
         let output = workspace.cli().args(args).output().expect("schema");
-        assert!(output.status.success(), "{args:?}: {}", stdout(&output));
-        serde_json::from_slice::<serde_json::Value>(&output.stdout).expect("JSON")
+        assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+        stdout(&output).to_owned()
+    };
+    let query = |args: &[&str]| {
+        serde_json::from_str::<serde_json::Value>(&shown(&[args, &["--json"]].concat()))
+            .expect("JSON")
     };
     assert_eq!(
         query(&["schema", "localSearch"]),
         query(&["schema", "localSearch", "--view", "query"])
     );
-    let variants = query(&["schema", "astSearch", "--view", "variants"]);
+    assert_eq!(
+        shown(&["schema", "localSearch"]),
+        shown(&["schema", "localSearch", "--view", "query"])
+    );
+    let variants = query(&["schema", "structureSearch", "--view", "variants"]);
     assert!(
         variants["variants"]
             .as_array()
             .is_some_and(|items| items.len() > 1)
     );
-    let selected = query(&["schema", "astSearch", "--select", "operation=symbols"]);
+    let selected = query(&["schema", "structureSearch", "--select", "operation=symbols"]);
     assert!(
         selected["querySchema"]["properties"]["symbolFilter"].is_object(),
         "{selected}"
     );
     // A named tool's view stays readable: it says what would enable it.
+    let off = shown(&["schema", "clasify"]);
+    assert!(
+        off.contains("Not enabled here: set OCTOCODE_TYPESAFE_KEY"),
+        "{off}"
+    );
     let clasify = query(&["schema", "clasify"]);
     assert_eq!(clasify["availability"]["enabled"], false, "{clasify}");
     assert_eq!(
@@ -158,7 +211,7 @@ fn schema_views_and_help_examples_are_usable_without_node() {
     for args in [
         vec!["schema", "unknownTool"],
         vec!["schema", "localSearch", "--view", "bad"],
-        vec!["schema", "astSearch", "--select", "operation=unknown"],
+        vec!["schema", "structureSearch", "--select", "operation=unknown"],
     ] {
         let output = workspace
             .cli()
@@ -181,6 +234,9 @@ fn schema_views_and_help_examples_are_usable_without_node() {
         .expect("JSON example");
     let input: serde_json::Value = serde_json::from_str(example).expect("example JSON");
     assert!(input["queries"].is_array());
+    // The example searches the repository it is read in: give it the Go
+    // package it names, so its hit is the fixture's.
+    workspace.write("pkg/registry.go", "func NewRegistry() {}\n");
     let output = workspace
         .cli()
         .args(["localSearch", example, "--json"])
@@ -232,11 +288,41 @@ fn memory_storage_hides_clone_and_materialize_from_the_schema() {
             .cli()
             .env("OCTOCODE_STORAGE_MODE", storage)
             .args(args)
+            .arg("--json")
             .output()
             .expect("schema");
         assert!(output.status.success(), "{args:?}: {}", stdout(&output));
         serde_json::from_slice::<serde_json::Value>(&output.stdout).expect("JSON")
     };
+    let shown = |storage: &str, args: &[&str]| {
+        let output = workspace
+            .cli()
+            .env("OCTOCODE_STORAGE_MODE", storage)
+            .args(args)
+            .output()
+            .expect("schema");
+        assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+        stdout(&output).to_owned()
+    };
+    // The view, and in the full catalog the signatures after the instructions.
+    let fields = |text: String| match text.split_once("\nLegend: ") {
+        Some((_, signatures)) => signatures.to_owned(),
+        None => text,
+    };
+    for args in [
+        vec!["schema", "ghStructure"],
+        vec!["schema", "ghStructure", "--view", "variants"],
+        vec!["schema", "--view", "full"],
+    ] {
+        assert!(
+            !fields(shown("memory", &args)).contains("materialize"),
+            "{args:?}"
+        );
+        assert!(
+            fields(shown("persistent", &args)).contains("materialize"),
+            "{args:?}"
+        );
+    }
     let clone = run("memory", &["schema", "ghCloneRepo"]);
     assert_eq!(clone["availability"]["enabled"], false, "{clone}");
     assert_eq!(

@@ -370,7 +370,7 @@ async fn egress_preview_shows_the_rows_a_local_search_source_would_send() {
     workspace.write("a.txt", format!("throw new Missing {secret}\nother line\n"));
     let runtime = clasify_runtime(&workspace, &server, &[]);
     let row = json!({"operation":"evaluate","preview":true,
-        "source":{"tool":"localSearch","query":{"matchString":["throw new"],"path":"."}},
+        "source":{"tool":"localSearch","query":{"rgCommand":"rg -i 'throw new'"}},
         "predicates":["reports a missing key"]});
     let out = clasify(&runtime, vec![row]).await;
     let capture = &out["results"][0]["data"]["preview"]["selection"]["captured"];

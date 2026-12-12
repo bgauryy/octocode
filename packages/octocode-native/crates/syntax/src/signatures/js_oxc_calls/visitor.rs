@@ -6,7 +6,7 @@ use oxc_ast::ast::*;
 use oxc_ast_visit::{VisitJs, walk_js};
 use oxc_semantic::ScopeFlags;
 
-use super::names::{callee_name, cited_name_span, jsx_component_name, ts_type_name, unwrap_expr};
+use super::names::{callee_name, cited_name_span, jsx_component_name, unwrap_expr};
 use super::{CallCollector, MODULE_OWNER};
 
 impl<'a> CallCollector<'_, '_> {
@@ -140,29 +140,9 @@ impl<'a> VisitJs<'a> for CallCollector<'_, '_> {
             .clone()
             .or_else(|| it.id.as_ref().map(|id| id.name.as_str().to_string()))
             .unwrap_or_else(|| MODULE_OWNER.to_string());
-        self.collect_class_heritage(it);
         self.receivers.enter_class(it);
         self.with_owner(Some(owner), |this| walk_js::walk_class(this, it));
         self.receivers.exit_class();
-    }
-
-    // `VisitJs` does not walk TS interfaces; only their `extends` clauses
-    // matter here (interfaces hold no calls).
-    fn visit_declaration(&mut self, it: &Declaration<'a>) {
-        if let Declaration::TSInterfaceDeclaration(interface) = it {
-            for heritage in &interface.extends {
-                if let Some(name) = ts_type_name(&heritage.type_name) {
-                    self.push_heritage(
-                        interface.id.span,
-                        "interface",
-                        "extends",
-                        name,
-                        heritage.span,
-                    );
-                }
-            }
-        }
-        walk_js::walk_declaration(self, it);
     }
 
     /// A bare decorator (`@Foo`, `@a.b`) applies `Foo` without a call

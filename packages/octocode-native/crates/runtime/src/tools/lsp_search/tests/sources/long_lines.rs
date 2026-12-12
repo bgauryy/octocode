@@ -38,10 +38,11 @@ fn walk_local_fetch(
 
 /// A declaration on a line too long for its page is a byte window from the
 /// hit the server located (the reader's text is there, whatever byte the
-/// declaration starts at), cut from the redacted view localFetch pages,
-/// sized from the page budget. Its readDeclaration walk (byte offset plus
-/// snapshot) reaches the rest of the line exactly once, and the related
-/// read of the line reaches the disclosed prefix (`function ` included).
+/// declaration starts at), cut from the source as written (docs/SECURITY.md
+/// "Source as written"), sized from the page budget. Its readDeclaration
+/// walk (byte offset plus snapshot into the redacted view localFetch pages)
+/// reaches the rest of the line exactly once, and the related read of the
+/// line reaches the disclosed prefix (`function ` included).
 #[tokio::test(flavor = "current_thread")]
 async fn a_declaration_on_a_huge_line_is_a_byte_window_its_reads_complete() {
     huge_line_window(serde_json::json!({}), "target(a)").await;
@@ -59,8 +60,10 @@ async fn a_context_window_on_a_huge_line_is_a_byte_window_its_reads_complete() {
 }
 
 /// The definition row of `function target` on [`huge_line`], asked with
-/// `extra` query fields: its window starts with `anchor`, and its reads
-/// reach the rest of the line and its prefix exactly once.
+/// `extra` query fields: its window starts with `anchor` and is the line as
+/// written (a secret included); the window as a read shows it, then its
+/// walk, are the view from the declaration to the line end exactly once, and
+/// the related read reaches the prefix the window counts in view bytes.
 async fn huge_line_window(extra: serde_json::Value, anchor: &str) {
     let (_dir, root, paths) = temp_workspace();
     let file = root.join("bundle.js");
@@ -106,17 +109,28 @@ async fn huge_line_window(extra: serde_json::Value, anchor: &str) {
         })
         .expect("numbered window");
     use octocode_runtime_base::security::scan::ContentScan as _;
-    let view = octocode_runtime_base::security::ContentSecurity::new()
-        .redact_source_lines(&format!("{line}\n"), &file)
-        .expect("scan")
-        .0
-        .into_owned();
+    let shown = |text: &str| {
+        octocode_runtime_base::security::ContentSecurity::new()
+            .redact_source_lines(text, &file)
+            .expect("scan")
+            .0
+            .into_owned()
+    };
+    let view = shown(&format!("{line}\n"));
     assert_ne!(view, format!("{line}\n"), "the fixture holds a secret");
-    let start = view.find("function target(").expect("declaration in view")
-        + "function target(a)"
-            .find(anchor)
-            .expect("anchor in the declaration");
+    let into = "function target(a)"
+        .find(anchor)
+        .expect("anchor in the declaration");
+    let at = line.find("function target(").expect("declaration") + into;
+    let start = view.find("function target(").expect("declaration in view") + into;
     assert!(window.starts_with(anchor), "{content}");
+    assert_eq!(
+        Some(window),
+        line.get(at..at + window.len()),
+        "the window is the line as written"
+    );
+    let window_shown = shown(window);
+    assert_ne!(window_shown, window, "the window shows a secret as written");
     assert_eq!(row["isPartial"], true, "{row}");
     assert_eq!(
         row["partialReasons"],
@@ -130,9 +144,9 @@ async fn huge_line_window(extra: serde_json::Value, anchor: &str) {
     assert!(read_row["snapshot"].is_string(), "{read}");
     let rest = walk_local_fetch(read, &paths);
     assert_eq!(
-        format!("{window}{rest}"),
+        format!("{window_shown}{rest}"),
         view[start..],
-        "window and walk are the declaration to the line end exactly once"
+        "the window as a read shows it, then the walk, are the declaration to the line end exactly once"
     );
     let related = row["related"]
         .as_array()

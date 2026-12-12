@@ -28,7 +28,7 @@ impl StdioFixture {
         let mut line = json!({
             "id": id,
             "tool": "localSearch",
-            "input": { "queries": [{ "matchString": ["alpha"], "path": "." }] },
+            "input": { "queries": [{ "rgCommand": "rg -i alpha" }] },
             "root": self.root,
         })
         .to_string();
@@ -469,7 +469,7 @@ async fn queued_frame_bytes_cap_applies_backpressure_and_recovers_to_zero() {
         let mut line = json!({
             "id": id,
             "tool": "localSearch",
-            "input": { "queries": [{ "matchString": ["alpha"], "path": ".", "exclude": [format!("never-{id}-{pad}")] }] },
+            "input": { "queries": [{ "rgCommand": format!("rg -i -g '!never-{id}-{pad}' alpha") }] },
             "root": fixture.root,
         })
         .to_string();

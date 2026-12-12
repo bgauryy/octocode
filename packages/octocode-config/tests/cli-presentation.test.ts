@@ -10,7 +10,7 @@ import {
   TOOL_NAMES,
   toolVariants,
 } from '@octocodeai/octocode-core/schema';
-import { at, presentation, tool, tools } from './cli-presentation-fixture.ts';
+import { at, list, presentation, strings, tool, tools, type Json } from './cli-presentation-fixture.ts';
 import { toolPackage } from '../src/contracts/tool-package.ts';
 import { toolHelpSection } from '../scripts/tool-contract/presentation.ts';
 
@@ -46,10 +46,10 @@ describe('canonical CLI and MCP discovery', () => {
   it('publishes the same request envelope in CLI schema and MCP', () => {
     for (const definition of DIRECT_TOOL_DEFINITIONS) {
       const entry = tool(definition.name);
-      const expected = publishedInputSchema(definition);
-      expect(at(entry, 'mcp').inputSchema).toEqual(expected);
-      expect(at(entry, 'views', 'query').inputSchema).toEqual(expected);
-      const validate = ajv.compile(expected);
+      // lean-mcp-schemas.test.ts holds this to core's schema.
+      const listed = at(entry, 'mcp', 'inputSchema');
+      expect(at(entry, 'views', 'query').inputSchema).toEqual(listed);
+      const validate = ajv.compile(listed);
       for (const variant of toolVariants(definition)) {
         if (!variant.example) throw new Error(`Missing example for ${definition.name}`);
         const input = { queries: [variant.example] };
@@ -116,7 +116,7 @@ describe('canonical CLI and MCP discovery', () => {
         .map(key => ({ name: String(entry.name), key, pairs: key.split(',').map(pair => pair.split('=')) }))
     );
     expect(second.map(({ name, key }) => `${name} ${key}`)).toEqual(
-      expect.arrayContaining(['astSearch operation=match,view=content', 'artifactSearch operation=resolve,ecosystem=npm'])
+      expect.arrayContaining(['structureSearch operation=match,view=content', 'artifactSearch operation=resolve,ecosystem=npm'])
     );
     for (const { name, key, pairs } of second) {
       const definition = DIRECT_TOOL_DEFINITIONS.find(entry => entry.name === name);
@@ -227,5 +227,147 @@ describe('canonical CLI and MCP discovery', () => {
       const rows = block.split('\n').slice(1);
       expect(new Set(rows).size, `${definition.name}: ${rows.join(' | ')}`).toBe(rows.length);
     }
+  });
+});
+
+// Each text by the channel that prints it (native `schema/text.rs`,
+// `mcp_server/resources.rs`): an MCP agent reads `tools/list` and resources,
+// a CLI agent runs commands. A reference names a read its own channel serves,
+// and an operation's own view never sends its reader back to itself.
+describe('references to further reads', () => {
+  const URI = /octocode:\/\/[^\s"'`)]*[^\s"'`).,;]/g;
+  const resources = readFileSync(
+    new URL('../../octocode-native/crates/cli/src/cli/mcp_server/resources.rs', import.meta.url),
+    'utf8'
+  );
+  const literal = (name: string): string => {
+    const value = new RegExp(`const ${name}: &str = "([^"]+)";`).exec(resources)?.[1];
+    if (!value) throw new Error(`resources.rs declares no ${name}`);
+    return value;
+  };
+  const INPUT_VIEW = literal('INPUT_VIEW');
+  const OUTPUT_VIEW = literal('OUTPUT_VIEW');
+  const operationViews = new Set(
+    [...(/fn has_operation_view\(tool: &str\) -> bool \{([^}]*)\}/.exec(resources)?.[1] ?? '').matchAll(/"(\w+)"/g)].map(
+      match => match[1]!
+    )
+  );
+  const references = new Set(
+    [...resources.matchAll(/"(octocode:\/\/research\/[^"]+)"/g)].map(match => match[1]!)
+  );
+  const mcpServed = (name: string): boolean => toolPackage(name) === 'octocode-mcp';
+  const texts = (value: unknown): string[] =>
+    typeof value === 'string'
+      ? [value]
+      : Array.isArray(value)
+        ? value.flatMap(texts)
+        : value && typeof value === 'object'
+          ? Object.values(value).flatMap(texts)
+          : [];
+  const selectionTexts = (entry: Json): string[] =>
+    Object.values(at(entry, 'selections')).flatMap(view => texts((view as Json).description));
+
+  /** What only the CLI prints, and what both channels print (instructions, output fields, operation views). */
+  const cliTexts = (): Array<[string, string]> => [
+    ['cliNotes', String(at(presentation, 'agentText').cliNotes)],
+    ...texts(presentation.instructions).map(text => ['instructions', text] as [string, string]),
+    ...tools.flatMap(entry => {
+      const name = String(entry.name);
+      return [
+        ...texts(at(entry, 'views', 'query').description),
+        ...texts(at(entry, 'views', 'variants').description),
+        String(entry.help),
+        ...texts(entry.output),
+        ...selectionTexts(entry),
+        // A CLI-only tool's listing is served by no MCP host.
+        ...(mcpServed(name) ? [] : texts(at(entry, 'mcp').description)),
+      ].map(text => [name, text] as [string, string]);
+    }),
+  ];
+
+  it('names no MCP resource in a text the CLI prints', () => {
+    const named = cliTexts().flatMap(([where, text]) => [...text.matchAll(URI)].map(([uri]) => `${where}: ${uri}`));
+    expect(named).toEqual([]);
+  });
+
+  it('names only resources the MCP server serves in what an MCP host lists', () => {
+    const served = (uri: string): boolean => {
+      if (references.has(uri)) return true;
+      if (uri.startsWith(OUTPUT_VIEW)) return mcpServed(uri.slice(OUTPUT_VIEW.length));
+      if (!uri.startsWith(INPUT_VIEW)) return false;
+      const [name = '', operation = ''] = uri.slice(INPUT_VIEW.length).split('/');
+      return (
+        operationViews.has(name) &&
+        (operation === '{operation}' || strings(tool(name).variantNames).includes(operation))
+      );
+    };
+    const listed = [
+      ...Object.values(at(presentation, 'agentText', 'resources')).flatMap(texts),
+      ...tools.filter(entry => mcpServed(String(entry.name))).flatMap(entry => texts(at(entry, 'mcp').description)),
+    ];
+    const uris = listed.flatMap(text => [...text.matchAll(URI)].map(([uri]) => uri));
+    // structureSearch's description names its operation views: the check reads a real reference.
+    expect(uris).toContain(`${INPUT_VIEW}structureSearch/{operation}`);
+    expect(uris.filter(uri => !served(uri))).toEqual([]);
+  });
+
+  it('sends a CLI reader to the command that prints the view the MCP text names, changing nothing else', () => {
+    // Back from each command to the URI it stands for: core's sentence, unchanged.
+    const asUri = (text: string): string =>
+      text
+        .replace(/\b(octocode-(?:mcp|graph)) schema (\w+) --select operation=(<operation>|\w+)/g, (_, cli, name, operation) => {
+          expect(cli).toBe(toolPackage(name));
+          return `${INPUT_VIEW}${name}/${operation === '<operation>' ? '{operation}' : operation}`;
+        })
+        .replace(/\b(octocode-(?:mcp|graph)) schema (\w+) --view output/g, (_, cli, name) => {
+          expect(cli).toBe(toolPackage(name));
+          return `${OUTPUT_VIEW}${name}`;
+        });
+    let translated = 0;
+    for (const definition of DIRECT_TOOL_DEFINITIONS) {
+      const entry = tool(definition.name);
+      for (const description of [at(entry, 'views', 'query').description, at(entry, 'views', 'variants').description]) {
+        expect(asUri(String(description)), definition.name).toBe(definition.description);
+        if (description !== definition.description) translated += 1;
+      }
+      if (mcpServed(definition.name)) expect(at(entry, 'mcp').description).toBe(definition.description);
+    }
+    expect(translated).toBeGreaterThan(0);
+  });
+
+  it('never names an operation view inside that view, and drops nothing else', () => {
+    let dropped = 0;
+    for (const definition of DIRECT_TOOL_DEFINITIONS) {
+      const entry = tool(definition.name);
+      for (const [key, view] of Object.entries(at(entry, 'selections'))) {
+        const description = String((view as Json).description);
+        expect(description, `${definition.name} ${key}`).not.toContain(`${INPUT_VIEW}${definition.name}/`);
+        expect(description, `${definition.name} ${key}`).not.toContain(`schema ${definition.name} --select`);
+        // What is left is core's text, but for the line that named the view: that line lost words, no more.
+        const before = definition.description.split('\n');
+        const after = description.split('\n');
+        expect(after.length, `${definition.name} ${key}`).toBe(before.length);
+        before.forEach((line, index) => {
+          const kept = after[index]!;
+          if (kept === line) return;
+          expect(line, `${definition.name} ${key}`).toContain(`${INPUT_VIEW}${definition.name}/`);
+          let from = 0;
+          for (const word of kept.split(' ').filter(Boolean)) {
+            from = line.indexOf(word, from);
+            expect(from, `${definition.name} ${key}: ${word}`).toBeGreaterThanOrEqual(0);
+            from += word.length;
+          }
+        });
+        if (description !== definition.description) dropped += 1;
+        // A host drops each gated clause from every text it prints: each still stands whole here.
+        for (const clause of list(at(entry, 'mcp').gatedClauses))
+          if (definition.description.includes(String(clause.text)))
+            expect(description, `${definition.name} ${key}`).toContain(String(clause.text));
+      }
+      for (const clause of list(at(entry, 'mcp').gatedClauses))
+        for (const description of [at(entry, 'views', 'query').description, at(entry, 'views', 'variants').description])
+          expect(String(description), definition.name).toContain(String(clause.text));
+    }
+    expect(dropped).toBeGreaterThan(0);
   });
 });

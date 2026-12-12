@@ -125,12 +125,12 @@ async fn every_tool_empty_and_error_row_meets_the_row_contract() {
         probe(
             "localSearch",
             "empty",
-            json!({"path":"src","matchString":[NEVER]}),
+            json!({"rgCommand": format!("rg {NEVER} src")}),
         ),
         probe(
             "localSearch",
             "error",
-            json_fixture(r#"{"path": "missing", "matchString": ["x"]}"#),
+            json!({"rgCommand": "rg -i x missing"}),
         ),
         probe(
             "localFetch",
@@ -148,12 +148,12 @@ async fn every_tool_empty_and_error_row_meets_the_row_contract() {
             json_fixture(r#"{"operation": "tree", "path": "missing"}"#),
         ),
         probe(
-            "astSearch",
+            "structureSearch",
             "empty",
             json!({"operation":"symbols","path":"src","symbolFilter":{"terms":[NEVER],"mode":"exact"}}),
         ),
         probe(
-            "astSearch",
+            "structureSearch",
             "error",
             json_fixture(r#"{"operation": "symbols", "path": "missing"}"#),
         ),
@@ -235,10 +235,7 @@ async fn a_missing_path_gets_one_recovery_form_on_every_local_tool() {
     workspace.write("src/a.rs", "fn alpha() {}\n");
     let runtime = workspace.runtime(&[]);
     for (tool, row) in [
-        (
-            "localSearch",
-            json_fixture(r#"{"path": "src/missing", "matchString": ["x"]}"#),
-        ),
+        ("localSearch", json!({"rgCommand": "rg -i x src/missing"})),
         ("localFetch", json_fixture(r#"{"path": "src/missing.rs"}"#)),
         (
             "structureSearch",

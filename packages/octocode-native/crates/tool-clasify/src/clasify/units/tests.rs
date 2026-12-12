@@ -84,8 +84,7 @@ fn merged_context_windows_are_one_unit_per_hit_each_with_its_own_window() {
     let data = json!({"files":[{"path":"src/walk.rs",
         "declarations":[{"symbolName":"walk","kind":"function","line":1,"endLine":12}],
         "matches":[{"line":4,"value":value,"matchedLines":hits,"enclosing":0}]}]});
-    let query = json!({"path":"src","matchString":["step"],
-        "contextLines":{"before":before,"after":after}});
+    let query = json!({"rgCommand": format!("rg -B {before} -A {after} step src")});
     let units = units_of(&data, &query);
     assert_eq!(
         units
@@ -618,12 +617,26 @@ fn deciding_hits_are_read_once_per_file_at_their_lines() {
     super::reads(
         &mut listing,
         ToolId::StructureSearch,
-        &json!({}),
+        &json!({"operation": "files"}),
         &json!({}),
         &deciding,
         true,
     );
     assert!(listing.get("next").is_none());
+    // A structureSearch match's file rereads its path at its lines.
+    let mut matched = json!({});
+    super::reads(
+        &mut matched,
+        ToolId::StructureSearch,
+        &json!({"operation": "match"}),
+        &json!({}),
+        &deciding[1..2],
+        true,
+    );
+    assert_eq!(
+        matched["next"]["read"]["input"]["queries"][0],
+        json!({"path":"docs/a.md","ranges":[{"startLine":8,"endLine":12}]})
+    );
 }
 
 /// A one-owner repository page states `owner` once beside its rows: each
@@ -772,8 +785,8 @@ fn a_span_without_its_value_is_a_hit_whose_text_is_the_one_term() {
         "matches":[{"line":3,"column":9},{"line":7,"column":2,"value":"Needle"},
             {"line":12,"column":5}]}]});
     for query in [
-        json!({"path":"src","matchString":["needle"],"view":"matchOnly"}),
-        json!({"path":"src","matchString":"needle","view":"matchOnly"}),
+        json!({"rgCommand":"rg -o needle src"}),
+        json!({"rgCommand":"rg -o -e needle src"}),
     ] {
         let units = units_of(&data, &query);
         let keyed = units
@@ -793,7 +806,7 @@ fn a_span_without_its_value_is_a_hit_whose_text_is_the_one_term() {
             "{query}"
         );
     }
-    let several = json!({"path":"src","matchString":["needle","pin"],"view":"matchOnly"});
+    let several = json!({"rgCommand":"rg -o -e needle -e pin src"});
     let units = units_of(&data, &several);
     assert!(
         units.iter().all(|unit| unit

@@ -299,3 +299,47 @@ async fn a_pinned_miss_in_an_outlined_file_leads_to_its_outline() {
     // The leads' order is `related[]`'s own: no hint restates it.
     assert!(data.get("hints").is_none(), "{data}");
 }
+
+/// An entry no line holds as text, that holds regex syntax, reads as the
+/// regex it holds, and the row says so once; `regexEngine` sent as text is
+/// obeyed. The pages of the read carry the regex, not the entry's text.
+#[tokio::test]
+async fn an_entry_no_line_holds_as_text_reads_as_a_regex_and_says_so() {
+    let server = MockServer::builder().start().await;
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    mount_json(&server, "/api/v3/repos/a/b/contents/Cargo.toml", 200, serde_json::json!({"type":"file","encoding":"base64","content":STANDARD.encode("[package]\nname = \"x\"\nversion = \"1\"\nedition = \"2024\"\n")}),).await;
+    mount_no_history(&server).await;
+    let provider = mock_provider(&server, RetryPolicy::default());
+    let row = serde_json::json!({"owner":"a","repo":"b","path":"Cargo.toml","ref":sha,"matchString":["^version|^name", "nothing.*here"]});
+    let read = run_default(&provider, row.clone()).await.expect("read");
+    let data = &read.data;
+    assert_eq!(read.status, None, "{data}");
+    let content = data["content"].as_str().unwrap_or_default();
+    assert!(
+        content.contains("name = ") && content.contains("version = "),
+        "{data}"
+    );
+    let warnings = data["warnings"].to_string();
+    assert!(warnings.contains("^version|^name"), "{data}");
+    assert!(!warnings.contains("nothing.*here\" as text"), "{data}");
+    assert_eq!(
+        data["matchNotFound"],
+        serde_json::json!(["nothing.*here"]),
+        "{data}"
+    );
+
+    let query: GhGetFileContentQuery = serde_json::from_value(row).expect("query");
+    let sent = run_with(
+        &provider,
+        &query,
+        Ok(&default_context()),
+        None,
+        shaping(),
+        &|_| false,
+        &RegexFallback::Off,
+    )
+    .await
+    .expect("read")
+    .expect("no target is withheld");
+    assert_eq!(sent.status, Some("empty"), "{}", sent.data);
+}

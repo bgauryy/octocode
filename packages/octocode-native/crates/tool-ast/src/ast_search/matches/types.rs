@@ -1,3 +1,5 @@
+use super::super::extension_filter::ExtensionFilter;
+pub(super) use super::super::extension_filter::UNSUPPORTED_LANGUAGE;
 use octocode_syntax::structural::FileMatches;
 use octocode_syntax::structural::StructuralDiagnostic;
 use octocode_tools_shared::ast_rule::GlobParsers;
@@ -13,7 +15,12 @@ pub(super) struct Scope {
     pub(super) language: Option<String>,
     /// The grammar observed when the discovery window holds only one.
     pub(super) inferred: Option<String>,
+    /// The extensions a directory scan parses files by: its grammars', less
+    /// those `only` leaves out.
     pub(super) extensions: Option<std::collections::BTreeSet<String>>,
+    /// The query's `extensions`: a file must have one of them, whatever
+    /// parses it.
+    pub(super) only: ExtensionFilter,
     /// `parserGlobs`: the parser of files whose names select none.
     pub(super) parsers: GlobParsers,
     /// Without `parser`: the parser extensions of the scan's own census whose
@@ -136,7 +143,7 @@ pub(super) struct Scan {
     pub(super) test_code_unread: Vec<std::path::PathBuf>,
 }
 
-/// astSearch's reading of a file no grammar parses: it was not searched.
+/// structureSearch's reading of a file no grammar parses: it was not searched.
 pub(super) const SEARCH: Reader = Reader {
     grammar: "AST grammar",
     unread: [
@@ -219,7 +226,7 @@ pub(super) fn recovered_notice(files: &NamedFiles) -> Option<String> {
 /// error (an `ERROR` node of its grammar); `None` when none is found.
 pub(super) fn first_error_line(scope: &Scope, file: &std::path::Path) -> Option<u32> {
     let bytes = scope.parse_source(file).ok().flatten()?;
-    let text = super::super::source::matched_text(file, &bytes).ok()?;
+    let text = super::super::source::parse_text(file, &bytes).ok()?;
     let parser = super::scan::parser_extension(scope, file);
     super::super::source::first_error_line(
         &text,
@@ -298,7 +305,7 @@ pub(super) struct Grouped {
 
 /// Diagnostic codes of a file the scan skipped unread.
 pub(super) const SKIP_CODES: [&str; 3] = [
-    "structural.language.unsupported",
+    UNSUPPORTED_LANGUAGE,
     "structural.file.unreadable",
     "structural.file.tooLarge",
 ];

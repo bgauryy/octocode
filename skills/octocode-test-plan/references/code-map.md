@@ -22,7 +22,7 @@ Follow the [research loop](research-loop.md): paths, outlines and counts before 
 | Packages, manifests, test and build config | `structureSearch` `operation:"files"`, `include:["**/package.json","**/Cargo.toml","**/pyproject.toml","**/go.mod","**/*.config.*"]`, `view:"paths"` |
 | Directory shape of the target | `structureSearch` `operation:"tree"`, `path:<target>`, choose depth for the layout question, or `operation:"files"` for recursive discovery |
 | Public surface of one file | `localFetch` `view:"symbols"` |
-| Public surface of a directory | `astSearch` `operation:"symbols"`, `path:<target>` |
+| Public surface of a directory | `structureSearch` `operation:"symbols"`, `path:<target>` |
 | Commands, routes, handlers, flags | `localSearch` for the registration term (route method, `command(`, `#[arg`, `argparse`), then `localFetch` with `matchString` and `block:true` |
 
 Test commands come from the manifest scripts, task runner, CI workflow (`.github/workflows/*.yml`) or the runner's help. Read the exact line; never guess a runner flag.
@@ -36,7 +36,7 @@ Test commands come from the manifest scripts, task runner, CI workflow (`.github
 | Every use, including types and re-exports | `lspSearch` `operation:"references"`, `view:"files"` first |
 | What it calls | `lspSearch` `operation:"callees"` |
 | Inferred type or signature | `lspSearch` `operation:"hover"` |
-| Error paths, validation, panics, throws | `localSearch` or `astSearch` for the throw, `Err(`, `raise`, `reject` shape inside the target, then read each site |
+| Error paths, validation, panics, throws | `localSearch` or `structureSearch` `match` for the throw, `Err(`, `raise`, `reject` shape inside the target, then read each site |
 | Configuration and environment reads | `localSearch` for the config key or `process.env`, `std::env`, `os.environ` in scope |
 
 When LSP is unavailable for the language, say that caller identity is unverified and keep the AST or text candidates as leads.

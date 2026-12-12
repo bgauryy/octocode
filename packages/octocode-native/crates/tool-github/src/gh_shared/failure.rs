@@ -8,6 +8,12 @@ use serde_json::{Value, json};
 /// The asked path exists under another letter case: the lead spells it.
 pub const CASE_DIFFERS_HINT: &str = "Only the path's case differs.";
 
+/// The warning of a read answered under the one path the repository holds
+/// in another letter case: the path asked for is not there.
+pub(crate) fn read_in_its_case(asked: &str, path: &str) -> String {
+    format!("No `{asked}` there: read `{path}`, the one path that differs only in case.")
+}
+
 /// A SAML-protected organization refused the token: the row's `ssoUrl` is
 /// where it is authorized.
 pub(crate) const SSO_AUTHORIZATION_HINT: &str =

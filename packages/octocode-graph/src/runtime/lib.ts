@@ -170,7 +170,8 @@ async function loadGraphContract(): Promise<GraphLimits> {
     if (value.error) throw new Error(value.error);
     return value;
   };
-  const full = ['--view', 'full'];
+  // The machine form: without --json the engine prints the text an agent reads.
+  const full = ['--view', 'full', '--json'];
   const source = (await schema(await selectedCli(), ['schema', ...full]))
     .executable;
   if (typeof source !== 'string' || !isAbsolute(source))
@@ -190,6 +191,7 @@ async function loadGraphContract(): Promise<GraphLimits> {
         'graphQuery',
         '--select',
         `operation=${operation}`,
+        '--json',
       ])
     ),
   ]);
@@ -419,7 +421,6 @@ const STDIO_TOOLS = new Set([
   'localSearch',
   'localFetch',
   'structureSearch',
-  'astSearch',
 ]);
 
 interface StdioReply {

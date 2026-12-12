@@ -360,7 +360,10 @@ pub(super) fn echoes(report: &mut Report, request: &Value, data: &Value) {
         .flatten()
         // Calls carry inputs by design; prose quotes what it explains.
         .filter(|(key, _)| !matches!(key.as_str(), "next" | "related" | "hints" | "error"))
-        .filter(|(key, _)| tool.is_none_or(|id| id.echo_query_field(key).is_some()))
+        .filter(|(key, _)| {
+            let operation = request.get("operation").and_then(Value::as_str);
+            tool.is_none_or(|id| id.echo_query_field(key, operation).is_some())
+        })
         .flat_map(|(key, value)| {
             leaves(value).into_iter().map(move |(mut path, leaf)| {
                 path.insert(0, key.clone());

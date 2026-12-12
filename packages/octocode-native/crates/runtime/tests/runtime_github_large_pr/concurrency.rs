@@ -29,7 +29,7 @@ async fn selected_patch_scan_reads_file_batches_concurrently() {
     .await;
     let file = &data["pullRequests"][0]["files"][0];
     assert_eq!(file["path"], "src/late.rs", "{data}");
-    assert_eq!(file["patch"], "@@ -1 +1 @@\n1\t-a\n1\t+late");
+    assert_eq!(file["patch"], "@@ -1 +1 @@\n1 -a\n1 +late");
     let times = arrivals.sorted();
     assert_eq!(times.len(), 6, "every batch is read once");
     let overlapping = times

@@ -219,12 +219,48 @@ impl HistoryItemRequest {
         let mut row = self.public.clone();
         row["baseRef"] = serde_json::json!(base);
         row["headRef"] = serde_json::json!(head);
-        let mut pinned = Self::from_row(row).map_err(|error| validation(&error.to_string()))?;
-        pinned.auto_page_chars = self.auto_page_chars;
-        pinned.patch_room = self.patch_room;
-        pinned.head_sources = self.head_sources.clone();
-        pinned.paths = self.paths.clone();
-        Ok(pinned)
+        self.reading(row)
+            .map_err(|error| validation(&error.to_string()))
+    }
+
+    /// `row` read with this request's page room and policies.
+    fn reading(&self, row: Value) -> Result<Self, serde_json::Error> {
+        let mut request = Self::from_row(row)?;
+        request.auto_page_chars = self.auto_page_chars;
+        request.patch_room = self.patch_room;
+        request.head_sources = self.head_sources.clone();
+        request.paths = self.paths.clone();
+        Ok(request)
+    }
+
+    /// This row as the kind of item its number turned out to name (`reason`):
+    /// a pull request for an issue read, an issue for a pull-request read.
+    /// `None` for any other failure, and where that kind refuses a field the
+    /// row sends (an issue has no patches). A `matchString` with no section
+    /// searches the discussion in an issue and the patches in a pull request,
+    /// so the section it meant is named.
+    fn as_other_kind(&self, reason: Option<ProviderErrorReason>) -> Option<Self> {
+        let mut row = self.public.clone();
+        let sections = row.get("sections").is_some_and(|value| !value.is_null());
+        let searches = row.get("matchString").is_some_and(|value| !value.is_null());
+        match reason? {
+            ProviderErrorReason::IssueIsPullRequest => {
+                row["operation"] = serde_json::json!("pullRequest");
+                if searches && !sections {
+                    row["sections"] = serde_json::json!(["comments"]);
+                }
+            }
+            ProviderErrorReason::PullRequestIsIssue if sections || !searches => {
+                row["operation"] = serde_json::json!("issue");
+            }
+            _ => return None,
+        }
+        octocode_runtime_base::contracts::validate(
+            "ghGetHistoryItem",
+            serde_json::json!({ "queries": [row.clone()] }),
+        )
+        .ok()?;
+        self.reading(row).ok()
     }
 }
 
@@ -389,9 +425,10 @@ pub(crate) fn published_chars(query: &HistoryItemRequest, row: &Value) -> usize 
 
 /// Every row's `sectionPagination` as the caller reads it: each block states
 /// where its section's page stands, and the call that reads on rides the
-/// row's `next.<section>` until [`exit::one_exit`] joins the asked ones. What shaping kept in a block (its cursor, a
-/// provider limit, a terminal mark) leaves it: a terminal mark is restated
-/// on the row ([`window::lift_page_limits`]). Rows: the commit or comparison
+/// row's `next.<section>` until [`exit::one_exit`] joins the asked ones. A
+/// provider limit and a terminal mark leave the block: a terminal mark is
+/// restated on the row ([`window::lift_page_limits`]). The block's cursor
+/// leaves as the response publishes it. Rows: the commit or comparison
 /// itself, each pull request and its commits, each issue.
 fn publish_section_pages(data: &mut Value) {
     publish_row_pages(data);
@@ -436,9 +473,6 @@ fn publish_row_pages(row: &mut Value) {
         if fields.remove("terminalLimit") == Some(Value::Bool(true)) {
             limited.push(limit);
         }
-        for cursor in ["nextPage", "nextOffset"] {
-            fields.remove(cursor);
-        }
     }
     for limit in limited {
         window::restate_limit(row, limit.as_ref());
@@ -470,10 +504,22 @@ pub async fn run(
     {
         return Err(recovery::recover(provider, row, error, context).await);
     }
-    match execute(provider, query, context, security).await {
-        Ok(output) => Ok(output),
-        Err(error) => Err(recovery::recover(provider, row, error, context).await),
+    let error = match execute(provider, query, context, security).await {
+        Ok(output) => return Ok(output),
+        Err(error) => error,
+    };
+    // The number names the other kind of item: where that kind takes the
+    // whole row, the item is read and the row says what it is.
+    if let Some(other) = query.as_other_kind(error.reason)
+        && let Ok(mut output) = execute(provider, &other, context, security).await
+    {
+        octocode_runtime_base::response::paging::push_warnings(
+            &mut output.data,
+            [format!("{}: read as one.", error.message)],
+        );
+        return Ok(output);
     }
+    Err(recovery::recover(provider, row, error, context).await)
 }
 
 /// The clause a not-found item message ends with while the repository

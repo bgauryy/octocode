@@ -6,7 +6,7 @@ Load when measuring a tool call's instructions, memory or heap.
 
 ```bash
 node scripts/build-slot.cjs -- cargo build --locked --profile profiling -p octocode-cli   # in packages/octocode-native
-dev profile localSearch '{"path":"crates","matchString":["fn "]}' --cwd packages/octocode-native --phase repeat
+dev profile localSearch '{"queries":[{"rgCommand":"rg -w fn crates"}]}' --cwd packages/octocode-native --phase repeat
 samply load .octocode/octocode-dev/profile/<run>/profile.json.gz
 ```
 
@@ -23,7 +23,7 @@ Measured on Apple Silicon (`darwin-arm64`, `0` build-slot contenders) with the `
 | `localSearch` | MCP stdio | `15.0 ms` | `5.4 ms` | `653 B` | `26.7 MB` | Text match across `crates/tools-shared/src` |
 | `localFetch` | MCP stdio | `8.0 ms` | `1.6 ms` | `871 B` | `26.8 MB` | `matchString + block` declaration read |
 | `structureSearch` | MCP stdio | `47.2 ms` | `35.1 ms` | `2,519 B` | `26.8 MB` | 2-level crate directory tree |
-| `astSearch` | MCP stdio | `4.3 ms` | `2.2 ms` | `1,320 B` | `26.8 MB` | Rust AST symbol outline |
+| `structureSearch` symbols | MCP stdio | `4.3 ms` | `2.2 ms` | `1,320 B` | `26.8 MB` | Rust AST symbol outline |
 | `lspSearch` | MCP stdio | `10.2 ms` | `4.6 ms` | `1,234 B` | `26.8 MB` | TypeScript `documentSymbols` (`tsgo`) |
 | `clasify` | MCP stdio | `2.1 ms` | `0.6 ms` | `723 B` | `26.8 MB` | Zero-egress `preview: true` budget preflight |
 | `ghSearchRepo` | MCP stdio | `440.1 ms` | `0.6 ms` | `278 B` | `26.8 MB` | Repository metadata lookup (`expressjs/express`) |

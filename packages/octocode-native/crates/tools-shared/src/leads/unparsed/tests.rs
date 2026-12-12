@@ -123,12 +123,10 @@ fn the_warning_names_no_file_its_skipped_paths_already_name() {
     }
 }
 
-/// A name that is no file type is refused as the walk refuses it, and the
-/// types of a file name are every type whose globs take it.
+/// The types of a file name are every type whose globs take it, each one a
+/// search can select.
 #[test]
 fn a_file_name_lists_every_type_it_is_of() {
-    assert!(select_file_type("rust").is_ok());
-    assert!(select_file_type("rs").is_err());
     assert_eq!(file_types_of("x.rs"), ["rust"]);
     let several = file_types_of("CMakeLists.txt");
     assert!(several.len() > 1, "{several:?}");
@@ -138,6 +136,7 @@ fn a_file_name_lists_every_type_it_is_of() {
     );
     assert!(file_types_of("x.unknowntype0").is_empty());
     for name in file_types_of("x.h") {
-        assert!(select_file_type(name).is_ok(), "{name}");
+        let selected = octocode_engine::search::file_types::select_file_type(name);
+        assert!(selected.is_ok(), "{name}");
     }
 }

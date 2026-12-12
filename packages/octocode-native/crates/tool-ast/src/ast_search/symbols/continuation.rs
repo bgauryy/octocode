@@ -14,7 +14,7 @@ use super::ast_search_query_symbols;
 use super::directory::DirectoryWalk;
 use super::select::SymbolSet;
 use crate::ast_search::memo::ScanMemo;
-use octocode_contract_types::AstSearchQuerySymbols;
+use octocode_contract_types::StructureSearchQuerySymbols;
 use octocode_runtime_base::policy::{path::PathPolicy, prune::DefaultsFlag};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::SystemTime};
@@ -37,7 +37,7 @@ pub(super) struct Continuation {
 /// The digest of the outline inputs the snapshot does not digest, with what
 /// the outline's walk found.
 fn key_of(
-    q: &AstSearchQuerySymbols,
+    q: &StructureSearchQuerySymbols,
     paths: &PathPolicy,
     root: &std::path::Path,
     walked: &Value,
@@ -51,6 +51,7 @@ fn key_of(
         ast_search_query_symbols::kinds(q),
         ast_search_query_symbols::exclude(q),
         ast_search_query_symbols::include(q),
+        ast_search_query_symbols::extensions(q).names(),
         ast_search_query_symbols::scan_offset(q),
         ast_search_query_symbols::max_depth(q),
         q.test_code,
@@ -66,7 +67,7 @@ fn key_of(
 impl Continuation {
     /// The continuation of a directory outline over `walk`.
     pub(super) fn of(
-        q: &AstSearchQuerySymbols,
+        q: &StructureSearchQuerySymbols,
         paths: &PathPolicy,
         root: &std::path::Path,
         walk: &DirectoryWalk,
@@ -99,7 +100,7 @@ impl Continuation {
 
     /// The continuation of the outline of one file, watched by its own stamp.
     pub(super) fn of_file(
-        q: &AstSearchQuerySymbols,
+        q: &StructureSearchQuerySymbols,
         paths: &PathPolicy,
         file: &std::path::Path,
         started: SystemTime,
@@ -124,7 +125,7 @@ impl Continuation {
     }
 
     /// What the files before `q`'s window are now; `None` for a first window.
-    pub(super) fn listed_before(&self, q: &AstSearchQuerySymbols) -> Option<String> {
+    pub(super) fn listed_before(&self, q: &StructureSearchQuerySymbols) -> Option<String> {
         let offset = ast_search_query_symbols::scan_offset(q) as usize;
         (offset > 0).then(|| self.listed(offset))
     }
@@ -141,7 +142,7 @@ impl Continuation {
 
     /// The set the first page stored for the snapshot this continuation
     /// page carries, while nothing it read changed.
-    pub(super) fn stored(&self, q: &AstSearchQuerySymbols) -> Option<Arc<SymbolSet>> {
+    pub(super) fn stored(&self, q: &StructureSearchQuerySymbols) -> Option<Arc<SymbolSet>> {
         if !ast_search_query_symbols::continues(q) {
             return None;
         }
@@ -167,7 +168,7 @@ impl Continuation {
     /// request stopped while it waits outlines for itself.
     pub(super) fn first_or_outline<E>(
         &self,
-        q: &AstSearchQuerySymbols,
+        q: &StructureSearchQuerySymbols,
         stop: &dyn Fn() -> bool,
         outline: impl FnOnce() -> Result<Arc<SymbolSet>, E>,
     ) -> Result<Arc<SymbolSet>, E> {
@@ -232,12 +233,12 @@ impl Continuation {
     /// Keep `set` for the pages after the one being served, when `q` lets a
     /// result be kept: a filtering scope's walk asks its verdicts again on
     /// every page anyway, for the key.
-    pub(super) fn remember(&self, q: &AstSearchQuerySymbols, set: &Arc<SymbolSet>) {
+    pub(super) fn remember(&self, q: &StructureSearchQuerySymbols, set: &Arc<SymbolSet>) {
         self.keep(q, set.snapshot.clone(), set);
     }
 
     /// Keep `set` under `snapshot`, watched by every file it read.
-    fn keep(&self, q: &AstSearchQuerySymbols, snapshot: String, set: &Arc<SymbolSet>) {
+    fn keep(&self, q: &StructureSearchQuerySymbols, snapshot: String, set: &Arc<SymbolSet>) {
         if octocode_tools_shared::test_code::Keep::of(q.test_code).is_some() {
             return;
         }
@@ -275,7 +276,6 @@ fn weight(set: &SymbolSet) -> usize {
         .map(|row| std::mem::size_of::<Value>() + super::rows::heap_bytes(row))
         .sum::<usize>()
         .saturating_add(set.sizes.len() * std::mem::size_of::<usize>())
-        .saturating_add(set.name_columns.len() * std::mem::size_of::<u32>())
         .saturating_add(beside_rows)
 }
 

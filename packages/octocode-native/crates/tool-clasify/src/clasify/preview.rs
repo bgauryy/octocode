@@ -80,7 +80,6 @@ pub(super) fn row(
                 tool,
                 octocode_runtime_base::id::ToolId::LocalSearch
                     | octocode_runtime_base::id::ToolId::StructureSearch
-                    | octocode_runtime_base::id::ToolId::AstSearch
             )
         })
     {

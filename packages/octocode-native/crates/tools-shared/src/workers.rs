@@ -5,7 +5,7 @@
 //! Parallel item slices run on [`cpu::run_parallel`]'s persistent worker pool,
 //! keeping per-thread scratch and parser caches warm across calls, while the
 //! fact scan (`fact_scan/evaluate/ordered.rs`) runs bounded to [`cpu::host`]'s
-//! share on the large-stack parser pool. `astSearch` chunk matching
+//! share on the large-stack parser pool. `structureSearch` chunk matching
 //! (`structural/files.rs`) queues on rayon's global pool.
 
 use octocode_engine::cpu;

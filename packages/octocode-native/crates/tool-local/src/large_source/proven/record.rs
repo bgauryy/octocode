@@ -33,6 +33,7 @@ impl<'s> Proof<'s> {
             started,
             in_lines: Vec::new(),
             long_lines: Vec::new(),
+            wide: WideLines::default(),
             line_at: 0,
             next_in_line: 0,
         })
@@ -88,6 +89,12 @@ impl<'s> Proof<'s> {
                 keyed,
             ));
         }
+        self.wide.line(
+            self.line,
+            self.lines
+                .replaced
+                .unwrap_or(octocode_engine::num::saturating_usize(bytes)),
+        );
         if bytes > CHECKPOINT_BYTES && !hidden {
             self.long_lines.push(LongLineExtent {
                 line: self.line,
@@ -109,6 +116,7 @@ impl<'s> Proof<'s> {
         let (edits, held) = self.recorder.finish(self.scan, keys)?;
         let scanned: Arc<[Edit]> = outside_key_lines(edits, &self.key_lines).into();
         drop(held);
+        self.wide.redactions(&scanned, &self.checkpoints);
         Ok(Pass {
             proven: Proven {
                 scanned,
@@ -119,6 +127,7 @@ impl<'s> Proof<'s> {
                 started: self.started,
                 in_lines: self.in_lines,
                 long_lines: self.long_lines,
+                wide: Arc::new(self.wide),
             },
             lines: self.lines,
             total_lines: if self.pending {

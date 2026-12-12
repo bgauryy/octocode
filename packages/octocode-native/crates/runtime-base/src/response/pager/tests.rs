@@ -249,7 +249,7 @@ fn outline_fragments_keep_each_members_kind_and_export_state() {
     let members = (0..80).map(|index| json!({"symbolName":format!("method{index}"),"kind":"method","line":index+2,"exported":index%2==0})).collect::<Vec<_>>();
     let input = json!({"results":[{"index":0,"data":{"symbols":[{"symbolName":"Container","kind":"class","line":1,"members":members}]}}]});
     for budget in [700, 1400, 4000] {
-        let pages = walk_tool("astSearch", &input, budget);
+        let pages = walk_tool("structureSearch", &input, budget);
         assert!(pages.len() > 1);
         let seen = pages
             .iter()

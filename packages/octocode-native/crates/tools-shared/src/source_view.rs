@@ -15,6 +15,8 @@ pub(crate) mod outline;
 mod page_scan;
 pub mod pagination;
 pub mod prepare;
+mod regex_read;
+pub use regex_read::{RegexFallback, StreamReading};
 pub mod retained;
 pub mod sections;
 pub mod types;
@@ -28,7 +30,7 @@ pub use types::{
     PartialReason, PathAccess, PathFailure, ReadSource, ReadStatus, SourceFacts, ValidatedRead,
 };
 pub use types::{local_fetch_query, wire_count};
-pub use view::process_fetched_content;
 pub use view::{
     past_end, process_fetched_content_as, refuse_binary, refuse_binary_with_head, stale_snapshot,
 };
+pub use view::{process_fetched_content, process_fetched_content_with};

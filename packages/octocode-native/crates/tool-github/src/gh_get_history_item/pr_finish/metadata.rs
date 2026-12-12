@@ -8,10 +8,13 @@ use octocode_runtime_base::response::result::remove_nulls;
 use serde_json::{Value, json};
 
 /// What a section read's row keeps of the header: the pull request's
-/// identity and state, and the commits its files, patches and parents are
-/// read at.
+/// identity (`number`, and on its first page `title` and `author`, which
+/// the read's own request carries) and state, and the commits its files,
+/// patches and parents are read at.
 const SECTION_HEADER: &[&str] = &[
     "number",
+    "title",
+    "author",
     "state",
     "headCommitSha",
     "baseCommitSha",

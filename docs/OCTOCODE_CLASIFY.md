@@ -47,7 +47,7 @@ Measured on 10 public files that agents had already chosen to read (2026-12-05 r
 
 A text source (a local or GitHub file, a range selection or a web page) is cut into parts at its own edges: declarations with their doc comments, Markdown sections, diff hunks, paragraphs. Every part is asked every question, and the parts share requests: a file that fits the provider's windows (64k tokens a request, 32k a question, unless `longContext: true`) is one request. A part the window still refuses is split in two and judged again; the reply names every part split so.
 
-The row answers each question once (its highest part names `lines`), lists the parts ranked by their answers under `sections`, and counts them under `coverage`. A summary leaves out the parts whose every answer is below 0.3 and counts them in `coverage.quiet`; `view: "details"` lists them all.
+The row answers each question once (its highest part names `lines`), lists the parts ranked by their answers under `sections` (`342-428 login=0.9`: the part's lines, then its answer to each question), and counts them under `coverage`. A summary leaves out the parts whose every answer is below 0.3 and counts them in `coverage.quiet`; `view: "details"` lists them all.
 
 ### Write a question
 
@@ -78,9 +78,7 @@ octocode-mcp clasify '{
   "queries": [{
     "operation": "evaluate", "maxRequests": 1,
     "source": {"tool": "localSearch", "query": {
-      "path": "README.md",
-      "matchString": ["test"],
-      "contextLines": {"before": 2, "after": 2}
+      "rgCommand": "rg -C 2 test README.md"
     }},
     "predicates": ["This passage gives a command to run the test suite."]
   }]

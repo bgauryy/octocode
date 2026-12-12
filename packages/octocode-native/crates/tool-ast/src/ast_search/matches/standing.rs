@@ -166,7 +166,7 @@ static STANDINGS: PageMemo<Mutex<Option<Standing>>> = PageMemo::new();
 /// before the position it stopped at, and that position.
 fn key(q: MatchQuery<'_>, scope: &Scope, paths: &PathPolicy, pin: Option<&str>, at: u32) -> String {
     octocode_runtime_base::digest::json_sha256(&json!([
-        "astSearch.standing",
+        "structureSearch.standing",
         super::memo::scan_key(q, paths),
         scan_fields(q, scope),
         pin,

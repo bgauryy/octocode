@@ -1,6 +1,8 @@
 mod output;
+mod text;
 
 use super::{TOOL_FLOW_COMMAND, catalog, grammar_instruction, tool_view, unknown_tool};
+use crate::cli::tool_package::ToolPackage;
 use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
 
@@ -8,14 +10,14 @@ use serde_json::{Value, json};
 fn machine(off: &[&str]) -> Value {
     let presentation = octocode_runtime_base::contracts::cli_presentation().expect("presentation");
     let tools: Vec<Value> = presentation["tools"]
-            .as_array()
-            .expect("tools")
-            .iter()
-            .map(|tool| {
-                let name = tool["name"].as_str().expect("name");
-                json!({ "name": name, "fields": "[]", "availability": { "enabled": !off.contains(&name) } })
-            })
-            .collect();
+        .as_array()
+        .expect("tools")
+        .iter()
+        .map(|tool| {
+            let name = tool["name"].as_str().expect("name");
+            json!({ "name": name, "availability": { "enabled": !off.contains(&name) } })
+        })
+        .collect();
     json!({ "fingerprint": "f", "grammarCapabilities": [], "tools": tools })
 }
 
@@ -122,15 +124,15 @@ fn the_cli_catalog_names_its_flow_command_and_no_resource() {
 #[test]
 fn select_takes_a_second_pair() {
     let m = machine(&[]);
-    let view = |selection| tool_view(&m, "astSearch", Some("query"), Some(selection));
+    let view = |selection| tool_view(&m, "structureSearch", Some("query"), Some(selection));
     let operation = view("operation=match").expect("operation");
     let presentation = octocode_runtime_base::contracts::cli_presentation().expect("presentation");
     let narrowed = presentation["tools"]
         .as_array()
         .expect("tools")
         .iter()
-        .find(|tool| tool["name"] == "astSearch")
-        .expect("astSearch")["selections"]
+        .find(|tool| tool["name"] == "structureSearch")
+        .expect("structureSearch")["selections"]
         .get("operation=match,view=content");
     let pair = view("operation=match,view=content").expect("a second pair");
     match narrowed {
@@ -189,7 +191,7 @@ fn presented(name: &str) -> &'static Value {
 fn a_second_pair_serves_the_narrowed_row_of_the_contract() {
     let m = machine(&[]);
     for (name, operation, field, value) in [
-        ("astSearch", "match", "view", "files"),
+        ("structureSearch", "match", "view", "paths"),
         ("lspSearch", "references", "view", "files"),
         ("artifactSearch", "resolve", "ecosystem", "pypi"),
     ] {
@@ -216,6 +218,36 @@ fn a_second_pair_serves_the_narrowed_row_of_the_contract() {
     }
 }
 
+/// `--select` prints one operation's own view: the description the MCP
+/// resource of that operation prints (`selections[K].description`), which
+/// never names that view as a further read, on either channel's spelling.
+#[test]
+fn a_selected_row_prints_its_own_view_description() {
+    let m = machine(&[]);
+    let presentation = octocode_runtime_base::contracts::cli_presentation().expect("presentation");
+    let mut own = 0;
+    for tool in presentation["tools"].as_array().expect("tools") {
+        let name = tool["name"].as_str().expect("name");
+        for (key, view) in tool["selections"].as_object().expect("selections") {
+            let row = tool_view(&m, name, Some("query"), Some(key))
+                .unwrap_or_else(|error| panic!("{name} {key}: {}", error.message));
+            assert_eq!(row["description"], view["description"], "{name} {key}");
+            let text = row["description"].as_str().expect("description");
+            for itself in [
+                format!("octocode://contract/input/{name}/"),
+                format!("schema {name} --select"),
+            ] {
+                assert!(!text.contains(&itself), "{name} {key} names itself: {text}");
+            }
+            if view["description"] != tool["views"]["query"]["description"] {
+                own += 1;
+            }
+        }
+    }
+    // Some operation view differs from its tool's query view, so the check reads a real case.
+    assert!(own > 0);
+}
+
 #[test]
 fn select_reads_one_operation_row() {
     let m = machine(&[]);
@@ -234,10 +266,16 @@ fn select_reads_one_operation_row() {
     );
     assert!(tool_view(&m, "lspSearch", Some("full"), Some("operation=callers")).is_err());
     // A JSON-quoted string selects the same row as the bare value.
-    let bare = tool_view(&m, "astSearch", Some("query"), Some("operation=symbols")).expect("bare");
+    let bare = tool_view(
+        &m,
+        "structureSearch",
+        Some("query"),
+        Some("operation=symbols"),
+    )
+    .expect("bare");
     let quoted = tool_view(
         &m,
-        "astSearch",
+        "structureSearch",
         Some("query"),
         Some("operation=\"symbols\""),
     )
@@ -372,7 +410,6 @@ fn views_a_request_cannot_have_are_usage_errors() {
 /// that launches it; a name no package serves gets no such pointer.
 #[test]
 fn a_tool_another_package_serves_names_that_package_and_its_launch_command() {
-    use crate::cli::tool_package::ToolPackage;
     let m = machine(&[]);
     for tool in octocode_runtime_base::id::ToolId::ALL {
         let name = tool.as_str();
@@ -422,11 +459,20 @@ fn cli_views_state_the_instructions_once() {
         .expect("catalog")
         .remove("instructions");
     let mut exposed = vec![("catalog".to_owned(), strings_of(&rest))];
+    // The text catalog after its instructions: the rest of the full view.
+    let full_text =
+        super::text::catalog(&machine, Some("full"), ToolPackage::Research).expect("text catalog");
+    let after = full_text
+        .strip_prefix(instructions)
+        .expect("the text catalog opens with the instructions");
+    exposed.push(("text catalog".to_owned(), after.to_owned()));
     for tool in full["tools"].as_array().expect("tools") {
         let name = tool["name"].as_str().expect("name");
         for view in [None, Some("query"), Some("variants")] {
             let value = tool_view(&machine, name, view, None).expect("tool view");
             exposed.push((format!("{name} {view:?}"), strings_of(&value)));
+            let text = super::text::tool(&machine, name, view, None).expect("text view");
+            exposed.push((format!("{name} {view:?} text"), text));
         }
     }
     for sentence in &sentences {
@@ -445,20 +491,49 @@ fn cli_views_state_the_instructions_once() {
 /// names it nowhere; persistent storage keeps it.
 #[test]
 fn memory_storage_strips_materialize_from_the_ghstructure_view() {
-    let mut m = machine(&[]);
+    let m = machine(&[]);
+    let served = |m: &Value, view: &str| {
+        [
+            tool_view(m, "ghStructure", Some(view), None)
+                .unwrap()
+                .to_string(),
+            super::text::tool(m, "ghStructure", Some(view), None).unwrap(),
+            // The catalog row's when, which names the tree mode.
+            catalog(m, None).unwrap().to_string(),
+            // The tools' signatures in the full catalog, after the instructions.
+            super::text::catalog(m, Some("full"), ToolPackage::Research)
+                .unwrap()
+                .split_once("\nLegend: ")
+                .expect("a legend")
+                .1
+                .to_owned(),
+        ]
+    };
     for view in ["query", "variants"] {
-        let text = tool_view(&m, "ghStructure", Some(view), None)
-            .unwrap()
-            .to_string();
-        assert!(text.contains("materialize"), "{view}");
+        for text in served(&m, view) {
+            assert!(text.contains("materialize"), "{view}");
+        }
     }
+    // Memory storage also leaves ghCloneRepo out, as the runtime does.
+    let mut m = machine(&["ghCloneRepo"]);
     m["persistentStorage"] = json!(false);
     for view in ["query", "variants"] {
-        let text = tool_view(&m, "ghStructure", Some(view), None)
-            .unwrap()
-            .to_string();
-        assert!(!text.contains("materialize"), "{view}: {text}");
+        for text in served(&m, view) {
+            assert!(!text.contains("materialize"), "{view}: {text}");
+        }
     }
+    // The materialize field line leaves the signature; every other line stays.
+    let presented = presented("ghStructure")["lean"]["query"]["signature"]
+        .as_str()
+        .expect("signature");
+    let text = super::text::tool(&m, "ghStructure", None, None).unwrap();
+    let (_, after_legend) = text.split_once("\nLegend: ").expect("a legend");
+    let (_, stripped) = after_legend.split_once('\n').expect("a signature");
+    assert_eq!(
+        stripped.lines().count() + 1,
+        presented.lines().count(),
+        "{stripped}"
+    );
     let other = tool_view(&m, "ghGetFileContent", Some("query"), None).unwrap();
     assert!(other.to_string().len() > 100);
 }

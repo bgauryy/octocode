@@ -9,6 +9,7 @@ pub mod failed_read;
 pub mod failure;
 pub mod fields;
 pub mod history;
+pub(crate) mod keywords;
 pub mod paths;
 pub mod query;
 pub mod ranges;
@@ -48,6 +49,5 @@ pub use rename::{
     renamed_warning, rerun_renamed, rescope_on_rename, search_may_be_renamed, with_repo,
 };
 pub use search::{
-    SearchCompleteness, SearchWindow, add_next, apply_partial, path_check, reject_boolean_keywords,
-    with_search_repair,
+    SearchCompleteness, SearchWindow, add_next, apply_partial, path_check, with_search_repair,
 };

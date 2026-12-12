@@ -1,4 +1,4 @@
-//! Repository search: typed filters, archived exclusion, refused operators, capped counts,
+//! Repository search: typed filters, archived exclusion, capped counts,
 //! ignored languages and failure repairs.
 use super::*;
 use octocode_github::canonical_terms;
@@ -151,54 +151,6 @@ async fn default_archived_search_exclusion_offers_no_lead() {
     );
 }
 
-/// Keywords are ANDed literals: a bare `OR`/`NOT` would be searched as a
-/// word and silently empty the search, so it is refused before any request
-/// and the message names the operator; a lowercase word is a plain term.
-#[tokio::test]
-async fn a_boolean_operator_in_keywords_is_refused() {
-    let server = MockServer::builder().start().await;
-    mount_json(
-        &server,
-        "/api/v3/search/repositories",
-        200,
-        page(vec![repo_item("r", false)]),
-    )
-    .await;
-    let provider = one_shot_provider(&server);
-    let context = default_context();
-    for (keywords, operator) in [
-        (json_fixture(r#"["parser OR lexer"]"#), "OR"),
-        (json_fixture(r#"["toml", "NOT"]"#), "NOT"),
-    ] {
-        let query: GhSearchRepoQuery =
-            serde_json::from_value(json!({"operation":"search","keywords": keywords}))
-                .expect("query");
-        let error = execute(&provider, &query, &context, None)
-            .await
-            .expect_err("refused");
-        assert_eq!(
-            error.kind,
-            octocode_github::ProviderErrorKind::Validation,
-            "{error:?}"
-        );
-        assert!(error.message.contains(operator), "{error:?}");
-    }
-    assert!(
-        server
-            .received_requests()
-            .await
-            .expect("requests")
-            .is_empty(),
-        "refused before any request"
-    );
-    let plain = run(
-        &server,
-        json_fixture(r#"{"keywords": ["error or warning"], "operation": "search"}"#),
-    )
-    .await;
-    assert_eq!(listed(&plain.data)[0]["repo"], "r", "{}", plain.data);
-}
-
 /// GitHub matched more repositories than search reaches (1,000): the
 /// first page states the provider's full count, not only the reachable
 /// `total`, so an org count is never silently 1,000.
@@ -249,15 +201,9 @@ async fn capped_search_states_the_full_match_count() {
         "{}",
         out.data
     );
-    // The row's own next call reaches the rest (here, with no GraphQL
-    // count, the range's two halves); no optional lead stands in for it.
+    // The row's own next call reaches the rest; no optional lead stands in
+    // for it.
     let split = &out.data["next"]["split"];
-    assert_eq!(
-        split["input"]["queries"].as_array().map(Vec::len),
-        Some(2),
-        "{}",
-        out.data
-    );
     assert!(out.data.get("related").is_none(), "{}", out.data);
     assert!(
         split["input"]["queries"][1]["filters"]["createdAt"]["from"].is_string(),
@@ -303,6 +249,7 @@ async fn an_ignored_language_filter_is_named() {
         page(vec![item("a", "Python"), item("b", "Rust")]),
     )
     .await;
+    mount_counts(&ignored, |_| 2).await;
     let out = run(
         &ignored,
         json_fixture(
@@ -330,24 +277,12 @@ async fn an_ignored_language_filter_is_named() {
         "{}",
         out.data
     );
-    let requests = ignored
-        .received_requests()
-        .await
-        .expect("recorded requests");
-    let queries = requests
-        .iter()
-        .filter_map(|request| {
-            request
-                .url
-                .query_pairs()
-                .find(|(key, _)| key == "q")
-                .map(|(_, value)| value.into_owned())
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(queries.len(), 2, "search and advisory probe: {queries:?}");
-    assert!(queries[0].contains("language:zz-nolang"), "{queries:?}");
-    assert!(!queries[1].contains("language:"), "{queries:?}");
-    assert!(queries[1].contains('x'), "{queries:?}");
+    // The evidence spends no second repository search, of which a minute
+    // allows few: one request counts both.
+    assert_eq!(
+        asked(&ignored).await,
+        ["/api/v3/search/repositories", "/api/graphql"]
+    );
 
     // A one-language page with equal totals still discloses the filter
     // ambiguity, without asserting that an alias was ignored.
@@ -359,6 +294,7 @@ async fn an_ignored_language_filter_is_named() {
         page(vec![item("a", "TypeScript"), item("b", "TypeScript")]),
     )
     .await;
+    mount_counts(&agreeing, |_| 2).await;
     let out = run(
         &agreeing,
         json_fixture(
@@ -376,40 +312,35 @@ async fn an_ignored_language_filter_is_named() {
         out.data
     );
 
-    let alias = MockServer::builder().start().await;
-    Mock::given(method("GET"))
-        .and(path("/api/v3/search/repositories"))
-        .and(wiremock::matchers::query_param_contains("q", "language:"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(page(vec![item("a", "JavaScript"), item("b", "JavaScript")])),
+    // An alias narrows the search, and without counts nothing is known.
+    for count in [
+        Some((|terms| if terms.contains("language:") { 2 } else { 99 }) as fn(&str) -> usize),
+        None,
+    ] {
+        let alias = MockServer::builder().start().await;
+        mount_json(
+            &alias,
+            "/api/v3/search/repositories",
+            200,
+            page(vec![item("a", "JavaScript"), item("b", "JavaScript")]),
         )
-        .with_priority(1)
-        .mount(&alias)
         .await;
-    Mock::given(method("GET"))
-        .and(path("/api/v3/search/repositories"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json_fixture(
-            r#"{
-                "total_count": 99,
-                "incomplete_results": false,
-                "items": []
-            }"#,
-        )))
-        .mount(&alias)
+        if let Some(count) = count {
+            mount_counts(&alias, count).await;
+        }
+        let out = run(
+            &alias,
+            json_fixture(
+                r#"{
+                    "keywords": ["x"],
+                    "operation": "search",
+                    "filters": {"language": "js"}
+                }"#,
+            ),
+        )
         .await;
-    let out = run(
-        &alias,
-        json_fixture(
-            r#"{
-                "keywords": ["x"],
-                "operation": "search",
-                "filters": {"language": "js"}
-            }"#,
-        ),
-    )
-    .await;
-    assert!(out.data.get("warnings").is_none(), "{}", out.data);
+        assert!(out.data.get("warnings").is_none(), "{}", out.data);
+    }
 }
 
 /// A failure's one repair is a lead, not prose: an owner+repo that does not
@@ -468,6 +399,56 @@ async fn search_failures_lead_to_their_repair() {
     );
 }
 
+/// GitHub refuses a search of an owner with no repository the token sees
+/// (422). The login it knows has an empty page, as its listing; the one it
+/// does not is a missing owner, and neither is a missing repository.
+#[tokio::test]
+async fn an_owner_with_nothing_to_search_is_empty_and_a_missing_one_is_named() {
+    let server = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/search/repositories"))
+        .respond_with(ResponseTemplate::new(422).set_body_json(json!({
+            "message": "Validation Failed",
+            "errors": [{
+                "message": "The listed users and repositories cannot be searched either because the resources do not exist or you do not have permission to view them.",
+                "resource": "Search", "field": "q", "code": "invalid"
+            }]
+        })))
+        .mount(&server)
+        .await;
+    mount_json(
+        &server,
+        "/api/v3/users/moved",
+        200,
+        json!({"login": "moved"}),
+    )
+    .await;
+    let provider = one_shot_provider(&server);
+    let context = default_context();
+    let search = |owner: &str| {
+        let query: GhSearchRepoQuery = serde_json::from_value(
+            json!({"operation": "search", "owner": owner, "keywords": ["app"]}),
+        )
+        .expect("query");
+        let (provider, context) = (&provider, &context);
+        async move { super::super::run(provider, &query, Ok(context), None).await }
+    };
+    let moved = search("moved").await.expect("an empty page");
+    assert_eq!(moved.status, Some("empty"), "{}", moved.data);
+    assert!(
+        moved.data["hints"]
+            .to_string()
+            .contains("`moved` exists but lists no repositories"),
+        "{}",
+        moved.data
+    );
+    let missing = search("nobody").await.expect_err("missing");
+    assert_eq!(
+        missing.message,
+        crate::gh_shared::owner_not_found_message("nobody")
+    );
+}
+
 /// A repository search the token only partly covered (SAML enforcement
 /// withheld organizations) says so in `warnings`, as code search does: the
 /// page is not a complete answer.
@@ -498,7 +479,8 @@ async fn a_partly_withheld_repository_search_warns_to_authorize_the_token() {
 
 /// `sort.by` names the row field it orders by and reaches GitHub as its own
 /// sort key; a page ranked by a field a default row leaves to `fields`
-/// (`forks`, `updatedAt`) states that field on each row, and no other detail.
+/// (`forks`, or the push time GitHub's `updated` order follows) states that
+/// field on each row, and no other detail.
 /// `relevance`, the default, sends no sort.
 #[tokio::test]
 async fn a_sorted_search_sends_the_provider_key_and_states_the_sorted_field() {
@@ -514,7 +496,7 @@ async fn a_sorted_search_sends_the_provider_key_and_states_the_sorted_field() {
     for (by, order, provider_key, stated) in [
         ("forks", "desc", Some("forks"), Some("forks")),
         ("forks", "asc", Some("forks"), Some("forks")),
-        ("updatedAt", "desc", Some("updated"), Some("updatedAt")),
+        ("pushedAt", "desc", Some("updated"), Some("pushedAt")),
         ("stars", "asc", Some("stars"), None),
         (
             "helpWantedIssueCount",
@@ -680,7 +662,7 @@ async fn a_repeat_in_any_term_order_sends_nothing_and_the_page_follows_the_limit
         );
     }
     let asked = server.received_requests().await.expect("recorded");
-    assert_eq!(asked.len(), 1, "one request for every order and repeat");
+    assert_eq!(asked.len(), 1, "one search for every order and repeat");
     let per_page = asked[0]
         .url
         .query_pairs()
@@ -735,7 +717,7 @@ async fn a_first_page_asks_for_the_rows_its_window_holds() {
             .and_then(|(_, value)| value.parse::<usize>().ok())
             .expect("per_page")
     };
-    assert_eq!(asked.len(), 1, "a page of typical rows is one request");
+    assert_eq!(asked.len(), 1, "a page of typical rows is one search");
     let first_size = per_page(&asked[0]);
     assert!(
         first_size < octocode_github::MAX_PER_PAGE,

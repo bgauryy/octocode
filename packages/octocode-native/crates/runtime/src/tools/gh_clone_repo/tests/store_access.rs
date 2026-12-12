@@ -142,7 +142,7 @@ async fn a_store_in_a_home_inside_the_workspace_is_still_denied() {
         ),
         (
             "localSearch",
-            json!({"path": octocode_tool_github::gh_git::store_root(&home), "matchString": ["readable"]}),
+            json!({"rgCommand": format!("rg -i readable '{}'", octocode_tool_github::gh_git::store_root(&home).display())}),
         ),
     ] {
         let denied = call(&runtime, tool, row.clone()).await;
@@ -198,7 +198,7 @@ async fn a_text_search_of_a_worktree_clone_withholds_nothing() {
     let row = call(
         &runtime,
         "localSearch",
-        json!({"path": checkout, "matchString": ["needle"]}),
+        json!({"rgCommand": format!("rg -i needle '{}'", checkout.display())}),
     )
     .await;
     assert_eq!(row["matchCount"], 1, "{row}");

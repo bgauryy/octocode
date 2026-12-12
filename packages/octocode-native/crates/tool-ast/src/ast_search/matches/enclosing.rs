@@ -40,7 +40,7 @@ fn at(position: &GraphPosition) -> At {
 
 impl Outline {
     /// The outline of `text`, the source as its matches were read
-    /// ([`super::super::source::matched_text`]), parsed with `parser` (an
+    /// ([`super::super::source::parse_text`]), parsed with `parser` (an
     /// extension; `None`: the path's own); `None` when no extractor reads
     /// it.
     pub(super) fn of(text: &str, path: &str, parser: Option<&str>) -> Option<Self> {
@@ -175,26 +175,74 @@ pub(super) fn view_of(
     if scanned.is_some_and(|digest| digest != octocode_engine::digest::sha256(&bytes)) {
         return FileView::default();
     }
-    let Ok(text) = super::super::source::matched_text(file, &bytes) else {
+    let Ok(text) = super::super::source::parse_text(file, &bytes) else {
         return FileView::default();
     };
     let parser = super::scan::parser_extension(scope, file);
-    let long_lines = text
-        .split('\n')
-        .enumerate()
-        .filter(|(_, line)| {
-            line.len() > octocode_tools_shared::source_view::pagination::MIN_BYTE_PAGE
-        })
-        .map(|(index, _)| octocode_engine::num::saturating_u32(index + 1))
-        .collect();
     FileView {
         outline: Outline::of(
             &text,
             &file.to_string_lossy(),
             (!parser.is_empty()).then_some(parser.as_str()),
         ),
-        long_lines,
+        long_lines: long_lines(&text),
     }
+}
+
+/// The 1-based lines of `text` long enough to be read in byte windows
+/// ([`octocode_tools_shared::source_view::pagination::MIN_BYTE_PAGE`]).
+fn long_lines(text: &str) -> std::collections::BTreeSet<u32> {
+    text.split('\n')
+        .enumerate()
+        .filter(|(_, line)| {
+            line.len() > octocode_tools_shared::source_view::pagination::MIN_BYTE_PAGE
+        })
+        .map(|(index, _)| octocode_engine::num::saturating_u32(index + 1))
+        .collect()
+}
+
+/// What naming each match of a scanned `file` adds to the page that shows
+/// it, as [`super::stream::cut_content`] prices it from the page's built
+/// view: the declaration it sits in from the file's outline (the text and
+/// parser its matches were read with, as [`view_of`] reads them), what
+/// listing that declaration adds, and what its kept start column adds
+/// ([`super::groups::column_chars_at`]; a row stating its end column, as
+/// `capture_text` rows do, prices its range with it). So a scan window's
+/// page starts are where its published pages end.
+pub(super) fn match_names(
+    file: &octocode_syntax::structural::NamedFile<'_>,
+    capture_text: bool,
+) -> Vec<octocode_syntax::structural::MatchName> {
+    let outline = Outline::of(
+        file.text,
+        file.path,
+        (!file.extension.is_empty()).then_some(file.extension),
+    );
+    let long = long_lines(file.text);
+    let lines = file.starts.iter().map(|start| start.0).collect::<Vec<_>>();
+    file.starts
+        .iter()
+        .enumerate()
+        .map(|(index, start)| {
+            let owner = outline.as_ref().and_then(|outline| {
+                let owner = outline.owner(*start)?;
+                Some((owner, outline.listed_chars(owner)))
+            });
+            octocode_syntax::structural::MatchName {
+                owner: owner.map(|(owner, _)| octocode_engine::num::saturating_u32(owner)),
+                listed: owner.map_or(0, |(_, listed)| {
+                    octocode_engine::num::saturating_u32(listed)
+                }),
+                column: if capture_text {
+                    0
+                } else {
+                    octocode_engine::num::saturating_u32(super::groups::column_chars_at(
+                        &lines, index, start.1, &long,
+                    ))
+                },
+            }
+        })
+        .collect()
 }
 
 /// The characters declaration `row` takes in a file's `declarations`, with
@@ -209,24 +257,18 @@ fn listed_chars(row: &Value) -> usize {
         .saturating_add(1)
 }
 
-/// What naming its declaration typically adds to a match row: its
-/// `enclosing` index. A scan window's page starts charge it to every row
-/// ([`super::stream::PageFill`]), as they charge each file on a page
-/// [`NAMED_FILE_CHARS`]: the scan prices rows before any outline is read,
-/// so a window holds about what its published pages show. A published page
-/// prices its names exactly ([`super::stream::cut_content`]): when they
-/// cost more it ends sooner and the window's next page shows the rest; when
-/// less, it ends at the window's end.
-pub(super) const NAMED_ROW_CHARS: usize = ",\"enclosing\":0".len();
+/// What naming its declaration adds to a match row: its `enclosing`
+/// index, as the row's hit string states it (` (in 0)`), at one digit. A
+/// scan window's pages ([`super::stream::PageFill`]) and a published page
+/// ([`super::stream::cut_content`]) charge it, with each further digit and
+/// the declaration the page lists the first time, alike
+/// ([`match_names`]).
+pub(super) const NAMED_ROW_CHARS: usize = " (in 0)".len();
 
-/// What a file's page typically lists of its declarations: one `function`
-/// with four-digit lines and an 18-character name, as the response lists
-/// it ([`NAMED_ROW_CHARS`]).
-pub(super) static NAMED_FILE_CHARS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
-    listed_chars(
-        &json!({"symbolName": "n".repeat(18), "kind": "function", "line": 1000, "endLine": 1000}),
-    )
-});
+/// What a row's `enclosing` index costs beyond its tag ([`NAMED_ROW_CHARS`])
+/// when the row stays an object (`,"enclosing":0`): charged to such a row
+/// with its own size, so every enclosing index is priced as published.
+pub(super) const OBJECT_TAG_EXTRA_CHARS: usize = ",\"enclosing\":0".len() - NAMED_ROW_CHARS;
 
 /// What a file's `declarations` list adds to each page its matches are on,
 /// besides its entries.

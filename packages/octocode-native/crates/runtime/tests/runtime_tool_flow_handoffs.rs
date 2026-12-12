@@ -33,7 +33,7 @@ async fn wide_searches_and_unfinished_reads_offer_no_clasify_handoff() {
     for (tool, row) in [
         (
             "localSearch",
-            json_fixture(r#"{"path": "src", "matchString": ["housekeeping"]}"#),
+            json!({"rgCommand": "rg -i housekeeping src"}),
         ),
         ("localFetch", json_fixture(r#"{"path": "src/file_0.c"}"#)),
     ] {

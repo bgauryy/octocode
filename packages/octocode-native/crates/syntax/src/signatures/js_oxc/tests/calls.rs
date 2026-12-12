@@ -232,6 +232,8 @@ fn class_and_interface_heritage_are_edges() {
             (s("extends"), s("I"), s("J"), 2),
             (s("extends"), s("I"), s("K.L"), 2),
             (s("extends"), s("Inner"), s("outer.Base"), 4),
+            // A name bound to a class declares that class.
+            (s("extends"), s("Expr"), s("A"), 5),
             // A class declared in a function body is a nested declaration.
             (s("extends"), s("Local"), s("A"), 6),
         ]

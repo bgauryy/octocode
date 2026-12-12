@@ -65,6 +65,15 @@ fn dense() -> String {
         .collect()
 }
 
+/// [`dense`] with every line padded, so each file alone fills a search page
+/// and the tool's own paging splits the three files.
+fn wide_dense() -> String {
+    dense()
+        .lines()
+        .map(|line| format!("{line} {}\n", "x".repeat(700)))
+        .collect()
+}
+
 /// Every unit a row lists, in order: its files' hits as `path:line`, then
 /// its other units.
 fn unit_keys(data: &Value) -> Vec<String> {
@@ -188,7 +197,7 @@ async fn the_hits_of_a_file_share_one_request_and_only_the_passing_ones_return_u
     let workspace = Workspace::new();
     workspace.write("dense.txt", dense());
     let runtime = clasify_runtime(&workspace, &server, &[]);
-    let query = json_fixture(r#"{"path": "dense.txt", "matchString": ["needle"]}"#);
+    let query = json!({"rgCommand": "rg -i needle dense.txt"});
     let out = clasify(
         &runtime,
         vec![rows_row("localSearch", query.clone(), "summary")],
@@ -263,7 +272,7 @@ async fn merged_search_windows_share_one_request_each_hit_with_its_own_window() 
     );
     let runtime = clasify_runtime(&workspace, &server, &[]);
     let before = 2;
-    let query = json!({"path":"walk.rs","matchString":["needle"],"contextLines":{"before":before,"after":0}});
+    let query = json!({"rgCommand": format!("rg -i -B {before} needle walk.rs")});
     // The tool itself merges the two windows into one row.
     let search = crate::support::Run::run(
         &runtime,
@@ -382,10 +391,10 @@ async fn a_tools_next_page_is_the_rows_next_page() {
     let server = keeper().await;
     let workspace = Workspace::new();
     for file in ["a.txt", "b.txt", "c.txt"] {
-        workspace.write(file, dense());
+        workspace.write(file, wide_dense());
     }
     let runtime = clasify_runtime(&workspace, &server, &[]);
-    let query = json_fixture(r#"{"path": ".", "matchString": ["needle"], "limit": 1}"#);
+    let query = json!({"rgCommand": "rg -i needle"});
     let first = clasify(&runtime, vec![rows_row("localSearch", query, "details")]).await;
     let data = &first["results"][0]["data"];
     let next = &first["next"];
@@ -430,10 +439,10 @@ async fn a_tools_next_page_judges_under_the_calls_goal() {
     let server = keeper().await;
     let workspace = Workspace::new();
     for file in ["a.txt", "b.txt", "c.txt"] {
-        workspace.write(file, dense());
+        workspace.write(file, wide_dense());
     }
     let runtime = clasify_runtime(&workspace, &server, &[]);
-    let query = json_fixture(r#"{"path": ".", "matchString": ["needle"], "limit": 1}"#);
+    let query = json!({"rgCommand": "rg -i needle"});
     let call = json!({
         "mainGoal": "Find the entries to keep",
         "reasoning": "belief-two-are-kept",
@@ -599,7 +608,7 @@ async fn only_read_only_row_tools_are_sources_and_their_contract_checks_the_quer
         &runtime,
         "refused-field".into(),
         "clasify".into(),
-        json!({"queries":[rows_row("localSearch", json_fixture(r#"{"path": ".", "noSuchField": 1}"#), "summary")]}),
+        json!({"queries":[rows_row("localSearch", json!({"rgCommand": "rg -i x", "noSuchField": 1}), "summary")]}),
     )
     .await
     .expect_err("admission refuses the query");
@@ -699,7 +708,7 @@ async fn a_units_row_over_its_max_requests_sends_nothing_and_its_confirm_runs() 
     workspace.write("d/dense.txt", dense());
     workspace.write("d/other.txt", dense());
     let runtime = clasify_runtime(&workspace, &server, &[]);
-    let query = json_fixture(r#"{"path": "d", "matchString": ["needle"]}"#);
+    let query = json!({"rgCommand": "rg -i needle d"});
     // Both files' hits would share one request; each hit alone is twelve.
     let mut row = rows_row("localSearch", query, "summary");
     row["maxRequests"] = json!(1);
@@ -907,7 +916,7 @@ async fn per_hit_judges_each_hit_in_its_own_request_at_its_price() {
     let workspace = Workspace::new();
     workspace.write("dense.txt", dense());
     let runtime = clasify_runtime(&workspace, &server, &[]);
-    let query = json_fixture(r#"{"path": "dense.txt", "matchString": ["needle"]}"#);
+    let query = json!({"rgCommand": "rg -i needle dense.txt"});
     let mut row = rows_row("localSearch", query, "details");
     row["each"] = json!(true);
     row["maxRequests"] = json!(5);

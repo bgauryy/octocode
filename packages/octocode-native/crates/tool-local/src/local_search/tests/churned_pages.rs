@@ -36,12 +36,21 @@ fn two_pages(word: &str, change: impl FnOnce(&std::path::Path)) -> (Value, Value
         json!({
             "path": root,
             "matchString": [format!("{word} line 7"), format!("{word} line 3")],
-            "contextLines": {"before": 1, "after": 1},
-            "limit": 2
+            "contextLines": {"before": 1, "after": 1}
         }),
         None,
     );
-    let first = search_in(&start, &policy, &security, None).expect("page 1");
+    // The window whose page 1 holds the static file's two hits and nothing
+    // of live.txt.
+    let window = super::window_where(&start, (&policy, &security), |row| {
+        let files = row["files"].as_array().map_or(&[][..], Vec::as_slice);
+        files.len() == 1
+            && files[0]["path"] == "a-static.txt"
+            && files[0]["matches"]
+                .as_array()
+                .is_some_and(|hits| hits.len() == 2)
+    });
+    let first = search_in(&start, &policy, &security, Some(window)).expect("page 1");
     let first_row = first.to_row().expect("row");
     let next = first_row["next"]["nextPage"]["input"]["queries"][0].clone();
     assert!(
@@ -49,7 +58,8 @@ fn two_pages(word: &str, change: impl FnOnce(&std::path::Path)) -> (Value, Value
         "page 1 leaves live.txt's hits: {first_row}"
     );
     change(&live);
-    let second = search_in(&ls_query(next, None), &policy, &security, None).expect("page 2");
+    let second =
+        search_in(&ls_query(next, None), &policy, &security, Some(window)).expect("page 2");
     (first_row, served(&second))
 }
 

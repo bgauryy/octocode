@@ -10,7 +10,7 @@ export type ErrorClass = ("correctInput" | "refused" | "unservable" | "transient
  * @minItems 1
  */
 export type RowHints = string[]
-export type RelatedCall = (GraphBuildRelatedCall | GraphQueryRelatedCall | ClasifyRelatedCall | GhSearchRepoRelatedCall | GhSearchCodeRelatedCall | GhStructureRelatedCall | GhGetFileContentRelatedCall | GhSearchHistoryRelatedCall | GhGetHistoryItemRelatedCall | ArtifactSearchRelatedCall | GhCloneRepoRelatedCall | LocalSearchRelatedCall | StructureSearchRelatedCall | AstSearchRelatedCall | LocalFetchRelatedCall | LspSearchRelatedCall | SecurityCheckRelatedCall)
+export type RelatedCall = (GraphBuildRelatedCall | GraphQueryRelatedCall | ClasifyRelatedCall | GhSearchRepoRelatedCall | GhSearchCodeRelatedCall | GhStructureRelatedCall | GhGetFileContentRelatedCall | GhSearchHistoryRelatedCall | GhGetHistoryItemRelatedCall | ArtifactSearchRelatedCall | GhCloneRepoRelatedCall | LocalSearchRelatedCall | StructureSearchRelatedCall | LocalFetchRelatedCall | LspSearchRelatedCall | SecurityCheckRelatedCall)
 export type DefaultExcludesContinuationInput = boolean
 export type GraphScopepathContinuationInput = string
 export type GraphScopegraphContinuationInput = string
@@ -37,8 +37,8 @@ export type TextMatchTerms = string[]
 export type RegexEngine = ("literal" | "rust" | "pcre2")
 export type CaseMode = ("smart" | "sensitive" | "insensitive")
 export type ArtifactSearchViewContinuationInput = ("summary" | "details")
-export type TestCodeContinuationInput = ("include" | "exclude" | "only")
 export type StructureSearchView = ("paths" | "details")
+export type TestCodeContinuationInput = ("include" | "exclude" | "only")
 export type AstParser = ("typescript" | "tsx" | "javascript" | "python" | "go" | "rust" | "java" | "c" | "asm" | "scala" | "cpp" | "cuda" | "csharp")
 export type ARSyntax = string
 export type SecurityCheckViewContinuationInput = ("summary" | "details")
@@ -1527,7 +1527,7 @@ ranges?: SourceLineRangeContinuationInput[]
 } | {
 url: string
 } | {
-tool: ("localSearch" | "structureSearch" | "astSearch" | "lspSearch" | "ghSearchCode" | "ghSearchRepo" | "ghSearchHistory" | "ghGetHistoryItem" | "artifactSearch")
+tool: ("localSearch" | "structureSearch" | "lspSearch" | "ghSearchCode" | "ghSearchRepo" | "ghSearchHistory" | "ghGetHistoryItem" | "artifactSearch")
 query: {
 [k: string]: unknown
 }
@@ -1737,7 +1737,7 @@ sort?: ({
 by?: "relevance"
 order?: "desc"
 } | {
-by: ("stars" | "forks" | "helpWantedIssueCount" | "updatedAt")
+by: ("stars" | "forks" | "helpWantedIssueCount" | "pushedAt")
 order?: SortOrder
 })
 /**
@@ -2139,11 +2139,10 @@ operation: "workflowRun"
 owner: string
 repo: string
 workflow?: string
+ref?: string
 filters?: {
-headRef?: string
 event?: string
 status?: ("completed" | "action_required" | "cancelled" | "failure" | "neutral" | "skipped" | "stale" | "success" | "timed_out" | "in_progress" | "queued" | "requested" | "waiting" | "pending")
-headCommitSha?: string
 createdAt?: DateRangeContinuationInput
 }
 limit?: number
@@ -2475,159 +2474,10 @@ input: {
  * @minItems 1
  * @maxItems 5
  */
-queries: ({
-path?: string
-invertMatch?: boolean
-/**
- * @maxItems 100
- */
-include?: string[]
-/**
- * @maxItems 100
- */
-exclude?: string[]
-defaultExcludes?: DefaultExcludesContinuationInput
-includeIgnored?: boolean
-includeHidden?: boolean
-maxDepth?: number
-multiline?: ("off" | "on" | "dotall")
-sort?: ({
-by?: "traversal"
-order?: "asc"
-} | {
-by: ("matchCount" | "modifiedAt" | "accessedAt" | "createdAt")
-order?: SortOrder
-} | {
-by: "path"
-order?: SortOrder
-})
-testCode?: TestCodeContinuationInput
-/**
- * @minItems 1
- * @maxItems 100
- */
-matchString: string[]
-regexEngine?: RegexEngine
-caseMode?: CaseMode
-wholeWord?: boolean
-fileType?: string
-/**
- * @minItems 1
- * @maxItems 100
- */
-fileHas?: string[]
-/**
- * @minItems 1
- * @maxItems 100
- */
-fileLacks?: string[]
-keyPath?: string
-limit?: number
-view?: "content"
-contextLines?: {
-before?: number
-after?: number
-}
-} | {
-path?: string
-invertMatch?: boolean
-/**
- * @maxItems 100
- */
-include?: string[]
-/**
- * @maxItems 100
- */
-exclude?: string[]
-defaultExcludes?: DefaultExcludesContinuationInput
-includeIgnored?: boolean
-includeHidden?: boolean
-maxDepth?: number
-multiline?: ("off" | "on" | "dotall")
-sort?: ({
-by?: "traversal"
-order?: "asc"
-} | {
-by: ("matchCount" | "modifiedAt" | "accessedAt" | "createdAt")
-order?: SortOrder
-} | {
-by: "path"
-order?: SortOrder
-})
-testCode?: TestCodeContinuationInput
-/**
- * @minItems 1
- * @maxItems 100
- */
-matchString: string[]
-regexEngine?: RegexEngine
-caseMode?: CaseMode
-wholeWord?: boolean
-fileType?: string
-/**
- * @minItems 1
- * @maxItems 100
- */
-fileHas?: string[]
-/**
- * @minItems 1
- * @maxItems 100
- */
-fileLacks?: string[]
-keyPath?: string
-limit?: number
-view: ("files" | "filesWithout" | "countLines" | "countMatches" | "relevance")
-} | {
-path?: string
-invertMatch?: boolean
-/**
- * @maxItems 100
- */
-include?: string[]
-/**
- * @maxItems 100
- */
-exclude?: string[]
-defaultExcludes?: DefaultExcludesContinuationInput
-includeIgnored?: boolean
-includeHidden?: boolean
-maxDepth?: number
-multiline?: ("off" | "on" | "dotall")
-sort?: ({
-by?: "traversal"
-order?: "asc"
-} | {
-by: ("matchCount" | "modifiedAt" | "accessedAt" | "createdAt")
-order?: SortOrder
-} | {
-by: "path"
-order?: SortOrder
-})
-testCode?: TestCodeContinuationInput
-/**
- * @minItems 1
- * @maxItems 100
- */
-matchString: string[]
-regexEngine?: RegexEngine
-caseMode?: CaseMode
-wholeWord?: boolean
-fileType?: string
-/**
- * @minItems 1
- * @maxItems 100
- */
-fileHas?: string[]
-/**
- * @minItems 1
- * @maxItems 100
- */
-fileLacks?: string[]
-keyPath?: string
-limit?: number
-view: "matchOnly"
-unique?: ("off" | "list" | "count")
-})[]
+queries: {
+rgCommand: string
+minify?: boolean
+}[]
 responseChars?: number
 mainGoal?: string
 reasoning?: string
@@ -2706,25 +2556,7 @@ order?: SortOrder
 by?: ("name" | "path")
 order?: SortOrder
 })
-})[]
-responseChars?: number
-mainGoal?: string
-reasoning?: string
-}
-}
-export interface LocalTimeRangeContinuationInput {
-from?: string
-to?: string
-}
-export interface AstSearchRelatedCall {
-kind?: "related"
-tool: "astSearch"
-input: {
-/**
- * @minItems 1
- * @maxItems 5
- */
-queries: ({
+} | {
 content?: string
 path?: string
 /**
@@ -2739,6 +2571,11 @@ testCode?: TestCodeContinuationInput
  * @maxItems 100
  */
 include?: string[]
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+extensions?: string[]
 parser?: AstParser
 parserGlobs?: AstParserGlobsContinuationInput
 limit?: number
@@ -2752,7 +2589,7 @@ order?: SortOrder
 by: "matchCount"
 order?: SortOrder
 })
-rule: (AstSearchRule & {
+rule: (AstRule & {
 field?: {
 [k: string]: unknown
 }
@@ -2779,6 +2616,11 @@ testCode?: TestCodeContinuationInput
  * @maxItems 100
  */
 include?: string[]
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+extensions?: string[]
 parser?: AstParser
 parserGlobs?: AstParserGlobsContinuationInput
 limit?: number
@@ -2792,7 +2634,7 @@ order?: SortOrder
 by: "matchCount"
 order?: SortOrder
 })
-rule: (AstSearchRule & {
+rule: (AstRule & {
 field?: {
 [k: string]: unknown
 }
@@ -2801,7 +2643,7 @@ stopBy?: {
 }
 [k: string]: unknown
 })
-view: ("files" | "countMatches")
+view: ("paths" | "countMatches")
 } | {
 operation: "syntaxTree"
 includeProvenance?: boolean
@@ -2830,6 +2672,11 @@ testCode?: TestCodeContinuationInput
  * @maxItems 100
  */
 include?: string[]
+/**
+ * @minItems 1
+ * @maxItems 100
+ */
+extensions?: string[]
 parser?: AstParser
 parserGlobs?: AstParserGlobsContinuationInput
 limit?: number
@@ -2848,6 +2695,10 @@ mainGoal?: string
 reasoning?: string
 }
 }
+export interface LocalTimeRangeContinuationInput {
+from?: string
+to?: string
+}
 export interface AstMatchScopeContinuationInput {
 start: AstScopePointContinuationInput
 end: AstScopePointContinuationInput
@@ -2857,7 +2708,7 @@ export interface AstScopePointContinuationInput {
 line: number
 column?: number
 }
-export interface AstSearchRule {
+export interface AstRule {
 pattern?: (ARSyntax | {
 context: ARSyntax
 selector: ARSyntax
@@ -2866,30 +2717,30 @@ kind?: ARSyntax
 regex?: ARSyntax
 nthChild?: (number | string | StructuralOrdinal)
 range?: StructuralRange
-inside?: AstSearchRule
-has?: AstSearchRule
-precedes?: AstSearchRule2
-follows?: AstSearchRule3
+inside?: AstRule
+has?: AstRule
+precedes?: AstRule2
+follows?: AstRule3
 /**
  * @minItems 1
  * @maxItems 50
  */
-all?: AstSearchRule4[]
+all?: AstRule4[]
 /**
  * @minItems 1
  * @maxItems 50
  */
-any?: AstSearchRule5[]
-not?: AstSearchRule6
+any?: AstRule5[]
+not?: AstRule6
 field?: ARSyntax
-stopBy?: (("neighbor" | "end") | AstSearchRule7)
+stopBy?: (("neighbor" | "end") | AstRule7)
 }
 export interface StructuralOrdinal {
 position: (number | string)
 reverse?: boolean
-ofRule?: AstSearchRule1
+ofRule?: AstRule1
 }
-export interface AstSearchRule1 {
+export interface AstRule1 {
 pattern?: (ARSyntax | {
 context: ARSyntax
 selector: ARSyntax
@@ -2898,23 +2749,23 @@ kind?: ARSyntax
 regex?: ARSyntax
 nthChild?: (number | string | StructuralOrdinal)
 range?: StructuralRange
-inside?: AstSearchRule
-has?: AstSearchRule
-precedes?: AstSearchRule2
-follows?: AstSearchRule3
+inside?: AstRule
+has?: AstRule
+precedes?: AstRule2
+follows?: AstRule3
 /**
  * @minItems 1
  * @maxItems 50
  */
-all?: AstSearchRule4[]
+all?: AstRule4[]
 /**
  * @minItems 1
  * @maxItems 50
  */
-any?: AstSearchRule5[]
-not?: AstSearchRule6
+any?: AstRule5[]
+not?: AstRule6
 field?: ARSyntax
-stopBy?: (("neighbor" | "end") | AstSearchRule7)
+stopBy?: (("neighbor" | "end") | AstRule7)
 }
 export interface StructuralRange {
 start: StructuralPoint
@@ -2924,7 +2775,7 @@ export interface StructuralPoint {
 line: number
 column?: number
 }
-export interface AstSearchRule2 {
+export interface AstRule2 {
 pattern?: (ARSyntax | {
 context: ARSyntax
 selector: ARSyntax
@@ -2933,25 +2784,25 @@ kind?: ARSyntax
 regex?: ARSyntax
 nthChild?: (number | string | StructuralOrdinal)
 range?: StructuralRange
-inside?: AstSearchRule
-has?: AstSearchRule
-precedes?: AstSearchRule2
-follows?: AstSearchRule3
+inside?: AstRule
+has?: AstRule
+precedes?: AstRule2
+follows?: AstRule3
 /**
  * @minItems 1
  * @maxItems 50
  */
-all?: AstSearchRule4[]
+all?: AstRule4[]
 /**
  * @minItems 1
  * @maxItems 50
  */
-any?: AstSearchRule5[]
-not?: AstSearchRule6
+any?: AstRule5[]
+not?: AstRule6
 field?: ARSyntax
-stopBy?: (("neighbor" | "end") | AstSearchRule7)
+stopBy?: (("neighbor" | "end") | AstRule7)
 }
-export interface AstSearchRule3 {
+export interface AstRule3 {
 pattern?: (ARSyntax | {
 context: ARSyntax
 selector: ARSyntax
@@ -2960,25 +2811,25 @@ kind?: ARSyntax
 regex?: ARSyntax
 nthChild?: (number | string | StructuralOrdinal)
 range?: StructuralRange
-inside?: AstSearchRule
-has?: AstSearchRule
-precedes?: AstSearchRule2
-follows?: AstSearchRule3
+inside?: AstRule
+has?: AstRule
+precedes?: AstRule2
+follows?: AstRule3
 /**
  * @minItems 1
  * @maxItems 50
  */
-all?: AstSearchRule4[]
+all?: AstRule4[]
 /**
  * @minItems 1
  * @maxItems 50
  */
-any?: AstSearchRule5[]
-not?: AstSearchRule6
+any?: AstRule5[]
+not?: AstRule6
 field?: ARSyntax
-stopBy?: (("neighbor" | "end") | AstSearchRule7)
+stopBy?: (("neighbor" | "end") | AstRule7)
 }
-export interface AstSearchRule4 {
+export interface AstRule4 {
 pattern?: (ARSyntax | {
 context: ARSyntax
 selector: ARSyntax
@@ -2987,25 +2838,25 @@ kind?: ARSyntax
 regex?: ARSyntax
 nthChild?: (number | string | StructuralOrdinal)
 range?: StructuralRange
-inside?: AstSearchRule
-has?: AstSearchRule
-precedes?: AstSearchRule2
-follows?: AstSearchRule3
+inside?: AstRule
+has?: AstRule
+precedes?: AstRule2
+follows?: AstRule3
 /**
  * @minItems 1
  * @maxItems 50
  */
-all?: AstSearchRule4[]
+all?: AstRule4[]
 /**
  * @minItems 1
  * @maxItems 50
  */
-any?: AstSearchRule5[]
-not?: AstSearchRule6
+any?: AstRule5[]
+not?: AstRule6
 field?: ARSyntax
-stopBy?: (("neighbor" | "end") | AstSearchRule7)
+stopBy?: (("neighbor" | "end") | AstRule7)
 }
-export interface AstSearchRule5 {
+export interface AstRule5 {
 pattern?: (ARSyntax | {
 context: ARSyntax
 selector: ARSyntax
@@ -3014,25 +2865,25 @@ kind?: ARSyntax
 regex?: ARSyntax
 nthChild?: (number | string | StructuralOrdinal)
 range?: StructuralRange
-inside?: AstSearchRule
-has?: AstSearchRule
-precedes?: AstSearchRule2
-follows?: AstSearchRule3
+inside?: AstRule
+has?: AstRule
+precedes?: AstRule2
+follows?: AstRule3
 /**
  * @minItems 1
  * @maxItems 50
  */
-all?: AstSearchRule4[]
+all?: AstRule4[]
 /**
  * @minItems 1
  * @maxItems 50
  */
-any?: AstSearchRule5[]
-not?: AstSearchRule6
+any?: AstRule5[]
+not?: AstRule6
 field?: ARSyntax
-stopBy?: (("neighbor" | "end") | AstSearchRule7)
+stopBy?: (("neighbor" | "end") | AstRule7)
 }
-export interface AstSearchRule6 {
+export interface AstRule6 {
 pattern?: (ARSyntax | {
 context: ARSyntax
 selector: ARSyntax
@@ -3041,25 +2892,25 @@ kind?: ARSyntax
 regex?: ARSyntax
 nthChild?: (number | string | StructuralOrdinal)
 range?: StructuralRange
-inside?: AstSearchRule
-has?: AstSearchRule
-precedes?: AstSearchRule2
-follows?: AstSearchRule3
+inside?: AstRule
+has?: AstRule
+precedes?: AstRule2
+follows?: AstRule3
 /**
  * @minItems 1
  * @maxItems 50
  */
-all?: AstSearchRule4[]
+all?: AstRule4[]
 /**
  * @minItems 1
  * @maxItems 50
  */
-any?: AstSearchRule5[]
-not?: AstSearchRule6
+any?: AstRule5[]
+not?: AstRule6
 field?: ARSyntax
-stopBy?: (("neighbor" | "end") | AstSearchRule7)
+stopBy?: (("neighbor" | "end") | AstRule7)
 }
-export interface AstSearchRule7 {
+export interface AstRule7 {
 pattern?: (ARSyntax | {
 context: ARSyntax
 selector: ARSyntax
@@ -3068,23 +2919,23 @@ kind?: ARSyntax
 regex?: ARSyntax
 nthChild?: (number | string | StructuralOrdinal)
 range?: StructuralRange
-inside?: AstSearchRule
-has?: AstSearchRule
-precedes?: AstSearchRule2
-follows?: AstSearchRule3
+inside?: AstRule
+has?: AstRule
+precedes?: AstRule2
+follows?: AstRule3
 /**
  * @minItems 1
  * @maxItems 50
  */
-all?: AstSearchRule4[]
+all?: AstRule4[]
 /**
  * @minItems 1
  * @maxItems 50
  */
-any?: AstSearchRule5[]
-not?: AstSearchRule6
+any?: AstRule5[]
+not?: AstRule6
 field?: ARSyntax
-stopBy?: (("neighbor" | "end") | AstSearchRule7)
+stopBy?: (("neighbor" | "end") | AstRule7)
 }
 export interface AstSymbolFilterContinuationInput {
 /**
@@ -3964,6 +3815,7 @@ nodes?: unknown[]
 witness?: unknown[]
 files?: unknown[]
 candidates?: unknown[]
+declarations?: unknown[]
 evidence?: (string | {
 members?: unknown[]
 witness?: unknown[]

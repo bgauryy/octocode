@@ -555,6 +555,7 @@ pub(super) fn run<M: Matcher + Clone + Sync>(
         locks: 0,
     });
     let (scope_ref, commit_ref, held_ref, state_ref) = (&scope, &commit, &held, &state);
+    let filter_ref: &dyn TextSearchPathFilter = &*path_filter;
     let (committed_ref, work_ref) = (&committed, &work);
     let feeder = std::thread::scope(|threads_scope| {
         // The only thread that walks: it feeds the queue the workers take
@@ -577,6 +578,9 @@ pub(super) fn run<M: Matcher + Clone + Sync>(
                         scope_ref.search_entry_stamped(&one, &path, stamp, &mut searcher, &mut recs)
                     };
                     let stamp = stamp.or(searched_stamp).or_else(|| stamp_of(&path));
+                    if let Some(stamp) = stamp {
+                        filter_ref.searched(&path, stamp);
+                    }
                     let found = one.snapshot();
                     if let Some(prepare) = prepare.filter(|_| !state_ref.stopped()) {
                         for rec in &found.recs {

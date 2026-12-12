@@ -428,19 +428,14 @@ pub(super) fn files(
     query: &GhSearchCodeQuery,
     security: &impl ContentScan,
 ) -> Result<Vec<Value>, ProviderError> {
-    let GhSearchCodeQuery {
-        match_in, keywords, ..
-    } = query;
-    let path_only = !match_in.contains(&GhSearchCodeQueryMatchInItem::Content);
+    let path_only = !query
+        .match_in
+        .contains(&GhSearchCodeQueryMatchInItem::Content);
     let terms = super::ranking::terms(
-        &keywords
-            .iter()
-            .map(ToString::to_string)
-            .chain(
-                super::query::alternatives(query)
-                    .into_iter()
-                    .map(str::to_owned),
-            )
+        &super::query::wanted(query)
+            .into_iter()
+            .chain(super::query::alternatives(query))
+            .map(str::to_owned)
             .collect::<Vec<_>>(),
     )?;
     let mut groups: Vec<super::ranking::Group> = Vec::new();

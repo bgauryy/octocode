@@ -294,6 +294,17 @@ struct MemberAnswer {
     unloaded: Vec<String>,
 }
 
+/// Whether the server of a file in `language_id` scopes `workspace/symbol`
+/// by the first document it holds open (`typescript-language-server` asks
+/// tsserver for that file's projects), so the answer depends on which
+/// documents are open.
+fn scopes_by_open_document(language_id: Option<&str>) -> bool {
+    matches!(
+        language_id,
+        Some("typescript" | "typescriptreact" | "javascript" | "javascriptreact")
+    )
+}
+
 /// `workspace/symbol` for each member project in turn. A server that scopes
 /// it by the first document it holds open (`typescript-language-server` asks
 /// tsserver for that file's projects) answers for one project, so each member
@@ -535,32 +546,12 @@ impl Operation<'_, '_> {
                 "hoverProvider returned no hover at this position",
             )
         } else {
-            Box::pin(self.note_declaring_files()).await?;
             json!({
                 "lsp": { "serverAvailable": true, "provider": "hoverProvider" },
                 "operation": "hover",
                 "hover": public_hover(std::sync::Arc::unwrap_or_clone(hover))
             })
         })
-    }
-
-    /// Names the files that declare the anchor and its type as files this
-    /// row's hover is about ([`crate::lsp_search::server_text::is_about`]): the server computed
-    /// its text from them, so their whole-source judgment decides what it
-    /// shows of their values. Two location requests under the request's
-    /// cancellation and deadline, their snippet reads shared with the
-    /// request's. A server that cannot answer one names no file: what the
-    /// hover then quotes from an unnamed file is withheld.
-    async fn note_declaring_files(&self) -> Result<(), LspFailure> {
-        for request in [LocationRequest::Definition, LocationRequest::TypeDefinition] {
-            match self.location_request(request).await {
-                Ok(found) => found.iter().for_each(|snippet| {
-                    crate::lsp_search::server_text::is_about(uri_to_path(&snippet.uri));
-                }),
-                Err(_) => self.cancel.check().map_err(LspFailure::cancelled)?,
-            }
-        }
-        Ok(())
     }
 
     pub(super) async fn location_request(
@@ -604,16 +595,18 @@ impl Operation<'_, '_> {
             .map(str::to_owned)
             .ok_or_else(|| LspFailure::invalid_query("workspaceSymbol requires symbolName"))?;
         let members = directory_members(self.path, &self.scope.root).filter(|_| self.root_only);
-        let (symbols, capped, unloaded) = match members {
-            Some(members) => {
-                let answer = member_symbols(
-                    self.client,
-                    self.sources,
-                    self.cancel,
-                    &name,
-                    &members.searched,
-                )
-                .await?;
+        // A file's project is the one searched: asked with that file alone
+        // open, after its project loaded, whatever earlier calls left open.
+        let own_file = [self.path.to_owned()];
+        let searched = match &members {
+            Some(members) => Some(members.searched.as_slice()),
+            None => (!self.root_only && scopes_by_open_document(self.language_id))
+                .then_some(own_file.as_slice()),
+        };
+        let (symbols, capped, unloaded) = match searched {
+            Some(files) => {
+                let answer =
+                    member_symbols(self.client, self.sources, self.cancel, &name, files).await?;
                 (
                     std::sync::Arc::new(answer.symbols),
                     answer.capped,

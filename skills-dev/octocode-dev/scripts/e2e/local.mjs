@@ -1,4 +1,4 @@
-// Local tier: localSearch, localFetch, structureSearch, astSearch and lspSearch on the fixtures, offline.
+// Local tier: localSearch, localFetch, structureSearch and lspSearch on the fixtures, offline.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -51,7 +51,7 @@ const nearMiss = (run, reply, field, label) =>
 /** File names of a `view: "files"` reply, whatever its grouping. */
 const listedNames = row =>
   listingEntries(row).map(entry => entry.path && path.basename(entry.path));
-/** `file:line` (file by its name) of each hit row (`N:`) of an lspSearch or astSearch reply, in order. */
+/** `file:line` (file by its name) of each hit row (`N:`) of an lspSearch or structureSearch match reply, in order. */
 const lspAt = reply =>
   hitRowsOf(reply).map(row => `${path.basename(row.path)}:${row.line}`);
 /** The call rows (`A-B:kind name (tags)`) of an lspSearch callers or callees reply, each with its file's path. */
@@ -83,9 +83,7 @@ export const localCases = [
         line => `${HITS}:${line}`
       );
       const lines = await run.call('localSearch', {
-        queries: [
-          { path: HITS, matchString: ['beacon'], wholeWord: true, limit: 200 },
-        ],
+        queries: [{ rgCommand: `rg -w beacon ${HITS}` }],
       });
       run.check(
         'matching lines equal the text',
@@ -95,14 +93,7 @@ export const localCases = [
         { got: at(lines).length, want: wanted.length }
       );
       const count = await run.call('localSearch', {
-        queries: [
-          {
-            path: HITS,
-            matchString: ['beacon'],
-            wholeWord: true,
-            view: 'countMatches',
-          },
-        ],
+        queries: [{ rgCommand: `rg -w --count-matches beacon ${HITS}` }],
       });
       run.check(
         'countMatches counts occurrences',
@@ -110,14 +101,7 @@ export const localCases = [
         data(count)
       );
       const countLines = await run.call('localSearch', {
-        queries: [
-          {
-            path: HITS,
-            matchString: ['beacon'],
-            wholeWord: true,
-            view: 'countLines',
-          },
-        ],
+        queries: [{ rgCommand: `rg -w -c beacon ${HITS}` }],
       });
       run.check(
         'countLines counts lines',
@@ -125,22 +109,12 @@ export const localCases = [
         data(countLines)
       );
       const files = await run.call('localSearch', {
-        queries: [
-          {
-            path: 'local/data',
-            matchString: ['beacon'],
-            include: ['*.txt'],
-            view: 'files',
-          },
-        ],
+        queries: [{ rgCommand: "rg -l -g '*.txt' beacon local/data" }],
       });
       const without = await run.call('localSearch', {
         queries: [
           {
-            path: 'local/data',
-            matchString: ['beacon'],
-            include: ['*.txt'],
-            view: 'filesWithout',
+            rgCommand: "rg --files-without-match -g '*.txt' beacon local/data",
           },
         ],
       });
@@ -158,55 +132,37 @@ export const localCases = [
           !text(data(without)).includes('hits.txt'),
         data(without)
       );
-      const only = await run.call('localSearch', {
-        queries: [
-          {
-            path: HITS,
-            matchString: ['beacon(?:less)?'],
-            regexEngine: 'rust',
-            view: 'matchOnly',
-            unique: 'count',
-          },
-        ],
+      const only = await run.pages('localSearch', {
+        queries: [{ rgCommand: `rg -o 'beacon(?:less)?' ${HITS}` }],
       });
-      // Each spelling once, at its first line and column, with its count: computed from the fixture's text.
-      const spellings = new Map();
+      // Every match at its line and column, in order: computed from the fixture's text.
+      const every = [];
       linesOf(HITS).forEach((line, index) => {
         for (const found of line.matchAll(/beacon(?:less)?/g)) {
-          const seen = spellings.get(found[0]) ?? {
+          every.push({
             value: found[0],
             line: index + 1,
             col: found.index + 1,
-            count: 0,
-          };
-          seen.count += 1;
-          spellings.set(found[0], seen);
+          });
         }
       });
-      const spelled = matchRowsOf(only).map(row => ({
+      const spelled = only.flatMap(matchRowsOf).map(row => ({
         value: row.text,
         line: row.line,
         col: Number(row.tags.col),
-        count: Number(row.tags.count),
       }));
       run.check(
-        'matchOnly unique counts each spelling',
-        text(spelled) === text([...spellings.values()]),
-        { got: spelled, want: [...spellings.values()] }
+        'matchOnly lists every match where it is',
+        text(spelled) === text(every),
+        { got: spelled.length, want: every.length }
       );
       const content = await run.call('localSearch', {
-        queries: [
-          {
-            path: HITS,
-            matchString: ['beaconless'],
-            contextLines: { before: 1, after: 0 },
-            limit: 2,
-            view: 'content',
-          },
-        ],
+        queries: [{ rgCommand: `rg -B 1 beaconless ${HITS}` }],
       });
       // A hit with context is its window alone: the line before as a context row, the hit as its own `:` row.
-      const windows = (data(content).files?.[0]?.matches ?? []).map(matchRows);
+      const windows = (data(content).files?.[0]?.matches ?? [])
+        .slice(0, 2)
+        .map(matchRows);
       const firstTwo = lineNumbers(HITS, /beaconless/).slice(0, 2);
       run.check(
         'content view with context',
@@ -227,9 +183,7 @@ export const localCases = [
         line => `${HITS}:${line}`
       );
       const input = {
-        queries: [
-          { path: HITS, matchString: ['beacon'], wholeWord: true, limit: 7 },
-        ],
+        queries: [{ rgCommand: `rg -w beacon ${HITS}` }],
         responseChars: 1200,
       };
       const pages = await run.pages('localSearch', input);
@@ -241,7 +195,7 @@ export const localCases = [
       );
       run.walkCli('localSearch', input);
       const empty = await run.call('localSearch', {
-        queries: [{ path: HITS, matchString: ['not_present_741'] }],
+        queries: [{ rgCommand: `rg not_present_741 ${HITS}` }],
       });
       run.check(
         'empty answer names what it scanned',
@@ -249,16 +203,26 @@ export const localCases = [
           (data(empty).files ?? []).length === 0,
         data(empty)
       );
+      // A structured row is refused with the command that states it, and
+      // a flag the reader lacks is named, never ignored.
       nearMiss(
         run,
         await run.call('localSearch', {
-          queries: [{ path: HITS, matchStrings: ['beacon'] }],
+          queries: [{ path: HITS, matchString: ['beacon'] }],
         }),
-        "'matchString'",
-        'matchStrings'
+        'rgCommand',
+        'a structured row'
+      );
+      nearMiss(
+        run,
+        await run.call('localSearch', {
+          queries: [{ rgCommand: `rg --passthru beacon ${HITS}` }],
+        }),
+        '--passthru',
+        'an unread flag'
       );
       const long = await run.call('localSearch', {
-        queries: [{ path: 'local/data/longline.txt', matchString: ['beacon'] }],
+        queries: [{ rgCommand: 'rg beacon local/data/longline.txt' }],
       });
       const lead = (data(long).related ?? []).find(
         call => call.tool === 'localFetch'
@@ -282,28 +246,14 @@ export const localCases = [
       fs.mkdirSync(path.join(run.cwd, 'fresh'), { recursive: true });
       fs.writeFileSync(path.join(run.cwd, 'fresh/hits.txt'), FILES[HITS]);
       const before = await run.call('localSearch', {
-        queries: [
-          {
-            path: 'fresh/hits.txt',
-            matchString: ['beacon'],
-            wholeWord: true,
-            view: 'countMatches',
-          },
-        ],
+        queries: [{ rgCommand: 'rg -w --count-matches beacon fresh/hits.txt' }],
       });
       fs.writeFileSync(
         path.join(run.cwd, 'fresh/hits.txt'),
         FILES[HITS].replace('000 beacon beacon', '000 signal signal')
       );
       const after = await run.call('localSearch', {
-        queries: [
-          {
-            path: 'fresh/hits.txt',
-            matchString: ['beacon'],
-            wholeWord: true,
-            view: 'countMatches',
-          },
-        ],
+        queries: [{ rgCommand: 'rg -w --count-matches beacon fresh/hits.txt' }],
       });
       run.check(
         'an edit shows on the next call',
@@ -330,6 +280,30 @@ export const localCases = [
         unnumbered(data(range).content ?? '') ===
           lines.slice(3, 8).join('\n') && data(range).minified === undefined,
         data(range)
+      );
+      // Each field one level from its place: the range beside `ranges`, the view beside the rows, the page size in one.
+      const misplaced = await run.call('localFetch', {
+        queries: [
+          {
+            path: 'local/src/calls.ts',
+            startLine: 4,
+            endLine: 8,
+            responseChars: 6000,
+          },
+        ],
+        view: 'content',
+      });
+      run.check(
+        'fields one level off read as sent in their place, and are named',
+        data(misplaced).content === data(range).content &&
+          [
+            'startLine as ranges[0].startLine',
+            'view as queries[0].view',
+            'queries[0].responseChars as responseChars',
+          ].every(reading =>
+            warningsOf(misplaced).some(line => line.includes(reading))
+          ),
+        { data: data(misplaced), warnings: warningsOf(misplaced) }
       );
       const content = await run.call('localFetch', {
         queries: [
@@ -461,13 +435,23 @@ export const localCases = [
         errorOf(missing) && text(missing).includes('missing.txt'),
         missing
       );
+      const span = await run.call('localFetch', {
+        queries: [{ path: 'local/src/calls.ts', startLine: 1, endLine: 2 }],
+      });
+      run.check(
+        'startLine and endLine beside path read exactly those lines, and say so',
+        unnumbered(contentOf([span])).trimEnd() ===
+          linesOf('local/src/calls.ts').slice(0, 2).join('\n') &&
+          text(span).includes('startLine as ranges[0].startLine'),
+        span
+      );
       nearMiss(
         run,
         await run.call('localFetch', {
-          queries: [{ path: 'local/src/calls.ts', startLine: 1, endLine: 2 }],
+          queries: [{ path: 'local/src/calls.ts', startLines: 1 }],
         }),
-        'ranges',
-        'startLine at row level'
+        'startLine',
+        'a misspelled field'
       );
       fs.mkdirSync(path.join(run.cwd, 'fresh'), { recursive: true });
       fs.writeFileSync(
@@ -601,6 +585,33 @@ export const localCases = [
           !text(data(empty)).includes('hits.txt'),
         data(empty)
       );
+      const dotted = await run.call('structureSearch', {
+        queries: [
+          {
+            operation: 'files',
+            path: 'local/data',
+            extensions: '.txt',
+            empty: true,
+          },
+        ],
+      });
+      run.check(
+        'one extension written with its dot lists what the suffix lists',
+        listed(dotted).length > 0 &&
+          text(listed(dotted)) === text(listed(empty)),
+        data(dotted)
+      );
+      const unscoped = await run.call('structureSearch', {
+        queries: [
+          {
+            operation: 'tree',
+            path: 'local/tree',
+            testCode: 'exclude',
+          },
+        ],
+      });
+      nearMiss(run, unscoped, 'testCode', 'a filter the operation lacks');
+      nearMiss(run, unscoped, 'files', 'a filter the operation lacks');
       const absent = await run.call('structureSearch', {
         queries: [
           { operation: 'files', path: 'local/tree', nameRegex: 'zz_absent' },
@@ -676,11 +687,11 @@ export const localCases = [
     },
   ],
   [
-    'astSearch',
+    'structureSearch',
     'match, rules and views',
     async run => {
       const lineSet = reply => hitRowsOf(reply).map(row => row.line);
-      const free = await run.call('astSearch', {
+      const free = await run.call('structureSearch', {
         queries: [
           {
             operation: 'match',
@@ -704,7 +715,7 @@ export const localCases = [
           text(free).includes(`calls.ts:${EXPECT.receiverRunTaskLine}`),
         data(free).diagnostics
       );
-      const inside = await run.call('astSearch', {
+      const inside = await run.call('structureSearch', {
         queries: [
           {
             operation: 'match',
@@ -726,17 +737,17 @@ export const localCases = [
         text(lineSet(inside)) === text(EXPECT.runTaskInsideOuter),
         lineSet(inside)
       );
-      const files = await run.call('astSearch', {
+      const files = await run.call('structureSearch', {
         queries: [
           {
             operation: 'match',
             path: 'local/src',
             rule: { pattern: 'runTask($A)' },
-            view: 'files',
+            view: 'paths',
           },
         ],
       });
-      const counts = await run.call('astSearch', {
+      const counts = await run.call('structureSearch', {
         queries: [
           {
             operation: 'match',
@@ -746,7 +757,7 @@ export const localCases = [
           },
         ],
       });
-      const content = await run.call('astSearch', {
+      const content = await run.call('structureSearch', {
         queries: [
           {
             operation: 'match',
@@ -757,7 +768,7 @@ export const localCases = [
         ],
       });
       run.check(
-        'view files names the file',
+        'view paths names the file',
         text(data(files)).includes('calls.ts') &&
           !text(data(files)).includes('"matches"'),
         data(files)
@@ -772,7 +783,7 @@ export const localCases = [
         text(data(content)).includes('runTask(\\"inside\\")'),
         data(content)
       );
-      const tree = await run.call('astSearch', {
+      const tree = await run.call('structureSearch', {
         queries: [
           { operation: 'syntaxTree', path: 'local/src/calls.ts', line: 5 },
         ],
@@ -784,7 +795,7 @@ export const localCases = [
       );
       nearMiss(
         run,
-        await run.call('astSearch', {
+        await run.call('structureSearch', {
           queries: [{ operation: 'match', path: 'local/src/calls.ts' }],
         }),
         'rule',
@@ -793,10 +804,10 @@ export const localCases = [
     },
   ],
   [
-    'astSearch',
+    'structureSearch',
     'leads, symbols pages, freshness',
     async run => {
-      const send = await run.call('astSearch', {
+      const send = await run.call('structureSearch', {
         queries: [
           {
             operation: 'match',
@@ -828,7 +839,7 @@ export const localCases = [
         queries: [{ operation: 'symbols', path: 'local/src', limit: 3 }],
         responseChars: 900,
       };
-      const pages = await run.pages('astSearch', input);
+      const pages = await run.pages('structureSearch', input);
       const names = pages.flatMap(page =>
         (data(page).files ?? []).flatMap(file =>
           (file.symbols ?? []).map(symbol => `${file.path}|${symbol}`)
@@ -842,13 +853,13 @@ export const localCases = [
           ),
         { names: names.length }
       );
-      run.walkCli('astSearch', input);
+      run.walkCli('structureSearch', input);
       fs.mkdirSync(path.join(run.cwd, 'fresh'), { recursive: true });
       fs.writeFileSync(
         path.join(run.cwd, 'fresh/ast.ts'),
         FILES['local/src/calls.ts']
       );
-      const before = await run.call('astSearch', {
+      const before = await run.call('structureSearch', {
         queries: [
           {
             operation: 'match',
@@ -861,7 +872,7 @@ export const localCases = [
         path.join(run.cwd, 'fresh/ast.ts'),
         'runTask("added");\n'
       );
-      const after = await run.call('astSearch', {
+      const after = await run.call('structureSearch', {
         queries: [
           {
             operation: 'match',
@@ -1191,7 +1202,7 @@ export const localCases = [
             },
           ],
         }),
-        'localSearch or astSearch',
+        'localSearch or structureSearch',
         'line 0'
       );
       nearMiss(

@@ -305,7 +305,7 @@ async fn a_yaml_reply_is_the_json_tree_as_yaml() {
         ),
         (
             "localSearch",
-            json!({"queries": [{"path": "src", "matchString": ["needle"]}], "responseChars": PAGE_CHARS}),
+            json!({"queries": [{"rgCommand": "rg -i needle src"}], "responseChars": PAGE_CHARS}),
         ),
         (
             "localFetch",
@@ -396,7 +396,7 @@ async fn a_file_walks_to_the_same_lines_in_both_formats() {
 #[tokio::test]
 async fn a_search_walks_to_the_same_hits_in_both_formats() {
     let input = || {
-        json!({"queries": [{"path": "src", "matchString": ["needle"]}],
+        json!({"queries": [{"rgCommand": "rg -i needle src"}],
             "responseChars": PAGE_CHARS})
     };
     let mut json_session = Session::new(None);
@@ -447,7 +447,7 @@ async fn redacted_content_stays_redacted_in_text() {
     }
 }
 
-/// astSearch on inline `content` answers in both formats: a snippet's tree and
+/// structureSearch on inline `content` answers in both formats: a snippet's tree and
 /// its matches without a file, a credential in it hidden where a rule's own
 /// text would be refused, and `path` beside `content` flagged with its fix.
 #[tokio::test]
@@ -463,13 +463,13 @@ async fn an_inline_snippet_answers_in_both_formats() {
     for format in [None, Some("text")] {
         let mut session = Session::new(format);
         let tree = session
-            .call("astSearch", row(json!({"operation": "syntaxTree"})))
+            .call("structureSearch", row(json!({"operation": "syntaxTree"})))
             .await;
         assert!(!tree.is_error, "{}", tree.text);
         assert!(tree.text.contains("call_expression"), "{}", tree.text);
         let matched = session
             .call(
-                "astSearch",
+                "structureSearch",
                 row(json!({"operation": "match", "rule": {"pattern": "foo($A)"}})),
             )
             .await;
@@ -477,7 +477,7 @@ async fn an_inline_snippet_answers_in_both_formats() {
         assert!(matched.text.contains("foo(1)"), "{}", matched.text);
         let hidden = session
             .call(
-                "astSearch",
+                "structureSearch",
                 row(json!({
                     "operation": "match",
                     "rule": {"pattern": "bar($A)"},
@@ -494,7 +494,7 @@ async fn an_inline_snippet_answers_in_both_formats() {
         }
         let refused = session
             .call(
-                "astSearch",
+                "structureSearch",
                 row(json!({
                     "operation": "match",
                     "rule": {"pattern": "foo($A)"},

@@ -1,7 +1,7 @@
 //! Byte-level pins of the compact declaration rows `outline_file` produces:
 //! key order feeds the `snapshot` digest, so it must not drift.
 use crate::ast_search::symbols::outline::outline_file;
-use octocode_contract_types::AstSearchQuerySymbols;
+use octocode_contract_types::StructureSearchQuerySymbols;
 use octocode_runtime_base::execution::cancel::NeverCancel;
 use octocode_runtime_base::test_support::Fixture;
 use serde_json::{Value, json};
@@ -15,7 +15,7 @@ fn rows(name: &str, source: &str, provenance: bool) -> Vec<String> {
     if provenance {
         query["includeProvenance"] = json!(true);
     }
-    let q: AstSearchQuerySymbols = serde_json::from_value(query).expect("query");
+    let q: StructureSearchQuerySymbols = serde_json::from_value(query).expect("query");
     let outline = outline_file(&q, (&path, name), None, &NeverCancel)
         .expect("outline")
         .unwrap_or_else(|row| panic!("terminal row {row}"));

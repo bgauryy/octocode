@@ -2,7 +2,7 @@
 //! never re-spells a contract default or maximum as a literal.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::OnceLock,
 };
 
@@ -103,6 +103,16 @@ fn ref_chain<'a>(mut schema: &'a Value, defs: &'a Value) -> Vec<&'a Value> {
         chain.push(schema);
     }
     chain
+}
+
+/// The most queries one call of `tool` takes, as its input schema states.
+pub(crate) fn batch_limit(tool: ToolId) -> Option<usize> {
+    let input = &super::tool_contract(tool).ok()?["inputSchema"];
+    property_schemas(input, &input["$defs"], "queries")
+        .into_iter()
+        .filter_map(|queries| queries.get("maxItems")?.as_u64())
+        .filter_map(|limit| usize::try_from(limit).ok())
+        .min()
 }
 
 /// Find a property's declared schemas through local references and composition
@@ -214,6 +224,53 @@ pub(crate) fn always_required<'a>(schema: &'a Value, defs: &'a Value) -> Vec<&'a
     walk(schema, defs, &mut Vec::new())
 }
 
+/// The member sets an object schema requires, one per form its value may
+/// take: its own `required` with each `allOf` part's sets joined, times each
+/// `anyOf`/`oneOf` branch's, through `$ref`s. A value takes a form only while
+/// it holds that form's whole set.
+pub(crate) fn required_sets(schema: &Value, defs: &Value) -> Vec<BTreeSet<String>> {
+    fn walk(schema: &Value, defs: &Value, depth: usize) -> Vec<BTreeSet<String>> {
+        let schema = resolve_ref(schema, defs);
+        let own: BTreeSet<String> = schema["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let mut sets = vec![own];
+        if depth > 16 {
+            return sets;
+        }
+        let join =
+            |sets: Vec<BTreeSet<String>>, parts: Vec<BTreeSet<String>>| -> Vec<BTreeSet<String>> {
+                sets.iter()
+                    .flat_map(|set| {
+                        parts
+                            .iter()
+                            .map(move |part| set.union(part).cloned().collect())
+                    })
+                    .collect()
+            };
+        for part in schema["allOf"].as_array().into_iter().flatten() {
+            sets = join(sets, walk(part, defs, depth + 1));
+        }
+        for key in ["anyOf", "oneOf"] {
+            if let Some(branches) = schema[key].as_array().filter(|all| !all.is_empty()) {
+                let parts = branches
+                    .iter()
+                    .flat_map(|branch| walk(branch, defs, depth + 1))
+                    .collect();
+                sets = join(sets, parts);
+            }
+        }
+        sets.sort();
+        sets.dedup();
+        sets
+    }
+    walk(schema, defs, 0)
+}
+
 /// Item schemas through references and composition branches.
 pub(crate) fn item_schemas<'a>(schema: &'a Value, defs: &'a Value) -> Vec<&'a Value> {
     members(schema, defs, |schema| schema.get("items"))
@@ -310,9 +367,43 @@ fn declared_value<'a>(
     found
 }
 
+/// The fields that name what a row of `tool` reads instead of `field`: of one
+/// operation's forms, one requires `field` and takes none of them, and one
+/// requires them and takes no `field` (structureSearch `content`: `path`).
+pub(crate) fn alternatives(tool: ToolId, field: &str) -> BTreeSet<&'static str> {
+    let forms = variants(tool).unwrap_or_default();
+    let shares = |one: &Variant<'_>, two: &Variant<'_>| match (&one.operations, &two.operations) {
+        (Some(one), Some(two)) => one.iter().any(|operation| two.contains(operation)),
+        _ => true,
+    };
+    let mut found = BTreeSet::new();
+    for form in forms.iter().filter(|form| form.required.contains(field)) {
+        for other in forms {
+            if !other.fields.contains_key(field) && shares(form, other) {
+                let instead = other.required.iter().copied();
+                found.extend(instead.filter(|name| !form.fields.contains_key(name)));
+            }
+        }
+    }
+    found
+}
+
+/// Whether `schema` accepts nothing: how a part of a composed schema forbids
+/// a field another part declares.
+pub(crate) fn forbids(schema: &Value) -> bool {
+    schema
+        .get("not")
+        .and_then(Value::as_object)
+        .is_some_and(serde_json::Map::is_empty)
+}
+
 /// Whether any form of `tool`'s query rows declares the top-level field,
-/// through every reference and nested union.
+/// through every reference and nested union, or the field is the one text
+/// the tool's rows are written as.
 pub fn query_declares(tool: ToolId, field: &str) -> bool {
+    if super::text_query::field(tool) == Some(field) {
+        return true;
+    }
     static DECLARED: [OnceLock<std::collections::BTreeSet<&'static str>>; ToolId::ALL.len()] =
         [const { OnceLock::new() }; ToolId::ALL.len()];
     let Some(index) = ToolId::ALL.iter().position(|id| *id == tool) else {
@@ -325,6 +416,71 @@ pub fn query_declares(tool: ToolId, field: &str) -> bool {
                 .unwrap_or_default()
         })
         .contains(field)
+}
+
+/// What each operation of a tool takes, over every form of its query rows:
+/// the operations in the contract's order, and for each field, and each member
+/// of the object or list items it holds (`filters.state`), the ones whose rows
+/// may hold it. Empty for a tool without operations.
+#[derive(Default)]
+pub(crate) struct Operations {
+    pub(crate) all: Vec<&'static str>,
+    taken_by: HashMap<String, Vec<&'static str>>,
+}
+
+impl Operations {
+    /// The operations whose rows may hold `field`; empty when none does.
+    pub(crate) fn taking(&self, field: &str) -> &[&'static str] {
+        self.taken_by.get(field).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// `tool`'s [`Operations`], read once from its contract.
+pub(crate) fn operations(tool: ToolId) -> &'static Operations {
+    static OPERATIONS: [OnceLock<Operations>; ToolId::ALL.len()] =
+        [const { OnceLock::new() }; ToolId::ALL.len()];
+    OPERATIONS[tool.index()].get_or_init(|| {
+        let Ok(contract) = super::tool_contract(tool) else {
+            return Operations::default();
+        };
+        let schema = &contract["querySchema"];
+        let defs = &schema["$defs"];
+        let mut found = Operations::default();
+        let add = |list: &mut Vec<&'static str>, operation| {
+            if !list.contains(&operation) {
+                list.push(operation);
+            }
+        };
+        for form in members(schema, defs, |schema| schema.get("properties"))
+            .into_iter()
+            .filter_map(Value::as_object)
+        {
+            let Some(operation) = form.get("operation") else {
+                continue;
+            };
+            let operation = resolve_ref(operation, defs);
+            let literals = operation["enum"].as_array().into_iter().flatten();
+            for operation in literals
+                .chain(operation.get("const"))
+                .filter_map(Value::as_str)
+            {
+                add(&mut found.all, operation);
+                for (field, schema) in form.iter().filter(|(_, schema)| !forbids(schema)) {
+                    add(found.taken_by.entry(field.clone()).or_default(), operation);
+                    let items = item_schemas(schema, defs);
+                    for member in items
+                        .into_iter()
+                        .chain([schema])
+                        .flat_map(|schema| property_names(schema, defs))
+                    {
+                        let member = format!("{field}.{member}");
+                        add(found.taken_by.entry(member).or_default(), operation);
+                    }
+                }
+            }
+        }
+        found
+    })
 }
 
 #[must_use]

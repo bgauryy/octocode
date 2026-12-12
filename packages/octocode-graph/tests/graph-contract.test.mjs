@@ -22,15 +22,17 @@ function answer(command,args){
   const maxima={unresolved:19,witnesses:17,symbols:11};
   return {querySchema:{$defs:{Targets:{type:'array',maxItems:operation===process.env.TEST_BAD_SCHEMA?0:maxima[operation]}},properties:{target:{anyOf:[{type:'string'},{$ref:'#/$defs/Targets'}]}}}};
 }
+// Without --json the engine prints the text an agent reads, which no program parses.
+const reply=(command,args)=>args.includes('--json')?JSON.stringify(answer(command,args)):'Legend: key?: optional';
 cp.execFileSync=(command,args)=>{
   if(command!==source)throw Error('Pinned schema reads must start before any waits for another');
-  return JSON.stringify(answer(command,args));
+  return reply(command,args);
 };
 cp.execFile=(command,args,options,callback)=>{
   seen.push(args);
   const finish=()=>process.env.TEST_BAD_SCHEMA==='error' && args.includes('operation=symbols')
     ? callback(Error('native exit'),JSON.stringify({error:'selected schema refused'}),'')
-    : callback(null,JSON.stringify(answer(command,args)),'');
+    : callback(null,reply(command,args),'');
   if(command===source)queueMicrotask(finish);
   else {pending.push(finish);if(pending.length===5)for(const done of pending.toReversed())queueMicrotask(done);}
   return {};
@@ -118,7 +120,7 @@ test(
             octocode([
               'localSearch',
               '--json',
-              JSON.stringify({ queries: [{ path: root, matchString: term }] }),
+              JSON.stringify({ queries: [{ rgCommand: 'rg ' + term + " '" + root + "'" }] }),
             ])
           )
         )

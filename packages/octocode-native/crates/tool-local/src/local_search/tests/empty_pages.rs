@@ -95,45 +95,6 @@ fn pattern_lists_report_the_first_invalid_entry() {
 }
 
 #[test]
-fn file_terms_filter_the_whole_file_and_preserve_an_empty_result() {
-    let files = [
-        ("a.rs", "needle\nuse tokio;\n"),
-        ("b.rs", "needle\nuse tokio;\nuse async_std;\n"),
-        ("c.rs", "needle\n"),
-    ];
-    let found = search_fixture(
-        &files,
-        ls_query(
-            json_fixture(
-                r#"{
-                    "matchString": ["needle"],
-                    "fileHas": ["tokio"],
-                    "fileLacks": ["async_std"]
-                }"#,
-            ),
-            None,
-        ),
-    );
-    assert_eq!(
-        found["files"].as_array().expect("files").len(),
-        1,
-        "{found}"
-    );
-    assert_eq!(found["files"][0]["path"], "a.rs");
-    let empty = search_fixture(
-        &files,
-        ls_query(
-            json_fixture(r#"{"matchString": ["needle"], "fileHas": ["absent"]}"#),
-            None,
-        ),
-    );
-    assert!(
-        empty["files"].as_array().is_none_or(Vec::is_empty),
-        "{empty}"
-    );
-}
-
-#[test]
 fn missing_path_offers_an_executable_listing_of_the_nearest_parent() {
     let root = tempfile::tempdir().expect("fixture");
     fs::create_dir(root.path().join("src")).expect("directory");

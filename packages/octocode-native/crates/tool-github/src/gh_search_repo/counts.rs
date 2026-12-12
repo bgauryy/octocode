@@ -1,8 +1,9 @@
-//! Counts GitHub's GraphQL API states without listing rows: a search's matches
-//! under several qualifier strings, and the repositories an owner listing
-//! walks. A count is evidence beside the page, never a page: a failed or
-//! refused read states none.
-use octocode_contract_types::GitHubArchive;
+//! Counts GitHub's GraphQL API states without listing rows: the matches of
+//! several searches, and the repositories an owner listing walks. They spend
+//! GraphQL points, never one of the repository searches a minute allows. A
+//! count is evidence beside the page, never a page: a failed or refused read
+//! states none.
+use octocode_contract_types::KeptRepositories;
 use octocode_github::{GitHubProvider, ProviderError, RequestContext};
 use serde_json::{Value, json};
 
@@ -66,16 +67,16 @@ pub(super) async fn search_counts(
 pub(super) async fn owner_repositories(
     provider: &GitHubProvider,
     owner: &str,
-    archive: GitHubArchive,
+    archive: KeptRepositories,
     context: &RequestContext,
 ) -> Result<Option<usize>, ProviderError> {
     if !provider.transport.graphql_available(context) {
         return Ok(None);
     }
     let archived = match archive {
-        GitHubArchive::Exclude => ", isArchived: false",
-        GitHubArchive::Only => ", isArchived: true",
-        GitHubArchive::Include => "",
+        KeptRepositories::Exclude => ", isArchived: false",
+        KeptRepositories::Only => ", isArchived: true",
+        KeptRepositories::Include => "",
     };
     let document = format!(
         "query($login: String!) {{ viewer {{ login }} repositoryOwner(login: $login) {{ __typename \

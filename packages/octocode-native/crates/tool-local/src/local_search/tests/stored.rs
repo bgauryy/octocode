@@ -83,15 +83,16 @@ fn same_size_rewrites_invalidate_content_and_count_continuations() {
         settle();
         let (policy, security) = policy_for(root.path());
         let q = ls_query(
-            serde_json::json!({"path":root.path(),"matchString":["needle"],"view":view,"sort":{"by":"path","order":"asc"},"limit":2}),
+            serde_json::json!({"path":root.path(),"matchString":["needle"],"view":view,"sort":{"by":"path","order":"asc"}}),
             None,
         );
-        let first = search_in(&q, &policy, &security, Some(1000)).expect("first page");
+        // The smallest window: one row or file entry a page.
+        let first = search_in(&q, &policy, &security, Some(1)).expect("first page");
         let continued = crate::test_support::next_page(&first).expect("a second page");
         let path = root.path().join("m00.ts");
         let source = fs::read_to_string(&path).expect("source");
         rewrite_keeping_stamp(&path, &source.replace("needle", "nEEdle"));
-        let error = search_in(&continued, &policy, &security, Some(1000))
+        let error = search_in(&continued, &policy, &security, Some(1))
             .expect_err("a rewrite must not mix evidence");
         assert_eq!(error.code, ErrorCode::StaleSnapshot, "{view}: {error:?}");
     }

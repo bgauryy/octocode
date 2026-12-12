@@ -87,7 +87,7 @@ async fn the_server_answers_byte_for_byte_like_an_in_process_call() {
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async {
-            let input = json_fixture(r#"{"queries": [{"matchString": ["alpha"], "path": "."}]}"#);
+            let input = json_fixture(r#"{"queries": [{"rgCommand": "rg -i alpha"}]}"#);
             // The in-process answers come first: a server idle for its
             // 300 ms while one runs would stop before the next call.
             let mut calls = Vec::new();
@@ -177,7 +177,7 @@ async fn a_slow_runtime_build_holds_up_no_other_call() {
             let server = tokio::task::spawn_local(async move {
                 serve_on(listener, &server_daemon, Duration::from_millis(300), || {}).await;
             });
-            let input = json_fixture(r#"{"queries": [{"matchString": ["alpha"], "path": "."}]}"#);
+            let input = json_fixture(r#"{"queries": [{"rgCommand": "rg -i alpha"}]}"#);
             let warm = fixture.dir("a");
             fixture
                 .ask(&socket, &warm, "localSearch", &input, true)
@@ -262,7 +262,7 @@ async fn a_stopped_server_finishes_the_calls_it_took() {
                 })
                 .await;
             });
-            let input = json_fixture(r#"{"queries": [{"matchString": ["alpha"], "path": "."}]}"#);
+            let input = json_fixture(r#"{"queries": [{"rgCommand": "rg -i alpha"}]}"#);
             let (taken, ()) = tokio::join!(
                 fixture.ask(&socket, &slow, "localSearch", &input, true),
                 async {
@@ -304,8 +304,7 @@ async fn a_server_whose_socket_is_gone_or_replaced_leaves() {
                     })
                     .await;
                 });
-                let input =
-                    json_fixture(r#"{"queries": [{"matchString": ["alpha"], "path": "."}]}"#);
+                let input = json_fixture(r#"{"queries": [{"rgCommand": "rg -i alpha"}]}"#);
                 let (taken, ()) = tokio::join!(
                     fixture.ask(&socket, &slow, "localSearch", &input, true),
                     async {
@@ -366,7 +365,7 @@ async fn a_request_made_under_another_process_environment_falls_back() {
             let server = tokio::task::spawn_local(async move {
                 serve_on(listener, &server_daemon, Duration::from_millis(300), || {}).await;
             });
-            let input = json_fixture(r#"{"queries": [{"matchString": ["alpha"], "path": "."}]}"#);
+            let input = json_fixture(r#"{"queries": [{"rgCommand": "rg -i alpha"}]}"#);
             let cwd = fixture.dir("a");
             let env = served_env(fixture.env.clone());
             let identity = fixture.identity(&cwd);
@@ -411,7 +410,7 @@ async fn an_mcp_request_is_its_own_runtime_with_mcp_policy_and_bytes() {
     let daemon = std::rc::Rc::new(Daemon::new(socket.clone()));
     tokio::task::LocalSet::new()
         .run_until(async {
-            let input = json_fixture(r#"{"queries": [{"matchString": ["alpha"], "path": "."}]}"#);
+            let input = json_fixture(r#"{"queries": [{"rgCommand": "rg -i alpha"}]}"#);
             let cwd = fixture.dir("a");
             // The in-process answers come first: a server idle for its
             // 300 ms while one runs would stop before the next call.
@@ -489,7 +488,7 @@ async fn an_mcp_request_is_answered_in_the_sessions_result_format() {
     let daemon = std::rc::Rc::new(Daemon::new(socket.clone()));
     tokio::task::LocalSet::new()
         .run_until(async {
-            let input = json_fixture(r#"{"queries": [{"matchString": ["alpha"], "path": "."}]}"#);
+            let input = json_fixture(r#"{"queries": [{"rgCommand": "rg -i alpha"}]}"#);
             let cwd = fixture.dir("a");
             // The in-process answer comes first: a server idle for its
             // 300 ms while one runs would stop before the call.
@@ -666,7 +665,7 @@ async fn request_socket_metadata_syscalls_are_debounced_until_refresh_window() {
             let server = tokio::task::spawn_local(async move {
                 serve_on(listener, &server_daemon, Duration::from_millis(300), || {}).await;
             });
-            let input = json_fixture(r#"{"queries": [{"matchString": ["alpha"], "path": "."}]}"#);
+            let input = json_fixture(r#"{"queries": [{"rgCommand": "rg -i alpha"}]}"#);
             let cwd = fixture.dir("a");
 
             for step in 0..10u64 {

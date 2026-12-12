@@ -102,12 +102,13 @@ impl GitHubServices {
                 {
                     return Ok(withheld_file(path));
                 }
+                let fallback = crate::runtime::dispatch::regex_fallback(query);
                 let query = typed!(GhGetFileContentQuery);
                 let shaping = gh_get_file_content::Shaping {
                     security: security.clone(),
                     context: context.clone(),
                 };
-                match gh_get_file_content::run(
+                match gh_get_file_content::run_with(
                     &self.provider,
                     &query,
                     request,
@@ -117,6 +118,7 @@ impl GitHubServices {
                     // policy withholds is refused as a read of it is, before
                     // any of its bytes are asked for.
                     &|target| paths.withholds_repository_file(target),
+                    &fallback,
                 )
                 .await
                 {

@@ -120,7 +120,7 @@ async fn host_options_environment_controls_embedded_tool_availability() {
         ..HostOptions::default()
     })
     .expect("embedded runtime with explicit environment");
-    assert!(runtime.is_available("astSearch"));
+    assert!(runtime.is_available("structureSearch"));
     let catalog = runtime.catalog();
     {
         let name = "ghCloneRepo";

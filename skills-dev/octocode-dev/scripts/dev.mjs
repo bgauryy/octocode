@@ -130,6 +130,10 @@ const TASKS = {
     'Re-record the provider answers native mocks replay, live, read-only and public (test-utils/provider-answers; needs build:dev; [id,...])',
     [script('providers/record.mjs')],
   ],
+  tape: [
+    'Run a command with every GitHub and registry answer from disk; a request not stored yet is asked once and kept ([--offline|--refresh] [--log <file>] -- <command...>; --shapes [text] shows each stored endpoint and its fields)',
+    [script('providers/tape.mjs')],
+  ],
   check: [
     'Fast local static check: oxlint baseline, rustfmt, the clippy ratchet, the native crates under release features (no test-support: what a release build compiles), every other workspace lint:own and typecheck, in parallel. No build, no tests: pair it with a focused test',
     [
@@ -164,23 +168,6 @@ const TASKS = {
   walk: [
     "Follow every top-level next of one CLI call to its end; checks termination, no repeated page or cursor, and that each query index rebuilds from its parts once; exit 1 on a violation (<tool> '<json>' [--bin <pin>] [--max-pages N] [--out FILE])",
     [script('walk.mjs')],
-  ],
-  bench: [
-    'Benchmark harness on a round manifest (packages/octocode-benchmark/harness): run starts the sessions, judge grades them blind, analyze prints paired ratios with intervals and the ledger, replay compares the evidence two pinned binaries return, test runs the harness tests (<run|judge|analyze|replay|test> <manifest> [options]; each takes --help)',
-    [
-      [
-        'node',
-        [
-          path.join(
-            ROOT,
-            'packages',
-            'octocode-benchmark',
-            'harness',
-            'bench.mjs'
-          ),
-        ],
-      ],
-    ],
   ],
   slots: [
     'Who holds each machine-wide Rust build slot now (pid, lane, command, time held)',
@@ -343,6 +330,18 @@ if (!TASKS[task]) {
   console.error(`Unknown task "${task}".\n`);
   help();
   process.exit(1);
+}
+
+// Only these scripts answer --help themselves. Any other task would ignore the flag and do its work
+// (build, clean, regenerate), so it prints its own line instead. A flag after -- is the program's.
+const ANSWERS_HELP = ['e2e', 'walk', 'pin', 'lint:rust'];
+const ownArgs = extra.includes('--') ? extra.slice(0, extra.indexOf('--')) : extra;
+if (
+  ownArgs.some(arg => arg === '--help' || arg === '-h') &&
+  !ANSWERS_HELP.includes(task)
+) {
+  console.log(`dev ${task}: ${TASKS[task][0]}`);
+  process.exit(0);
 }
 
 let steps;

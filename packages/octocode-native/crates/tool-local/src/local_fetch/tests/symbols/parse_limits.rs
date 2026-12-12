@@ -52,7 +52,7 @@ fn code_as_large_as_a_whole_read_still_outlines() {
 }
 
 /// One outline: the localFetch outline renders the declarations document
-/// astSearch symbols lists. A line nested past every parser's stack keeps
+/// structureSearch symbols lists. A line nested past every parser's stack keeps
 /// the file's real declaration, costs no more than that document, and says
 /// which lane read the file.
 #[test]

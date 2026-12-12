@@ -64,8 +64,20 @@ core Zod schemas ── buildEnforcementContractIr ──▶ contract/tool-contr
       ├── buildNativeParityFixtures ─────────────▶ contract/contract-fixtures.json├─ embedded by
       └── tool-contract/bundle.ts ──▶ contract/tool-types.schema.json             │  build.rs, in place
             └── tool-contract/rust.ts (typify) ▶ contract/tool_types.rs ──────────┤
-                                               contract/tool_types_base.rs ─────┘
+                                               contract/tool_types_base.rs ───────┤
+core Zod schemas ── tool-contract/presentation.ts
+      └── octocode-lean-protocols ───────────────▶ contract/cli-presentation.json ┘
 ```
+
+**What an agent reads is written by `@octocodeai/octocode-lean-protocols`**, the
+workspace package. `presentation.ts` passes every schema through it: the JSON
+Schema an MCP host lists (`simplifyJsonSchema`, with limits and the refusal of
+unknown keys kept as keywords), and the compact signature that the CLI's
+`schema` views and the MCP contract resources show (`renderSignature`).
+`tests/lean-mcp-schemas.test.ts` fails when a listed schema is not that
+package's output or means something else than core's schema;
+`tests/lean-signatures.test.ts` does the same for signatures. Native still
+validates each call with the full contract in `tool-contract.json`.
 
 Native keeps no copy, pin, or regeneration script: cargo reruns `build.rs`
 when `contract/` changes, and the build fails if the files disagree on the
@@ -90,7 +102,7 @@ core left unnamed, fail generation.
 so the bundle states both precisely: a string `const` becomes a one-value
 `enum` (enforced), and `anyOf` over closed objects becomes `oneOf` (an enum).
 When branches share a discriminator value, variants are named from it
-(`AstSearchQueryMatchPattern` / `…MatchRule`). Maps are `BTreeMap`
+(`GraphQueryImpactTarget` / `…ImpactChanged`). Maps are `BTreeMap`
 (deterministic). Boolean `const`s remain a contract-validator check.
 
 **Derives by role.** Every generated type derives `Serialize`. `Deserialize` is

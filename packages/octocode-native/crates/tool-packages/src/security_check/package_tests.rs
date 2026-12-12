@@ -435,18 +435,6 @@ async fn an_unlisted_version_osv_does_not_match_stays_a_failed_lookup() {
     }
 }
 
-/// A range is checked at its newest match only, and says so.
-#[test]
-fn a_range_says_only_its_newest_match_was_checked() {
-    let said = range_warning(Some("^4.17.0"), Some("4.18.1")).expect("warned");
-    assert!(said.contains("only 4.18.1"), "{said}");
-    assert!(range_warning(Some("4.x"), Some("4.18.1")).is_some());
-    assert!(range_warning(Some(">=4, <5"), Some("4.18.1")).is_some());
-    assert_eq!(range_warning(Some("4.18.1"), Some("4.18.1")), None);
-    assert_eq!(range_warning(Some("v1.2.3"), Some("1.2.3")), None);
-    assert_eq!(range_warning(None, Some("4.18.1")), None);
-}
-
 /// OSV keys Go by module: a package path resolves to its module first.
 #[tokio::test]
 async fn a_go_package_path_sends_its_module() {

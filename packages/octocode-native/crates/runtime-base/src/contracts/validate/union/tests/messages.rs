@@ -326,7 +326,7 @@ fn a_request_field_inside_a_query_names_where_it_goes_and_nothing_else() {
             json_fixture(
                 r#"{
                     "queries": [
-                        {"path": "src", "matchString": ["x"], "responseChars": 900}
+                        {"rgCommand": "rg x src", "responseChars": 900}
                     ]
                 }"#,
             ),
@@ -372,7 +372,7 @@ fn a_missing_selector_names_the_value_the_sent_fields_require() {
 
 /// A row without its selector matched no form, so an unknown field's
 /// repair is not one guessed form's field list: a field another row field
-/// declares (astSearch `rule.pattern`) is named with its owner, and any
+/// declares (structureSearch `rule.pattern`) is named with its owner, and any
 /// other unknown field lists the fields of every form.
 #[test]
 fn an_unknown_field_in_a_row_without_its_selector_names_every_form() {
@@ -382,12 +382,12 @@ fn an_unknown_field_in_a_row_without_its_selector_names_every_form() {
             .to_string()
     };
     let nested = details(
-        "astSearch",
+        "structureSearch",
         json_fixture(r#"{"path": "src", "pattern": "fn $F()"}"#),
     );
     assert!(nested.contains("'pattern' is a field of rule"), "{nested}");
     let unknown = details(
-        "astSearch",
+        "structureSearch",
         json_fixture(r#"{"path": "src", "zzqqField": 1}"#),
     );
     for field in ["rule", "symbolFilter", "line"] {
@@ -430,7 +430,7 @@ fn a_field_of_an_array_s_elements_names_the_array_and_its_element() {
 #[test]
 fn a_wrong_value_leads_over_a_missing_operation() {
     let error = prepare_rows(
-        "astSearch",
+        "structureSearch",
         json_fixture(
             r#"{
                 "queries": [{"path": ".", "rule": {"kind": "x", "nthChild": "y"}}]
@@ -439,7 +439,7 @@ fn a_wrong_value_leads_over_a_missing_operation() {
     )
     .expect_err("no operation, bad nthChild");
     let rendered =
-        crate::contracts::format_input_error("astSearch", &error, &serde_json::Value::Null);
+        crate::contracts::format_input_error("structureSearch", &error, &serde_json::Value::Null);
     assert_eq!(
         rendered["error"],
         r#"queries.0.rule.nthChild: "y" is not a valid value for nthChild: invalid nthChild position: expected an integer or An+B formula"#,
@@ -462,12 +462,12 @@ fn a_wrong_value_leads_over_a_missing_operation() {
 #[test]
 fn a_missing_operation_leads_when_no_value_is_wrong() {
     let error = prepare_rows(
-        "astSearch",
+        "structureSearch",
         json_fixture(r#"{"queries": [{"path": ".", "rule": {"kind": "x"}}]}"#),
     )
     .expect_err("no operation");
     let rendered =
-        crate::contracts::format_input_error("astSearch", &error, &serde_json::Value::Null);
+        crate::contracts::format_input_error("structureSearch", &error, &serde_json::Value::Null);
     assert!(
         rendered["error"]
             .as_str()

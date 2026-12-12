@@ -46,10 +46,10 @@ fn unresolved_anchors_preserve_requested_spelling_and_offer_explicit_related_wor
 
 /// An anchor that resolves to nothing leads to the two ways of finding the
 /// line, each as a call that runs as given: a localSearch of the file for the
-/// spelling and an astSearch of its declarations for the name, whether the
+/// spelling and a structureSearch of its declarations for the name, whether the
 /// line is past the end of the file or the name is not spelled near it.
 #[test]
-fn unresolved_anchors_lead_to_localsearch_and_astsearch_for_the_line() {
+fn unresolved_anchors_lead_to_localsearch_and_structuresearch_for_the_line() {
     for (name, line, source) in [
         ("foo", 99, "function foo() {}\n\n\nfoo();\nfoo();\n"),
         ("nothere", 1, "function foo() {}\n"),
@@ -80,7 +80,7 @@ fn unresolved_anchors_lead_to_localsearch_and_astsearch_for_the_line() {
                 .is_some_and(|pattern| pattern.contains(name)),
             "{row}"
         );
-        let symbols = &lead("astSearch")["input"]["queries"][0];
+        let symbols = &lead("structureSearch")["input"]["queries"][0];
         assert_eq!(symbols["operation"], "symbols", "{row}");
         assert_eq!(symbols["path"], "/repo/a.ts", "{row}");
         assert_eq!(symbols["symbolFilter"]["terms"], json!([name]), "{row}");
@@ -93,7 +93,7 @@ fn unresolved_anchors_lead_to_localsearch_and_astsearch_for_the_line() {
         }
         let hint = row["hints"].to_string();
         assert!(
-            hint.contains("localSearch") && hint.contains("astSearch"),
+            hint.contains("localSearch") && hint.contains("structureSearch"),
             "{row}"
         );
     }

@@ -89,7 +89,7 @@ async fn search_walks_reach_every_hit_once_with_source_coordinates() {
             // ride the first part and the hits of later parts index them.
             let declared =
                 std::cell::RefCell::new(std::collections::BTreeMap::<String, Value>::new());
-            let rows=walk(&runtime,mcp,"localSearch",json!({"path":workspace.workspace,"matchString":["needle"],"contextLines":{"before":0,"after":0}}),budget,|value| {
+            let rows=walk(&runtime,mcp,"localSearch",json!({"rgCommand":format!("rg -i -B 0 -A 0 needle '{}'",workspace.workspace.display())}),budget,|value| {
                 let mut rows=Vec::new();
                 for result in value["results"].as_array().expect("results") {
                     for file in result["data"]["files"].as_array().into_iter().flatten() {

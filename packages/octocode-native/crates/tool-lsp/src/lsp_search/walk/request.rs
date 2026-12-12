@@ -3,7 +3,7 @@
 
 use super::Expansion;
 use super::bfs::Walk;
-use super::caller_names::{ClassFacts, name_module_callers};
+use super::caller_names::{FileFacts, name_module_callers};
 use super::compact::{CALLER_PATH, call_items_page, compact_calls, state_call_end_lines};
 use super::importer_recovery::{ImporterRecovery, IncomingRecovery};
 use super::nodes::NodeKeys;
@@ -229,7 +229,7 @@ pub(in crate::lsp_search) async fn hierarchy(
     let mut verified = None;
     let mut importer_failures = RequestFailures::default();
     let mut anchor_answered = HashSet::new();
-    let mut class_facts = ClassFacts::default();
+    let mut file_facts = FileFacts::default();
     let bounds = super::HierarchyBounds::for_window(budget);
     for &expansion in expansions {
         let mut walk = Walk::with_bounds(paths, &walked, expansion, depth, bounds);
@@ -248,7 +248,7 @@ pub(in crate::lsp_search) async fn hierarchy(
                 sent_before,
             };
             let Some(recovered) = incoming
-                .run(client, sources, cancel, &mut walk, &mut class_facts)
+                .run(client, sources, cancel, &mut walk, &mut file_facts)
                 .await?
             else {
                 return Ok((snapshot_changed(query), None));
@@ -261,11 +261,18 @@ pub(in crate::lsp_search) async fn hierarchy(
         let mut walk = walk.finish(client, cancel).await?;
         if expansion == Expansion::IncomingCalls {
             walk.edges =
-                name_module_callers(client, std::mem::take(&mut walk.edges), cancel).await?;
+                name_module_callers(
+                client,
+                std::mem::take(&mut walk.edges),
+                &mut file_facts,
+                sources,
+                cancel,
+            )
+            .await?;
         }
         for edge in &walk.edges {
             let narrowed = if expansion == Expansion::IncomingCalls {
-                class_facts.narrow(edge, sources).await
+                file_facts.narrow(edge, sources).await
             } else {
                 None
             };

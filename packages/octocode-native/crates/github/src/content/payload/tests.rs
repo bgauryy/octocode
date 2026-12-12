@@ -40,8 +40,12 @@ fn a_submodule_marker_takes_precedence_over_the_file_type() {
 
 #[test]
 fn a_null_submodule_url_does_not_reclassify_a_regular_file() {
-    let body = br#"{"type":"file","submodule_git_url":null,"encoding":"base64","content":""}"#;
-    assert!(parse_content_payload(body, "empty.rs").is_ok());
+    let body = br#"{"type":"file","submodule_git_url":null,"encoding":"base64","content":"aGk="}"#;
+    let payload = parse_content_payload(body, "hi.rs").expect("a file");
+    assert_eq!(
+        decode_content(payload.encoding.as_deref(), payload.content).expect("content"),
+        b"hi"
+    );
 }
 
 #[test]

@@ -51,7 +51,7 @@ fn row(source: Value) -> Value {
 }
 
 fn search(path: &str) -> Value {
-    json!({"tool":"localSearch","query":{"path":path,"matchString":["needle"]}})
+    json!({"tool":"localSearch","query":{"rgCommand": format!("rg -i needle {path}")}})
 }
 
 /// Runs an emitted call unchanged.

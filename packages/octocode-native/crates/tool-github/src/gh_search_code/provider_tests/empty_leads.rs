@@ -96,17 +96,25 @@ async fn an_empty_path_search_of_code_leads_to_the_content_search() {
     );
 }
 
-/// Keywords holding OR lead to one related call with a row per
-/// alternative, each keeping the full scope, beside the broadened search.
+/// Keywords holding OR beside a `matchString`, whose entries are already the
+/// row's alternatives, lead to one related call with a row per alternative,
+/// each keeping the full scope, beside the broadened search.
 #[tokio::test]
 async fn an_empty_or_search_leads_to_one_row_per_alternative() {
-    let out = run_empty(scoped(&["greet OR Greeter"], Some("content"))).await;
+    let beside = |mut row: serde_json::Value| {
+        row["matchString"] = json!(["zz"]);
+        row
+    };
+    let out = run_empty(beside(scoped(&["greet OR Greeter"], Some("content")))).await;
     assert_broadened(&out.data);
     let split =
         search_of(&out.data, &[&["greet"], &["Greeter"]]).unwrap_or_else(|| panic!("{}", out.data));
     assert_eq!(
         split["input"]["queries"],
-        json!([scoped(&["greet"], None), scoped(&["Greeter"], None)]),
+        json!([
+            beside(scoped(&["greet"], None)),
+            beside(scoped(&["Greeter"], None))
+        ]),
         "{}",
         out.data
     );

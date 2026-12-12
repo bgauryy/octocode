@@ -1,6 +1,7 @@
 //! ghSearchRepo: repository search, or an owner-only repository listing.
 mod access;
 mod counts;
+mod keywords;
 mod language;
 mod leads;
 pub(crate) mod lines;
@@ -18,10 +19,13 @@ use crate::gh_shared::{
     GhFailure, Rerun, lean_rows, pick_rows, rerun_renamed, search_failure, search_may_be_renamed,
     with_search_repair,
 };
-use octocode_contract_types::{GhSearchRepoQuery, GitHubArchive};
-use octocode_github::{GitHubProvider, ProviderError, RepositorySearchItem, RequestContext};
+use octocode_contract_types::{GhSearchRepoQuery, KeptRepositories};
+use octocode_github::{
+    GitHubProvider, ProviderError, ProviderErrorKind, ProviderErrorReason, RepositorySearchItem,
+    RequestContext,
+};
 use octocode_runtime_base::id::ToolId;
-use octocode_runtime_base::response::result::ToolData;
+use octocode_runtime_base::response::result::{ToolData, add_hints};
 use serde_json::{Value, json};
 
 use language::ignored_language;
@@ -31,13 +35,11 @@ use page::RepoPage;
 use rows::{repository_row, wanted_topics};
 use walk::{Candidate, SearchRead, Window};
 
-/// Exact repository page `query` reads (`operation: get`), so a batch sharing
+/// Exact repository page `query` reads ([`access::exact`]), so a batch sharing
 /// `(owner, repo)` asks `GET /repos/{owner}/{repo}` once.
 pub fn warm_repository(query: &serde_json::Value) -> Option<(String, String)> {
-    match serde_json::from_value::<GhSearchRepoQuery>(query.clone()).ok()? {
-        GhSearchRepoQuery::Get(q) => Some((q.owner.to_string(), q.repo.to_string())),
-        _ => None,
-    }
+    let query = serde_json::from_value::<GhSearchRepoQuery>(query.clone()).ok()?;
+    access::exact(&query).map(|(owner, repo)| (owner.to_owned(), repo.to_owned()))
 }
 
 /// Run one ghSearchRepo row; a page fills `window`, the row's share of the
@@ -58,11 +60,15 @@ pub async fn run(
         Err(error) => error,
     };
     // An owner listing's bare 404 is the login itself.
-    let missing_owner = owner_only(query).filter(|_| {
-        error.kind == octocode_github::ProviderErrorKind::NotFound && error.reason.is_none()
-    });
+    let missing_owner = owner_only(query)
+        .filter(|_| error.kind == ProviderErrorKind::NotFound && error.reason.is_none());
+    if let (Some(context), Some(owner), None) = (context, access::owner(query), access::repo(query))
+        && crate::gh_shared::repository_not_found(&error)
+    {
+        return unsearchable_owner(provider, error, owner, context).await;
+    }
     let window = octocode_runtime_base::response::page_windows::row_window(window);
-    let failure = with_search_repair(
+    let mut failure = with_search_repair(
         search_failure(error),
         ToolId::GhSearchRepo,
         query,
@@ -70,6 +76,11 @@ pub async fn run(
         access::owner(query),
         access::repo(query),
     );
+    if let Err(refusal) = keywords::parse(&access::keywords(query))
+        && let Some(repair) = leads::one_search_per_combination(query, refusal.searches)
+    {
+        failure.calls = Some(Box::new(json!({ "repair": repair })));
+    }
     // The message names the login; no repair lead exists for it.
     if let Some(owner) = missing_owner {
         return Err(GhFailure {
@@ -89,21 +100,53 @@ pub async fn run(
     })
 }
 
-/// Rows each provider page of a walk holds: the caller's `limit`, else the
-/// rows the page's window holds at a typical row's price
+/// An owner-wide search GitHub refuses (`422`, nothing it can search): an
+/// owner with no repository this token sees, which an empty page says as its
+/// listing does, or a login nobody has.
+async fn unsearchable_owner(
+    provider: &GitHubProvider,
+    error: ProviderError,
+    owner: &str,
+    context: &RequestContext,
+) -> Result<ToolData, GhFailure> {
+    match provider.transport.confirm_user(owner, context).await {
+        Ok(()) => {
+            let mut empty = ToolData::from(json!({ "repositories": [] }));
+            empty.status = Some("empty");
+            add_hints(&mut empty.data, [no_visible_repository(owner)]);
+            Ok(empty)
+        }
+        Err(missing) if missing.reason == Some(ProviderErrorReason::UserNotFound) => {
+            let message = crate::gh_shared::owner_not_found_message(owner);
+            Err(GhFailure::new(error, message).hint(crate::gh_shared::OWNER_SPELLING_HINT))
+        }
+        Err(_) => Err(search_failure(error)),
+    }
+}
+
+/// Rows the first provider page of each page of a walk holds: the caller's
+/// `limit`, else the rows the page's window holds at a typical row's price
 /// ([`Shape::typical_price`]), within GitHub's largest page
 /// ([`octocode_github::MAX_PER_PAGE`]). A request size, never a bound on
 /// what a page shows: a page reads on across provider pages until its
 /// window holds ([`walk::search_rows`]). One size for every page of a walk,
 /// so a provider page one page read is the request the next page reuses
-/// (the walk's journal). GitHub answers a smaller page sooner (live,
+/// (the walk's journal). GitHub answers a smaller search page sooner (live,
 /// 2026-12-04: 100 rows about 4.2 s cold, 80 about 3.3 s, 60 about 2.5 s), so
 /// a first page asks for what it can show, in one request when its rows are
-/// typical; a small `limit` keeps a small read (about 0.8 s for 10).
+/// typical; a small `limit` keeps a small read (about 0.8 s for 10). A
+/// listing's time hardly grows with its page (live, 2026-12-12: 73 rows
+/// 0.76 s, 100 rows 0.90 s) while each further page is a request of its own,
+/// so a listing without `limit`, and one that keeps only archived rows (the
+/// last of an owner's pushes), reads GitHub's largest.
 fn read_size(query: &GhSearchRepoQuery, shape: &Shape, window: usize) -> usize {
-    access::limit(query)
-        .unwrap_or_else(|| window / shape.typical_price().max(1))
-        .clamp(1, octocode_github::MAX_PER_PAGE)
+    let listing = owner_only(query).is_some();
+    match access::limit(query) {
+        Some(limit) if !listing || access::archive(query) != KeptRepositories::Only => limit,
+        None if !listing => window / shape.typical_price().max(1),
+        _ => octocode_github::MAX_PER_PAGE,
+    }
+    .clamp(1, octocode_github::MAX_PER_PAGE)
 }
 
 pub(crate) async fn execute(
@@ -112,11 +155,16 @@ pub(crate) async fn execute(
     context: &RequestContext,
     window: Option<usize>,
 ) -> Result<ToolData, ProviderError> {
-    if let GhSearchRepoQuery::Get(q) = query {
-        return exact_repository(provider, query, &q.owner, &q.repo, context).await;
+    if let Some((owner, repo)) = access::exact(query) {
+        return exact_repository(provider, query, owner, repo, context).await;
     }
-    crate::gh_shared::reject_boolean_keywords(&access::keywords(query))?;
     leads::reject_qualifier_keywords(&access::keywords(query))?;
+    if let Err(refusal) = keywords::parse(&access::keywords(query)) {
+        return Err(ProviderError::new(
+            ProviderErrorKind::Validation,
+            refusal.message,
+        ));
+    }
     let offset = access::row_offset(query);
     // `limit` sizes every page, a cursor page as the first.
     let limit = access::limit(query);
@@ -151,45 +199,58 @@ pub(crate) async fn execute(
         }
     }
     let walked = Walked::of(read?, offset, &shape)?;
-    // Both follow-ups read only this page: they are asked side by side.
-    let language = async {
-        match walked.search {
-            Some(search) => {
-                ignored_language(provider, query, &walked.rows, search.matched, context).await
-            }
-            None => None,
+    let empty = walked.rows.is_empty() && !walked.past_end() && !walked.capped();
+    let (ignored_language, widening) = match walked.search {
+        // Only a complete answer is worth asking wider.
+        Some(_) if empty && !walked.incomplete => (
+            None,
+            widening(provider, leads::wider_searches(query), context).await?,
+        ),
+        Some(_) => (
+            ignored_language(provider, query, &walked.rows, context).await,
+            None,
+        ),
+        // A listing reads wider only past rows its filter left out.
+        None if empty && !walked.filtered.is_empty() => {
+            (None, leads::widening(leads::wider_searches(query), &[]))
         }
+        None => (None, None),
     };
-    // The rest past GitHub's window, split by count: the first page states
-    // the cap and carries the way past it.
-    let split = async {
-        match walked.search {
-            Some(search) if offset == 0 && search.matched > search.reachable => {
-                leads::split_by_count(
-                    query,
-                    search.matched,
-                    leads::split_moment(octocode_runtime_base::civil_date::unix_secs()),
-                    |terms| async move {
-                        counts::search_counts(provider, terms, context)
-                            .await
-                            .unwrap_or_default()
-                    },
-                )
-                .await
-            }
-            _ => None,
-        }
-    };
-    let (ignored_language, split) = futures_util::future::join(language, split).await;
+    // The rest past GitHub's window: the first page states the cap and
+    // carries the way past it.
+    let split = (offset == 0 && walked.capped())
+        .then(|| {
+            let now = octocode_runtime_base::civil_date::unix_secs();
+            leads::split_by_creation(query, leads::split_moment(now))
+        })
+        .flatten();
     let page = Page {
         query,
         walked: &walked,
         ignored_language,
         split,
+        widening,
         shape: &shape,
     };
     let count = page.fit(window, limit);
     Ok(page.build(count))
+}
+
+/// The wider `searches` of an empty one, counted by one GraphQL request so
+/// the page offers only those that match something.
+async fn widening(
+    provider: &GitHubProvider,
+    searches: Vec<leads::Wider>,
+    context: &RequestContext,
+) -> Result<Option<leads::Widening>, ProviderError> {
+    let terms = searches.iter().map(|search| search.terms.clone()).collect();
+    let counts = counts::search_counts(provider, terms, context).await?;
+    Ok(leads::widening(searches, &counts))
+}
+
+/// An owner GitHub knows with nothing this token can list.
+fn no_visible_repository(owner: &str) -> String {
+    format!("`{owner}` exists but lists no repositories visible to this token; no filter hid any.")
 }
 
 /// What one page read: a search's rows and facts, or an owner listing's.
@@ -268,7 +329,7 @@ impl Shape {
             .filter(|field| Some(*field) != sorted)
             .collect::<Vec<_>>();
         // Under `archive:"only"` every row is archived: the request says it.
-        if access::archive(query) == GitHubArchive::Only {
+        if access::archive(query) == KeptRepositories::Only {
             detail.push("archived");
         }
         Self {
@@ -478,6 +539,7 @@ struct Page<'a> {
     walked: &'a Walked,
     ignored_language: Option<String>,
     split: Option<Value>,
+    widening: Option<leads::Widening>,
     shape: &'a Shape,
 }
 
@@ -572,7 +634,7 @@ impl Page<'_> {
         // repositories it left out offers the same listing including them:
         // the recovery of an empty row (a row with repositories is the
         // answer).
-        if access::archive(query) == GitHubArchive::Exclude
+        if access::archive(query) == KeptRepositories::Exclude
             && page.archive_filtered > 0
             && count == 0
         {
@@ -592,9 +654,8 @@ impl Page<'_> {
         let empty = count == 0;
         let mut output = repository_output(
             value,
-            query,
+            self.widening.as_ref(),
             empty && next.is_none() && !past_end,
-            walked.incomplete,
             (walked.capped(), self.split.clone()),
         );
         // The owner exists (the listing answered) and lists nothing, with no
@@ -605,19 +666,14 @@ impl Page<'_> {
             && !walked.listing_more
             && walked.filtered.is_empty();
         if owner_has_no_repositories && let Some(owner) = access::owner(query) {
-            octocode_runtime_base::response::result::add_hints(
-                &mut output.data,
-                [format!(
-                    "`{owner}` exists but lists no repositories visible to this token; no filter hid any."
-                )],
-            );
+            add_hints(&mut output.data, [no_visible_repository(owner)]);
         }
         output
     }
 }
 
-/// `owner`+`repo` alone: that repository's row, with its default branch, from the
-/// repository endpoint; no search request and no page.
+/// `owner`+`repo` alone ([`access::exact`]): that repository's row, with its
+/// default branch, from the repository endpoint; no search request and no page.
 async fn exact_repository(
     provider: &GitHubProvider,
     query: &GhSearchRepoQuery,

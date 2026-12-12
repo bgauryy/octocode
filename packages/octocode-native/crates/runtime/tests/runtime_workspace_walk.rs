@@ -1,5 +1,5 @@
 //! Cross-tool `Watch`-proven directory walk sharing (`workspace_walk`):
-//! `structureSearch` (`files` & `tree`), `localSearch`, `astSearch` (`match`
+//! `structureSearch` (`files` & `tree`), `localSearch`, `structureSearch` (`match`
 //! & `symbols`), and `lspSearch` (`locateSymbol`) share a single physical OS
 //! directory walk over a settled workspace in both directions and invalidate
 //! immediately when the tree or `.gitignore` changes.
@@ -95,7 +95,7 @@ async fn all_four_local_tools_share_one_physical_walk_and_invalidate_on_fs_chang
         .run(
             "ws-4".into(),
             "localSearch".into(),
-            json!({ "queries": [{ "path": ".", "matchString": ["shared_target"] }] }),
+            json!({ "queries": [{ "rgCommand": "rg -i shared_target ." }] }),
         )
         .await
         .expect("localSearch")
@@ -110,15 +110,15 @@ async fn all_four_local_tools_share_one_physical_walk_and_invalidate_on_fs_chang
     );
     assert_eq!(physical_walks_under(root) - before, 1);
 
-    // 4. `astSearch` (`match` + `symbols`) replays the same snapshot with zero new walks.
+    // 4. `structureSearch` (`match` + `symbols`) replays the same snapshot with zero new walks.
     let a_match = runtime
         .run(
             "ws-5".into(),
-            "astSearch".into(),
+            "structureSearch".into(),
             json!({ "queries": [{ "operation": "match", "path": ".", "rule": { "pattern": "pub fn $NAME() -> usize { $$$ }" } }] }),
         )
         .await
-        .expect("astSearch match")
+        .expect("structureSearch match")
         .structured_content
         .into_value();
     assert_eq!(
@@ -133,11 +133,11 @@ async fn all_four_local_tools_share_one_physical_walk_and_invalidate_on_fs_chang
     let a_symbols = runtime
         .run(
             "ws-6".into(),
-            "astSearch".into(),
+            "structureSearch".into(),
             json!({ "queries": [{ "operation": "symbols", "path": ".", "symbolFilter": { "terms": ["sharedHelper"] } }] }),
         )
         .await
-        .expect("astSearch symbols")
+        .expect("structureSearch symbols")
         .structured_content
         .into_value();
     assert_eq!(
@@ -180,7 +180,7 @@ async fn all_four_local_tools_share_one_physical_walk_and_invalidate_on_fs_chang
         .run(
             "ws-8".into(),
             "localSearch".into(),
-            json!({ "queries": [{ "path": ".", "matchString": ["brand_new_symbol"] }] }),
+            json!({ "queries": [{ "rgCommand": "rg -i brand_new_symbol ." }] }),
         )
         .await
         .expect("localSearch after add")
@@ -234,7 +234,7 @@ async fn local_index_store_persists_source_free_shards_and_preserves_masked_coun
         .run(
             "idx-1".into(),
             "localSearch".into(),
-            json!({ "queries": [{ "path": ".", "matchString": ["unique_clean_marker_alpha"] }] }),
+            json!({ "queries": [{ "rgCommand": "rg -i unique_clean_marker_alpha ." }] }),
         )
         .await
         .expect("warm localSearch")
@@ -293,7 +293,7 @@ async fn local_index_store_persists_source_free_shards_and_preserves_masked_coun
         .run(
             "idx-2".into(),
             "localSearch".into(),
-            json!({ "queries": [{ "path": ".", "matchString": ["unique_clean_marker_alpha"] }] }),
+            json!({ "queries": [{ "rgCommand": "rg -i unique_clean_marker_alpha ." }] }),
         )
         .await
         .expect("cold localSearch")

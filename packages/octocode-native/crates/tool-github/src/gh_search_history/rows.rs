@@ -60,9 +60,15 @@ pub(super) fn map_pr(v: Value) -> Value {
         // is not the default); a search item's is read when picked
         // ([`super::pull_facts`]).
         "baseRef":v.pointer("/base/ref"),
-        // Read only when picked ([`super::pull_facts`]).
-        "mergeCommitSha":v.get(super::pull_facts::MERGE_COMMIT_KEY),
     });
+    // Read only when picked ([`super::pull_facts`]); only a merged pull
+    // request has one. The REST item's own `merge_commit_sha` is never
+    // read: before a merge it is GitHub's test merge, which no branch holds.
+    if merged_at.is_some()
+        && let Some(oid) = v.get(super::pull_facts::MERGE_COMMIT_KEY)
+    {
+        row["mergeCommitSha"] = oid.clone();
+    }
     if row["createdAt"].is_null() {
         row["createdAt"] = json!("");
     }

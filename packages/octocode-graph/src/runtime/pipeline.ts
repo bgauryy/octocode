@@ -162,11 +162,21 @@ export interface ProgressEvent extends RunEvent {
 /** An event read back from events.jsonl: every logged event carries its sequence number. */
 export type LoggedRunEvent = RunEvent & { seq: number };
 
-/** A structureSearch `paths` row: a directory and the files listed in it. */
-interface StructureGroup {
-  dir: string;
-  files?: string[];
-}
+/**
+ * One structureSearch `paths` entry: a row path (from the workspace, or from the answer's `root`), or a folder group
+ * `{"<folder>/": [names]}` whose key is the folder's row path and `/`.
+ */
+type ListedEntry = string | Record<string, string[]>;
+
+/** The row paths a `paths` listing names: each entry's own path, each group's folder joined with each name. */
+export const listedPaths = (entries: readonly ListedEntry[]) =>
+  entries.flatMap(entry =>
+    typeof entry === 'string'
+      ? [entry]
+      : Object.entries(entry).flatMap(([folder, names]) =>
+          names.map(file => `${folder}${file}`)
+        )
+  );
 
 // Tool calls become `tool` events: what ran, which page or cursor, rows, time, bytes, errors.
 // Tool ids are unique across every run and refresh that share one events.jsonl: a per-hook run prefix, because the
@@ -233,8 +243,8 @@ export async function listFiles(
         onPage: (page, n) => {
           signal?.throwIfAborted();
           const from = answerBase(page.results?.[0]?.data, base);
-          const rows = rowsOf<StructureGroup>([page], 'files').flatMap(g =>
-            (g.files ?? []).map(f => relative(root, resolve(from, g.dir, f)))
+          const rows = listedPaths(rowsOf<ListedEntry>([page], 'files')).map(
+            path => relative(root, resolve(from, path))
           );
           files.push(...rows);
           emit({
@@ -1029,10 +1039,10 @@ export function safeRelativeFile(root: string, file: string): string {
   return safeContainedFile(root, file, 'file').rel;
 }
 
-// On-demand AST outline of one file (astSearch symbols, every page).
+// On-demand AST outline of one file (structureSearch symbols, every page).
 export async function astOutline(root: string, file: string) {
   const safe = safeRelativeFile(root, file);
-  const pages = await pagedTool('astSearch', {
+  const pages = await pagedTool('structureSearch', {
     queries: [{ operation: 'symbols', path: join(root, safe) }],
   });
   const error = pages

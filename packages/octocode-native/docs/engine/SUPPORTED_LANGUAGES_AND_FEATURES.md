@@ -3,7 +3,7 @@
 Which languages each native capability covers. Tool fields and behavior are in the [tools reference](../../../../docs/OCTOCODE_TOOLS.md); which evidence to choose is in [Text, AST, graph, and LSP](../../../../docs/OCTOCODE_TOOLS.md#text-ast-graph-and-lsp-choose-the-evidence-you-need). The shipped build prints its grammar inventory:
 
 ```bash
-npx @octocodeai/octocode-mcp schema --view full | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>console.log(JSON.stringify(JSON.parse(d).grammarCapabilities,null,2)))"
+npx @octocodeai/octocode-mcp schema --view full --json | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>console.log(JSON.stringify(JSON.parse(d).grammarCapabilities,null,2)))"
 ```
 
 ## Language matrix
@@ -31,7 +31,7 @@ Languages outside the graph/search registry (Kotlin, PHP, CSS, SCSS, HTML, JSON,
 
 ### C++ headers
 
-`.h` selects C. `astSearch` with `operation:"match"` and `parser:"cpp"` parses selected `.h` files as C++; `syntaxTree` and `symbols` accept that override for a single file. For directory `symbols` or `graphBuild`, pass `parserGlobs:{"cpp":["include/**/*.h"]}`: globs are relative to the scan root, win over the extension, carry into continuations, and report conflicting parser matches as skipped files. The override does not change clangd: for C++ header LSP, provide `compile_commands.json` or a `.clangd` fragment such as `If: { PathMatch: include/.*\.h }` with `CompileFlags: { Add: [-xc++] }` (`PathMatch` is a regular expression, not a glob).
+`.h` selects C. `structureSearch` with `operation:"match"` and `parser:"cpp"` parses selected `.h` files as C++; `syntaxTree` and `symbols` accept that override for a single file. For directory `symbols` or `graphBuild`, pass `parserGlobs:{"cpp":["include/**/*.h"]}`: globs are relative to the scan root, win over the extension, carry into continuations, and report conflicting parser matches as skipped files. The override does not change clangd: for C++ header LSP, provide `compile_commands.json` or a `.clangd` fragment such as `If: { PathMatch: include/.*\.h }` with `CompileFlags: { Add: [-xc++] }` (`PathMatch` is a regular expression, not a glob).
 
 ### Grammar features
 
@@ -43,7 +43,7 @@ The inventory reports structural search, syntax trees, signature outlines, decla
 
 ## Structural matchers
 
-`astSearch match` uses Octocode's matcher (`crates/syntax/src/structural/octo/`) over the shared grammar registry. It supports single and multi metavariables, repeated captures, comments and trailing commas in candidates, `kind`, `regex`, `has`/`inside` (direct by default, any depth with `stopBy: end`), and `all`/`any`/`not`. Unsupported rule keys are rejected with the supported list.
+`structureSearch match` uses Octocode's matcher (`crates/syntax/src/structural/octo/`) over the shared grammar registry. It supports single and multi metavariables, repeated captures, comments and trailing commas in candidates, `kind`, `regex`, `has`/`inside` (direct by default, any depth with `stopBy: end`), and `all`/`any`/`not`. Unsupported rule keys are rejected with the supported list.
 
 A pattern must contain one complete node. Several top-level nodes (`a(); b()`) are rejected. C calls and Java method calls receive statement context; C# member patterns receive class context; C++ function patterns handle initializer-list ambiguity. Results identify syntax, not symbol identity.
 
@@ -70,7 +70,7 @@ Routing order, trust, provisioning, pooling, and memory caps are in [LSP_SERVER_
 Read the grammar inventory (above), then exercise the public path. Don't infer grammar support from an LSP route.
 
 ```bash
-npx @octocodeai/octocode-mcp astSearch '{"queries":[{"operation":"symbols","path":"src/file.ts"}]}'
+npx @octocodeai/octocode-mcp structureSearch '{"queries":[{"operation":"symbols","path":"src/file.ts"}]}'
 npx @octocodeai/octocode-mcp lspSearch '{"queries":[{"operation":"documentSymbols","path":"src/file.ts"}]}'
 yarn workspace @octocodeai/octocode-native test:rust
 yarn workspace @octocodeai/octocode-native test:node

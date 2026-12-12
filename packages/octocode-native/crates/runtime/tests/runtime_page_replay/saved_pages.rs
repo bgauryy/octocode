@@ -12,7 +12,7 @@ async fn saved_fixture(
     runtime: &octocode_native::runtime::ToolRuntime,
 ) -> (Value, Value) {
     let file = workspace.write("saved-partitions.txt", lines("captured"));
-    let query = json!({"path":file,"matchString":["needle"]});
+    let query = json!({"rgCommand": format!("rg -i needle '{}'", file.display())});
     let first = runtime
         .run(
             "save".into(),
@@ -38,7 +38,7 @@ async fn saved_pages_reject_mixed_input_tool_credential_config_and_workspace_cha
     let (query, next) = saved_fixture(&workspace, &runtime).await;
     for changed in [
         query.clone(),
-        json_fixture(r#"{"path": "/changed", "matchString": ["new question"]}"#),
+        json!({"rgCommand": "rg -i 'new question' /changed"}),
     ] {
         let mut mixed = next.clone();
         mixed["queries"] = json!([changed]);

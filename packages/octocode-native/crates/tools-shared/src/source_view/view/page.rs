@@ -86,29 +86,10 @@ pub(super) fn cut_page<'a>(
             ),
         },
     };
+    // A selection's byte pages count the bytes it selects, as its total
+    // does: a page names no source byte outside it.
     let raw = facts.byte_origin.is_none() && view.mode.is_none();
-    // A raw selection's bytes are placed in its source: a byte page names
-    // the file's bytes, as a plain read of it does.
-    let offsets;
-    let placement = match (raw, ext.source_lines.as_deref()) {
-        (true, Some(selected)) => {
-            let source_offsets = match source.offsets.as_deref() {
-                Some(known) => known,
-                None => {
-                    offsets = super::super::extraction::LineOffsets::new(&source.text);
-                    &offsets
-                }
-            };
-            Some(super::super::pagination::Placement::new(
-                &view.text,
-                selected,
-                source_offsets,
-                source.text.len(),
-            ))
-        }
-        _ => None,
-    };
-    let long_lines = raw.then(|| super::super::pagination::LongLines::of(ext, placement.as_ref()));
+    let long_lines = raw.then(|| super::super::pagination::LongLines::of(ext));
     let window = PageWindow {
         query: page_q,
         view: &view.text,
@@ -141,14 +122,10 @@ pub(super) fn cut_page<'a>(
     {
         origin.place(&mut scanned.page.pagination);
     }
-    let pagination = &mut scanned.page.pagination;
-    if let Some(placement) = placement.as_ref()
-        && pagination.unit == ReadProgressUnit::Bytes
-        && !scanned.page.out_of_range
-    {
-        pagination.placed = placement
-            .source_byte(pagination.offset)
-            .map(|at| (at, placement.total));
+    // A read that pages a line in bytes states its line pages in those bytes
+    // too. A streamed window holds part of its view, which its reader places.
+    if facts.byte_origin.is_none() {
+        super::super::pagination::state_in_bytes(&mut scanned.page, &view.text, budget);
     }
     Ok(CutPage {
         q,
@@ -206,8 +183,13 @@ pub(super) fn page_result(
     } = cut;
     let q = q.as_ref();
     let mut warnings = source.warnings.clone();
-    warnings.extend(ext.warnings.iter().cloned());
     let pg = scanned.page;
+    // The read's first page states what every page shares: the extraction's
+    // warnings describe the whole read, and the unmatched ones below.
+    let first_page = pg.pagination.offset == 0 || local_fetch_query::read_progress(asked).is_none();
+    if first_page {
+        warnings.extend(ext.warnings.iter().cloned());
+    }
     // A raw page's numbered lines say where it ends; a transformed view may
     // have dropped the file's last line, so its page does not.
     let last_shown = (view.mode.is_none() && !pg.out_of_range && !pg.text.is_empty())
@@ -263,8 +245,6 @@ pub(super) fn page_result(
             super::super::extraction::MATCH_MARGIN
         ));
     }
-    // The read's first page states what every page shares.
-    let first_page = pg.pagination.offset == 0 || local_fetch_query::read_progress(asked).is_none();
     if first_page {
         warnings.extend(super::super::extraction::unmatched_warning(
             asked,

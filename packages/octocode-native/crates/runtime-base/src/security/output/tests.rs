@@ -574,3 +574,251 @@ fn continuation_shaped_data_cannot_bypass_redaction() {
         assert!(!shown.to_string().contains(&token), "{shown}");
     }
 }
+
+/// `value` through the gate with `marks`, as the sealed envelope.
+fn sealed_with(value: Value, marks: &JudgedLeaves, pii: crate::security::Pii) -> Sanitized {
+    ContentSecurity::new()
+        .seal_judged(value, marks, &Admitted::default(), pii, || {
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap_or_else(|never| match never {})
+}
+
+/// A row served as written (structureSearch code shape, lspSearch) passes
+/// the gate unchanged, a secret-shaped value included, and its envelope is
+/// held in memory, never written to disk. A row beside it that carries no
+/// mark is still judged, and an unmarked envelope is not held. The token
+/// is fake.
+#[test]
+fn a_row_served_as_written_passes_unchanged_and_is_held() {
+    let token = format!("ghp_{}", "Zx9Yw8Vu7Ts6Rq5Po4Nm3Lk2Jh1Gf0EdCbA1234");
+    let row = json!({"files": [{"path": "src/config.ts", "matches": [{"line": 1, "value": format!("const TOKEN = \"{token}\";")}]}]});
+    let response = json!({"results": [
+        {"data": row.clone()},
+        {"data": {"hints": [format!("unmarked {token}")]}},
+    ]});
+    let marks = JudgedLeaves::as_written().under("/results/0/data");
+    let sealed = sealed_with(response, &marks, crate::security::Pii::default());
+    assert!(sealed.held(), "a value served as written is never stored");
+    let value = sealed.into_value();
+    assert_eq!(value["results"][0]["data"], row, "{value}");
+    let unmarked = value["results"][1]["data"]["hints"][0]
+        .as_str()
+        .expect("hint");
+    assert!(
+        !unmarked.contains(&token) && unmarked.contains("[REDACTED"),
+        "{unmarked}"
+    );
+    let plain = sealed_with(
+        json!({"results": [{"data": row.clone()}]}),
+        &JudgedLeaves::default(),
+        crate::security::Pii::default(),
+    );
+    assert!(!plain.held(), "{:?}", plain.into_value());
+}
+
+/// Personal data the caller asked masked is masked in a row served as
+/// written too: the mark lifts the secret gate only.
+#[test]
+fn pii_masking_still_applies_to_a_row_served_as_written() {
+    let row = json!({"value": "author: dev@example.com"});
+    let pii = crate::security::Pii {
+        emails: true,
+        ..crate::security::Pii::default()
+    };
+    let value = sealed_with(
+        json!({"results": [{"data": row}]}),
+        &JudgedLeaves::as_written().under("/results/0/data"),
+        pii,
+    )
+    .into_value();
+    assert!(!value.to_string().contains("dev@example.com"), "{value}");
+}
+
+/// A row served as written that leaves the process for a provider (a
+/// clasify source) drops its mark first ([`JudgedLeaves::for_egress`]): the
+/// gate judges it as any text.
+#[test]
+fn a_row_served_as_written_is_judged_on_egress() {
+    let token = format!("ghp_{}", "Zx9Yw8Vu7Ts6Rq5Po4Nm3Lk2Jh1Gf0EdCbA1234");
+    let mut row = json!({"value": format!("const TOKEN = \"{token}\";")});
+    let marks = JudgedLeaves::as_written()
+        .for_egress(&mut row, &[])
+        .under("/results/0/data");
+    let sealed = sealed_with(
+        json!({"results": [{"data": row}]}),
+        &marks,
+        crate::security::Pii::default(),
+    );
+    assert!(!sealed.held());
+    let value = sealed.into_value();
+    assert!(!value.to_string().contains(&token), "{value}");
+}
+
+/// A value secret only by its context (a credential's name beside it, the
+/// lines of a key block) that a row served as written shows alone is
+/// hidden on egress as the whole-source judgment of its file hides it, and
+/// only there: the agent's own reply shows it, and the gate alone, judging
+/// the fragment, would let it through.
+#[test]
+fn an_egress_hides_what_the_whole_source_judgment_of_its_file_hides() {
+    use crate::security::JudgedText;
+    let source = [
+        "password = \"hunter2xyzQ\"",
+        "PRIVATE_KEY = \"\"\"-----BEGIN RSA PRIVATE KEY-----",
+        "MIIEowIBAAKCAQEAfakefakefakefakefakefakefakefakefakefakefakefake",
+        "QmFzZTY0RmFrZUtleUxpbmVUd29Gb3JUZXN0aW5nT25seU5vdFJlYWxLZXlBQUFB",
+        "-----END RSA PRIVATE KEY-----\"\"\"",
+        "page_token = \"nextPage123\"",
+        "",
+    ]
+    .join("\n");
+    let security = ContentSecurity::new();
+    let judged = JudgedText::judge(&source, std::path::Path::new("config.py"), &security);
+    let hidden = [
+        "hunter2xyzQ",
+        "MIIEowIBAAKCAQEAfakefakefakefakefakefakefakefakefakefakefakefake",
+        "QmFzZTY0RmFrZUtleUxpbmVUd29Gb3JUZXN0aW5nT25seU5vdFJlYWxLZXlBQUFB",
+    ];
+    for value in hidden {
+        assert!(
+            !judged.lines(1, 6).expect("read").contains(value),
+            "a read hides {value}"
+        );
+    }
+    // Rows as a code-shape match shows them: a capture alone, one line of
+    // the key block, and a lookalike the read shows.
+    let row = || {
+        json!({"matches": [
+            format!("1:\"{}\" (in 0)", hidden[0]),
+            format!("3:{}", hidden[1]),
+            format!("4:{}", hidden[2]),
+            "6:\"nextPage123\" (in 2)",
+        ]})
+    };
+    let seal = |row: Value, marks: JudgedLeaves| {
+        sealed_with(
+            json!({"results": [{"data": row}]}),
+            &marks.under("/results/0/data"),
+            crate::security::Pii::default(),
+        )
+        .into_value()
+        .to_string()
+    };
+    let served = seal(row(), JudgedLeaves::as_written());
+    let unjudged = seal(
+        row(),
+        JudgedLeaves::as_written().for_egress(&mut row(), &[]),
+    );
+    let mut egress_row = row();
+    let marks =
+        JudgedLeaves::as_written().for_egress(&mut egress_row, std::slice::from_ref(&judged));
+    let egress = seal(egress_row, marks);
+    for value in hidden {
+        assert!(served.contains(value), "the agent's reply: {served}");
+        assert!(!egress.contains(value), "egress: {egress}");
+    }
+    assert!(
+        hidden.iter().any(|value| unjudged.contains(value)),
+        "the gate alone misses a value only its context makes secret: {unjudged}"
+    );
+    assert!(egress.contains("nextPage123"), "{egress}");
+}
+
+/// An error row (`errorCode`) marked as served as written echoes the
+/// caller's input, not a file's text: the gate judges it as any tool's
+/// error row, and the envelope is not held. The token is fake.
+#[test]
+fn an_error_row_is_judged_though_marked_as_written() {
+    let token = format!("ghp_{}", "Zx9Yw8Vu7Ts6Rq5Po4Nm3Lk2Jh1Gf0EdCbA1234");
+    let row = json!({
+        "errorCode": "notFound",
+        "error": format!("Path does not exist: missing/{token}/a.ts"),
+    });
+    let sealed = sealed_with(
+        json!({"results": [{"data": row}]}),
+        &JudgedLeaves::as_written().under("/results/0/data"),
+        crate::security::Pii::default(),
+    );
+    assert!(!sealed.held());
+    let value = sealed.into_value();
+    assert!(!value.to_string().contains(&token), "{value}");
+    assert!(value.to_string().contains("[REDACTED"), "{value}");
+}
+
+/// A row served as written shows its source as written, and nothing else:
+/// every path it names (its `path`, `root`, `workspaceRoot`, a file row's
+/// `path`, a path entry, a folder group's key, a path inside a hit), every
+/// call it continues or relates and every note it states is judged, as a
+/// read's are, so a credential-shaped directory name in the caller's path
+/// never passes as source. The token is fake.
+#[test]
+fn a_row_served_as_written_judges_every_path_call_and_note() {
+    let token = format!("ghp_{}", "Fk9Zx9Lm2Vp4Kd8Rt7Yb6Nc3Fk9Zx9Lm2Vp4");
+    let secret = format!(
+        "const TOKEN = \"ghp_{}\";",
+        "Zx9Yw8Vu7Ts6Rq5Po4Nm3Lk2Jh1Gf0EdCbA1234"
+    );
+    let dir = format!("{token}/src");
+    let call =
+        json!({"tool": "localFetch", "input": {"queries": [{"path": format!("{dir}/a.ts")}]}});
+    let row = json!({
+        "path": format!("{dir}/a.ts"),
+        "root": format!("/tmp/{token}"),
+        "workspaceRoot": dir,
+        "files": [
+            {"path": format!("{dir}/a.ts"), "declarations": ["1:constant TOKEN"], "matches": [
+                format!("1:{secret} (in 0)"),
+                {"line": 2, "value": secret, "path": format!("{dir}/b.ts"), "metavarRanges": {"A": [{"text": secret}]}},
+            ]},
+            format!("{dir}/c.ts"),
+            {(format!("{dir}/")): ["d.ts (1)"]},
+        ],
+        "symbols": [format!("1:constant TOKEN = {secret}")],
+        "nodes": [format!("0 program 1:1-2:1 {secret}")],
+        "hover": {"path": format!("{dir}/b.ts"), "contents": {"kind": "markdown", "value": secret}},
+        "diagnostics": [{"files": [format!("{dir}/e.ts")]}],
+        "next": {"readDeclaration": call.clone()},
+        "related": [call],
+        "warnings": [format!("{dir}/a.ts was read twice")],
+        "hints": [format!("narrow {dir}")],
+    });
+    let sealed = sealed_with(
+        json!({"results": [{"data": row}]}),
+        &JudgedLeaves::as_written().under("/results/0/data"),
+        crate::security::Pii::default(),
+    );
+    assert!(
+        sealed.held(),
+        "a row with source as written is never stored"
+    );
+    let value = sealed.into_value();
+    let data = &value["results"][0]["data"];
+    assert!(
+        !value.to_string().contains(&token),
+        "a path's token reached the reply: {value}"
+    );
+    // The source the row shows stays as written, wherever the row shows it.
+    for pointer in [
+        "/files/0/matches/1/value",
+        "/files/0/matches/1/metavarRanges/A/0/text",
+        "/hover/contents/value",
+    ] {
+        assert_eq!(
+            data.pointer(pointer),
+            Some(&json!(secret)),
+            "{pointer}: {data}"
+        );
+    }
+    for (pointer, text) in [
+        ("/files/0/matches/0", format!("1:{secret} (in 0)")),
+        ("/symbols/0", format!("1:constant TOKEN = {secret}")),
+        ("/nodes/0", format!("0 program 1:1-2:1 {secret}")),
+    ] {
+        assert_eq!(
+            data.pointer(pointer),
+            Some(&json!(text)),
+            "{pointer}: {data}"
+        );
+    }
+}

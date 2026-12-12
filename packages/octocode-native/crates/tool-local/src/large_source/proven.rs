@@ -4,9 +4,13 @@
 //! nearest before each, not by a second pass from the file's start, so a
 //! match page reads its source once plus the bytes around its windows.
 
+mod near;
 mod record;
+mod wide;
 
+pub(super) use near::Extent;
 use record::split_line;
+pub(super) use wide::WideLines;
 
 use super::Streamed;
 use super::edit_map::EditMap;
@@ -81,6 +85,8 @@ pub(super) struct Proof<'s> {
     /// Places inside long lines a later read can start from, and those lines.
     in_lines: Vec<InLine>,
     long_lines: Vec<LongLineExtent>,
+    /// The lines a line page may not show whole.
+    wide: WideLines,
     line_at: u64,
     next_in_line: u64,
 }
@@ -128,6 +134,8 @@ pub(super) struct Proven {
     pub(super) key_lines: Arc<[(std::ops::Range<usize>, usize)]>,
     in_lines: Vec<InLine>,
     long_lines: Vec<LongLineExtent>,
+    /// The lines a line page may not show whole.
+    pub(super) wide: Arc<WideLines>,
 }
 
 impl Proven {
@@ -137,12 +145,23 @@ impl Proven {
         stamp(file).is_ok_and(|now| now == self.stamp) && stamp_of(meta) == self.stamp
     }
 
+    /// Refuse `file` when it no longer has the stamp this pass started from:
+    /// what was read of it is not the source the digest proves.
+    fn same(&self, file: &std::fs::File) -> Result<(), ReadError> {
+        if stamp(file)? == self.stamp {
+            Ok(())
+        } else {
+            Err("the source changed while it was read; read it again".into())
+        }
+    }
+
     /// About how many bytes this proof holds.
     pub(super) fn weight(&self) -> usize {
         self.digest.len()
             + self.checkpoints.len() * std::mem::size_of::<Checkpoint>()
             + self.in_lines.iter().map(InLine::weight).sum::<usize>()
             + self.long_lines.len() * std::mem::size_of::<LongLineExtent>()
+            + self.wide.weight()
             + self.scanned.iter().map(Edit::weight).sum::<usize>()
             + self.key_lines.len() * std::mem::size_of::<(std::ops::Range<usize>, usize)>()
     }
@@ -224,10 +243,10 @@ impl Proven {
         let (mut line, mut at, mut pending) = (1usize, 0u64, false);
         let mut buffer = vec![0u8; READ_BYTES];
         seek(file, 0)?;
-        // One window of one long line: from the nearest place before its bytes, and
-        // no further than it holds.
+        // One window that starts in a long line: from the nearest place before its
+        // bytes, and no further than it holds when that line is all it wants.
         let long_line = match wants {
-            [want] if want.first == want.last => self
+            [want] => self
                 .long_lines
                 .iter()
                 .find(|long| long.line == want.first)
@@ -268,7 +287,9 @@ impl Proven {
                 at += piece.len() as u64;
                 pending = !newline;
                 lines.push(piece, line);
-                if let Some(long) = long_line.filter(|_| lines.windows_full()) {
+                if let Some(long) =
+                    long_line.filter(|long| long.line == last && lines.windows_full())
+                {
                     lines.close_known(long.line, long.bytes);
                     pending = false;
                     break 'read;
@@ -292,10 +313,8 @@ impl Proven {
         if pending {
             lines.finish(line);
         }
-        if stamp(file)? != self.stamp {
-            return Err("the source changed while it was read; read it again".into());
-        }
+        self.same(file)?;
         lines.seal(&edits)?;
-        Ok((streamed(lines, &self.digest, total_lines, false), ended))
+        Ok((streamed(lines, self, total_lines, false), ended))
     }
 }

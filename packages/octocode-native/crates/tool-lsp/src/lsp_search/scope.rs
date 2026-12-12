@@ -63,8 +63,7 @@ pub(super) use fingerprint::fingerprint as scope_fingerprint;
 use fingerprint::{Fingerprint, fingerprint};
 pub(super) use fingerprint::{FingerprintScope, same_file, written_since};
 pub(super) use paths::{
-    canonical, canonical_root, canonical_uri, judged_files, widest_authorized_dir,
-    with_canonical_memo, with_judged_files,
+    canonical, canonical_root, canonical_uri, widest_authorized_dir, with_canonical_memo,
 };
 pub(super) use question::Question;
 use scan::scan_text;

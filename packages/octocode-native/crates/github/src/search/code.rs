@@ -1,7 +1,9 @@
 //! Code and repository searches.
 
-use super::{CodeSearchPage, CodeSearchRequest, RepositorySearchPage, RepositorySearchRequest};
-use crate::query_syntax::canonical_terms;
+use super::{
+    CodeSearchPage, CodeSearchRequest, RepositorySearchPage, RepositorySearchRequest, Spelling,
+};
+use crate::query_syntax::{canonical_terms, respelled_terms};
 use crate::{GitHubTransport, ProviderError, RequestContext, RequestSpec};
 
 impl GitHubTransport {
@@ -61,8 +63,13 @@ impl GitHubTransport {
         per_page: usize,
     ) -> Result<RequestSpec, ProviderError> {
         let mut url = self.endpoint().rest(&["search", "code"])?;
+        let query = match request.spelling {
+            Spelling::First => None,
+            Spelling::Second => respelled_terms(&request.query),
+        }
+        .unwrap_or_else(|| canonical_terms(&request.query));
         url.query_pairs_mut()
-            .append_pair("q", &canonical_terms(&request.query))
+            .append_pair("q", &query)
             .append_pair("page", &page.to_string())
             .append_pair("per_page", &per_page.to_string());
         let mut spec = RequestSpec::get(url);

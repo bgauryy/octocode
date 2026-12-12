@@ -236,7 +236,6 @@ async fn walk_sorted(
     while let Some(input) = pending.take() {
         let outcome = call(runtime, "ghStructure", input).await.expect("listing");
         let data = row_data(&outcome);
-        let page_start = listed.len();
         for group in data["files"].as_array().expect("rows") {
             // The root's one entry on a page is a flat row: its path, which
             // for a root entry is its name.
@@ -255,12 +254,9 @@ async fn walk_sorted(
                     .map(|entry| entry.as_str().expect("entry").to_owned()),
             );
         }
-        // A page says counts are unknown exactly when it lists a folder
-        // without one: a folder the walk did not read whole.
-        let uncounted = listed[page_start..]
-            .iter()
-            .any(|entry| entry.ends_with('/'));
-        assert_eq!(data.get("warnings").is_some(), uncounted, "{data}");
+        // A folder without a count is one no read covered: the entry says so
+        // itself, and no warning repeats it.
+        assert!(data.get("warnings").is_none(), "{data}");
         pages += 1;
         pending = outcome.structured_content.pointer("/next/input").cloned();
         if let Some(input) = &pending {

@@ -100,20 +100,45 @@ fn flat_directory(row: &str) -> Option<(&str, &str)> {
     })
 }
 
+/// Whether `tool`'s row answering `asked` lists entries: a repository tree,
+/// or a structureSearch listing (operation tree or files), whose flat row is
+/// a row path. A structureSearch code-shape row (match, syntaxTree,
+/// symbols) states files that hold matches or declarations instead. Its
+/// operation is the one its query names; a cursor that names no request
+/// reads the one the row states on every page after the first (`operation`,
+/// in its data or the response's `shared` data), which a listing never
+/// states.
+pub(super) fn is_listing_row(
+    tool: ToolId,
+    asked: &Value,
+    data: &Map<String, Value>,
+    shared: Option<&Map<String, Value>>,
+) -> bool {
+    match tool {
+        ToolId::GhStructure => true,
+        ToolId::StructureSearch => asked
+            .pointer("/queries/0/operation")
+            .or_else(|| data.get("operation"))
+            .or_else(|| shared?.get("operation"))
+            .and_then(Value::as_str)
+            .is_none_or(|operation| matches!(operation, "tree" | "files")),
+        _ => false,
+    }
+}
+
 /// Whether the flat rows of `data`'s `files` (strings: entries named by
-/// their path, `<path>[/][ (<fields>)]`) print as a listing: those of the
-/// tools whose flat row is a row path, spelled from where a group's `dir`
-/// is spelled from (`ghStructure`: repository-relative; `structureSearch`:
-/// workspace-relative, or from the row's `root`), so [`listing`] prints
-/// each row as its one line. `false` for flat rows of any other tool: such a row prints as
-/// `key: value` text, not as a listing, so no line names a path nothing
-/// stated.
-pub(super) fn lists_flat_rows(tool: ToolId, data: &Map<String, Value>) -> bool {
+/// their path, `<path>[/][ (<fields>)]`) print as a listing: a listing row's
+/// ([`is_listing_row`]), whose flat row is a row path, spelled from where a
+/// group's `dir` is spelled from (`ghStructure`: repository-relative;
+/// `structureSearch`: workspace-relative, or from the row's `root`), so
+/// [`listing`] prints each row as its one line. `false` for flat rows of
+/// any other row: such a row prints as `key: value` text, not as a listing,
+/// so no line names a path nothing stated.
+pub(super) fn lists_flat_rows(listing_row: bool, data: &Map<String, Value>) -> bool {
     let Some(Value::Array(rows)) = data.get("files") else {
         return true;
     };
-    !rows.iter().any(Value::is_string)
-        || matches!(tool, ToolId::GhStructure | ToolId::StructureSearch)
+    !rows.iter().any(Value::is_string) || listing_row
 }
 
 /// The declarations of one file, as hits print: several, nested ones or a
@@ -267,6 +292,9 @@ pub(super) fn site(value: &Value) -> Option<String> {
 /// reason, not source.
 const UNREAD_CONTENT: &str = "[content unavailable";
 
+/// What each file of a location answer states beside its hits, by path.
+pub(super) type FileNotes = std::collections::BTreeMap<String, Map<String, Value>>;
+
 /// `lspSearch` results in `data.matches`. A location (`definition`,
 /// `references`, …) prints its `value` as hits: `path:N:text`, or
 /// `rg --heading` blocks when any spans lines (context or a declaration
@@ -276,8 +304,10 @@ const UNREAD_CONTENT: &str = "[content unavailable";
 /// Consecutive rows of one file share its heading; hits on one line print
 /// it once with each `column` ([`one_line_each`]), and a lone hit's column
 /// is left to its text when the text spells `symbol` there and nowhere else.
+/// What `stated` holds of a file follows the path on its first heading.
 pub(super) fn locations(
     matches: &[Value],
+    mut stated: FileNotes,
     symbol: Option<&str>,
     out: &mut Vec<String>,
     marks: &mut Vec<String>,
@@ -342,8 +372,10 @@ pub(super) fn locations(
                 .is_some_and(|value| value.contains('\n'))
         });
     for (path, is_hit, group) in groups {
+        // A file states its own facts once, on its first heading.
+        let note = stated.remove(&path).and_then(|facts| annotation(&facts));
         if !is_hit {
-            outline_rows(&path, &group, None, out)?;
+            outline_rows(&path, &group, note.as_deref(), out)?;
             continue;
         }
         let mut group = one_line_each(group);
@@ -382,7 +414,7 @@ pub(super) fn locations(
                 hit["value"] = row.into();
             }
         }
-        hits(&path, &group, numbered, None, None, out)?;
+        hits(&path, &group, numbered, None, note.as_deref(), out)?;
     }
     Some(())
 }

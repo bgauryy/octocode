@@ -52,7 +52,6 @@ fn matched_lines_are_stated_only_when_context_hides_the_hits() {
     // Every shown line is a hit: the numbered lines already say which.
     let all_hits = wire(&[(2, 2), (5, 6)], &[2, 5, 6]);
     assert!(all_hits.get("matchedLines").is_none(), "{all_hits}");
-    assert_eq!(all_hits["selectedMatchCount"], 3, "{all_hits}");
     // Context lines are shown: the hits are not derivable.
     let with_context = wire(&[(1, 3)], &[2]);
     assert_eq!(
@@ -67,6 +66,85 @@ fn matched_lines_are_stated_only_when_context_hides_the_hits() {
         json_fixture(r#"[2]"#),
         "{unlocated}"
     );
+}
+
+/// `selectedMatchCount` counts occurrences, a page's `"<line>:"` rows its hit
+/// lines: a first page whose exact rows show every hit, one occurrence each,
+/// states the count by those rows alone, as ghGetFileContent always did. It
+/// stays where the rows cannot state it: several occurrences on a line, hits
+/// past this page, no located rows, a view whose rows are not exact text.
+#[test]
+fn a_count_its_hit_rows_state_is_left_out() {
+    use super::{LocalFetchResult, ReadStatus};
+    use octocode_contract_types::ReadView;
+
+    let wire = |ranges: &[(usize, usize)], hits: &[usize], count: usize, view| {
+        let mut result = LocalFetchResult::blank(ReadStatus::Success);
+        result.content = Some("text\n".into());
+        result.selected_match_count = Some(count);
+        result.matched_lines = hits.to_vec();
+        result.view = view;
+        result.source_line_ranges = ranges
+            .iter()
+            .map(|&(start, end)| LineRange { start, end })
+            .collect();
+        serde_json::to_value(result).expect("read result")
+    };
+    for (ranges, hits, view) in [
+        (&[(2, 2), (5, 6)][..], &[2, 5, 6][..], None),
+        (&[(1, 3)][..], &[2][..], None),
+        (&[(1, 3)][..], &[2][..], Some(ReadView::Content)),
+    ] {
+        let stated = wire(ranges, hits, hits.len(), view);
+        assert!(stated.get("selectedMatchCount").is_none(), "{stated}");
+    }
+    for (ranges, hits, count, view) in [
+        // Two occurrences on line 2.
+        (&[(1, 3)][..], &[2][..], 2, None),
+        // Hits past this page.
+        (&[(1, 3)][..], &[2][..], 5, None),
+        // A hit line outside the shown rows.
+        (&[(1, 3)][..], &[2, 9][..], 2, None),
+        // No located rows (a byte page).
+        (&[][..], &[2][..], 1, None),
+        // Minified rows are not the exact text.
+        (&[(1, 3)][..], &[2][..], 1, Some(ReadView::Compact)),
+    ] {
+        let kept = wire(ranges, hits, count, view);
+        assert_eq!(kept["selectedMatchCount"], count, "{kept}");
+    }
+}
+
+/// A hit on a row without a number keeps the count: the piece of a line
+/// longer than a page, and text numbering leaves as it is (a source line
+/// that reads as an omission marker).
+#[test]
+fn a_hit_no_numbered_row_shows_keeps_its_count() {
+    use super::{LocalFetchResult, ReadStatus};
+
+    let wire = |content: &str, continues: Option<usize>, hits: &[usize]| {
+        let mut result = LocalFetchResult::blank(ReadStatus::Success);
+        result.content = Some(content.into());
+        result.selected_match_count = Some(hits.len());
+        result.matched_lines = hits.to_vec();
+        result.continues_line = continues;
+        result.source_line_ranges = vec![LineRange {
+            start: hits[0],
+            end: hits[hits.len() - 1],
+        }];
+        serde_json::to_value(result).expect("read result")
+    };
+    for (content, continues, hits) in [
+        ("…needle…", Some(1), &[1][..]),
+        ("…needle…\nneedle\n", Some(1), &[1, 2][..]),
+        ("... [3 lines omitted] ... needle\n", None, &[2][..]),
+    ] {
+        let kept = wire(content, continues, hits);
+        assert_eq!(kept["selectedMatchCount"], hits.len(), "{kept}");
+    }
+    // Numbered rows still state it.
+    let stated = wire("needle\n", None, &[4]);
+    assert!(stated.get("selectedMatchCount").is_none(), "{stated}");
 }
 
 /// Every lead `line_read` builds (readBoundedLines) spells lines with the published `ranges`, never

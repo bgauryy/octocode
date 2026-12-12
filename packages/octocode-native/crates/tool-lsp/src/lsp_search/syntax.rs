@@ -360,9 +360,10 @@ fn label(mut row: Value, failed: &Value) -> Value {
     if let Some(path) = failed.get("path") {
         fields.entry("path").or_insert_with(|| path.clone());
     }
-    let mut warnings = vec![format!(
-        "No language server answered ({reason}); these rows are tree-sitter declarations and name matches, unverified."
-    )];
+    // The failure is stated once, at `lsp.fellBackFrom.reason`.
+    let mut warnings = vec![
+        "No language server answered (the failure is at lsp.fellBackFrom.reason); these rows are tree-sitter declarations and name matches, unverified.".to_owned(),
+    ];
     warnings.extend(install_hint(receipt, reason));
     octocode_runtime_base::response::paging::mark_partial(
         &mut row,

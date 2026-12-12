@@ -1,4 +1,4 @@
-// Local tier, lane local-ranking: lspSearch member name paths (Class/method) and localSearch relevance ranking, on
+// Local tier, lane local-ranking: lspSearch member name paths (Class/method), on
 // files this module writes itself (FILES) under the run's work folder, offline. The owner wires
 // `localRankingCases` into ../e2e.mjs beside `localCases`.
 import fs from 'node:fs';
@@ -35,28 +35,6 @@ export const FILES = {
     '}',
     '',
   ].join('\n'),
-  'rank/src/cache/evict.ts': [
-    '// Evict expired cache entries on a timer.',
-    'export function evictExpiredEntries(cache: Cache) {',
-    '  for (const entry of cache.entries()) {',
-    '    if (entry.expired()) cache.evict(entry.key);',
-    '  }',
-    '}',
-    '',
-  ].join('\n'),
-  'rank/src/cache/store.ts': [
-    'export class Cache {',
-    '  private store = new Map<string, Entry>();',
-    '  entries() { return this.store.values(); }',
-    '}',
-    '',
-  ].join('\n'),
-  'rank/src/net/client.ts':
-    'export function fetchJson(url: string) {\n  return fetch(url).then((response) => response.json());\n}\n',
-  'rank/src/net/retry.ts':
-    '// Retry a request; entries of the backoff table are milliseconds.\nexport const BACKOFF_ENTRIES = [100, 200, 400];\n',
-  'rank/docs/notes.md':
-    'The cached responses live under tmp/ and are never expiredish.\n',
 };
 
 /** Structure answers, stated beside the files that hold them (1-based lines). */
@@ -66,9 +44,6 @@ const EXPECT = {
   scaleLines: [13, 14, 15],
   /** The body line a definition of Square/area shows whole. */
   squareAreaBody: 'return this.side * this.side;',
-  /** The file a relevance ranking of the question puts first. */
-  rankedFirst: 'rank/src/cache/evict.ts',
-  question: ['where are expired cache entries evicted'],
 };
 
 /** Writes FILES under the run's work folder (once per run). */
@@ -93,8 +68,6 @@ const hits = reply =>
 /** Whether a reply has hits and every one names its line. */
 const located = reply =>
   hits(reply).length > 0 && hits(reply).every(hit => /:\d+$/.test(hit));
-/** The ranked paths of a relevance row, in rank order. */
-const ranked = reply => (data(reply).files ?? []).map(file => file.path);
 
 export const localRankingCases = [
   [
@@ -183,83 +156,6 @@ export const localRankingCases = [
           (errorOf(missing) ?? '').includes(name)
         ),
         data(missing)
-      );
-    },
-  ],
-  [
-    'localSearch',
-    'relevance: ranked files, one order, pages',
-    async run => {
-      writeFiles(run);
-      const query = extra => ({
-        queries: [
-          {
-            path: 'rank',
-            matchString: EXPECT.question,
-            view: 'relevance',
-            ...extra,
-          },
-        ],
-      });
-      const first = await run.call('localSearch', query());
-      const order = ranked(first);
-      run.check(
-        'the file about the question ranks first',
-        order[0] === EXPECT.rankedFirst,
-        order
-      );
-      run.check(
-        'a word only a longer word spells (cached) ranks nothing',
-        !order.some(file => file.endsWith('notes.md')) &&
-          !order.some(file => file.endsWith('client.ts')),
-        order
-      );
-      const files = data(first).files ?? [];
-      run.check(
-        'each file states its score, its words and its best lines',
-        files.length > 0 &&
-          files.every(
-            file =>
-              file.score > 0 &&
-              Object.keys(file.terms ?? {}).length > 0 &&
-              (file.matches ?? []).length > 0
-          ),
-        files
-      );
-      run.check(
-        'scores never rise down the ranking',
-        files.every(
-          (file, at) => at === 0 || file.score <= files[at - 1].score
-        ),
-        files.map(file => file.score)
-      );
-      const again = await run.call('localSearch', query(), {
-        label: 'the same ranking again',
-      });
-      run.check(
-        'the same request ranks the same way',
-        text(rows(again)) === text(rows(first)),
-        { first: order, again: ranked(again) }
-      );
-      const input = query({ limit: 1 });
-      const pages = await run.pages('localSearch', input, {
-        label: 'relevance pages',
-      });
-      run.check(
-        'pages of one file rebuild the ranking once, in order',
-        text(pages.flatMap(ranked)) === text(order),
-        { pages: pages.map(ranked), whole: order }
-      );
-      run.walkCli('localSearch', input, { label: 'relevance pages' });
-      const refused = await run.call(
-        'localSearch',
-        query({ regexEngine: 'rust' }),
-        { label: 'a regex beside relevance' }
-      );
-      run.check(
-        'a regex beside relevance is refused',
-        Boolean(errorOf(refused)),
-        refused
       );
     },
   ],

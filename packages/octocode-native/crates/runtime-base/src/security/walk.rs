@@ -15,7 +15,7 @@
 //!
 //! A secret is often recognisable only by its context (`awsSecret = "…"`),
 //! while another leaf about the same source repeats the bare value (an
-//! astSearch capture, a hover fragment). Every value the sanitizer redacted
+//! structureSearch capture, a hover fragment). Every value the sanitizer redacted
 //! is therefore redacted again where a leaf about that source repeats it;
 //! the leaf it was judged in keeps what its own rules decided, and a leaf of
 //! another source is judged by its own rules alone.
@@ -95,15 +95,23 @@ pub(crate) enum Messages {
 
 /// Leaves taken out of a value while it is judged, each with its JSON
 /// pointer; `null` stands in their place until they are put back.
-struct Held(Vec<(String, Value)>);
+pub(super) struct Held(Vec<(String, Value)>);
 
 impl Held {
     fn take(value: &mut Value, paths: Vec<Vec<String>>) -> Self {
+        Self::take_at(
+            value,
+            paths.iter().map(|path| crate::json_pointer::of(path)),
+        )
+    }
+
+    /// The values at `pointers` (RFC 6901) taken out of `value`; a pointer
+    /// that names nothing takes nothing.
+    pub(super) fn take_at(value: &mut Value, pointers: impl IntoIterator<Item = String>) -> Self {
         Self(
-            paths
-                .iter()
-                .filter_map(|path| {
-                    let pointer = crate::json_pointer::of(path);
+            pointers
+                .into_iter()
+                .filter_map(|pointer| {
                     let leaf = std::mem::take(value.pointer_mut(&pointer)?);
                     Some((pointer, leaf))
                 })
@@ -111,10 +119,15 @@ impl Held {
         )
     }
 
+    /// The values taken.
+    pub(super) fn values(&self) -> impl Iterator<Item = &Value> {
+        self.0.iter().map(|(_, value)| value)
+    }
+
     /// Each leaf back at its pointer. Judging replaces strings and renames
     /// only keys that hold a secret, never the runtime's own keys a pointer
     /// names; a value the gate replaced whole (a scan failure) takes none.
-    fn restore(self, value: &mut Value) {
+    pub(super) fn restore(self, value: &mut Value) {
         for (pointer, leaf) in self.0 {
             if let Some(slot) = value.pointer_mut(&pointer).filter(|slot| slot.is_null()) {
                 *slot = leaf;

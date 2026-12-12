@@ -137,7 +137,7 @@ fn a_capped_list_without_the_exact_name_leads_to_its_declarations() {
     capped_without_exact(&mut first, &first_page("settle"), "settle", &scope);
     let declarations = &octocode_runtime_base::test_support::checks::related_call(
         &first,
-        "astSearch",
+        "structureSearch",
         |_| true,
     )["input"]["queries"][0];
     assert_eq!(declarations["operation"], "symbols", "{first}");

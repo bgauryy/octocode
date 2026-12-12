@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { REPO_BLOB_URL, stagePackage } from './package-build.mjs';
+import { publishOutputs, REPO_BLOB_URL, stagePackage } from './package-build.mjs';
 
 const files = dir => readdirSync(dir, { withFileTypes: true, recursive: true })
   .filter(entry => entry.isFile())
@@ -62,4 +62,51 @@ test('the published package stages skills and docs when packed', () => {
   assert.ok(mcp.files.includes('skills/**'), 'octocode-mcp files list the staged skills');
   assert.ok(mcp.files.includes('dist/docs/**'), 'octocode-mcp files list the staged docs');
   assert.match(mcp.scripts.prepack, /package-build\.mjs stage dist\b/);
+});
+
+// The graph package and the launcher's users load dist/ while a build runs: every output is prepared while the
+// old files still stand, and each new file replaces its old one whole.
+const published = t => {
+  const root = mkdtempSync(join(tmpdir(), 'publish-outputs-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = join(root, 'dist');
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'native.js'), 'old');
+  writeFileSync(join(dir, 'gone.js'), 'stale');
+  return { root, dir, read: name => readFileSync(join(dir, name), 'utf8') };
+};
+
+test('publishOutputs keeps every old file until all outputs are ready, then holds exactly the outputs', t => {
+  const { root, dir, read } = published(t);
+  const seen = [];
+  const output = (name, contents, mode) => ({
+    path: join(dir, name),
+    mode,
+    get contents() {
+      seen.push(read('native.js'), read('gone.js'));
+      return contents;
+    },
+  });
+  publishOutputs(dir, [output('native.js', 'new'), output('index.js', 'bin', 0o755)]);
+  assert.deepEqual([...new Set(seen)], ['old', 'stale']);
+  assert.deepEqual(readdirSync(dir).toSorted(), ['index.js', 'native.js']);
+  assert.equal(read('native.js'), 'new');
+  if (process.platform !== 'win32') assert.equal(statSync(join(dir, 'index.js')).mode & 0o777, 0o755);
+  assert.deepEqual(readdirSync(root), ['dist'], 'no staging folder is left');
+});
+
+test('publishOutputs leaves the old files when an output cannot be prepared', t => {
+  const { root, dir, read } = published(t);
+  const broken = { path: join(dir, 'native.js'), get contents() { throw new Error('bundle failed'); } };
+  assert.throws(() => publishOutputs(dir, [broken]), /bundle failed/);
+  assert.equal(read('native.js'), 'old');
+  assert.deepEqual(readdirSync(root), ['dist']);
+});
+
+test('publishOutputs refuses an output outside its folder before it changes a file', t => {
+  const { root, dir, read } = published(t);
+  const output = path => ({ path, contents: 'new' });
+  assert.throws(() => publishOutputs(dir, [output(join(dir, 'native.js')), output(join(root, 'elsewhere.js'))]), /outside/);
+  assert.equal(read('native.js'), 'old');
+  assert.deepEqual(readdirSync(root), ['dist']);
 });

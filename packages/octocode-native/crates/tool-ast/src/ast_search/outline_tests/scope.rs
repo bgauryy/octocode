@@ -44,7 +44,7 @@ fn include_narrows_a_directory_outline_to_the_files_match_reads() {
         let outlined = outline(Some(include));
         let matched = listed(json!({
             "operation":"match","path":root.0,"parser":"typescript",
-            "rule":{"kind":"function_declaration"},"view":"files","include":include,
+            "rule":{"kind":"function_declaration"},"view":"paths","include":include,
         }));
         assert_eq!(outlined, matched, "{include:?}");
         assert_ne!(outlined, everything, "{include:?}");
@@ -142,7 +142,10 @@ fn unknown_symbol_kinds_are_rejected_and_source_limits_are_errors() {
         next["findText"]["input"]["queries"][0].clone(),
     )
     .expect("valid text fallback");
-    assert_eq!(search["regexEngine"], "literal");
+    assert!(
+        search.get("regexEngine").is_none(),
+        "literal text: {search}"
+    );
     use octocode_runtime_base::response::output::ToolOutput;
     assert_eq!(
         crate::ast_search::output::Output
@@ -175,9 +178,12 @@ fn cached_symbol_pages_still_check_content_and_path_policy() {
     .expect("changed");
     let stale = run_window(&root.0, next.clone(), 1).expect("stale");
     assert_eq!(stale["errorCode"], "staleSnapshot");
-    let restart =
-        octocode_runtime_base::test_support::checks::related_call(&stale, "astSearch", |_| true);
-    assert_eq!(restart["tool"], "astSearch");
+    let restart = octocode_runtime_base::test_support::checks::related_call(
+        &stale,
+        "structureSearch",
+        |_| true,
+    );
+    assert_eq!(restart["tool"], "structureSearch");
     assert_eq!(restart["input"]["queries"][0]["operation"], "symbols");
     // The first page (the default), without any cursor.
     for cursor in ["rowOffset", "snapshot", "scanOffset"] {
@@ -271,11 +277,12 @@ fn symbols_disclose_default_excluded_directories() {
     .expect("symbols");
     let names = skipped_names(&out, "default-excluded");
     assert_eq!(names, ["node_modules"], "{out}");
-    let lead =
-        octocode_runtime_base::test_support::checks::related_call(&out, "astSearch", |input| {
-            input["queries"][0]["defaultExcludes"] == false
-        });
-    assert_eq!(lead["tool"], "astSearch", "{out}");
+    let lead = octocode_runtime_base::test_support::checks::related_call(
+        &out,
+        "structureSearch",
+        |input| input["queries"][0]["defaultExcludes"] == false,
+    );
+    assert_eq!(lead["tool"], "structureSearch", "{out}");
     let query = &lead["input"]["queries"][0];
     assert_eq!(query["defaultExcludes"], false, "{out}");
     assert_eq!(

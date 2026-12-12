@@ -79,7 +79,7 @@ fn responses(pages: &[Value]) -> Vec<Vec<&Value>> {
 }
 
 /// Each file's patch text across `pages`, joined in page order, with the
-/// view's new-side line gutter (`<n>\t`) taken off each line.
+/// view's new-side line gutter (`<n> `) taken off each line.
 fn rebuilt(pages: &[Value]) -> BTreeMap<String, String> {
     let mut joined = BTreeMap::<String, String>::new();
     for page in pages {
@@ -94,8 +94,12 @@ fn rebuilt(pages: &[Value]) -> BTreeMap<String, String> {
         .map(|(name, view)| {
             let raw = view
                 .lines()
-                .map(|line| match line.split_once('\t') {
-                    Some((gutter, rest)) if gutter.bytes().all(|b| b.is_ascii_digit()) => rest,
+                .map(|line| match line.split_once(' ') {
+                    Some((gutter, rest))
+                        if !gutter.is_empty() && gutter.bytes().all(|b| b.is_ascii_digit()) =>
+                    {
+                        rest
+                    }
                     _ => line,
                 })
                 .collect::<Vec<_>>()

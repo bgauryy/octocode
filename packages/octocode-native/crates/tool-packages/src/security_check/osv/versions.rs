@@ -20,19 +20,41 @@ fn precedence(version: Version) -> Version {
     }
 }
 
+/// `part` without the zeros that pad it: a calendar tag writes its month and
+/// day so (`2024.01.15`), which semver does not read.
+fn unpadded(part: &str) -> &str {
+    let number = part.trim_start_matches('0');
+    if number.is_empty() && !part.is_empty() {
+        "0"
+    } else {
+        number
+    }
+}
+
 /// The tag asked, as a semver version only when it is fully specified: a leading
-/// `v` dropped, nothing padded. A tag short of its patch is no version to compare.
+/// `v` dropped, no part added. A tag short of its patch is no version to compare.
 fn asked(tag: &str) -> Option<Version> {
-    Version::parse(tag.strip_prefix('v').unwrap_or(tag))
-        .ok()
-        .map(precedence)
+    (parts_of(tag).0.split('.').count() == 3)
+        .then(|| parse(tag))
+        .flatten()
+}
+
+/// Whether `tag` names one version here: all three numbers are given.
+pub(in super::super) fn is_whole_tag(tag: &str) -> bool {
+    asked(tag).is_some()
+}
+
+/// The numbers of `tag`, its leading `v` dropped, and the prerelease and build
+/// after them.
+fn parts_of(tag: &str) -> (&str, &str) {
+    let tag = tag.strip_prefix('v').unwrap_or(tag);
+    tag.split_at(tag.find(['-', '+']).unwrap_or(tag.len()))
 }
 
 /// A version a record states, as semver: a leading `v` dropped, a missing minor
 /// or patch zero.
 fn parse(tag: &str) -> Option<Version> {
-    let tag = tag.strip_prefix('v').unwrap_or(tag);
-    let (core, rest) = tag.split_at(tag.find(['-', '+']).unwrap_or(tag.len()));
+    let (core, rest) = parts_of(tag);
     let mut parts = core.split('.').collect::<Vec<_>>();
     if parts.len() > 3
         || parts
@@ -40,6 +62,9 @@ fn parse(tag: &str) -> Option<Version> {
             .any(|part| part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()))
     {
         return None;
+    }
+    for part in &mut parts {
+        *part = unpadded(part);
     }
     while parts.len() < 3 {
         parts.push("0");

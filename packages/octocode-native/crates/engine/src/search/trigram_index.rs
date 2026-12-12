@@ -1,5 +1,5 @@
 //! In-memory, [`SourceStamp`]-verified case-folded ASCII trigram candidate
-//! filter shared by `localSearch` and `astSearch`.
+//! filter shared by `localSearch` and `structureSearch`.
 //!
 //! Soundness (zero false negatives):
 //! - Only regular, settled (`SourceStamp::settled`), NUL-free, non-UTF16-BOM
@@ -134,7 +134,7 @@ struct Clause {
     unicode_safe_alts: Option<Box<[Box<[u32]>]>>,
 }
 
-/// Compiled trigram filter for one `localSearch` or `astSearch` query.
+/// Compiled trigram filter for one `localSearch` or `structureSearch` query.
 #[derive(Clone, Debug)]
 pub struct TrigramQuery {
     query_id: u64,
@@ -759,16 +759,6 @@ impl TrigramQuery {
             clauses.push(clause);
         }
 
-        if opts.judge.is_none()
-            && let Some(required_terms) = &opts.file_contains_all
-        {
-            for term in required_terms {
-                if let Some(clause) = build_clause(std::iter::once(term.as_bytes()), fold_unicode) {
-                    clauses.push(clause);
-                }
-            }
-        }
-
         (!clauses.is_empty()).then(|| Self {
             query_id: NEXT_QUERY_ID.fetch_add(1, Ordering::Relaxed),
             fold_unicode,
@@ -778,7 +768,7 @@ impl TrigramQuery {
     }
 
     /// Build a case-sensitive [`TrigramQuery`] from CNF literal groups
-    /// (`AnchorFilter` in `astSearch`).
+    /// (`AnchorFilter` in `structureSearch`).
     #[must_use]
     pub fn for_anchor_groups(groups: &[&[String]]) -> Option<Self> {
         let mut clauses = Vec::new();

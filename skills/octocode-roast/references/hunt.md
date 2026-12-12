@@ -27,7 +27,7 @@ Run each probe with the [research loop](research-loop.md). Read the checkout's e
 |---|---|
 | Find layout, large files or likely entry points | `structureSearch` → `localFetch`; size is a lead, not a defect. |
 | Find a promise, error path, setting or duplicate owner | `localSearch` → `localFetch` at matching blocks or ranges; read guards and surrounding control flow. |
-| Find structural patterns such as calls inside loops or nested handlers | `astSearch` → exact source; syntax matches remain candidates. |
+| Find structural patterns such as calls inside loops or nested handlers | `structureSearch` `match` → exact source; syntax matches remain candidates. |
 | Confirm symbol identity, consumers and blast radius | `lspSearch` definitions, references, callers or callees at the source location. If unavailable or partial, corroborate with source. |
 | Check actual behavior, working-tree diff or local history | Shell for focused tests, profiler, `git diff` or `git log`; preserve existing changes. |
 | Scout evidence too broad for exact searches | `clasify` if enabled → exact-read candidates; classification is not proof or exhaustive coverage. |

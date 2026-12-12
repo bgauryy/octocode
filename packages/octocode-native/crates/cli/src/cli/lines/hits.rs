@@ -3,7 +3,7 @@ use serde_json::{Map, Value, json};
 
 /// Each hit a row states as one numbered line (`"N:text"`, ghSearchCode's
 /// `files[].matches`, `"N-text"` for a context line; a localSearch,
-/// astSearch or lspSearch hit string with its tags, an lspSearch call or
+/// structureSearch or lspSearch hit string with its tags, an lspSearch call or
 /// symbol row's span string) as the object every other hit is, `{line,
 /// value, …}`, so the text prints it as it printed the object; any other
 /// item as it is. Where the marks set context lines apart, the file's hit
@@ -14,7 +14,7 @@ pub(super) fn hit_objects(tool: octocode_runtime_base::id::ToolId, structured: &
     use octocode_runtime_base::response::symbol_outline::hit_row;
     let tagged = matches!(
         tool,
-        ToolId::LocalSearch | ToolId::AstSearch | ToolId::LspSearch
+        ToolId::LocalSearch | ToolId::StructureSearch | ToolId::LspSearch
     );
     let rows = structured.get_mut("results").and_then(Value::as_array_mut);
     for row in rows.into_iter().flatten() {
@@ -177,11 +177,13 @@ pub(super) fn attach_span_declarations(
     (!remaining.is_empty()).then_some(Value::Array(remaining))
 }
 
-/// For rows that name their enclosing declarations by index: each hit row
-/// with no `declaration` of its own takes the non-section declarations that
-/// start on its line (`line == start`), as [`attach_span_declarations`]
-/// states them. `referenced` marks the declarations an index already named;
-/// any declaration neither claims is returned, so none is dropped.
+/// For rows that name their enclosing declarations by index: a hit row with
+/// no `declaration` of its own takes the one non-section declaration that
+/// starts on its line (`line == start`). A line that starts several, or that
+/// another row shows too, names by index what each row declares
+/// (`octocode_runtime_base::response::hoist`), so a row without one declares
+/// none. `referenced` marks the declarations an index already named; any
+/// declaration neither claims is returned, so none is dropped.
 pub(super) fn attach_declared_lines(
     matches: &mut [Value],
     declarations: Option<&Value>,
@@ -201,6 +203,10 @@ pub(super) fn attach_declared_lines(
         })
         .collect();
     starts.sort_unstable();
+    let mut showing = std::collections::HashMap::<u64, usize>::new();
+    for line in matches.iter().filter_map(|row| row["line"].as_u64()) {
+        *showing.entry(line).or_default() += 1;
+    }
     for row in matches.iter_mut() {
         let Some(line) = row.get("line").and_then(Value::as_u64) else {
             continue;
@@ -212,28 +218,23 @@ pub(super) fn attach_declared_lines(
         }
         let lo = starts.partition_point(|&(start, _)| start < line);
         let hi = lo + starts[lo..].partition_point(|&(start, _)| start == line);
-        let declared: Vec<Value> = starts[lo..hi]
-            .iter()
-            .map(|&(_, idx)| {
-                referenced[idx] = true;
-                items[idx].clone()
-            })
-            .collect();
-        let Some(object) = row.as_object_mut() else {
+        if hi - lo != 1 || showing.get(&line) != Some(&1) {
             continue;
+        }
+        let idx = starts[lo].1;
+        // A hit sits in the declaration its `in` names, so it does not
+        // declare it, though that declaration opens on the hit's line.
+        let inside = |item: &Value| match row.get("enclosing") {
+            Some(Value::Array(named)) => named.contains(item),
+            Some(named) => named == item,
+            None => false,
         };
-        let mut declared = declared.into_iter();
-        match (declared.next(), declared.len()) {
-            (None, _) => {}
-            (Some(only), 0) => {
-                object.insert("declaration".into(), only);
-            }
-            (Some(first), _) => {
-                object.insert(
-                    "declaration".into(),
-                    Value::Array(std::iter::once(first).chain(declared).collect()),
-                );
-            }
+        if inside(&items[idx]) {
+            continue;
+        }
+        if let Some(object) = row.as_object_mut() {
+            referenced[idx] = true;
+            object.insert("declaration".into(), items[idx].clone());
         }
     }
     let remaining: Vec<Value> = items
@@ -579,29 +580,61 @@ pub(super) fn folder_groups(structured: &mut Value) {
     }
 }
 
+/// Files grouped by folder of which some state a `matchCount`, with that
+/// count on every file: one that leaves it out holds as many references as
+/// the lines it lists (the contract omits a count equal to theirs), so the
+/// files print as one table. Files that all leave it out stay without.
+fn count_beside_counts(files: &mut [Value]) {
+    fn entries(files: &mut [Value]) -> impl Iterator<Item = &mut Map<String, Value>> {
+        files
+            .iter_mut()
+            .flat_map(|item| match item.get("dir") {
+                Some(_) => item["files"]
+                    .as_array_mut()
+                    .map(|entries| entries.iter_mut().collect::<Vec<_>>())
+                    .unwrap_or_default(),
+                None => vec![item],
+            })
+            .filter_map(Value::as_object_mut)
+    }
+    if !files.iter().any(|item| item.get("dir").is_some())
+        || !entries(files).any(|file| file.contains_key("matchCount"))
+    {
+        return;
+    }
+    for file in entries(files) {
+        let lines = file.get("matchedLines").and_then(Value::as_array);
+        if let Some(count) = lines.map(Vec::len)
+            && !file.contains_key("matchCount")
+        {
+            file.insert("matchCount".into(), count.into());
+        }
+    }
+}
+
 /// Each count or files view entry string of a search (`"<path> (<count>[,
 /// terms A|B][, lines A|B])"`, flat or in a `{dir, files}` group) as the
 /// object the text prints a file from (`{path, matchCount, …}`, `{name, …}`
-/// in a group), its count named as `view` names it (`countLines`: lines).
+/// in a group), its count named as the view of the row's own query names it
+/// (`view_of`; `countLines`: lines), whichever rows share its page. Files
+/// grouped by folder without counts print as a listing
+/// ([`super::listing::listing`]), a file alone in its folder as that
+/// folder's group of one.
 pub(super) fn summary_objects(
     tool: octocode_runtime_base::id::ToolId,
-    view: Option<&str>,
+    view_of: &dyn Fn(&Map<String, Value>) -> Option<String>,
+    listing_row: &dyn Fn(&Map<String, Value>) -> bool,
     structured: &mut Value,
 ) {
     use octocode_runtime_base::id::ToolId;
     use octocode_runtime_base::response::groups::rows_of_summaries;
     if !matches!(
         tool,
-        ToolId::LocalSearch | ToolId::AstSearch | ToolId::LspSearch
+        ToolId::LocalSearch | ToolId::StructureSearch | ToolId::LspSearch
     ) {
         return;
     }
-    let count_key = if view == Some("countLines") {
-        "matchedLineCount"
-    } else {
-        "matchCount"
-    };
-    let object = |text: &str, named: bool| -> Option<Value> {
+    let object = |text: &str, named: bool, count_key: &str| -> Option<Value> {
         let mut row = rows_of_summaries(&[Value::from(text)]).pop()?;
         let fields = row.as_object_mut()?;
         if let Some(count) = fields.shift_remove("matchCount") {
@@ -613,11 +646,22 @@ pub(super) fn summary_objects(
         Some(row)
     };
     let rows = structured.get_mut("results").and_then(Value::as_array_mut);
-    for row in rows.into_iter().flatten() {
+    // A listing's entries state their own fields, not a count.
+    for row in rows
+        .into_iter()
+        .flatten()
+        .filter(|row| row.as_object().is_none_or(|row| !listing_row(row)))
+    {
+        let view = row.as_object().and_then(view_of);
+        let count_key = if view.as_deref() == Some("countLines") {
+            "matchedLineCount"
+        } else {
+            "matchCount"
+        };
         let files = row.pointer_mut("/data/files").and_then(Value::as_array_mut);
         for item in files.into_iter().flatten() {
             if let Some(text) = item.as_str() {
-                if let Some(read) = object(text, false) {
+                if let Some(read) = object(text, false, count_key) {
                     *item = read;
                 }
                 continue;
@@ -629,9 +673,37 @@ pub(super) fn summary_objects(
                 if let Some(read) = entry
                     .as_str()
                     .filter(|text| text.ends_with(')'))
-                    .and_then(|text| object(text, true))
+                    .and_then(|text| object(text, true, count_key))
                 {
                     *entry = read;
+                }
+            }
+        }
+        if tool == ToolId::LspSearch
+            && let Some(files) = row.pointer_mut("/data/files").and_then(Value::as_array_mut)
+        {
+            count_beside_counts(files);
+        }
+        // Files grouped by folder with no counts print as a listing does: a
+        // file alone in its folder (a flat row beside the groups) is that
+        // folder's group of one, one `dir/name` line.
+        if let Some(files) = row.pointer_mut("/data/files").and_then(Value::as_array_mut)
+            && files.iter().any(|item| item.get("dir").is_some())
+            && files.iter().all(|item| {
+                item.get("files")
+                    .and_then(Value::as_array)
+                    .is_none_or(|entries| entries.iter().all(Value::is_string))
+            })
+        {
+            for item in files.iter_mut() {
+                let lone = item
+                    .as_object()
+                    .filter(|row| row.len() == 1)
+                    .and_then(|row| row.get("path"))
+                    .and_then(Value::as_str)
+                    .map(octocode_runtime_base::response::groups::split);
+                if let Some((dir, name)) = lone {
+                    *item = serde_json::json!({"dir": dir, "files": [name]});
                 }
             }
         }

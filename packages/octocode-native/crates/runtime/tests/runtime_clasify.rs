@@ -4,6 +4,7 @@
 use crate::support::Run as _;
 use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
@@ -26,6 +27,7 @@ mod spent_request_continuation;
 mod stubbed_rows;
 mod units;
 mod views;
+mod written_egress;
 
 /// Answers every question by its own type, as the provider does: Noul 0.9,
 /// Choice the first label, Score 1.5 over its levels with an echoed legend.
@@ -104,6 +106,34 @@ async fn provider(expected: impl Into<wiremock::Times>) -> MockServer {
         .mount(&server)
         .await;
     server
+}
+
+/// A summary part as its line states it,
+/// `"<startLine>[-<endLine>] <question>=<noul>..."`: its first and last line
+/// and each question's noul.
+pub(crate) fn part_line(part: &Value) -> (u64, u64, BTreeMap<String, f64>) {
+    let line = part
+        .as_str()
+        .unwrap_or_else(|| panic!("a part line: {part}"));
+    let mut tokens = line.split(' ');
+    let span = tokens.next().unwrap_or_default();
+    let (start, end) = span.split_once('-').unwrap_or((span, span));
+    let number = |text: &str| -> u64 {
+        text.parse()
+            .unwrap_or_else(|error| panic!("{line}: {text}: {error}"))
+    };
+    let nouls = tokens
+        .map(|token| {
+            let (question, noul) = token
+                .split_once('=')
+                .unwrap_or_else(|| panic!("{line}: {token}"));
+            let noul = noul
+                .parse()
+                .unwrap_or_else(|error| panic!("{line}: {noul}: {error}"));
+            (question.to_owned(), noul)
+        })
+        .collect();
+    (number(start), number(end), nouls)
 }
 
 /// The source text one provider request judges: a packed request's units

@@ -228,6 +228,9 @@ fn respond(
             summary::drop_echoes(fields, query);
         }
     }
+    if view == ArtifactSearchView::Summary && artifact_search_query::package_name(query).is_none() {
+        summary::as_lines(&mut rows);
+    }
     let mut data = json!({ "artifacts": rows });
     // An exact lookup's row states its repository, directory, ref and
     // version: the tree read and the advisory check take them as fields.

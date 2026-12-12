@@ -19,7 +19,7 @@ Where code lives and the contract pipeline. Repo rules and the package map: `<re
 | Instructions | `CORE/src/toolContract/instructions.ts` (`MCP_INSTRUCTIONS`, plus `MCP_TOOL_INSTRUCTIONS` per optional tool); the CLI appends its `<cli>` line in `crates/cli/src/cli/schema.rs` |
 | Output schemas, public limits | `CORE/src/toolContract/{outputSchemas,outputEnvelope,outputResponse,limits}.ts` |
 | Generated contract and wire types | `packages/octocode-config/contract/`, embedded by `crates/runtime-base/build.rs`; types in `contract-types`, `contract-base` |
-| Field-effect index | `crates/runtime-base/src/contracts/field-effect-coverage.json`, gated by `crates/runtime/tests/field_effect_coverage.rs` |
+| Field-effect index | `crates/runtime-base/src/contracts/field-effect-coverage.json`, gated by `crates/runtime/tests/field_effect_coverage.rs`; the normalizer reads it, so a field whose effects are only `view`, `ordering` or `execution` may be left out of a call that cannot use it, and any other refuses the call unless the answer is the same without it (`normalize/ignored.rs`) |
 | Validation | `crates/runtime-base/src/contracts/` (`prepare.rs`, `validate.rs`, `normalize.rs`) |
 | Catalog, admission, dispatch, cursors, page replay | `crates/runtime/src/runtime/` (`dispatch.rs`, `domain_dispatch.rs`, `engine/`) |
 | Tool code | `crates/tool-<family>/src/<snake_tool>/` (`local`, `ast`, `lsp`, `github`, `packages`, `graph`, `clasify`); clasify judgment and row selection in `crates/tool-clasify/src/{judgment,selection,source_capture,source_sections}/` |

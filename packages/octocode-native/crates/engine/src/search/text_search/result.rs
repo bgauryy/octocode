@@ -1,33 +1,23 @@
-//! The final result: ordering, span collapsing, and stats.
+//! The final result: ordering and stats.
 
 use super::mode::Mode;
 use super::state::{CollectResult, FileRec};
 use crate::num::{saturating_i64, saturating_u32};
 use crate::search::text_parser::assemble_file;
 use crate::types::{
-    CapReason, SearchOutput, SearchSort, SpanValues, TextSearchFile, TextSearchMatch,
-    TextSearchOptions, TextSearchResult, TextSearchStats,
+    CapReason, SearchOutput, SearchSort, TextSearchFile, TextSearchOptions, TextSearchResult,
+    TextSearchStats,
 };
-use std::collections::HashMap;
 
 /// Sort `recs` into the final result order; every record is kept.
 pub(super) fn sort_recs(opts: &TextSearchOptions, recs: &mut [FileRec]) {
     recs.sort_by(|a, b| compare_recs(opts, a, b));
 }
 
-/// The per-file weight `matchCount` ordering ranks by: the file's
-/// occurrences (submatches), whatever the view lists of it, so one order
-/// means the same in every view. A count-lines search enumerates them when it
-/// ranks by them (`collect`).
-fn rank_weight(rec: &FileRec) -> u32 {
-    rec.submatches
-}
-
 /// Total order over collected files, including `sort_reverse`. Every key ends
 /// with the path so the order is repeatable.
 ///
 /// * `modified` / `accessed` / `created`: ascending timestamp.
-/// * `matchCount`: descending [`rank_weight`] (the most-matched files first).
 /// * `path`: lexicographic by full path.
 /// * `traversal`: [`walk_order`].
 pub(super) fn compare_recs(
@@ -39,9 +29,6 @@ pub(super) fn compare_recs(
         SearchSort::Modified | SearchSort::Accessed | SearchSort::Created => a
             .sort_time
             .cmp(&b.sort_time)
-            .then_with(|| a.path.cmp(&b.path)),
-        SearchSort::MatchCount => rank_weight(b)
-            .cmp(&rank_weight(a))
             .then_with(|| a.path.cmp(&b.path)),
         SearchSort::Path => a.path.cmp(&b.path),
         SearchSort::Traversal => walk_order(&a.path, &b.path),
@@ -57,37 +44,6 @@ pub(super) fn compare_recs(
 /// compare component by component (`a/x` before `a-b/y` before `a.c`).
 pub(crate) fn walk_order(a: &str, b: &str) -> std::cmp::Ordering {
     std::path::Path::new(a).cmp(std::path::Path::new(b))
-}
-
-fn collapse_unique_matches(
-    matches: Vec<TextSearchMatch>,
-    include_counts: bool,
-) -> Vec<TextSearchMatch> {
-    let mut seen: HashMap<String, usize, foldhash::fast::FixedState> =
-        HashMap::with_capacity_and_hasher(matches.len(), foldhash::fast::FixedState::default());
-    let mut unique: Vec<TextSearchMatch> = Vec::with_capacity(matches.len());
-
-    for mut matched in matches {
-        if let Some(index) = seen.get(matched.value.as_str()).copied() {
-            if include_counts {
-                let next = unique[index].count.unwrap_or(1).saturating_add(1);
-                unique[index].count = Some(next);
-            }
-            continue;
-        }
-
-        if include_counts {
-            matched.count = Some(1);
-        }
-        seen.insert(matched.value.clone(), unique.len());
-        unique.push(matched);
-    }
-
-    if include_counts {
-        unique.sort_by_key(|matched| std::cmp::Reverse(matched.count.unwrap_or(1)));
-    }
-
-    unique
 }
 
 pub(super) fn build_result(
@@ -118,10 +74,6 @@ pub(super) fn build_result(
 
 /// The file a record is, as the view `mode` lists it.
 pub(super) fn file_of(opts: &TextSearchOptions, mode: Mode, mut r: FileRec) -> TextSearchFile {
-    let spans = match opts.output {
-        SearchOutput::Spans(spans) => Some(spans),
-        _ => None,
-    };
     let source = r.source;
     let sort_time = r.sort_time;
     let counted = crate::types::FileCounts {
@@ -133,22 +85,15 @@ pub(super) fn file_of(opts: &TextSearchOptions, mode: Mode, mut r: FileRec) -> T
     // count view lists it, and any other view's caller reads which terms hit.
     let term_counts = std::mem::take(&mut r.term_counts);
     let mut file = match mode {
-        Mode::Normal if let Some(spans) = spans => {
-            let matches = match spans {
-                SpanValues::Every => r.om_matches,
-                SpanValues::Unique => collapse_unique_matches(r.om_matches, false),
-                SpanValues::Counted => collapse_unique_matches(r.om_matches, true),
-            };
-            TextSearchFile {
-                sort_time: None,
-                path: r.path,
-                match_count: saturating_u32(matches.len()),
-                counted: Default::default(),
-                matches,
-                source: None,
-                term_counts: Vec::new(),
-            }
-        }
+        Mode::Normal if opts.output == SearchOutput::Spans => TextSearchFile {
+            sort_time: None,
+            path: r.path,
+            match_count: saturating_u32(r.om_matches.len()),
+            counted: Default::default(),
+            matches: r.om_matches,
+            source: None,
+            term_counts: Vec::new(),
+        },
         Mode::Normal => assemble_file(r.path, r.entry, opts.context),
         // files-only / files-without-match: path list, matchCount 1, no
         // snippets.
@@ -208,9 +153,7 @@ pub(super) fn build_stats(
         binary_files,
         binary_file_count,
         skipped_binary_count,
-        file_terms_dropped,
         depth_cut_dirs,
-        scope_left_out,
         skipped_binary_extensions,
         cancelled,
         error_count,
@@ -262,8 +205,6 @@ pub(super) fn build_stats(
         skipped_binary_count: (skipped_binary_count > 0).then_some(skipped_binary_count),
         skipped_binary_extensions: (!skipped_binary_extensions.is_empty())
             .then_some(skipped_binary_extensions),
-        file_terms_dropped: (file_terms_dropped > 0).then_some(file_terms_dropped),
         depth_cut_dirs: (depth_cut_dirs > 0).then_some(depth_cut_dirs),
-        scope_left_out: (scope_left_out > 0).then_some(scope_left_out),
     }
 }

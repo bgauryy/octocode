@@ -92,7 +92,7 @@ async fn test_code_exclude_refills_a_thinned_page_and_counts_what_it_left_out() 
     let searches = searched(&server).await;
     assert_eq!(searches.len(), 2, "{searches:?}");
     for q in &searches {
-        assert!(q.contains("-path:test -path:tests"), "{q}");
+        assert!(q.contains(r#"-path:"test" -path:"tests""#), "{q}");
     }
     // Page 1 of a walk over several pages states GitHub's own count.
     assert_eq!(out.data["reportedFiles"], 6, "{}", out.data);
@@ -180,30 +180,27 @@ async fn globs_are_relative_to_path() {
     assert_eq!(listed(&out), ["src/deep/d.rs"], "{}", out.data);
 }
 
-/// An include of `*.<ext>` globs alone is sent as one `extension:` search
-/// each, as `extensions` is.
+/// What every include glob states is sent with the one search, so its pages
+/// hold the files the globs keep.
 #[tokio::test]
-async fn include_extension_globs_search_each_extension() {
+async fn include_globs_narrow_the_one_search() {
     let server = MockServer::builder().start().await;
-    for (extension, path_) in [("rs", "src/a.rs"), ("go", "src/b.go")] {
-        Mock::given(method("GET"))
-            .and(path("/api/v3/search/code"))
-            .and(query_param_contains("q", format!("extension:{extension}")))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "total_count": 1, "incomplete_results": false, "items": [item(path_)]
-            })))
-            .mount(&server)
-            .await;
-    }
+    index(&server, &["src/a.rs", "src/b.go", "src/c.md"]).await;
     let out = run_code(
         &server,
         json!({"owner": "a", "repo": "b", "keywords": ["k"], "matchIn": ["path"],
-               "include": ["*.rs", "*.go"]}),
+               "include": ["src/**/*.rs", "src/*.go"]}),
     )
     .await
     .expect("a page");
     assert_eq!(listed(&out), ["src/a.rs", "src/b.go"], "{}", out.data);
-    assert_eq!(searched(&server).await.len(), 2);
+    let searches = searched(&server).await;
+    let [search] = searches.as_slice() else {
+        panic!("one search: {searches:?}");
+    };
+    for told in ["extension:rs", "extension:go", r#"path:"src""#] {
+        assert!(search.contains(told), "{told}: {search}");
+    }
 }
 
 /// A glob that does not compile is refused before any search is sent.

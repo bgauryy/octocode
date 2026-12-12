@@ -63,17 +63,6 @@ impl Question<'_, '_> {
                         "hoverProvider returned no hover at this position",
                     )
                 } else {
-                    // The files that declare the anchor and its type: the
-                    // hover is about them (see the server rung's hover).
-                    for method in ["definition", "typeDefinition"] {
-                        match self.ask(method, self.anchor()).await {
-                            Ok(answer) => {
-                                crate::lsp_search::server_text::is_about_answer(&answer);
-                            }
-                            Err(Fault::Stop(failure)) => return Err(Fault::Stop(failure)),
-                            Err(Fault::Fallback(_)) => {}
-                        }
-                    }
                     json!({
                         "lsp": { "serverAvailable": true, "provider": "hoverProvider" },
                         "operation": "hover",

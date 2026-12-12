@@ -113,6 +113,61 @@ pub fn qualifier_value(value: &str) -> String {
 /// phrase, or an unclosed phrase is sent as written: order may be its
 /// meaning there.
 pub fn canonical_terms(query: &str) -> String {
+    ordered_terms(query).map_or_else(|| query.to_owned(), |terms| terms.join(" "))
+}
+
+/// `query` in the other order of its terms ([`canonical_terms`] reversed):
+/// the same search in another spelling. An exclusion (`NOT a`) moves whole: a
+/// code search holding one answers every order alike (live 2026-12-12 on
+/// BurntSushi/ripgrep and vercel/swr). `None` when its other operators or its
+/// groups fix the order, or it is one term.
+pub fn respelled_terms(query: &str) -> Option<String> {
+    let mut terms = match ordered_terms(query) {
+        Some(terms) => terms,
+        None => with_whole_exclusions(split_terms(query)?)?,
+    };
+    if terms.len() < 2 {
+        return None;
+    }
+    terms.reverse();
+    Some(terms.join(" "))
+}
+
+/// `terms` with each `NOT` and the term it excludes as one; `None` beside any
+/// other operator.
+fn with_whole_exclusions(terms: Vec<String>) -> Option<Vec<String>> {
+    let mut whole = Vec::new();
+    let mut terms = terms.into_iter();
+    while let Some(term) = terms.next() {
+        let (excludes, term) = match term.as_str() {
+            "NOT" => (true, terms.next()?),
+            _ => (false, term),
+        };
+        if reserved_operator(&term) {
+            return None;
+        }
+        whole.push(if excludes {
+            format!("NOT {term}")
+        } else {
+            term
+        });
+    }
+    Some(whole)
+}
+
+/// The terms of `query` in their one order; `None` when order may be its
+/// meaning.
+fn ordered_terms(query: &str) -> Option<Vec<String>> {
+    let mut terms = split_terms(query)?;
+    if terms.iter().any(|term| reserved_operator(term)) {
+        return None;
+    }
+    terms.sort_unstable();
+    Some(terms)
+}
+
+/// The terms of `query` as written; `None` for a group or an unclosed phrase.
+fn split_terms(query: &str) -> Option<Vec<String>> {
     let mut terms = Vec::new();
     let mut term = String::new();
     let (mut quoted, mut escaped) = (false, false);
@@ -128,7 +183,7 @@ pub fn canonical_terms(query: &str) -> String {
             continue;
         }
         match c {
-            '(' | ')' => return query.to_owned(),
+            '(' | ')' => return None,
             '"' => {
                 quoted = true;
                 term.push(c);
@@ -142,16 +197,12 @@ pub fn canonical_terms(query: &str) -> String {
         }
     }
     if quoted {
-        return query.to_owned();
+        return None;
     }
     if !term.is_empty() {
         terms.push(term);
     }
-    if terms.iter().any(|term| reserved_operator(term)) {
-        return query.to_owned();
-    }
-    terms.sort_unstable();
-    terms.join(" ")
+    Some(terms)
 }
 
 /// Reject a person qualifier value (`author:`, `assignee:`…: a login,

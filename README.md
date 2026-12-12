@@ -13,7 +13,75 @@
 
 Octocode helps you answer questions about code and show where the answer came from. Trace a caller to its source line, find the pull request behind a change, or check whether an advisory affects the version in your lockfile. Use the same tools in your coding agent over MCP or from the terminal.
 
-[Install](#install) · [Tools](#tools) · [Workflows](#how-an-agent-uses-octocode) · [Configuration](#configuration) · [Skills](#skills)
+[Benchmarks](#benchmarks-v20-vs-v19-vs-gh-cli) · [Install](#install) · [Tools](#tools) · [Workflows](#how-an-agent-uses-octocode) · [Configuration](#configuration) · [Skills](#skills)
+
+## Benchmarks: v20 vs v19 vs `gh` CLI
+
+v20 answers about as well as v19 (the last published version) and the `gh` CLI. It costs less than v19. Against `gh`, the
+cost went both ways: lower on 2026-12-10, higher on 2026-12-12, when the same model spent far less on thinking.
+
+**Latest, 2026-12-12: 10 GitHub questions, side by side, one pass**
+
+| | **v20** (`github` preset) | v19 | `gh` CLI |
+|---|---:|---:|---:|
+| Answer quality (0–10) | 9.0 | 9.1 | 9.1 |
+| Cost | $0.46 | $0.56 | **$0.38** |
+| Tool calls (failed) | 40 (2) | 39 (0) | 46 (9) |
+| Session time, total | **182 s** | 186 s | 216 s |
+
+v20 lost one question to both others, beat v19 on one, and tied the rest. Ten questions once show a direction, not a
+settled ratio.
+[Per question, and why the two days differ](packages/octocode-benchmark/results/rounds/20.4.0-2026-12-12/COMPARISON.md)
+
+**2026-12-10: the full set.** Every arm got the same questions on the same Claude Code host and model, and a blind judge
+graded each answer in both orders. Costs of the two days are not comparable with each other.
+
+| 30 GitHub questions | **v20** (`github` preset) | v19 | `gh` CLI |
+|---|---:|---:|---:|
+| Answer quality (0–10) | **9.67** | 9.55 | 9.68 |
+| Answers scored 10 | 20 | 18 | 21 |
+| Wrong facts | **0** | 1 | 0 |
+| Cost | **$3.53** | $6.11 | $3.73 |
+| Tool calls (failed) | **167 (0)** | 239 (4) | 327 (11) |
+| Model calls | **142** | 188 | 173 |
+| Median tool time per call | **3.67 s** | 5.73 s | 7.73 s |
+| Session time, total | **973 s** | 1,421 s | 1,267 s |
+
+The quality rows come from the round that judged all three together. In its own round against `gh`, the `github`
+preset scored 9.67 to `gh`'s 9.77, and all 30 tied.
+
+**Answer quality, all questions** (mean score · answers scored 10 · wrong facts):
+
+| | v20 | v19 | `gh` CLI |
+|---|---|---|---|
+| 34 GitHub questions and workflows, all three judged together | **9.71** · 24 of 34 · 0 | 9.60 · 22 of 34 · 1 | 9.69 · 24 of 34 · 0 |
+| 68 questions: GitHub, local code and workflows | **9.85** · 59 of 68 · 0 | 9.79 · 54 of 68 · 0 | — |
+
+No arm won a single question: a win needs both judging orders to agree by at least 2 points.
+
+- **Local code, 30 questions, v20 vs v19:**
+  - quality 10.00 vs 9.87;
+  - cost $1.69 vs $5.99;
+  - failed tool calls 0 vs 53;
+  - median tool call 0.19 s vs 4.76 s.
+- **Tokens:** `gh` counts fewer total tokens (2.95M vs 3.49M), because the host re-reads its one-tool definition on every model call. Those re-reads bill at $0.10 per million, so v20 still cost less that day.
+- **A second run** against the same `gh` answers confirmed it: 0.95× the cost, 0.84× the model calls, 0.52× the tool calls.
+
+**Execution, v20 vs v19** (whole process tree, same machine):
+
+| | v19 | v20 |
+|---|---:|---:|
+| Startup to tool list | 599 ms | **106 ms** |
+| Memory at rest | 80 MB | **27 MB** |
+| Processes / threads at rest | 1 / 20 | 2 / 14 |
+| `localSearch` call, first / repeat | 739 / 573 ms | **21 / 12 ms** |
+| `lspSearch` references, first call | 1.6 s, 737 MB, 5 processes | **0.6 s, 206 MB, 3 processes** |
+
+[Latest round](packages/octocode-benchmark/results/rounds/20.4.0-2026-12-12/COMPARISON.md) ·
+[full comparison](packages/octocode-benchmark/results/rounds/20.4.0-2026-12-10/COMPARISON.md) ·
+[execution benchmark](packages/octocode-benchmark/results/rounds/20.4.0-2026-12-10/EXECUTION.md) ·
+[localSearch vs rg](packages/octocode-benchmark/results/rounds/20.4.0-2026-12-10/LOCALSEARCH-VS-RG.md) ·
+[how it was measured](packages/octocode-benchmark/README.md)
 
 ## Install
 
@@ -54,12 +122,12 @@ The IDE buttons (Cursor, VS Code, VS Code Insiders, Windsurf, Kiro) add the loca
 
 ## Tools
 
-**17 tools.** With default settings you get 7 tools over MCP and 14 in the CLI. Set `OCTOCODE_ENABLE_LOCAL=true` in the MCP server entry to add the local tools, or choose a whole set with `OCTOCODE_TOOLS_PRESET` (`full`, `local`, `github`), which then overrides every other tool setting. [Tool presets](docs/CONFIGURATION.md#tool-presets) Both interfaces use the same tool names and JSON inputs.
+**16 tools.** With default settings you get 7 tools over MCP and 13 in the CLI. Set `OCTOCODE_ENABLE_LOCAL=true` in the MCP server entry to add the local tools, or choose a whole set with `OCTOCODE_TOOLS_PRESET` (`full`, `local`, `github`), which then overrides every other tool setting. [Tool presets](docs/CONFIGURATION.md#tool-presets) Both interfaces use the same tool names and JSON inputs.
 
 | Task | Tools | Availability |
 |---|---|---|
 | Find and read local code | `structureSearch` finds files, `localSearch` finds text, and `localFetch` reads the matching lines. | CLI default · MCP opt-in |
-| Follow a symbol | `astSearch` matches code by syntax. `lspSearch` finds definitions, references and callers. | CLI default · MCP opt-in |
+| Follow a symbol | `structureSearch` `match` finds code by syntax. `lspSearch` finds definitions, references and callers. | CLI default · MCP opt-in |
 | Read GitHub code | `ghSearchRepo` finds repositories. `ghSearchCode` finds code on the default branch. `ghStructure` browses a tree at a ref, and `ghGetFileContent` reads a file there. | Default |
 | Trace a change | `ghSearchHistory` finds commits, pull requests and issues. `ghGetHistoryItem` opens their patches or discussions and compares revisions. | Default |
 | Look up a package | `artifactSearch` resolves a package version to registry metadata, dependencies and upstream source when available. | Default |
@@ -74,7 +142,7 @@ Run `npx -y @octocodeai/octocode-mcp schema` to list the tools available in your
 
 | Ask your agent | How it can check the answer |
 |---|---|
-| "Who calls this function?" | Find its declaration with `localSearch` or `astSearch`. Give the file, line and symbol to `lspSearch`, then use `localFetch` to read a returned call site. |
+| "Who calls this function?" | Find its declaration with `localSearch` or `structureSearch` `symbols`. Give the file, line and symbol to `lspSearch`, then use `localFetch` to read a returned call site. |
 | "What could break if we change this module?" | Run `graphBuild` on the project, then `graphQuery` on that snapshot for importers or impact. Read the affected code before deciding what to test. |
 | "Which change introduced this behavior in our dependency?" | Give `artifactSearch` the locked version. For GitHub source, browse the release ref with `ghStructure`, read the file at the returned commit with `ghGetFileContent`, then follow `ghSearchHistory` to the patch in `ghGetHistoryItem`. |
 | "Does this advisory affect the version we ship?" | Pass the package ecosystem, name and locked version to `securityCheck`. Check the advisory's affected range and any fixed version against the lockfile. |

@@ -145,9 +145,9 @@ fn typed_shape_mismatch_is_invalid_input_for_every_local_tool() {
         (ToolId::LocalSearch, json!({"path": path, "matchString": 5})),
         (
             ToolId::StructureSearch,
-            json!({"operation": "syntaxTree", "path": path}),
+            json!({"operation": "tree", "path": 5}),
         ),
-        (ToolId::AstSearch, json!({"path": path})),
+        (ToolId::StructureSearch, json!({"path": path})),
     ] {
         let row = execute_local(
             tool,

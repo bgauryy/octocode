@@ -88,7 +88,6 @@ impl<M: Matcher> CollectSink<'_, M> {
                     match_len,
                     value_digest: TextSearchMatch::digest_of(&value),
                     value,
-                    count: None,
                     rank: Some(rank),
                     window_start,
                 });

@@ -14,18 +14,24 @@ use serde_json::json;
 /// reasons its diagnostics carry, which the row stage marks the same way),
 /// so the two never disagree. It is stated where it qualifies something: a
 /// partial page, or an empty one (an absence is proven only by complete
-/// coverage). A page of hits that is not partial is complete by what it
-/// lacks. `indexLimit` states the index's file-size boundary only where the
+/// coverage): an empty answer is complete only when both spellings of the
+/// search found nothing (`asked_twice`), since GitHub answers one spelling
+/// with nothing where the other finds the file. A page of hits that is not
+/// partial is complete by what it lacks. `indexLimit` states the index's file-size boundary only where the
 /// host's differs from github.com's (the tool description states that
 /// one), since a larger file is absent from every search without a trace.
-pub(super) fn disclose_coverage(output: &mut ToolData, endpoint: &octocode_github::GitHubEndpoint) {
+pub(super) fn disclose_coverage(
+    output: &mut ToolData,
+    endpoint: &octocode_github::GitHubEndpoint,
+    asked_twice: bool,
+) {
     // A scope the index does not cover at all already says so.
     if output.data["coverage"]["state"].is_string() {
         return;
     }
     let partial =
         output.data["isPartial"] == true || !output.diagnostics.partial_reasons.is_empty();
-    let empty = output.status == Some("empty");
+    let empty = asked_twice && output.status == Some("empty");
     // An empty search is complete over what GitHub indexes, never over every
     // file: the coverage note says so once, so the row states no reason.
     if let Some(coverage) = coverage(partial, partial || empty, endpoint) {
@@ -343,7 +349,7 @@ pub(super) fn skeleton(
     disclose_completeness(&mut value, query, data, (current, more), false);
     let mut output = ToolData::from(value);
     disclose_incomplete(&mut output, data);
-    disclose_coverage(&mut output, endpoint);
+    disclose_coverage(&mut output, endpoint, data.asked_twice);
     let row = octocode_runtime_base::response::rows::finish_row(
         0,
         output.data,

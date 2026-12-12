@@ -37,15 +37,12 @@ fn note_read() {
 
 /// Whether [`count_listed`] answers `opts` as its walk would: a Rust or literal
 /// pattern (PCRE2 runs on its own worker driver), with no scope that reads more
-/// of a file than its matches (`testCode`, a line scope, `fileHas`, `fileLacks`).
+/// of a file than its matches (`testCode`).
 #[must_use]
 pub fn listable(opts: &TextSearchOptions) -> bool {
     opts.syntax != PatternSyntax::Pcre2
         && opts.output == SearchOutput::FilesWithMatch
         && opts.test_code.is_none()
-        && opts.line_scope.is_none()
-        && opts.file_contains_all.is_none()
-        && opts.file_contains_none.is_none()
 }
 
 /// How many of `files` hold a match of each of `alternates`, as many counts as
@@ -108,7 +105,6 @@ pub fn count_listed(
                 stop: &stop,
                 held: &held,
                 cancelled: Some(cancelled),
-                copy: false,
                 terms: Vec::new(),
                 term_set: None,
                 gate,

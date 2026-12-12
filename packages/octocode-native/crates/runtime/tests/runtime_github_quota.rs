@@ -287,7 +287,10 @@ async fn spent_code_search_runtime(
     Mock::given(method("GET"))
         .and(path("/api/v3/search/code"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json_fixture(
-            r#"{"total_count": 0, "incomplete_results": false, "items": []}"#,
+            r#"{"total_count": 1, "incomplete_results": false, "items": [
+                {"name": "needle.rs", "path": "needle.rs", "sha": "1", "html_url": "https://x",
+                 "repository": {"full_name": "a/b", "html_url": "https://x", "url": "https://x"}}
+            ]}"#,
         )))
         .mount(&server)
         .await;
@@ -375,11 +378,15 @@ async fn a_caller_budget_and_the_cli_wait_out_the_quota_the_reply_budget_refuses
     let reset_in = std::time::Duration::from_secs(3);
     let query = || {
         crate::support::envelope(json_fixture(
-            r#"{"owner": "a", "repo": "b", "keywords": ["needle"]}"#,
+            r#"{"owner": "a", "repo": "b", "keywords": ["needle"], "matchIn": ["path"]}"#,
         ))
     };
     let waited = |row: &serde_json::Value, shown: &serde_json::Value| {
-        assert_eq!(row["status"], "empty", "{shown}");
+        assert_eq!(
+            row["data"]["files"],
+            json!([{"path": "needle.rs"}]),
+            "{shown}"
+        );
         assert!(row["data"].get("clientWaits").is_none(), "{shown}");
     };
     // MCP, with the caller's own budget.
@@ -606,15 +613,15 @@ async fn file_rows_disclose_the_batch_warm_ups_cooldown_wait() {
     runtime.close().await;
 }
 
-/// Results each extension's mock code search holds.
+/// Results each term's mock code search holds.
 const CODE_RESULTS: usize = 12;
 
-/// A mock code search per extension that reports the quota GitHub would:
-/// `rs` leaves one search, `ts` spends the last, and the reset is an hour
-/// away. A `limit: 4` walk's first page reads each extension's one provider
+/// A mock code search per `matchString` term that reports the quota GitHub would:
+/// `firstTerm` leaves one search, `lastTerm` spends the last, and the reset is an hour
+/// away. A `limit: 4` walk's first page reads each term's one provider
 /// page, which holds every later page of the walk.
 fn quota_spent_code_search(server_reset: u64) -> impl Fn(&str) -> Mock {
-    move |extension: &str| {
+    move |term: &str| {
         struct Quota(
             &'static str,
             u64,
@@ -632,15 +639,15 @@ fn quota_spent_code_search(server_reset: u64) -> impl Fn(&str) -> Mock {
         }
         let items = (0..CODE_RESULTS)
             .map(|index| {
-                let name = format!("f{index}.{extension}");
+                let name = format!("{term}{index}.rs");
                 json!({"name":name,"path":name,"sha":"1","html_url":"https://x",
                     "repository":{"full_name":"a/b","html_url":"https://x","url":"https://x"}})
             })
             .collect();
-        let remaining = if extension == "rs" { "1" } else { "0" };
+        let remaining = if term == "firstTerm" { "1" } else { "0" };
         Mock::given(method("GET"))
             .and(path("/api/v3/search/code"))
-            .and(query_param_contains("q", format!("extension:{extension}")))
+            .and(query_param_contains("q", term))
             .respond_with(Quota(
                 remaining,
                 server_reset,
@@ -651,7 +658,7 @@ fn quota_spent_code_search(server_reset: u64) -> impl Fn(&str) -> Mock {
 
 /// A continuation whose searches its journal answers needs no quota: with the
 /// code-search quota spent and its reset past the request deadline, the later
-/// pages of a multi-extension walk (read from the provider pages page 1
+/// pages of a walk over several terms (read from the provider pages page 1
 /// recorded) are served with nothing sent, while a fresh search in the same
 /// state is refused before it is sent.
 #[tokio::test]
@@ -663,8 +670,8 @@ async fn a_continuation_the_journal_answers_is_not_refused_for_a_spent_quota() {
         .as_secs()
         + 3600;
     let mock = quota_spent_code_search(reset);
-    for extension in ["rs", "ts"] {
-        mock(extension).mount(&server).await;
+    for term in ["firstTerm", "lastTerm"] {
+        mock(term).mount(&server).await;
     }
     let workspace = Workspace::new();
     // A refusal needs a caller budget the reset falls past: without one
@@ -684,7 +691,7 @@ async fn a_continuation_the_journal_answers_is_not_refused_for_a_spent_quota() {
                 "owner": "a",
                 "keywords": ["needle"],
                 "matchIn": ["path"],
-                "extensions": ["rs", "ts"],
+                "matchString": ["firstTerm", "lastTerm"],
                 "limit": 4
             }"#,
         ),
@@ -722,7 +729,7 @@ async fn a_continuation_the_journal_answers_is_not_refused_for_a_spent_quota() {
                 "owner": "a",
                 "keywords": ["other"],
                 "matchIn": ["path"],
-                "extensions": ["rs", "ts"],
+                "matchString": ["firstTerm", "lastTerm"],
                 "limit": 4
             }"#,
         ),

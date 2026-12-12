@@ -160,6 +160,14 @@ async fn selected_match_count_is_stated_only_when_the_hit_rows_do_not_count_it()
             assert_eq!(rows, occurrences);
             assert!(data.get("selectedMatchCount").is_none(), "{data}");
         }
+        // `view: "content"` names the default view: the same reply.
+        let named = run_default(
+            &provider,
+            json!({"owner":"a","repo":"b","path":"a.txt","ref":SHA,"matchString":["needle"],"view":"content"}),
+        )
+        .await
+        .expect("read");
+        assert_eq!(named.data, read.data);
     }
 }
 

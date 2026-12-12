@@ -5,6 +5,13 @@
 
 use super::SecretPattern;
 
+/// A value of libpq's keyword list, written with no quotes.
+macro_rules! keyword_value {
+    () => {
+        r###"(?:[|&]?(?:[^\s'"`\\|&]|\\+[^\s'"`\\nrt]))+"###
+    };
+}
+
 pub(super) const PATTERNS: &[SecretPattern] = &[
     SecretPattern {
         name: "sendgridApiKey",
@@ -70,11 +77,11 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "cloudflareApiKey",
-        regex: r###"(?i)\b['"]?(?:cloudflare)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-z0-9_-]{40})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:cloudflare)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-z0-9_-]{40})['"]?\b"###,
     },
     SecretPattern {
         name: "cloudflareGlobalApiKey",
-        regex: r###"(?i)\b['"]?(?:cloudflare)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-f0-9]{37})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:cloudflare)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-f0-9]{37})['"]?\b"###,
     },
     SecretPattern {
         name: "cloudflareOriginCaKey",
@@ -98,7 +105,7 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "netlifyAccessToken",
-        regex: r###"(?i)\b['"]?(?:netlify)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-z0-9=_-]{40,46})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:netlify)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-z0-9=_-]{40,46})['"]?\b"###,
     },
     SecretPattern {
         name: "scalingoApiToken",
@@ -115,7 +122,7 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     SecretPattern {
         name: "azureAdClientSecret",
         // The delimiters around the secret are the text's own and stay.
-        regex: r###"(?:^|[\\'"` \s>=:(,)])(?P<secret>[a-zA-Z0-9_~.]{3}\dQ~[a-zA-Z0-9_~.-]{31,34})(?:$|[\\'"` \s<),])"###,
+        regex: r###"(?:^|\\[nrt]|[\\'"` \s>=:(,);&|{}\[\]])(?P<secret>[a-zA-Z0-9_~.]{3}\dQ~[a-zA-Z0-9_~.-]{31,34})(?:$|[\\'"` \s<),;&|{}\[\]])"###,
     },
     SecretPattern {
         name: "herokuApiKeyV2",
@@ -127,7 +134,7 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "oktaAccessToken",
-        regex: r###"(?i)\b['"]?(?:okta)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>00[\w=-]{40})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:okta)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>00[\w=-]{40})['"]?\b"###,
     },
     SecretPattern {
         name: "openshiftUserToken",
@@ -143,11 +150,11 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "azureOpenaiApiKey",
-        regex: r###"(?i)\b['"]?(?:AZURE_OPENAI|azure_openai)_?(?:API|api)?_?(?:KEY|key)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-f0-9]{32})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:AZURE_OPENAI|azure_openai)_?(?:API|api)?_?(?:KEY|key)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-f0-9]{32})['"]?\b"###,
     },
     SecretPattern {
         name: "railwayApiToken",
-        regex: r###"(?i)\b['"]?(?:RAILWAY|railway)_?(?:API|api)?_?(?:TOKEN|token)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:RAILWAY|railway)_?(?:API|api)?_?(?:TOKEN|token)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})['"]?\b"###,
     },
     SecretPattern {
         name: "convexDeployKey",
@@ -155,7 +162,7 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "upstashKafkaCredentials",
-        regex: r###"(?i)\b['"]?(?:UPSTASH_KAFKA)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-zA-Z0-9=_-]{40,})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:UPSTASH_KAFKA)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-zA-Z0-9=_-]{40,})['"]?\b"###,
     },
     SecretPattern {
         name: "cloudflareApiTokenPrefixed",
@@ -191,8 +198,19 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
         name: "sqlDriverDsnPassword",
         // A driver's data source name: Go's `user:password@tcp(host)/db`,
         // and libpq's keyword list, where `password=` sits beside the
-        // keywords that place the server.
-        regex: r###"\b[A-Za-z0-9_.-]{1,64}:(?P<secret>[^\s:@/"'`]{1,128})@(?:tcp|udp|unix)[46]?\(|\b(?:host|hostaddr|dbname|user|port|sslmode)=[^\s'"]+(?:[ \t]+[a-z_]+=[^\s'"]+)*?[ \t]+password=(?P<secret_after>[^\s'"]+)|\bpassword=(?P<secret_before>[^\s'"]+)[ \t]+(?:host|hostaddr|dbname|user|port|sslmode)="###,
+        // keywords that place the server (a list names a dozen at most, or each
+        // keyword would read a long line to its end). A shell's `||` or `&&`, or a
+        // line break written as an escape, ends the value. The user and the
+        // password have no bound: a lazy DFA that counts from every word of a
+        // minified file outgrows its cache.
+        regex: concat!(
+            r###"\b[A-Za-z0-9_.-]+:(?P<secret>[^\s:@/"'`]+)@(?:tcp|udp|unix)[46]?\("###,
+            r###"|\b(?:host|hostaddr|dbname|user|port|sslmode)=[^\s'"]+(?:[ \t]+[a-z_]+=[^\s'"]+){0,12}?[ \t]+password=(?P<secret_after>"###,
+            keyword_value!(),
+            r###")|\bpassword=(?P<secret_before>"###,
+            keyword_value!(),
+            r###")[ \t]+(?:host|hostaddr|dbname|user|port|sslmode)="###
+        ),
     },
     SecretPattern {
         name: "passwordHash",

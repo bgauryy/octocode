@@ -218,14 +218,13 @@ async fn a_search_page_follows_the_callers_response_chars() {
         );
     }
     let runtime = workspace.runtime(&super::persistent());
-    for sort in ["traversal", "path"] {
+    for sort in ["", "--sort path"] {
         let mut calls = Vec::new();
         for window in [6_000usize, 30_000] {
             let pages = walk(
                 &runtime,
                 "localSearch",
-                json!({"queries": [{"path": "src", "matchString": ["needle"],
-                    "sort": {"by": sort, "order": "asc"}}],
+                json!({"queries": [{"rgCommand": format!("rg -i {sort} needle src")}],
                     "responseChars": window}),
             )
             .await;

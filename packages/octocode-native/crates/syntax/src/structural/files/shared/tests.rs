@@ -233,7 +233,6 @@ fn rules_sharing_a_walk_and_trees_match_as_scans_of_their_own() {
         max_files: Some(50),
         skip_files: None,
         max_file_bytes: None,
-        judge: None,
         global_ignore: GlobalIgnore::NONE,
         kept: None,
     };

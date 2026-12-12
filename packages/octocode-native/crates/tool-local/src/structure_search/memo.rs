@@ -8,7 +8,7 @@
 //! read, taken before what they prove, so keeping a walk stats none of them.
 //! A metadata filter's verdicts are watched the same way: every entry it read,
 //! listed or not, since a file's size or time moves no directory's stamp.
-//! The ignore rules the walk applied are watched as astSearch's scan memo
+//! The ignore rules the walk applied are watched as structureSearch's scan memo
 //! watches them ([`Watch`]): each `.gitignore`/`.ignore` of a directory it
 //! entered, the rule files outside the walk and the repository markers above
 //! it, so an edited rule drops the walk even when no listed entry changed.

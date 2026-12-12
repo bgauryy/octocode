@@ -95,7 +95,9 @@ describe('serde derives by schema role', () => {
     expect(rust).not.toContain(
       "impl<'de> ::serde::Deserialize<'de> for RowText"
     );
-    expect(rust.match(/:: serde :: Serialize/g)).toHaveLength(9);
+    const serialized = (code: string) =>
+      code.match(/:: serde :: Serialize/g)?.length;
+    expect(serialized(rust)).toBe(serialized(generated));
     expect(rust).toContain('pub struct RowText(::std::string::String);');
     // Decoding everything changes nothing.
     expect(

@@ -144,13 +144,8 @@ async fn a_depth_bounded_materialize_names_its_unwritten_folders() {
         out.data
     );
     assert!(out.data["next"]["expandDepth"].is_object(), "{}", out.data);
-    // One note: the unread folders state no count.
-    assert_eq!(
-        out.data["warnings"].as_array().map(Vec::len),
-        Some(1),
-        "{}",
-        out.data
-    );
+    // The row says it once: no warning repeats the skipped folders.
+    assert!(out.data.get("warnings").is_none(), "{}", out.data);
 }
 
 /// One call writes the whole selection: every level, every listing page, past

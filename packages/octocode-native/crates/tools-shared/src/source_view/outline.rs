@@ -50,7 +50,7 @@ pub(super) fn declared_outline(
     source: &str,
     path: &str,
 ) -> Result<SymbolsView, OutlineUnavailable> {
-    // The one outline every reader shows: astSearch symbols lists this
+    // The one outline every reader shows: structureSearch symbols lists this
     // declarations document's rows, this view renders them as source rows.
     // Both projections borrow the document of this request's own parse.
     // A parse's memory follows the source's tokens, not its bytes: a source

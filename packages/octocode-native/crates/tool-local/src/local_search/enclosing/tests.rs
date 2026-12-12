@@ -281,7 +281,7 @@ fn symbols_are_bare_identifiers_or_named_by_a_declaration_head() {
         assert_eq!(searched_symbol(head), Some(name), "{head}");
         assert!(declaration_search(head), "{head}");
     }
-    // Every keyword the relevance ranking reads as a declaration counts.
+    // Every declaration keyword counts, beyond the common ones above.
     for text in ["mod walk", "object Cache", "val limit", "macro_rules! row"] {
         assert!(declaration_search(text), "{text}");
     }
@@ -357,4 +357,23 @@ fn a_hits_declaration_follows_the_declarations_holding_it() {
     .expect("python outline");
     let held = python.chain(python.owner(3, 0).expect("owner"));
     assert_eq!(names(&held), ["A", "m"]);
+}
+
+/// An outline reads each name line once at most, and none that opens several
+/// declarations: a minified bundle opens thousands on one line of a megabyte.
+#[test]
+fn an_outline_reads_no_crowded_line_for_its_names() {
+    let read = |source: &str| {
+        let before = super::NAME_LINES_READ.with(std::cell::Cell::get);
+        let outline = Outline::of(source, "names-read/a.js").expect("outline");
+        (
+            outline.declarations.len(),
+            super::NAME_LINES_READ.with(std::cell::Cell::get) - before,
+        )
+    };
+    let functions = (0..200).map(|at| format!("function name_{at}(){{return {at}}}"));
+    let bundle = functions.clone().collect::<String>();
+    assert_eq!(read(&bundle), (200, 0), "all on one line");
+    let lines = functions.map(|text| text + "\n").collect::<String>();
+    assert_eq!(read(&lines), (200, 200), "one a line");
 }

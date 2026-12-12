@@ -15,15 +15,13 @@ Load when many saved passages, HAR bodies, scripts, or screenshots remain after 
 ## Workflow
 
 1. **Capture once**: Prefer `page-text.txt` over raw HTML when classifying prose (`~2.7k` vs `~75.8k` tokens on the same docs page). Response-content questions require `network-body-har-fetch-check` (`live-har-monitor` and `observe.network` save `4xx`/`5xx` previews or metadata, not all `200` bodies). Strip or redact credentials before external classification.
-2. **Filter saved hits (`localSearch` → `clasify` `predicates`)**: Pass a `localSearch` query (`includeHidden: true`, `includeIgnored: true`, `defaultExcludes: false`) as `source`; `clasify` judges each match window and emits `next.read` for positive hits:
+2. **Filter saved hits (`localSearch` → `clasify` `predicates`)**: Pass a `localSearch` query (`rgCommand` with `--hidden --no-ignore`) as `source`; `clasify` judges each match window and emits `next.read` for positive hits:
 
 ```json native=clasify
 {"queries":[{
   "operation":"evaluate",
   "source":{"tool":"localSearch","query":{
-    "path":"/absolute/captures/response-bodies.txt",
-    "matchString":["session"],
-    "contextLines":{"before":4,"after":4}
+    "rgCommand":"rg -C 4 -F session /absolute/captures/response-bodies.txt"
   }},
   "predicates":["This response explicitly says the current upload session has expired and cannot accept more data."]
 }]}

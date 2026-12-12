@@ -6,6 +6,7 @@ use octocode_runtime_base::test_support::checks::{Page, Walker};
 use serde_json::{Value, json};
 use std::path::Path;
 
+mod import_anchor;
 mod raw_identifiers;
 
 const JAVA: &str = "package demo;\n\ninterface Shape { double area(); }\n\nclass Square implements Shape {\n    public double area() { return side(); }\n    double side() { return 2; }\n}\n\nclass Main {\n    void run() { new Square().area(); }\n}\n";
@@ -165,6 +166,24 @@ async fn a_file_without_a_server_answers_every_operation_from_syntax() {
             assert!(row.to_string().contains(r#""role":"declaration""#), "{row}");
         }
     }
+}
+
+/// The server's failure text is in the reply once (`lsp.fellBackFrom.reason`),
+/// and no warning repeats it.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_start_failure_is_stated_once() {
+    let (_dirs, file, execution) = fixture("Shapes.java", JAVA, ".java");
+    let root = file.parent().expect("root").to_path_buf();
+    let query = json!({
+        "operation": "callers", "path": file.to_string_lossy(), "symbolName": "side", "line": 7
+    });
+    let row = walk(&root, &execution, query, None).await.remove(0);
+    let reason = row["lsp"]["fellBackFrom"]["reason"]
+        .as_str()
+        .expect("reason");
+    assert!(!reason.is_empty(), "{row}");
+    assert_eq!(row.to_string().matches(reason).count(), 1, "{row}");
 }
 
 /// A syntax outline cut into small pages reaches every symbol exactly once.

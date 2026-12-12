@@ -358,8 +358,8 @@ async fn a_path_mode_search_of_code_leads_to_the_content_search_alone() {
     }
 }
 
-/// Keywords are ANDed literals: an item holding a standalone `OR` ran as one
-/// phrase. An empty result says so once and leads to one row per
+/// Keywords are ANDed literals: an item holding a standalone `OR` beside a
+/// `matchString` ran as one phrase. An empty result says so once and leads to one row per
 /// alternative; an `OR` inside a word or in lower case is ordinary text.
 #[tokio::test]
 async fn an_empty_search_of_an_or_phrase_splits_it_into_rows() {
@@ -367,7 +367,8 @@ async fn an_empty_search_of_an_or_phrase_splits_it_into_rows() {
         r#"{
             "owner": "a",
             "repo": "b",
-            "keywords": ["SearcherBuilder OR Sink", "pub"]
+            "keywords": ["SearcherBuilder OR Sink", "pub"],
+            "matchString": ["fn"]
         }"#,
     ))
     .await;

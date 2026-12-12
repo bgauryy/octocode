@@ -149,7 +149,7 @@ async fn local_tools_never_set_cache_flag() {
         let search = call(
             &runtime,
             "localSearch",
-            json!({"path": target.parent().unwrap(), "matchString": ["greet"]}),
+            json!({"rgCommand": format!("rg -i greet '{}'", target.parent().unwrap().display())}),
         )
         .await
         .unwrap();

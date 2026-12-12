@@ -185,6 +185,9 @@ impl LspFailure {
                 RpcCode::UnknownErrorCode if rpc.is_invalid_ast() => {
                     Self::project_not_configured(message)
                 }
+                RpcCode::Other(0) if rpc.is_outside_every_package() => {
+                    Self::project_not_configured(message)
+                }
                 RpcCode::InvalidParams | RpcCode::InvalidRequest | RpcCode::ParseError => Self {
                     code: ErrorCode::RequestFailed,
                     message,
@@ -218,9 +221,10 @@ impl LspFailure {
         value
     }
 
-    /// clangd holds no AST for the file: its compile command is missing or
-    /// cannot be turned into a compiler invocation. Asking again repeats the answer; only
-    /// project setup changes it, and the next call picks that up.
+    /// The server holds no build of the file: clangd has no compile command
+    /// it can turn into a compiler invocation, or no gopls package holds it
+    /// (its build tags exclude it, or it lies outside every module). Asking
+    /// again repeats the answer; only project setup changes it.
     fn project_not_configured(message: String) -> Self {
         Self {
             code: ErrorCode::MissingConfiguration,

@@ -1,6 +1,6 @@
 use super::types::{Scan, ScannedFile};
 use super::*;
-use octocode_contract_types::{AstSearchQueryMatch0, ErrorCode};
+use octocode_contract_types::{ErrorCode, StructureSearchQueryMatch};
 use octocode_syntax::structural::{FileMatches, StructuralDiagnostic};
 use octocode_test_support::json_fixture;
 
@@ -9,7 +9,7 @@ use octocode_test_support::json_fixture;
 /// complete rescan that differs stays stale.
 #[test]
 fn a_deadline_cut_rescan_is_a_retryable_timeout() {
-    let query: AstSearchQueryMatch0 = serde_json::from_value(json_fixture(
+    let query: StructureSearchQueryMatch = serde_json::from_value(json_fixture(
         r#"{
             "operation": "match",
             "path": "/repo/a.min.js",

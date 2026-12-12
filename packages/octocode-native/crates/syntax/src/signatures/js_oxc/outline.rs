@@ -67,10 +67,6 @@ fn attach_doc_lines(content: &str, declarations: &mut [GraphFactDeclaration]) {
     }
 }
 
-/// `extends`/`implements` edges from a class/interface declaration id to the
-/// base type name as written (`Base`, `ns.Base`). Syntax only: `to` is not a
-/// resolved declaration. A clause whose declaring name has no outline
-/// declaration (a class nested in a function body) is dropped.
 /// Export each declaration a CommonJS value holds (its binding span, see
 /// `CommonJsExports::members`) under its public names, wherever it is
 /// declared: a member function can sit inside the factory that builds the
@@ -143,54 +139,6 @@ pub(super) fn declared_types_of(
         .collect()
 }
 
-pub(super) fn push_heritage_edges(
-    declarations: &[GraphFactDeclaration],
-    heritage: Vec<crate::signatures::js_oxc_calls::GraphHeritage>,
-    edges: &mut Vec<GraphFactEdge>,
-) {
-    if heritage.is_empty() {
-        return;
-    }
-    let by_name_start: std::collections::HashMap<(u32, u32, &str), &str> = declarations
-        .iter()
-        .map(|declaration| {
-            (
-                (
-                    declaration.selection_range.start.line,
-                    declaration.selection_range.start.character,
-                    declaration.kind.as_str(),
-                ),
-                declaration.id.as_str(),
-            )
-        })
-        .collect();
-    for item in heritage {
-        let key = (
-            item.name_start.line,
-            item.name_start.character,
-            item.declaration_kind,
-        );
-        let Some(from) = by_name_start.get(&key) else {
-            continue;
-        };
-        edges.push(GraphFactEdge {
-            id: format!(
-                "{from}->{}:{}:{}:{}",
-                item.to,
-                item.relation,
-                item.line,
-                edges.len()
-            ),
-            from: (*from).to_string(),
-            to: item.to,
-            relation: item.relation.to_owned(),
-            source: "oxc".to_owned(),
-            line: item.line,
-            resolution: "syntax".to_owned(),
-        });
-    }
-}
-
 fn flatten_symbols(
     file_path: &str,
     symbols: &[DocumentSymbol],
@@ -245,6 +193,7 @@ fn flatten_symbols(
             try_type: None,
             return_elements: Vec::new(),
             asynchronous: false,
+            modifiers: symbol.modifiers.clone(),
             function_typed: false,
             params: symbol.params.clone(),
             returns: symbol.returns.clone(),
@@ -258,6 +207,24 @@ fn flatten_symbols(
                 source: "ast".to_owned(),
                 line,
                 resolution: "syntactic".to_owned(),
+            });
+        }
+        // Syntax only: `to` is the type as written, not a resolved declaration.
+        for base in &symbol.bases {
+            edges.push(GraphFactEdge {
+                id: format!(
+                    "{id}->{}:{}:{}:{}",
+                    base.to,
+                    base.relation,
+                    base.line,
+                    edges.len()
+                ),
+                from: id.clone(),
+                to: base.to.clone(),
+                relation: base.relation.to_owned(),
+                source: "oxc".to_owned(),
+                line: base.line,
+                resolution: "syntax".to_owned(),
             });
         }
         flatten_symbols(

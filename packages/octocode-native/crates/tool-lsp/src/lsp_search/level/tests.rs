@@ -66,6 +66,11 @@ fn a_text_row_names_the_install_hint_of_its_server() {
         install_hint(Some(&json_fixture(r#"{"command": "solargraph"}"#)), ""),
         None
     );
+    // A server that launched and failed says what to run itself.
+    let rust = json_fixture(r#"{"command": "rust-analyzer", "source": "path"}"#);
+    let launched = "LSP request initialize was not answered: LSP connection closed: the language server closed its output; server stderr: error: toolchain is not installed | help: run `rustup toolchain install`";
+    assert_eq!(install_hint(Some(&rust), launched), None);
+    assert!(install_hint(Some(&rust), "Language server failed to start.").is_some());
 }
 
 /// What a kept receipt states: every fact but the provider (the operation

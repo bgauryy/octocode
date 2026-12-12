@@ -1,6 +1,6 @@
 //! Shared `Watch`-proven workspace directory snapshot (`Proven<WalkSnapshot>`),
 //! eliminating redundant directory walks across `structureSearch`, `localSearch`,
-//! `astSearch`, and `lspSearch`.
+//! `structureSearch`, and `lspSearch`.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -441,20 +441,6 @@ pub fn current_files(
 ) -> Option<Arc<[PathBuf]>> {
     let snapshot = current_snapshot(root, paths, IgnorePolicy::default(), true, include)?;
     files_from_snapshot(&snapshot, include, paths)
-}
-
-/// Obtain (replaying or walking) admitted regular files matching `include`
-/// under `(root, paths)`.
-#[must_use]
-pub fn obtain_files(
-    root: &Path,
-    include: &[String],
-    paths: &PathPolicy,
-    stop: &(dyn Fn() -> bool + Sync),
-) -> Option<Arc<[PathBuf]>> {
-    let obtained =
-        obtain_snapshot(root, paths, IgnorePolicy::default(), true, include, stop).ok()?;
-    files_from_snapshot(obtained.as_arc(), include, paths)
 }
 
 #[cfg(test)]

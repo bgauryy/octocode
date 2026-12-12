@@ -14,7 +14,7 @@ use octocode_engine::text::analysis::AdmittedSource;
 use std::sync::Arc;
 
 /// Where a declaration starts before its name line, 1-based: the one rule
-/// every producer that lists a declaration prints it by (astSearch
+/// every producer that lists a declaration prints it by (structureSearch
 /// `symbols`, localSearch `declarations[]`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StartLines {
@@ -163,9 +163,13 @@ pub fn named_heritage(source: &str, path: &str, name: &str) -> Option<Arc<GraphF
     Analysis::NamedHeritage(name).of(&AdmittedSource::from_text(source), path)
 }
 
+/// The `kind` a Markdown section is listed by.
+pub const SECTION_KIND: &str = "section";
+
 /// One declaration of the engine outline, 1-based lines.
 pub(crate) struct Declared {
     pub(crate) name: String,
+    pub(crate) kind: String,
     /// Its name line.
     pub(crate) line: usize,
     pub(crate) start: usize,
@@ -177,6 +181,7 @@ impl Declared {
         let line = |zero_based: u32| zero_based as usize + 1;
         Self {
             name: declaration.name.clone(),
+            kind: declaration.kind.clone(),
             line: line(declaration.selection_range.start.line),
             start: line(declaration.range.start.line),
             end: line(declaration.range.end.line),

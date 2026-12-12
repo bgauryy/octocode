@@ -3,10 +3,13 @@
 //! folded into its inline comments, a comparison's missing ref named, and
 //! patch windows stated once.
 
+mod closed_issue_pages;
 mod compare;
 mod issues;
+mod long_bodies;
 mod patches;
 mod pull_requests;
+mod split_rows;
 
 use crate::support::{Workspace, call};
 use octocode_native::runtime::ToolRuntime;

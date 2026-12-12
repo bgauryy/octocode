@@ -1,5 +1,5 @@
 //! The one disclosure of what a local walk skipped (`localSearch`,
-//! `structureSearch`, `astSearch` symbols and match, `graphBuild`): the typed
+//! `structureSearch` listings, symbols and match, `graphBuild`): the typed
 //! `skippedPaths` record of the paths themselves ([`SkippedEntry`],
 //! [`skipped_paths`]), the one sentence an empty answer says of them
 //! ([`unsearched`]), and the one `includeSkipped` lead that lifts exactly
@@ -9,10 +9,10 @@
 
 use crate::empty_walk::{Cause, lift};
 use octocode_contract_types::{ErrorCode, SkippedPath, SkippedPathCause, SkippedPaths};
-use octocode_engine::num::saturating_i64;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::{Continuation, ToolError, query_row};
 use serde_json::Value;
+use std::num::NonZeroU64;
 
 /// One path a walk skipped, or `count` paths behind one cause and rule.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,9 +134,10 @@ pub fn ledger_entries<'a>(
 /// [`unsearched`] of a walk's ledger: the causes it skipped paths by
 /// ([`skipped_causes`]).
 pub fn unsearched_ledger(
+    tool: ToolId,
     skipped: &octocode_runtime_base::policy::discovery::WalkSkips,
 ) -> Option<Disclosure> {
-    unsearched(&skipped_causes(skipped))
+    unsearched(tool, &skipped_causes(skipped))
 }
 
 /// What the path policy withheld from a walk of `root`: every withheld
@@ -239,7 +240,7 @@ pub fn disclosure(entry: &SkippedPath, shown: &str) -> String {
         .ok()
         .and_then(|cause| cause.as_str().map(str::to_owned))
         .unwrap_or_default();
-    let count = entry.count.unwrap_or(1);
+    let count = counted(entry);
     let shown = octocode_runtime_base::security::quoted(shown);
     let quoted_reason = entry
         .reason
@@ -284,10 +285,22 @@ pub fn skipped_paths(
     Ok(grouped(entries, every_path, incomplete))
 }
 
-/// The count an entry states: only when it counts several paths (the
-/// contract's `count` starts at 2).
-fn stated_count(skip: &SkippedEntry) -> Option<i64> {
-    (skip.count > 1).then(|| saturating_i64(skip.count))
+/// The count an entry states ([`stated`]).
+fn stated_count(skip: &SkippedEntry) -> Option<NonZeroU64> {
+    stated(&skip.cause, u64::try_from(skip.count).unwrap_or(u64::MAX))
+}
+
+/// The `count` an entry of `cause` counting `count` paths states: a withheld
+/// entry always (its path names the directory holding what the policy
+/// withheld, never the entries, so the count says how many), any other only
+/// for several paths (absent: 1). `None` for none.
+fn stated(cause: &SkippedPathCause, count: u64) -> Option<NonZeroU64> {
+    NonZeroU64::new(count).filter(|count| count.get() > 1 || *cause == SkippedPathCause::Withheld)
+}
+
+/// The paths `entry` counts: its `count`, or 1 when it states none.
+fn counted(entry: &SkippedPath) -> u64 {
+    entry.count.map_or(1, NonZeroU64::get)
 }
 
 /// `skips` with each path skipped both as ignored and as default-excluded
@@ -333,8 +346,8 @@ fn both_causes(skips: impl IntoIterator<Item = SkippedEntry>) -> Vec<SkippedEntr
 }
 
 /// `entries` first seen first, one per cause and rule, or with `every_path`
-/// each path on its own (a withheld entry always is: one per holding
-/// directory). A group of several paths is the deepest directory
+/// each path on its own (a withheld entry is one per holding directory, up
+/// to [`NAMED_TOP`] per reason: [`fold_withheld`]). A group of several paths is the deepest directory
 /// holding them all, with their summed count, which marks the collapse:
 /// whatever its cause, the entry's path names where every path it counts
 /// sits. `sampled` only when the walk did not finish (`incomplete`): its
@@ -362,15 +375,86 @@ pub fn grouped(
                         group.path = shared;
                     }
                 }
-                group.count = Some(group.count.unwrap_or(1) + entry.count.unwrap_or(1));
+                group.count = stated(&group.cause, counted(group).saturating_add(counted(&entry)));
             }
             _ => groups.push(entry),
         }
+    }
+    if !every_path {
+        fold_withheld(&mut groups);
     }
     (!groups.is_empty()).then_some(SkippedPaths {
         entries: groups,
         sampled: incomplete.then_some(true),
     })
+}
+
+/// Withheld holding directories of one reason past the [`NAMED_TOP`] that
+/// hold the most, folded into one entry at the deepest directory holding
+/// them all with their summed count (the collapse [`grouped`] marks for
+/// every other cause), where the first of them stood: a page still counts
+/// every withheld file and names none, without spending itself on a
+/// monorepo's every holder.
+fn fold_withheld(groups: &mut Vec<SkippedPath>) {
+    let mut reasons: Vec<Option<String>> = Vec::new();
+    for group in groups.iter() {
+        if group.cause == SkippedPathCause::Withheld && !reasons.contains(&group.reason) {
+            reasons.push(group.reason.clone());
+        }
+    }
+    for reason in reasons {
+        let mut holders = groups
+            .iter()
+            .enumerate()
+            .filter(|(_, group)| {
+                group.cause == SkippedPathCause::Withheld && group.reason == reason
+            })
+            .map(|(index, group)| (index, counted(group)))
+            .collect::<Vec<_>>();
+        if holders.len() <= NAMED_TOP {
+            continue;
+        }
+        holders.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let mut folded = holders.split_off(NAMED_TOP);
+        folded.sort_by_key(|(index, _)| *index);
+        let Some(&(at, _)) = folded.first() else {
+            continue;
+        };
+        let count = folded.iter().map(|(_, count)| count).sum::<u64>();
+        let path = folded
+            .iter()
+            .map(|(index, _)| groups[*index].path.as_str().to_owned())
+            .reduce(|shared, path| shared_dir(shared.as_str(), path.as_str()))
+            .filter(|shared| !shared.is_empty())
+            .unwrap_or_else(|| ".".to_owned());
+        // A named holder at the folded entry's directory takes its count:
+        // one entry per directory and reason.
+        let named = holders
+            .iter()
+            .map(|(index, _)| *index)
+            .find(|index| groups[*index].path.as_str() == path);
+        let (kept, gone_from) = match named {
+            Some(index) => (index, 0),
+            None => (at, 1),
+        };
+        if named.is_none()
+            && let Ok(path) = path.try_into()
+        {
+            groups[at].path = path;
+        }
+        let count = count.saturating_add(named.map_or(0, |index| counted(&groups[index])));
+        groups[kept].count = stated(&SkippedPathCause::Withheld, count);
+        let gone = folded[gone_from..]
+            .iter()
+            .map(|(index, _)| *index)
+            .collect::<std::collections::HashSet<_>>();
+        let mut index = 0;
+        groups.retain(|_| {
+            let keep = !gone.contains(&index);
+            index += 1;
+            keep
+        });
+    }
 }
 
 /// Skipped entries a scoped disclosure names at most ([`scoped_paths`]): the
@@ -640,16 +724,18 @@ pub struct Disclosure {
 /// that they were not searched and what the one `related[]` request does
 /// (the same request with exactly the flags that lift `causes`, [`lead`]),
 /// which walks everything those flags hide. Nothing behind them is read, as
-/// ripgrep leaves `-u` to its user. `None` when the walk skipped nothing.
-pub fn unsearched(causes: &[Cause]) -> Option<Disclosure> {
-    let flags = causes
-        .iter()
-        .map(|cause| {
-            let (field, value) = cause.flag();
-            format!("{field}:{value}")
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
+/// ripgrep leaves `-u` to its user. The flags are named as `tool`'s rows
+/// state them, each once. `None` when the walk skipped nothing.
+pub fn unsearched(tool: ToolId, causes: &[Cause]) -> Option<Disclosure> {
+    let mut flags = Vec::<String>::new();
+    for cause in causes {
+        let (field, value) = cause.flag(tool);
+        let stated = octocode_runtime_base::contracts::text_query::stated(tool, field, &value);
+        if !flags.contains(&stated) {
+            flags.push(stated);
+        }
+    }
+    let flags = flags.join(", ");
     (!causes.is_empty()).then(|| Disclosure {
         causes: causes.to_vec(),
         text: format!(
@@ -668,7 +754,7 @@ pub fn lead(tool: ToolId, query: &impl serde::Serialize, causes: &[Cause]) -> Va
             .map(String::as_str)
             .collect::<Vec<_>>(),
     );
-    lift(&mut row, causes);
+    lift(tool, &mut row, causes);
     Continuation::related(tool, row).build()
 }
 

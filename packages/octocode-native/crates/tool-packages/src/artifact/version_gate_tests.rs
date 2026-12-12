@@ -57,6 +57,25 @@ async fn an_exact_only_ecosystem_refuses_a_version_range() {
         http.seen().is_empty(),
         "rejected versions must not dispatch"
     );
+    // A branch Packagist lists is a version there, and passes the gate.
+    for (branch, range) in [
+        ("7.1.x-dev", false),
+        ("7.x-dev", false),
+        ("dev-fix-x", false),
+        ("7.1.x", true),
+        ("3.x.0-dev", true),
+        ("x-dev", true),
+        ("7.0..7.1", true),
+    ] {
+        assert_eq!(
+            matches!(
+                spec_of(ArtifactType::Packagist, branch),
+                VersionSpec::Range(_)
+            ),
+            range,
+            "{branch}"
+        );
+    }
     for exact in [
         "31.1-jre",
         "2.0.0.Final",

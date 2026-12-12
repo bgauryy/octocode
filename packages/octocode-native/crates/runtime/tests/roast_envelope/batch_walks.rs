@@ -55,18 +55,8 @@ async fn one_loop_through_next_reads_a_split_row_and_a_whole_rows_later_pages() 
         json_fixture(
             r#"{
                 "queries": [
-                    {
-                        "path": "big",
-                        "matchString": ["needle"],
-                        "view": "content",
-                        "limit": 40
-                    },
-                    {
-                        "path": "small",
-                        "matchString": ["needle"],
-                        "view": "files",
-                        "limit": 3
-                    }
+                    {"rgCommand": "rg -i needle big"},
+                    {"rgCommand": "rg -i -l needle small"}
                 ],
                 "responseChars": 1500
             }"#,
@@ -121,9 +111,11 @@ async fn one_loop_through_next_reads_a_split_row_and_a_whole_rows_later_pages() 
 #[tokio::test]
 async fn rows_whose_pages_fit_continue_together_on_the_replys_next() {
     let workspace = Workspace::new();
+    // Each row holds more evidence than one page of its own, and the two
+    // first pages fit the reply together.
     for file in 0..8 {
-        workspace.write(&format!("a/a{file}.txt"), "needle\n");
-        workspace.write(&format!("b/b{file}.txt"), "needle\n");
+        workspace.write(&format!("a/a{file}.txt"), numbered(file, 30));
+        workspace.write(&format!("b/b{file}.txt"), numbered(file, 30));
     }
     let runtime = workspace.runtime(&[]);
     let output = run(
@@ -131,18 +123,8 @@ async fn rows_whose_pages_fit_continue_together_on_the_replys_next() {
         json_fixture(
             r#"{
                 "queries": [
-                    {
-                        "path": "a",
-                        "matchString": ["needle"],
-                        "view": "files",
-                        "limit": 3
-                    },
-                    {
-                        "path": "b",
-                        "matchString": ["needle"],
-                        "view": "files",
-                        "limit": 3
-                    }
+                    {"rgCommand": "rg -i needle a"},
+                    {"rgCommand": "rg -i needle b"}
                 ]
             }"#,
         ),

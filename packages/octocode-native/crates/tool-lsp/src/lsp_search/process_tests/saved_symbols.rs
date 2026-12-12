@@ -21,7 +21,11 @@ const SLOW: Duration = Duration::from_secs(4);
 /// exists beside it. Each start is logged in `spawns.txt`; it answers
 /// `initialize` after the milliseconds `slow` holds, when it exists, and,
 /// once `busy` exists beside it, keeps a `$/progress` load open from
-/// `initialized` on.
+/// `initialized` on. Once `busy-after` exists beside it, its first
+/// definition begins work it never ends, announced before the answer (as
+/// rust-analyzer begins its later indexing and check phases once it
+/// answers), so the client holds that work open by the time the answer
+/// arrives.
 const SYMBOL_SERVER: &str = r#"#!/usr/bin/env node
 const fs = require('fs');
 const path = require('path');
@@ -30,6 +34,7 @@ fs.appendFileSync(__dirname + '/spawns.txt', process.pid + '\n');
 const slowFile = __dirname + '/slow';
 const slow = fs.existsSync(slowFile) ? Number(fs.readFileSync(slowFile, 'utf8')) : 0;
 const texts = new Map();
+let later = false;
 let buf = Buffer.alloc(0);
 function send(m) {
   const s = JSON.stringify(m);
@@ -69,6 +74,11 @@ function handle(msg) {
   } else if (msg.method === 'textDocument/documentSymbol') {
     send({ jsonrpc: '2.0', id: msg.id, result: outline(texts.get(p.textDocument.uri) || '') });
   } else if (msg.method === 'textDocument/definition') {
+    if (fs.existsSync(__dirname + '/busy-after') && !later) {
+      later = true;
+      send({ jsonrpc: '2.0', id: 'later', method: 'window/workDoneProgress/create', params: { token: 'later' } });
+      send({ jsonrpc: '2.0', method: '$/progress', params: { token: 'later', value: { kind: 'begin', title: 'Indexing' } } });
+    }
     const target = path.join(__dirname, 'src/b.ts');
     send({ jsonrpc: '2.0', id: msg.id, result: [{ uri: pathToFileURL(target).href, range: at(0, 4) }] });
   } else if (msg.method === 'workspace/symbol') {
@@ -380,6 +390,49 @@ fn an_unchanged_definition_answers_from_disk_while_its_server_starts() {
     let (unsaved, _) = timed(&runtime, &cold, &workspace, &memory, &query);
     runtime.block_on(cold.clear_all());
     assert!(!warns(&unsaved, DEFINITION_SAVED), "{unsaved}");
+}
+
+/// A server that waited out its load of a request's file answers that
+/// request live, as it answered it before, while work it begins later is
+/// open (rust-analyzer's indexing and check phases after its first
+/// answers): what answers does not depend on when that work begins. The
+/// store still holds the answer for a server that has not loaded the file.
+#[test]
+fn a_server_that_loaded_the_file_answers_live_while_later_work_runs() {
+    if !require_node() {
+        return;
+    }
+    let workspace = Workspace::new(&[("src/a.ts", "beta\n"), ("src/b.ts", "beta\n")]);
+    let execution = workspace.execution(Some(workspace.store.clone()));
+    let file = workspace.root.join("src/a.ts");
+    let definition = serde_json::json!({
+        "operation": "definition",
+        "path": file.to_string_lossy(),
+        "symbolName": "beta",
+        "line": 1,
+    });
+    let runtime = tokio::runtime::Runtime::new().expect("rt");
+    let live_pool = fake_server_pool();
+    let _ = timed(&runtime, &live_pool, &workspace, &execution, &definition);
+    runtime.block_on(live_pool.clear_all());
+    assert_eq!(workspace.saved(), 1, "the live definition is saved");
+
+    std::fs::write(workspace.root.join("busy-after"), "").expect("busy-after");
+    let pool = fake_server_pool();
+    // The outline starts the server and opens the file without the load
+    // wait a definition pays.
+    let outline =
+        serde_json::json!({"operation": "documentSymbols", "path": file.to_string_lossy()});
+    let _ = timed(&runtime, &pool, &workspace, &execution, &outline);
+    let (first, _) = timed(&runtime, &pool, &workspace, &execution, &definition);
+    assert!(!warns(&first, DEFINITION_SAVED), "answered live: {first}");
+    let (again, _) = timed(&runtime, &pool, &workspace, &execution, &definition);
+    assert!(
+        !warns(&again, DEFINITION_SAVED),
+        "the server that loaded the file answers live with work open: {again}"
+    );
+    assert_eq!(again, first, "the same answer");
+    runtime.block_on(pool.clear_all());
 }
 
 /// Several saved answers on a cold pool start its server once, as a

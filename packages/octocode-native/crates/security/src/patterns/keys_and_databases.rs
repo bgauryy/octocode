@@ -7,7 +7,8 @@ use super::SecretPattern;
 
 /// A SQL password literal, its capture groups named `secret…$suffix`: quoted
 /// (`'…'`, `N'…'`, `"…"`, a doubled quote or a backslash escape inside is the
-/// literal's own character) or dollar-quoted (`$$…$$`, `$tag$…$tag$`), four
+/// literal's own character), between the escaped quotes of a string that holds
+/// the statement (`\'…\'`), or dollar-quoted (`$$…$$`, `$tag$…$tag$`), four
 /// characters at least as every labelled value is (`'x'` in a doc comment
 /// is a placeholder).
 macro_rules! sql_literal {
@@ -15,13 +16,17 @@ macro_rules! sql_literal {
         concat!(
             r###"N?'(?P<secret"###,
             $suffix,
-            r###">(?:''|\\.|[^'\\\r\n]){4,})'|N?"(?P<secret_dq"###,
+            r###">(?:''|\\.| \n|[^'\\\r\n]){4,})'|N?"(?P<secret_dq"###,
             $suffix,
-            r###">(?:""|\\.|[^"\\\r\n]){4,})"|\$\$(?P<secret_dollar"###,
+            r###">(?:""|\\.| \n|[^"\\\r\n]){4,})"|N?\\+'(?P<secret_held"###,
             $suffix,
-            r###">(?:[^$\r\n]|\$[^$\r\n]){4,})\$\$|\$[A-Za-z_]\w*\$(?P<secret_tag"###,
+            r###">(?:[^'\\\r\n]| \n|\\+[^'\\\r\n]){4,})\\+'|N?\\+"(?P<secret_dq_held"###,
             $suffix,
-            r###">[^$\r\n]{4,})\$[A-Za-z_]\w*\$"###
+            r###">(?:[^"\\\r\n]| \n|\\+[^"\\\r\n]){4,})\\+"|\$\$(?P<secret_dollar"###,
+            $suffix,
+            r###">(?:[^$\r\n]| \n|\$[^$\r\n]){4,})\$\$|\$[A-Za-z_]\w*\$(?P<secret_tag"###,
+            $suffix,
+            r###">(?:[^$\r\n]| \n){4,})\$[A-Za-z_]\w*\$"###
         )
     };
 }
@@ -58,7 +63,7 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
         // Each alternative spells only whole 3-byte groups of the header, so
         // the encoded prefix is fixed; a line-wrapped body continues the match.
         // RFC 4716 spells its own dashes (`---- BEGIN SSH2 …`).
-        regex: r###"(?:LS0tLS1CRUdJTiB(?:QUklWQVRFIEtFWS|SU0EgUFJJVkFURSBLRVkt|FQyBQUklWQVRFIEtFWS|EU0EgUFJJVkFURSBLRVkt|PUEVOU1NIIFBSSVZBVEUgS0VZ|FTkNSWVBURUQgUFJJVkFURSBLRVkt|QR1AgUFJJVkFURSBLRVkgQkxPQ0st|TU0gyIEVOQ1JZUFRFRCBQUklWQVRFIEtFWS|TU0gyIFBSSVZBVEUgS0VZ)|LS0tLSBCRUdJTiBTU0gyI(?:EVOQ1JZUFRFRCBQUklWQVRFIEtF|FBSSVZBVEUgS0VZ))[A-Za-z0-9+/]*={0,2}(?:\r?\n[ \t]*[A-Za-z0-9+/]{16,}={0,2})*"###,
+        regex: r###"(?:LS0tLS1CRUdJTiB(?:QUklWQVRFIEtFWS|SU0EgUFJJVkFURSBLRVkt|FQyBQUklWQVRFIEtFWS|EU0EgUFJJVkFURSBLRVkt|PUEVOU1NIIFBSSVZBVEUgS0VZ|FTkNSWVBURUQgUFJJVkFURSBLRVkt|QR1AgUFJJVkFURSBLRVkgQkxPQ0st|TU0gyIEVOQ1JZUFRFRCBQUklWQVRFIEtFWS|TU0gyIFBSSVZBVEUgS0VZ)|LS0tLSBCRUdJTiBTU0gyI(?:EVOQ1JZUFRFRCBQUklWQVRFIEtF|FBSSVZBVEUgS0VZ))[A-Za-z0-9+/]*={0,2}(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/]{16,}={0,2})*"###,
     },
     SecretPattern {
         name: "rsaPrivateKey",
@@ -71,7 +76,7 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
             armor_headers!(),
             r###"[ \t]*(?P<secret>"###,
             key_body!(),
-            r###")(?:\r?\n)?[ \t]*-----END\s+(?:RSA\s+)?PRIVATE\s+KEY-----"###,
+            r###")[ \t]*(?:\r?\n)?[ \t]*-----END\s+(?:RSA\s+)?PRIVATE\s+KEY-----"###,
         ),
     },
     SecretPattern {
@@ -86,7 +91,7 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
             armor_headers!(),
             r###"[ \t]*(?P<secret>"###,
             key_body!(),
-            r###")(?:\r?\n)?[ \t]*-----END\s+OPENSSH\s+PRIVATE\s+KEY-----|b3BlbnNzaC1rZXktdjEA[A-Za-z0-9+/]{40,}={0,2}(?:\r?\n[ \t]*[A-Za-z0-9+/]{16,}={0,2}[ \t]*(?m:$))*"###,
+            r###")[ \t]*(?:\r?\n)?[ \t]*-----END\s+OPENSSH\s+PRIVATE\s+KEY-----|(?P<secret_lines>b3BlbnNzaC1rZXktdjEA[A-Za-z0-9+/]{40,}={0,2}(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/]{16,}={0,2})+)[ \t]*(?:(?m:$)|["'`])|(?P<secret_line>b3BlbnNzaC1rZXktdjEA[A-Za-z0-9+/]{40,}={0,2})"###,
         ),
     },
     SecretPattern {
@@ -95,11 +100,11 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
         // of more dashes still ends in one of these prefixes, which gate the
         // pattern: `-{4,}` alone would make every Markdown rule a candidate.
         regex: concat!(
-            r###"-----?[ \t]?BEGIN[ \t]+SSH2(?:[ \t]+ENCRYPTED)?[ \t]+PRIVATE[ \t]+KEY[ \t]*-----?[ \t]*(?:\r?\n)?"###,
+            r###"-----? ?BEGIN[ \t]+SSH2(?:[ \t]+ENCRYPTED)?[ \t]+PRIVATE[ \t]+KEY[ \t]*-----?[ \t]*(?:\r?\n)?"###,
             armor_headers!(),
             r###"[ \t]*(?P<secret>"###,
             key_body!(),
-            r###")(?:\r?\n)?[ \t]*-----?[ \t]?END[ \t]+SSH2(?:[ \t]+ENCRYPTED)?[ \t]+PRIVATE[ \t]+KEY[ \t]*-----?"###,
+            r###")[ \t]*(?:\r?\n)?[ \t]*-----? ?END[ \t]+SSH2(?:[ \t]+ENCRYPTED)?[ \t]+PRIVATE[ \t]+KEY[ \t]*-----?"###,
         ),
     },
     SecretPattern {
@@ -108,8 +113,8 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
         // each base64 alone, and the value of `Private-MAC:`. Its header lines
         // (`Encryption:`, `Comment:`, `Public-Lines:`, a v3 file's key
         // derivation) and its public lines hold no private key and read as
-        // written.
-        regex: r###"\bPrivate-Lines:[ \t]*[0-9]+[ \t]*\r?\n(?P<secret>(?:[A-Za-z0-9+/=]+\r?\n)*[A-Za-z0-9+/=]+)[ \t]*\r?(?m:$)|\bPrivate-MAC:[ \t]*(?P<secret_mac>[0-9A-Fa-f]+)"###,
+        // written. A string that holds the file leaves blanks at a line's end.
+        regex: r###"\bPrivate-Lines:[ \t]*[0-9]+[ \t]*\r?\n(?P<secret>(?:[A-Za-z0-9+/=]+[ \t]*\r?\n)*[A-Za-z0-9+/=]+)[ \t]*\r?(?m:$)|\bPrivate-MAC:[ \t]*(?P<secret_mac>[0-9A-Fa-f]+)"###,
     },
     SecretPattern {
         name: "firebaseServiceAccountPrivateKey",
@@ -120,7 +125,7 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
         regex: concat!(
             r###"<key>\s*-----BEGIN[^<\r\n]*?-----[ \t]*(?:\r?\n)?"###,
             armor_headers!(),
-            r###"[ \t]*(?P<secret>[^<]*?)(?:\r?\n)?[ \t]*-----END[^<]*<\/key>"###,
+            r###"[ \t]*(?P<secret>[^<]*?)[ \t]*(?:\r?\n)?[ \t]*-----END[^<]*<\/key>"###,
         ),
     },
     SecretPattern {
@@ -133,11 +138,11 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
             armor_headers!(),
             r###"[ \t]*(?P<secret>"###,
             key_body!(),
-            r###")(?:\r?\n)?[ \t]*-----END\s+(?:PGP\s+)?SECRET\s+KEY(?:\s+BLOCK)?-----|-----BEGIN\s+OpenVPN\s+Static\s+key\s+V\d+-----[ \t]*(?:\r?\n)?"###,
+            r###")[ \t]*(?:\r?\n)?[ \t]*-----END\s+(?:PGP\s+)?SECRET\s+KEY(?:\s+BLOCK)?-----|-----BEGIN\s+OpenVPN\s+Static\s+key\s+V\d+-----[ \t]*(?:\r?\n)?"###,
             armor_headers!(),
             r###"[ \t]*(?P<secret_vpn>"###,
             key_body!(),
-            r###")(?:\r?\n)?[ \t]*-----END\s+OpenVPN\s+Static\s+key\s+V\d+-----"###,
+            r###")[ \t]*(?:\r?\n)?[ \t]*-----END\s+OpenVPN\s+Static\s+key\s+V\d+-----"###,
         ),
     },
     SecretPattern {
@@ -150,7 +155,8 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
         name: "wireguardPrivateKey",
         // A key named as a private or preshared one, holding exactly what WireGuard
         // keys are: 32 bytes of base64. `PublicKey =` is the same shape, under its own name.
-        regex: r###"(?m)^[ \t#;>*/-]*(?:PrivateKey|privateKey|privatekey|private_key|private-key|PRIVATE_KEY|PRIVATEKEY|PresharedKey|presharedKey|presharedkey|preshared_key|preshared-key|PRESHARED_KEY|PRESHAREDKEY)[ \t]*[=:][ \t]*["']?(?P<secret>[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=)["']?[ \t;,]*\r?$"###,
+        // The file may be held in a string, its lines joined by `\n`.
+        regex: r###"(?:^|\W|\\[nrt])(?:PrivateKey|privateKey|privatekey|private_key|private-key|PRIVATE_KEY|PRIVATEKEY|PresharedKey|presharedKey|presharedkey|preshared_key|preshared-key|PRESHARED_KEY|PRESHAREDKEY)(?:\\*["'`])?(?:[ \t]|\\+t)*[=:](?:[ \t]|\\+t)*(?:\r?\n|(?:\\+r)?\\+n)?(?:[ \t]|\\+t)*(?:\\*["'`])?(?P<secret>[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=)(?:[^A-Za-z0-9+/=]|\z)"###,
     },
     SecretPattern {
         name: "minisignSecretKey",
@@ -158,7 +164,7 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
         // header its base64 opens with (`Ed` and its KDF and checksum, which a public
         // key or signature lacks), or base64 of the whole file as Tauri takes it. A
         // signature's comment says `signature from … secret key`.
-        regex: r###"untrusted comment:[ \t]*(?:[\w.-]+[ \t]+)?(?:(?:un)?encrypted[ \t]+)?secret key[^\r\n\\]*(?:\\n|\r?\n)[ \t]*(?P<secret>[A-Za-z0-9+/]{40,}={0,2})|\b(?:RWRTY0Iy|RWQAAEIy|RWRCSw)[A-Za-z0-9+/]{60,}={0,2}|\bdW50cnVzdGVkIGNvbW1lbnQ6I(?:G1pbmlzaWduIGVuY3J5cHRlZCBzZWNyZXQga2V5|G1pbmlzaWduIHNlY3JldCBrZXk|HNpZ25pZnkgc2VjcmV0IGtleQ|HJzaWduIGVuY3J5cHRlZCBzZWNyZXQga2V5)[A-Za-z0-9+/]*={0,2}"###,
+        regex: r###"untrusted comment:[ \t]*(?:[\w.-]+[ \t]+)?(?:(?:un)?encrypted[ \t]+)?secret key[^\r\n]*\r?\n[ \t]*(?P<secret>[A-Za-z0-9+/]{40,}={0,2})|\b(?:RWRTY0Iy|RWQAAEIy|RWRCSw)[A-Za-z0-9+/]{60,}={0,2}|\bdW50cnVzdGVkIGNvbW1lbnQ6I(?:G1pbmlzaWduIGVuY3J5cHRlZCBzZWNyZXQga2V5|G1pbmlzaWduIHNlY3JldCBrZXk|HNpZ25pZnkgc2VjcmV0IGtleQ|HJzaWduIGVuY3J5cHRlZCBzZWNyZXQga2V5)[A-Za-z0-9+/]*={0,2}"###,
     },
     SecretPattern {
         name: "nostrSecretKey",
@@ -191,25 +197,28 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     SecretPattern {
         name: "postgresqlConnectionString",
         regex: concat!(
-            r###"(?i)\bpostgresql:\/\/[^:]+:"###,
-            url_password!(r###"[^@]+"###),
-            r###"[^/\s\\]+\/[^?\s]+\b"###
+            r###"(?i)\bpostgresql:\/\/"###,
+            url_user!("+"),
+            url_password!(r###"[^/\s@"'`]+"###),
+            r###"[^/\s\\]+\/[^?\s]+?\b"###
         ),
     },
     SecretPattern {
         name: "mysqlConnectionString",
         regex: concat!(
-            r###"(?i)\bmysql:\/\/[^:]+:"###,
-            url_password!(r###"[^@]+"###),
-            r###"[^/\s\\]+\/[^?\s]+\b"###
+            r###"(?i)\bmysql:\/\/"###,
+            url_user!("+"),
+            url_password!(r###"[^/\s@"'`]+"###),
+            r###"[^/\s\\]+\/[^?\s]+?\b"###
         ),
     },
     SecretPattern {
         name: "jdbcConnectionStringWithCredentials",
         regex: concat!(
-            r###"(?i)\bjdbc:(?:postgresql|mysql):\/\/[^:]+:"###,
-            url_password!(r###"[^@]+"###),
-            r###"[^/\s\\]+\b"###
+            r###"(?i)\bjdbc:(?:postgresql|mysql):\/\/"###,
+            url_user!("+"),
+            url_password!(r###"[^/\s@"'`]+"###),
+            r###"[^/\s\\]+?\b"###
         ),
     },
     SecretPattern {
@@ -231,33 +240,37 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     SecretPattern {
         name: "neo4jCredentials",
         regex: concat!(
-            r###"(?i)\bbolt[s]?:\/\/[^:]+:"###,
-            url_password!(r###"[^@]+"###),
+            r###"(?i)\bbolt[s]?:\/\/"###,
+            url_user!("+"),
+            url_password!(r###"[^/\s@"'`]+"###),
             r###"[^/\s\\]+:7687\b"###
         ),
     },
     SecretPattern {
         name: "timescaledbConnectionString",
         regex: concat!(
-            r###"(?i)\btimescaledb:\/\/[^:]+:"###,
-            url_password!(r###"[^@]+"###),
-            r###"[^/\s\\]+\/[^?\s]+\b"###
+            r###"(?i)\btimescaledb:\/\/"###,
+            url_user!("+"),
+            url_password!(r###"[^/\s@"'`]+"###),
+            r###"[^/\s\\]+\/[^?\s]+?\b"###
         ),
     },
     SecretPattern {
         name: "clickhouseCredentials",
         regex: concat!(
-            r###"(?i)\bclickhouse:\/\/[^:]+:"###,
-            url_password!(r###"[^@]+"###),
+            r###"(?i)\bclickhouse:\/\/"###,
+            url_user!("+"),
+            url_password!(r###"[^/\s@"'`]+"###),
             r###"[^/\s\\]+:8123\b"###
         ),
     },
     SecretPattern {
         name: "cassandraConnectionString",
         regex: concat!(
-            r###"(?i)\bcassandra:\/\/[^:]+:"###,
-            url_password!(r###"[^@]+"###),
-            r###"[^/\s\\]+:9042\b"###
+            r###"(?i)\bcassandra:\/\/"###,
+            url_user!("+"),
+            url_password!(r###"[^/\s@"'`]+"###),
+            r###"[^/\s\\"'`]+:9042\b"###
         ),
     },
     SecretPattern {
@@ -270,14 +283,15 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "pineconeApiKey",
-        regex: r###"(?i)\bpinecone[\s\w]*(?:api|key)[\s:=]*["']?(?P<secret>[a-z0-9_-]{32})\b"###,
+        regex: r###"(?i)\bpinecone[\s\w]*(?:api|key)(?:\\*["'`])?[\s:=]*(?:\\*["'`])?(?P<secret>[a-z0-9_-]{32})\b"###,
     },
     SecretPattern {
         name: "databaseUrlWithCredentials",
         regex: concat!(
-            r###"(?i)\b(?:postgres|mysql|mongodb|redis):\/\/[^:]+:"###,
-            url_password!(r###"[^@]+"###),
-            r###"[^/\s\\]+\b"###
+            r###"(?i)\b(?:postgres|mysql|mongodb|redis):\/\/"###,
+            url_user!("+"),
+            url_password!(r###"[^/\s@"'`]+"###),
+            r###"[^/\s\\]+?\b"###
         ),
     },
     SecretPattern {
@@ -287,29 +301,31 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     SecretPattern {
         name: "neonDatabaseConnectionString",
         regex: concat!(
-            r###"(?i)\bpostgres:\/\/[^:]+:"###,
-            url_password!(r###"[^@]+"###),
-            r###"[^/\s\\]*neon\.tech[^?\s]*\b"###
+            r###"(?i)\bpostgres:\/\/"###,
+            url_user!("+"),
+            url_password!(r###"[^/\s@"'`]+"###),
+            r###"[^/\s\\]*neon\.tech"###
         ),
     },
     SecretPattern {
         name: "tursoDatabaseToken",
-        regex: r###"(?i)\b['"]?(?:turso|libsql)(?:[\s\w.-]{0,20})(?:token|auth)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-zA-Z0-9._-]{50,})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:turso|libsql)(?:[\s\w.-]{0,20})(?:token|auth)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-zA-Z0-9._-]{50,})['"]?\b"###,
     },
     SecretPattern {
         name: "upstashRedisToken",
-        regex: r###"(?i)\b['"]?(?:upstash)(?:[\s\w.-]{0,20})(?:token|key)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-zA-Z0-9=]{40,})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:upstash)(?:[\s\w.-]{0,20})(?:token|key)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-zA-Z0-9=]{40,})['"]?\b"###,
     },
     SecretPattern {
         name: "supabaseJwtKey",
-        regex: r###"\b['"]?(?:SUPABASE|supabase)_?(?:ANON|SERVICE_ROLE|anon|service_role)?_?(?:KEY|key)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>(eyJ[a-zA-Z0-9_-]{100,}))['"]?\b"###,
+        regex: r###"\b['"]?(?:SUPABASE|supabase)_?(?:ANON|SERVICE_ROLE|anon|service_role)?_?(?:KEY|key)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>(eyJ[a-zA-Z0-9_-]{100,}))['"]?\b"###,
     },
     SecretPattern {
         name: "cockroachdbConnectionString",
         regex: concat!(
-            r###"(?i)\bpostgresql:\/\/[^:]+:"###,
-            url_password!(r###"[^@]+"###),
-            r###"[^/\s\\]*cockroachlabs\.cloud[^?\s]*\b"###
+            r###"(?i)\bpostgresql:\/\/"###,
+            url_user!("+"),
+            url_password!(r###"[^/\s@"'`]+"###),
+            r###"[^/\s\\]*cockroachlabs\.cloud"###
         ),
     },
 ];

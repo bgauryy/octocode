@@ -14,7 +14,6 @@ fn hit(line: u32, value: &str) -> TextSearchMatch {
         match_len: line * 2 + 1,
         value: value.to_owned(),
         value_digest: TextSearchMatch::digest_of(value),
-        count: line.is_multiple_of(2).then_some(line),
         rank: Some(line % 4),
         // Windows of long lines among whole-line rows, one starting at byte 0.
         window_start: line.is_multiple_of(7).then(|| line.saturating_sub(7)),
@@ -40,7 +39,6 @@ fn assert_same(left: &TextSearchResult, right: &TextSearchResult) {
                     x.match_len,
                     &x.value,
                     x.value_digest,
-                    x.count,
                     x.rank,
                     x.window_start,
                 ),
@@ -53,7 +51,6 @@ fn assert_same(left: &TextSearchResult, right: &TextSearchResult) {
                     y.match_len,
                     &y.value,
                     y.value_digest,
-                    y.count,
                     y.rank,
                     y.window_start,
                 )

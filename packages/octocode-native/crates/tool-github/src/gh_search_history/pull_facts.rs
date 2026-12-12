@@ -6,7 +6,8 @@
 //! a page ranked by comments shows the whole count its order follows; a
 //! listing's item names its target branch, a search item does not; and a
 //! merged pull request's merge commit (`mergeCommitSha`), which neither
-//! names (REST 2026-03-10 dropped `merge_commit_sha`), read only when picked.
+//! names (REST's `merge_commit_sha` is a test merge before the merge, and
+//! 2026-03-10 drops it), read only when picked.
 use super::{HistoryOperation, HistorySearch, gh_search_history_query};
 use crate::gh_shared::history::WHOLE_COUNT_UNREAD;
 use octocode_github::{GitHubTransport, ProviderError, RequestContext};
@@ -18,8 +19,8 @@ use std::collections::HashMap;
 pub(super) const ITEM_KEY: &str = "total_comments";
 
 /// The item key a merge commit rides on to its row's `mergeCommitSha`
-/// ([`super::rows::map_pr`]).
-pub(super) const MERGE_COMMIT_KEY: &str = "merge_commit_sha";
+/// ([`super::rows::map_pr`]); no REST item carries it.
+pub(super) const MERGE_COMMIT_KEY: &str = "octocode_merge_commit";
 
 /// The facts a page's rows state that its items may lack.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

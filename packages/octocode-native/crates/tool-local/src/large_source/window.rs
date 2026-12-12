@@ -3,7 +3,7 @@
 
 use super::error::ReadError;
 use super::held::Want;
-use super::page::{continue_window, map_to_file, past_end_row, served_span};
+use super::page::{continue_window, map_to_file, past_end_row, served_span, state_in_selection};
 use super::proven::Proven;
 use super::stream::{Streaming, stream_pass};
 use super::{Streamed, WINDOW_LINES};
@@ -14,6 +14,26 @@ use octocode_runtime_base::security::scan::ContentScan;
 use octocode_tools_shared::source_view::prepare::extraction_error;
 use octocode_tools_shared::source_view::*;
 use std::path::Path;
+
+/// The lines of the opened source's last page under the response `share`
+/// ([`pagination::tail_page_lines`]), counted from its last bytes alone.
+/// Unreadable, it is its last line.
+///
+/// [`pagination::tail_page_lines`]: octocode_tools_shared::source_view::pagination::tail_page_lines
+fn last_page_lines(source: &Opened<'_>, total: usize, share: Option<usize>) -> usize {
+    use octocode_tools_shared::source_view::pagination;
+    let page = pagination::line_page_bytes(share);
+    let want = u64::try_from(page.saturating_add(1)).unwrap_or(u64::MAX);
+    let mut tail = Vec::new();
+    let read = super::stream::seek(source.file, source.len.saturating_sub(want)).is_ok()
+        && std::io::Read::read_to_end(&mut std::io::Read::take(source.file, want), &mut tail)
+            .is_ok();
+    if read {
+        pagination::tail_page_lines(&tail, total, page)
+    } else {
+        1
+    }
+}
 
 /// The row of a streamed read that failed: a read the memory budget has no room
 /// to place the redactions of is refused whole, and says why.
@@ -149,7 +169,129 @@ impl Opened<'_> {
     }
 }
 
-/// One streamed line window (a range or a chunk).
+/// Where the lines a read selects sit in the file as it serves them: the
+/// byte their first line starts at and the byte after their last; `None`
+/// where the pass cannot place it.
+#[derive(Clone, Copy)]
+pub(super) struct Selection {
+    pub(super) start: Option<usize>,
+    pub(super) end: Option<usize>,
+}
+
+impl Selection {
+    /// A window of a read whose selection it does not place: its pages keep
+    /// the window's own coordinates.
+    pub(super) const UNPLACED: Self = Self {
+        start: None,
+        end: None,
+    };
+}
+
+impl Opened<'_> {
+    /// The window `span` names, and where its read's lines sit. Only a pass
+    /// tells where a byte page starts, so a first pass holds none of it and
+    /// the page is read after, as a later page is.
+    fn window(
+        &self,
+        span: WindowSpan,
+        share: Option<usize>,
+        cancel: &impl CancellationCheck,
+    ) -> Result<(Streamed, Selection), ReadError> {
+        if let Some(pass) = self.proven {
+            return self.placed(pass, None, span, share, cancel);
+        }
+        let want = if span.byte_page {
+            Want::probe(span.first)
+        } else {
+            span.want(self.limits.window, share)
+        };
+        let Streaming {
+            proven,
+            total_lines,
+            mut windows,
+            binary,
+        } = stream_pass(self.file, self.path, &[want], self.scan, cancel)?;
+        let streamed = windows.pop().ok_or("no window streamed")?;
+        if binary {
+            return Ok((streamed, Selection::UNPLACED));
+        }
+        let held = (!span.byte_page).then_some(streamed);
+        let placed = self.placed((&proven, total_lines), held, span, share, cancel)?;
+        super::kept::keep(self, proven, total_lines);
+        Ok(placed)
+    }
+
+    /// [`Self::window`] after `pass` (its proof and line count), which may
+    /// have `held` the window already. A read that pages no line in bytes
+    /// states no bytes, so its lines are not placed. A byte page is read from
+    /// the line start before it to the one after it ([`Proven::near`]).
+    fn placed(
+        &self,
+        (proven, total): (&Proven, usize),
+        held: Option<Streamed>,
+        span: WindowSpan,
+        share: Option<usize>,
+        cancel: &impl CancellationCheck,
+    ) -> Result<(Streamed, Selection), ReadError> {
+        let read = |want: Want| -> Result<Streamed, ReadError> {
+            let mut windows = proven.windows(self.file, &[want], total, cancel)?;
+            Ok(windows.pop().ok_or("no window streamed")?)
+        };
+        let want = span.want(self.limits.window, share);
+        let whole = |held: Option<Streamed>| held.map_or_else(|| read(want), Ok);
+        if span.chunked {
+            let streamed = whole(held)?;
+            let end = streamed.file.total;
+            return Ok((
+                streamed,
+                Selection {
+                    start: Some(0),
+                    end,
+                },
+            ));
+        }
+        let lines = (span.origin, span.requested_last);
+        let extent = if span.byte_page
+            || proven
+                .wide
+                .any(lines.0..=lines.1.min(total), longest(share))
+        {
+            super::kept::extent(self, (proven, total), lines, cancel)?
+        } else {
+            None
+        };
+        let selection = extent.map_or(Selection::UNPLACED, |extent| Selection {
+            start: proven.served_at(extent.start),
+            end: proven.served_at(extent.end),
+        });
+        let size = selection
+            .end
+            .zip(selection.start)
+            .and_then(|(end, start)| end.checked_sub(start));
+        let near = extent
+            .filter(|_| span.byte_page)
+            .and_then(|extent| proven.near(&want, extent));
+        let (Some(near), Some(size)) = (near, size) else {
+            return Ok((whole(held)?, selection));
+        };
+        let mut streamed = read(near.want)?;
+        // Its place in all the read's lines, not in those it was read with.
+        streamed.origin.base += near.skipped;
+        streamed.origin.total = size;
+        streamed.file.at = selection.start;
+        Ok((streamed, selection))
+    }
+}
+
+/// The longest line a line page of a read under the response `share` shows
+/// whole.
+fn longest(share: Option<usize>) -> usize {
+    octocode_tools_shared::source_view::pagination::longest_line(
+        octocode_tools_shared::source_view::pagination::line_page_bytes(share),
+    )
+}
+
+/// One streamed window (a range's or a chunk's) and its page.
 pub(super) fn stream_window(
     q: &LocalFetchQuery,
     source: &Opened<'_>,
@@ -158,12 +300,16 @@ pub(super) fn stream_window(
     cancel: &impl CancellationCheck,
 ) -> LocalFetchResult {
     let span = window_span(q);
-    // One span streams exactly one window.
-    let streamed = source
-        .windows(&[span.want(source.limits.window, share)], cancel)
-        .and_then(|mut windows| windows.pop().ok_or_else(|| "no window streamed".into()));
-    match streamed {
-        Ok(streamed) => serve_window(q, streamed, span, source, share, security, cancel),
+    match source.window(span, share, cancel) {
+        Ok((streamed, selection)) => serve_window(
+            q,
+            streamed,
+            (span, selection),
+            source,
+            share,
+            security,
+            cancel,
+        ),
         Err(error) => read_failed(q, error),
     }
 }
@@ -172,7 +318,7 @@ pub(super) fn stream_window(
 pub(super) fn serve_window(
     q: &LocalFetchQuery,
     streamed: Streamed,
-    span: WindowSpan,
+    (span, selection): (WindowSpan, Selection),
     source: &Opened<'_>,
     share: Option<usize>,
     security: &impl ContentScan,
@@ -207,7 +353,7 @@ pub(super) fn serve_window(
                     octocode_engine::text::counted(total, "line", "lines")
                 ),
             ),
-            total,
+            (total, last_page_lines(source, total, share)),
         );
     }
     // A line offset past the read's last line (the range's, or the file's
@@ -295,7 +441,7 @@ pub(super) fn serve_window(
         if let Err(error) = continue_window(
             q,
             &mut result,
-            &streamed,
+            (&streamed, selection),
             span,
             (served.1 < last).then_some(served.1 + 1 - origin),
         ) {
@@ -327,6 +473,11 @@ pub(super) fn serve_window(
             && page.unit == ReadProgressUnit::Bytes
         {
             page.total_lines = span.last.min(total) + 1 - span.first;
+        }
+        // A read that pages one of its lines in bytes states all its pages in
+        // the bytes it selects, whichever window or continuation served them.
+        if streamed.file.wide.any(origin..=last, longest(share)) {
+            state_in_selection(&mut result, &streamed, served, selection);
         }
         result
     };

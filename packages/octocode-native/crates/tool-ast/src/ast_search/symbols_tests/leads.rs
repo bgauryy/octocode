@@ -231,7 +231,7 @@ fn a_symbol_behind_hidden_and_ignored_paths_gets_one_lead_lifting_both() {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|call| call["tool"] == "astSearch")
+            .filter(|call| call["tool"] == "structureSearch")
             .count(),
         1,
         "{out}"

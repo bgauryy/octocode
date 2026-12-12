@@ -7,22 +7,32 @@ use octocode_runtime_base::config::LspPrewarm;
 /// under `targeted`.
 #[test]
 fn manifests_warm_under_every_mode_but_off() {
-    let local = [
+    let row = serde_json::json!({});
+    for tool in [
         ToolId::StructureSearch,
         ToolId::LocalSearch,
         ToolId::LocalFetch,
-        ToolId::AstSearch,
-    ];
-    for tool in local {
+    ] {
         assert!(!warms_manifests(LspPrewarm::Off, tool), "{tool:?}");
-        assert!(!warms_named_file(LspPrewarm::Off, tool), "{tool:?}");
+        assert!(!warms_named_file(LspPrewarm::Off, tool, &row), "{tool:?}");
         assert!(warms_manifests(LspPrewarm::Targeted, tool), "{tool:?}");
         assert!(warms_manifests(LspPrewarm::All, tool), "{tool:?}");
     }
-    assert!(!warms_named_file(
-        LspPrewarm::Targeted,
-        ToolId::StructureSearch
-    ));
+    // A listing names files; a code-shape row reads the one it names.
+    for (operation, warms) in [
+        ("tree", false),
+        ("files", false),
+        ("match", true),
+        ("syntaxTree", true),
+        ("symbols", true),
+    ] {
+        let row = serde_json::json!({"operation": operation});
+        assert_eq!(
+            warms_named_file(LspPrewarm::Targeted, ToolId::StructureSearch, &row),
+            warms,
+            "{operation}"
+        );
+    }
 }
 
 /// A workspace holding a TypeScript file whose server, a script that exits
@@ -127,11 +137,11 @@ impl Session {
         let calls = [
             (
                 "localSearch",
-                serde_json::json!({"path": self.cwd, "matchString": ["target"]}),
+                serde_json::json!({"rgCommand": format!("rg -i target '{}'", self.cwd.display())}),
             ),
             ("localFetch", serde_json::json!({"path": file})),
             (
-                "astSearch",
+                "structureSearch",
                 serde_json::json!({"operation": "symbols", "path": self.cwd}),
             ),
             (

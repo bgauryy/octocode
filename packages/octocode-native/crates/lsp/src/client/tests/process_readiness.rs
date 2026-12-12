@@ -74,7 +74,10 @@ fn first_open_waits_for_the_project_load_the_open_triggers() {
             language_id: Some("typescript".into()),
             document_language_ids: Default::default(),
             initialization_options: None,
-            env: None,
+            // The server runs under what it is given: `PATH` for `node`.
+            env: std::env::var("PATH")
+                .ok()
+                .map(|path| [("PATH".to_owned(), path)].into()),
             max_memory_mb: None,
             source: Default::default(),
             light_load: false,

@@ -23,8 +23,11 @@ fn an_empty_listing_leads_to_its_skipped_paths_without_walking_them() {
     };
     let mut out = json_fixture(r#"{"status": "empty"}"#);
     note_empty(&mut out, &q, &seen, q.walk());
-    let said = octocode_tools_shared::leads::skipped::unsearched(&[Cause::DefaultExcluded])
-        .expect("disclosure");
+    let said = octocode_tools_shared::leads::skipped::unsearched(
+        octocode_runtime_base::id::ToolId::StructureSearch,
+        &[Cause::DefaultExcluded],
+    )
+    .expect("disclosure");
     assert_eq!(out["hints"], json!([said.text]), "{out}");
     assert!(out.get("warnings").is_none(), "{out}");
     assert!(out.get("partialReasons").is_none(), "{out}");
@@ -55,10 +58,10 @@ fn a_lead_over_ignored_paths_lifts_the_default_prune() {
     };
     let mut out = json_fixture(r#"{"status": "empty"}"#);
     note_empty(&mut out, &q, &seen, q.walk());
-    let said = octocode_tools_shared::leads::skipped::unsearched(&[
-        Cause::Ignored,
-        Cause::DefaultExcluded,
-    ])
+    let said = octocode_tools_shared::leads::skipped::unsearched(
+        octocode_runtime_base::id::ToolId::StructureSearch,
+        &[Cause::Ignored, Cause::DefaultExcluded],
+    )
     .expect("disclosure");
     assert_eq!(out["hints"], json!([said.text]), "{out}");
     assert!(out.get("warnings").is_none(), "{out}");

@@ -63,9 +63,7 @@ async fn sibling_cache_clear_bumps_epoch_and_next_execute_invalidates_warm_ram_s
         .execute(
             runtime_a.admit("warm-search".into()).expect("admit"),
             "localSearch".into(),
-            json_fixture(
-                r#"{"queries": [{"path": ".", "matchString": ["unique_epoch_probe_token"]}]}"#,
-            ),
+            json_fixture(r#"{"queries": [{"rgCommand": "rg -i unique_epoch_probe_token"}]}"#),
             Channel::Mcp,
         )
         .await

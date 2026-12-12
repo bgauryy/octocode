@@ -14,7 +14,7 @@ pub(super) fn select(
         let invalid = || {
             ToolError::new(
                 ErrorCode::InvalidInput,
-                "scope positions must lie in the file's shown text, after redaction, as match rows count them (1-based UTF-16 columns).",
+                "scope positions must lie in the file's text, as match rows count them (1-based UTF-16 columns).",
             )
         };
         let row = u32::try_from(point.line.get() - 1).map_err(|_| invalid())?;

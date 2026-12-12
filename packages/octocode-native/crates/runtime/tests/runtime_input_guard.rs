@@ -1,7 +1,6 @@
 use crate::support::{self, Run as _};
 use octocode_contract_types::ErrorCode;
 
-use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
 use support::Workspace;
 
@@ -24,7 +23,7 @@ async fn credential_shaped_search_text_is_rejected_not_rewritten() {
         .run(
             "secret-single".into(),
             "localSearch".into(),
-            json!({"queries":[json!({"path":root,"matchString":[TOKEN]})]}),
+            json!({"queries":[json!({"rgCommand": format!("rg {TOKEN} '{root}'")})]}),
         )
         .await
         .expect_err("a credential-shaped query must not execute");
@@ -39,7 +38,7 @@ async fn credential_shaped_search_text_is_rejected_not_rewritten() {
         .run_mcp(
             "secret-mcp".into(),
             "localSearch".into(),
-            json!({"queries":[json!({"path":root,"matchString":[TOKEN]})]}),
+            json!({"queries":[json!({"rgCommand": format!("rg {TOKEN} '{root}'")})]}),
         )
         .await
         .expect("MCP reports the rejection in-band");
@@ -57,8 +56,8 @@ async fn a_credential_row_is_isolated_and_never_reaches_continuations() {
     let root = file.parent().unwrap().to_string_lossy().into_owned();
     let runtime = workspace.runtime(&[]);
     let input = json!({"queries":[
-        json!({"path":root,"matchString":["needle"]}),
-        json!({"path":root,"matchString":[TOKEN]}),
+        json!({"rgCommand": format!("rg -i needle '{root}'")}),
+        json!({"rgCommand": format!("rg {TOKEN} '{root}'")}),
     ]});
     let outcome = runtime
         .run("secret-batch".into(), "localSearch".into(), input)
@@ -117,8 +116,8 @@ async fn an_oversized_row_fails_in_band_while_other_rows_run() {
     let root = file.parent().unwrap().to_string_lossy().into_owned();
     let runtime = workspace.runtime(&[]);
     let input = json!({"queries":[
-        json!({"path":root,"matchString":["x".repeat(10_001)]}),
-        json!({"path":root,"matchString":["needle"]}),
+        json!({"rgCommand": format!("rg -i {} '{root}'", "x".repeat(10_001))}),
+        json!({"rgCommand": format!("rg -i needle '{root}'")}),
     ]});
     let mcp = runtime
         .run_mcp("oversized".into(), "localSearch".into(), input.clone())
@@ -138,7 +137,7 @@ async fn an_oversized_row_fails_in_band_while_other_rows_run() {
         .run(
             "oversized-single".into(),
             "localSearch".into(),
-            json!({"queries":[json!({"path":root,"matchString":["x".repeat(10_001)]})]}),
+            json!({"queries":[json!({"rgCommand": format!("rg -i {} '{root}'", "x".repeat(10_001))})]}),
         )
         .await
         .expect_err("no valid row to run");
@@ -147,7 +146,7 @@ async fn an_oversized_row_fails_in_band_while_other_rows_run() {
         .run_mcp(
             "oversized-single-mcp".into(),
             "localSearch".into(),
-            json!({"queries":[json!({"path":root,"matchString":["x".repeat(10_001)]})]}),
+            json!({"queries":[json!({"rgCommand": format!("rg -i {} '{root}'", "x".repeat(10_001))})]}),
         )
         .await
         .expect("MCP reports the reason in-band");
@@ -222,7 +221,7 @@ async fn an_unknown_tool_name_is_rejected_without_a_guessed_target() {
         .run(
             "unknown-tool".into(),
             "localSerch".into(),
-            json!({"queries":[json_fixture(r#"{"path": ".", "matchString": ["needle"]}"#)]}),
+            json!({"queries":[json!({"rgCommand": "rg -i needle"})]}),
         )
         .await
         .expect_err("an unknown tool never runs");

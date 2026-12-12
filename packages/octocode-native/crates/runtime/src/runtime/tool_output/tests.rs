@@ -52,7 +52,7 @@ fn producer_guidance_and_explicit_no_hint_are_preserved() {
         }"#,
     );
     let original = data.clone();
-    attach_error_hint(ToolId::AstSearch.output(), &mut data, &Value::Null);
+    attach_error_hint(ToolId::StructureSearch.output(), &mut data, &Value::Null);
     assert_eq!(data, original);
 }
 

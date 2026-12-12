@@ -29,8 +29,6 @@ pub struct TextSearchMatch {
     pub deferred: Option<u32>,
     /// SHA-256 of the trimmed complete value for stable duplicate ranking.
     pub value_digest: [u8; 32],
-    /// Frequency for this value when `count_unique` is enabled.
-    pub count: Option<u32>,
     /// [`DECLARATION_RANK`] when the hit is the name a declaration
     /// introduces, else `0`; read it by [`Self::is_declaration`]. `None`
     /// for only-matching spans.
@@ -162,15 +160,9 @@ pub struct TextSearchStats {
     /// `skipped_binary_count` per lowercased extension ("" for none), most
     /// files first.
     pub skipped_binary_extensions: Option<Vec<BinaryExtensionCount>>,
-    /// Files with a match that `file_contains_all` / `file_contains_none`
-    /// removed: why a filtered search can come back empty.
-    pub file_terms_dropped: Option<u32>,
     /// Non-empty directories at `max_depth` the walk did not enter: the
     /// files below them were not searched.
     pub depth_cut_dirs: Option<u32>,
-    /// Files the [`TextSearchOptions::line_scope`] left out unread, since
-    /// none can hold a kept line: why a scoped search can search nothing.
-    pub scope_left_out: Option<u32>,
 }
 
 /// A kept file that grew while it was searched ([`TextSearchStats::grown_files`]).
@@ -251,9 +243,6 @@ pub struct TextSearchOptions {
     /// Keep only production code or only test code (see [`TestCodeScope`](super::test_code::TestCodeScope));
     /// `None` searches both.
     pub test_code: Option<super::test_code::TestCodeScope>,
-    /// Keep only hit lines a [`LineScope`](super::line_scope::LineScope)
-    /// names in each file; `None` keeps every line.
-    pub line_scope: Option<super::line_scope::LineScope>,
     /// The alternatives `pattern` joins, in order, each a pattern of the same
     /// syntax and case rule. With two or more, a count view counts each one
     /// ([`TextSearchFile::term_counts`]).
@@ -284,11 +273,6 @@ pub struct TextSearchOptions {
     pub context: SearchContext,
     /// Restrict to a file type, e.g. `ts`, `py` (`-t`).
     pub lang_type: Option<String>,
-    /// File-level AND: keep a matched file only when it also contains every
-    /// term (smart-case each: all-lowercase matches any case).
-    pub file_contains_all: Option<Vec<String>>,
-    /// File-level NOT: drop a matched file that contains any term.
-    pub file_contains_none: Option<Vec<String>>,
     /// Include globs (`-g <glob>`).
     pub include: Option<Vec<String>>,
     /// Exclude globs (`-g !<glob>`).
@@ -351,7 +335,7 @@ pub struct TextSearchOptions {
 /// text, never a placeholder, nor a byte a read withholds: a match that takes
 /// a written byte is a hit, count or listing only when it holds whatever was
 /// written there (it matches again with every written byte made a byte no
-/// placeholder spells), and no file-level term takes one.
+/// placeholder spells).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ServedText {
     pub text: Vec<u8>,
@@ -541,7 +525,7 @@ pub enum SearchOutput {
     /// One value per submatch, set to the matched span instead of the
     /// whole line (`-o`): on a minified one-liner, line mode can only count
     /// hits, this enumerates them.
-    Spans(SpanValues),
+    Spans,
     /// Only the paths of files that contain a match (`-l`).
     FilesWithMatch,
     /// Only the paths of files with no match (`--files-without-match`).
@@ -550,18 +534,6 @@ pub enum SearchOutput {
     CountLines,
     /// Per-file count of individual matches (`--count-matches`).
     CountMatches,
-}
-
-/// Which spans a [`SearchOutput::Spans`] search keeps per file.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum SpanValues {
-    /// Every span.
-    #[default]
-    Every,
-    /// Each distinct value once, in first-occurrence order and anchor.
-    Unique,
-    /// Each distinct value once with its frequency, most frequent first.
-    Counted,
 }
 
 /// The order of a text search's collected files. Every key ends with the
@@ -573,8 +545,6 @@ pub enum SearchSort {
     Path,
     /// The walk order: siblings by name, depth first (path components).
     Traversal,
-    /// Most matches first.
-    MatchCount,
     /// Ascending modification time.
     Modified,
     /// Ascending access time.

@@ -54,6 +54,37 @@ pub(super) fn registered(
     octocode_syntax::signatures::languages::RegistryView::installed().find(&extension)
 }
 
+/// A single file whose name selects no grammar, sent without `parser`, is
+/// the caller's to correct (`languageRequired`): `parser` names the grammar
+/// it is written in, as a match of it says in its empty row. A document
+/// format (Markdown, JSON, YAML, TOML) is not: its operations say what reads
+/// it, and a file of a known grammar decides by that grammar. The read of its
+/// text names the file as the caller did (`given`).
+pub(super) fn require_grammar(
+    path: &std::path::Path,
+    given: &str,
+    selector: Option<&str>,
+) -> Result<(), ToolError> {
+    if selector.is_some()
+        || registered(path).is_some()
+        || octocode_runtime_base::content::DocumentFormat::of(&path.to_string_lossy()).is_some()
+    {
+        return Ok(());
+    }
+    let mut error = ToolError::new(
+        ErrorCode::LanguageRequired,
+        format!(
+            "{} selects no grammar by its name ({}): set parser to the grammar the file is written in, or search its text with localSearch.",
+            display_name(path),
+            extension_label(path)
+        ),
+    );
+    if let Some(read) = super::output::unsupported_read(given) {
+        error.calls = Some(Box::new(serde_json::json!({ "read": read })));
+    }
+    Err(error)
+}
+
 /// A file's extension as a message names it: `.ts`, or `no extension`.
 pub(super) fn extension_label(path: &std::path::Path) -> String {
     match octocode_engine::text::extension_of(&path.to_string_lossy(), true, "").as_str() {

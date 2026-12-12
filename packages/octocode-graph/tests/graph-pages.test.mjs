@@ -182,7 +182,7 @@ if(tool==='schema') console.log(JSON.stringify({querySchema:{properties:{target:
 else if(tool==='graphBuild') {
   if(row.path === ${JSON.stringify(folder)}) { out({errorCode:'executionFailed',error:'the tree changed during graph analysis'}); process.exit(5); }
   out({graph:'frozen',root:row.path,counts:{nodes:0,edges:0,nodesByKind:{file:1}}});
-} else if(tool==='structureSearch') out({files:[{dir:${JSON.stringify(folder)},files:['large.ts']}]});
+} else if(tool==='structureSearch') out({files:[${JSON.stringify(`${folder}/large.ts`)}]});
 else out({graph:{id:'frozen'},rows:[],summary:{health:{},byDetector:{}}});`, { mode: 0o755 });
   const out = join(folder, '.octocode', 'result');
   const script = fileURLToPath(new URL('../src/runtime/commands/build.ts', import.meta.url));

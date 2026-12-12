@@ -178,7 +178,6 @@ pub(crate) fn search_files_with_budget(
         max_files,
         skip_files,
         max_file_bytes,
-        judge,
         global_ignore,
         kept,
     } = options;
@@ -285,7 +284,6 @@ pub(crate) fn search_files_with_budget(
                 rule: rule_ref,
                 max_file_bytes,
                 parse_budget,
-                judged: judge.is_some(),
             },
         )
     });
@@ -300,7 +298,6 @@ pub(crate) fn search_files_with_budget(
         parse_budget,
         demand,
         keep_line,
-        judge: judge.as_ref(),
         kept,
         trees: share.trees,
     };

@@ -13,6 +13,16 @@ pub(super) struct Keys<'k> {
 
 const STEM: u8 = 1;
 const NAME: u8 = 2;
+/// A folder key ([`is_folder_key`]): the prefix of a path a computed import
+/// builds.
+const FOLDER: u8 = 4;
+
+/// Whether `key` names a folder: `plugins/` (a prefix naming that folder) or a
+/// run of `./` and `../` (the importing file's own folder or an ancestor of
+/// it). A file stem never ends in `/`.
+pub(super) fn is_folder_key(key: &str) -> bool {
+    key.ends_with('/')
+}
 
 impl<'k> Keys<'k> {
     pub(super) fn new(stems: &'k BTreeSet<String>, names: &'k BTreeSet<String>) -> Self {
@@ -25,6 +35,7 @@ impl<'k> Keys<'k> {
         };
         for (set, kind) in [(stems, STEM), (names, NAME)] {
             for key in set {
+                let kind = if is_folder_key(key) { FOLDER } else { kind };
                 *keys.kinds.entry(key).or_default() |= kind;
                 if let Some(first) = key.as_bytes().first() {
                     keys.lengths[usize::from(*first)] |= 1 << key.len().min(63);
@@ -160,6 +171,12 @@ fn scan_token<'k>(
         // names a field.
         local[STEMS].entry(stem).or_insert(line);
     }
+    if code
+        && let Some(prefix) = open_prefix(text, start, end)
+        && let Some(folder) = keys.of(&folder_key(text, start, end, prefix), FOLDER)
+    {
+        local[STEMS].entry(folder).or_insert(line);
+    }
     let mut from = 0;
     for part in token.split(['.', '/', '-', '@']) {
         let part_start = from;
@@ -179,6 +196,116 @@ fn scan_token<'k>(
         };
         local[kind].entry(name).or_insert(line);
     }
+}
+
+/// The folder prefix of a string literal that goes on past the token at
+/// `start..end`: the token begins the literal and a computed part follows
+/// (`${n}`, `{n}`, `%s`, or a closing quote then `+`, `.concat(`, `.format(`
+/// or `%`). `./plugins/` for `` `./plugins/${n}` `` and `'./plugins/' + n`;
+/// `None` when the literal is complete (`startsWith('src/')`) or names no
+/// folder.
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::string_slice,
+        reason = "the cut lies after an ASCII `/` of the token"
+    )
+)]
+fn open_prefix(text: &str, start: usize, end: usize) -> Option<&str> {
+    let bytes = text.as_bytes();
+    let quote = start.checked_sub(1).map(|at| bytes[at])?;
+    if !matches!(quote, b'\'' | b'"' | b'`') {
+        return None;
+    }
+    let token = &text[start..end];
+    let after = bytes.get(end).copied();
+    let continues = match after {
+        Some(b'{' | b'%') => true,
+        Some(next) if next == quote => {
+            let rest = bytes[end + 1..]
+                .iter()
+                .position(|byte| !matches!(byte, b' ' | b'\t'))
+                .map_or(&[][..], |at| &bytes[end + 1 + at..]);
+            rest.first() == Some(&b'+')
+                || rest.first() == Some(&b'%')
+                || rest.starts_with(b".concat(")
+                || rest.starts_with(b".format(")
+        }
+        _ => false,
+    };
+    let cut = token.rfind('/')?;
+    continues.then(|| &token[..=cut])
+}
+
+/// What a statement holding a computed path has to hold to load it.
+const LOADERS: [&str; 9] = [
+    "import(",
+    "require(",
+    "import_module(",
+    "include",
+    "createRequire",
+    "new URL(",
+    "Worker(",
+    "readdir",
+    "glob",
+];
+
+/// Whether the statement around `start..end` (up to the `;` or the blank line
+/// on either side) loads a path: it holds one of [`LOADERS`].
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::string_slice,
+        reason = "the cuts lie on ASCII `;` and `\n` bytes"
+    )
+)]
+fn loads_path(text: &str, start: usize, end: usize) -> bool {
+    let bytes = text.as_bytes();
+    let boundary =
+        |at: usize| bytes[at] == b';' || (bytes[at] == b'\n' && bytes.get(at + 1) == Some(&b'\n'));
+    let from = (0..start)
+        .rev()
+        .find(|at| boundary(*at))
+        .map_or(0, |at| at + 1);
+    let to = (end..bytes.len())
+        .find(|at| boundary(*at))
+        .unwrap_or(bytes.len());
+    let statement = &text[from..to];
+    LOADERS.iter().any(|word| statement.contains(word))
+}
+
+/// The key a folder prefix hits ([`is_folder_key`]).
+/// - Only `./` and `../` segments: the prefix itself.
+/// - A loading statement ([`loads_path`]): the folder's name (`plugins/`, as
+///   [`path_key`] reads a path's directory), for any folder of that name.
+/// - Any other statement: the path itself, `=plugins/` for a prefix that
+///   starts at the mentioning file's folder or the project root (`./plugins/`
+///   and `plugins/`) and `=^plugins/` for one that climbs (`../plugins/`):
+///   the folder it resolves from the mentioning file.
+///
+/// Empty when it names no folder (a build-output folder, an absolute path).
+fn folder_key(text: &str, start: usize, end: usize, prefix: &str) -> String {
+    if prefix.bytes().all(|byte| matches!(byte, b'.' | b'/')) {
+        return prefix.to_owned();
+    }
+    if loads_path(text, start, end) {
+        return path_key(prefix).to_owned();
+    }
+    let mut rest = prefix;
+    let mut climbs = false;
+    loop {
+        if let Some(next) = rest.strip_prefix("../") {
+            (rest, climbs) = (next, true);
+        } else if let Some(next) = rest.strip_prefix("./") {
+            rest = next;
+        } else {
+            break;
+        }
+    }
+    if rest.is_empty() || rest.starts_with('/') {
+        return String::new();
+    }
+    format!("={}{rest}", if climbs { "^" } else { "" })
 }
 
 /// The stem key a path-like token names ([`path_stem_key`]): `dir/stem`

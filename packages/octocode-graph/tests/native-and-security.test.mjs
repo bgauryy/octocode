@@ -555,7 +555,7 @@ const snapFile = id => statePrefix + '.' + id + '.json';
 const list = dir => readdirSync(dir, { recursive: true, withFileTypes: true }).filter(d => d.isFile()).map(d => relative(dir, join(d.parentPath, d.name))).filter(p => !p.startsWith('.octocode'));
 const hashes = dir => Object.fromEntries(list(dir).map(p => [p, createHash('sha1').update(readFileSync(join(dir, p))).digest('hex')]));
 if (a[0] === 'schema') print({ querySchema: { properties: { target: { anyOf: [{ type: 'string' }, { type: 'array', maxItems: 100 }] } } } });
-else if (a[0] === 'structureSearch') { const files = list(root); out({ files: [{ dir: root, files }], summary: { files: files.length } }); }
+else if (a[0] === 'structureSearch') { const files = list(root); out({ files: [{ [root + '/']: files }], summary: { files: files.length } }); }
 else if (a[0] === 'graphBuild') {
   const h = hashes(row.path), id = 'snap-' + createHash('sha1').update(JSON.stringify(h)).digest('hex').slice(0, 12);
   writeFileSync(snapFile(id), JSON.stringify(h));

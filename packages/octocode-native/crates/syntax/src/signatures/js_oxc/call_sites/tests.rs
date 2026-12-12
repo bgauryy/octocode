@@ -125,6 +125,18 @@ fn callers_are_the_innermost_callable_or_none_at_top_level() {
     );
 }
 
+/// A call in a labelled callback belongs to the unit the label names, as
+/// the outline lists it; one in an unlabelled callback has no such unit.
+#[test]
+fn a_call_in_a_test_callback_belongs_to_the_test() {
+    let source = "describe('adding', () => {\n  it('adds two', () => {\n    run();\n  });\n  run();\n  beforeEach(() => { run(); });\n});\nitems.map(() => run());\n";
+    let caller = |line| site(source, "a.test.ts", line, "run").caller.map(|unit| unit.name);
+    assert_eq!(caller(2).as_deref(), Some("adds two"));
+    assert_eq!(caller(4).as_deref(), Some("adding"));
+    assert_eq!(caller(5).as_deref(), Some("adding"));
+    assert_eq!(caller(7), None);
+}
+
 #[test]
 fn unparsable_or_foreign_sources_are_not_classified() {
     let start = [GraphPosition {

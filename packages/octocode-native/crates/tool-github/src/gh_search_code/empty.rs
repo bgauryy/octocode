@@ -1,5 +1,5 @@
 //! Empty-search diagnosis and executable recovery routes.
-use super::search_page::FileRead;
+use super::search_page::{FileRead, Unmet};
 use super::{code_output, leads};
 use octocode_contract_types::GhSearchCodeQuery;
 use octocode_github::{GitHubProvider, ProviderError, RepositoryMetadata, RequestContext};
@@ -53,19 +53,14 @@ pub(super) async fn page(
             }
         }
     }
-    let keywords: Vec<&str> = query
-        .keywords
-        .iter()
-        .map(|keyword| keyword.as_str())
-        .collect();
     octocode_runtime_base::response::result::add_hints(
         value,
-        code_output::qualifier_keyword_hints(&keywords),
+        code_output::qualifier_keyword_hints(&super::query::wanted(query)),
     );
     if let Some(broader) = broader {
         octocode_runtime_base::response::broaden::set_broadened(
             value,
-            &query_row(query, &[]),
+            &leads::narrowed_row(query),
             broader,
         );
     }
@@ -75,7 +70,8 @@ pub(super) async fn page(
 
 /// The empty page of a row answered from the file its `path` names: the
 /// file was read whole at its commit, so the answer is complete over it, not
-/// over an index; keywords spelled as OR keep their repair. A path the
+/// over an index, and says which of the row's tests the file fails, with the
+/// read of the terms it does hold; keywords spelled as OR keep their repair. A path the
 /// default branch's head does not hold in any case of its parts is complete
 /// over that commit too: the listing of the deepest folder on its path the
 /// commit holds, at that commit, is the one route on, and no lead reads or
@@ -100,20 +96,51 @@ pub(super) fn read_file(query: &GhSearchCodeQuery, read: &FileRead, output: &mut
         output.data["calls"]["viewTree"] = folder.lead(ToolId::GhStructure).build();
         return;
     }
+    let unmet = &read.unmet;
     output.data["coverage"] = json!({
         "state": "complete",
-        "reason": format!("{path} was read whole at {commit}: it does not hold every keyword"),
+        "reason": format!("{path} was read whole at {commit}: {}", unmet_tests(unmet)),
     });
-    let keywords: Vec<&str> = query
-        .keywords
-        .iter()
-        .map(|keyword| keyword.as_str())
-        .collect();
+    if let Some(held) = leads::held_terms_read(query, path, commit, &unmet.held) {
+        crate::gh_shared::ensure_calls(&mut output.data);
+        output.data["calls"]["read"] = held;
+    }
     octocode_runtime_base::response::result::add_hints(
         &mut output.data,
-        code_output::qualifier_keyword_hints(&keywords),
+        code_output::qualifier_keyword_hints(&super::query::wanted(query)),
     );
     or_repair(query, &mut output.data);
+}
+
+/// The tests the file fails, each in the row's own field and terms.
+fn unmet_tests(unmet: &Unmet) -> String {
+    let listed = |terms: &[String]| {
+        let quoted: Vec<_> = terms.iter().map(|term| format!("`{term}`")).collect();
+        quoted.join(", ")
+    };
+    let mut failed = Vec::new();
+    if !unmet.name.is_empty() {
+        failed.push(format!("its name fails {}", unmet.name.join(" and ")));
+    }
+    if !unmet.keywords.is_empty() {
+        failed.push(format!(
+            "it lacks {} (a hit holds every keyword)",
+            listed(&unmet.keywords)
+        ));
+    }
+    if !unmet.excluded.is_empty() {
+        failed.push(format!(
+            "it holds {}, which NOT excludes",
+            listed(&unmet.excluded)
+        ));
+    }
+    if !unmet.alternatives.is_empty() {
+        failed.push(format!(
+            "it holds no matchString, read as literal text: {}",
+            listed(&unmet.alternatives)
+        ));
+    }
+    failed.join("; ")
 }
 
 /// A file over the read bound: none of it was scanned, so the page is

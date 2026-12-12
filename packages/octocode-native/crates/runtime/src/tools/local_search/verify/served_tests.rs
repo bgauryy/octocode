@@ -7,7 +7,6 @@
 use crate::runtime::{Channel, ToolRuntime};
 use octocode_runtime_base::config::{ConfigInput, FileInput, RuntimeSurface};
 use octocode_runtime_base::execution::RuntimeLimits;
-use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -80,7 +79,7 @@ async fn call(runtime: &ToolRuntime, input: Value) -> Value {
 /// One localSearch call over `scanned` (the bytes the scan reads and the
 /// page rebuilds values from), with `checked` written in their place before
 /// the secret check reads the file.
-async fn raced(scanned: &str, checked: &str, fields: Value) -> Value {
+async fn raced(scanned: &str, checked: &str, flags: &str) -> Value {
     let home = tempfile::tempdir().expect("home");
     let root = tempfile::tempdir().expect("root");
     let file = root.path().join("live.txt");
@@ -95,8 +94,7 @@ async fn raced(scanned: &str, checked: &str, fields: Value) -> Value {
             Box::new(move || std::fs::write(&target, checked).expect("rewrite")),
         ));
     let runtime = runtime(home.path(), root.path());
-    let mut row = fields;
-    row["path"] = json!(file);
+    let row = json!({"rgCommand": format!("rg {flags} '{}'", file.display())});
     let out = call(&runtime, json!({ "queries": [row] })).await;
     runtime.close().await;
     let raced = !octocode_tool_local::local_search::verify::BEFORE_CHECK
@@ -128,9 +126,9 @@ fn assert_served_safely(out: &Value) -> bool {
 /// rewrite.
 #[tokio::test]
 async fn a_value_rebuilt_from_other_bytes_than_the_check_read_is_never_served_raw() {
-    let query = json_fixture(r#"{"matchString": ["needle line 7", "needle line 3"]}"#);
+    let flags = "-i -e 'needle line 7' -e 'needle line 3'";
     for (scanned, checked) in [(version_a(), version_b()), (version_b(), version_a())] {
-        let out = raced(&scanned, &checked, query.clone()).await;
+        let out = raced(&scanned, &checked, flags).await;
         assert!(assert_served_safely(&out), "{out}");
     }
 }
@@ -140,14 +138,9 @@ async fn a_value_rebuilt_from_other_bytes_than_the_check_read_is_never_served_ra
 /// there proves nothing of them, and the placeholder they show is flagged.
 #[tokio::test]
 async fn a_context_window_that_shows_a_placeholder_over_other_bytes_is_flagged() {
-    let query = json_fixture(
-        r#"{
-            "matchString": ["needle line 7"],
-            "contextLines": {"before": 1, "after": 1}
-        }"#,
-    );
+    let flags = "-i -C 1 'needle line 7'";
     for (scanned, checked) in [(version_a(), version_b()), (version_b(), version_a())] {
-        let out = raced(&scanned, &checked, query.clone()).await;
+        let out = raced(&scanned, &checked, flags).await;
         assert_served_safely(&out);
     }
 }
@@ -167,12 +160,11 @@ async fn each_page_of_context_windows_is_flagged_by_the_text_it_shows() {
         .collect::<String>();
     std::fs::write(&file, body).expect("fixture");
     let runtime = runtime(home.path(), root.path());
-    let mut input = json!({"queries": [{
-        "path": file,
-        "matchString": ["needle"],
-        "contextLines": {"before": 2, "after": 2},
-        "limit": 2
-    }]});
+    // A small response page cuts the merged windows into several pages.
+    let mut input = json!({
+        "queries": [{"rgCommand": format!("rg -i -C 2 needle '{}'", file.display())}],
+        "responseChars": 300
+    });
     let (mut pages, mut shown) = (0, 0);
     loop {
         let out = call(&runtime, input).await;
@@ -263,13 +255,13 @@ async fn a_row_withheld_while_its_values_are_rebuilt_keeps_its_text() {
             },
         );
         let runtime = runtime(home.path(), root.path());
-        let query = json_fixture(r#"{"matchString": ["needle"]}"#);
-        let mut row = query.clone();
-        row["path"] = if in_directory {
-            json!(root.path())
+        let target = if in_directory {
+            root.path().to_path_buf()
         } else {
-            json!(file)
+            file.clone()
         };
+        let query = json!({"rgCommand": format!("rg -i needle '{}'", target.display())});
+        let row = query.clone();
         let out = call(&runtime, json!({ "queries": [row] })).await;
         runtime.close().await;
         assert!(
@@ -371,20 +363,14 @@ fn rows_no_judgment_cut_are_never_marked_as_its_cuts() {
 /// place of the whole span.
 #[tokio::test]
 async fn windows_and_spans_over_an_in_place_rewrite_are_served_safely() {
-    let terms = json_fixture(r#"["needle line 7", "needle line 3"]"#);
+    let terms = "-e 'needle line 7' -e 'needle line 3'";
     for fields in [
-        json!({"matchString": terms, "contextLines": {"before": 2, "after": 2}}),
-        json!({"matchString": terms, "contextLines": {"before": 1, "after": 1}, "limit": 1}),
-        json_fixture(
-            r#"{
-                "matchString": ["needle line [37].*"],
-                "regexEngine": "rust",
-                "view": "matchOnly"
-            }"#,
-        ),
+        format!("-i -C 2 {terms}"),
+        format!("-i -C 1 {terms}"),
+        "-i -o -e 'needle line [37].*'".to_owned(),
     ] {
         for (scanned, checked) in [(version_a(), version_b()), (version_b(), version_a())] {
-            let out = raced(&scanned, &checked, fields.clone()).await;
+            let out = raced(&scanned, &checked, &fields).await;
             assert_served_safely(&out);
             let rows = hit_rows(&out);
             assert!(!rows.is_empty(), "{fields}: {out}");

@@ -112,3 +112,32 @@ async fn the_size_read_goes_out_beside_the_first_page() {
         }
     }
 }
+
+/// A first page of one row per page is the size read's own shape: its
+/// `Link` names the last page, which is the list's size, so no second
+/// request goes out.
+#[tokio::test]
+async fn a_one_row_first_page_states_its_size_without_a_size_read() {
+    let server = MockServer::builder().start().await;
+    let rows = 25;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/commits"))
+        .and(query_param("per_page", "1"))
+        .respond_with(listed(&server, rows, 1))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let endpoint = mock_endpoint(&server);
+    let page = anonymous_transport(&endpoint)
+        .list_commits_by_committer(
+            &commits(1),
+            None,
+            &RequestContext::with_timeout(Duration::from_secs(5), 1 << 20),
+        )
+        .await
+        .expect("page");
+    assert_eq!(page.list_total, Some(rows));
+    assert_eq!(page.items.len(), 1);
+    let sent = server.received_requests().await.expect("requests").len();
+    assert_eq!(sent, 1, "one request answers page and size");
+}

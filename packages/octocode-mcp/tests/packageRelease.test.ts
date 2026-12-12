@@ -9,13 +9,14 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { binEntry } from '../scripts/bin-entry.mjs';
 
 interface PackageManifest {
   name: string;
   version: string;
-  bin: Record<string, string>;
+  bin: string | Record<string, string>;
   main?: unknown;
   files: string[];
   exports: Record<string, string>;
@@ -110,12 +111,12 @@ describe('published package release contract', () => {
 
 describe('published launcher package', () => {
   const packageJson = readJson<PackageManifest>('package.json');
-  const [bin] = Object.values(packageJson.bin);
+  const { path: bin } = binEntry(packageJson);
 
   it('refuses to pack a missing launcher entry', () => {
     const dxt = readJson<DxtManifest>('manifest.json');
     const entries = [
-      bin!,
+      bin,
       packageJson.exports['./native']!,
       dxt.server.entry_point,
     ];
@@ -146,20 +147,30 @@ describe('published launcher package', () => {
       expect(run().status).toBe(0);
 
       // A swapped native binary (non-Node shebang) in out/octocode-mcp must fail prepack.
-      writeFileSync(resolve(dir, bin!), '\x7fELFnot-a-node-stub');
+      writeFileSync(resolve(dir, bin), '\x7fELFnot-a-node-stub');
       const swapped = run();
       expect(swapped.status).toBe(1);
       expect(swapped.stderr).toContain('#!/usr/bin/env node');
 
-      // A string "bin" shorthand must fail prepack rather than destructuring its first char ("o").
-      writeFileSync(resolve(dir, bin!), '#!/usr/bin/env node\n');
-      writeFileSync(
-        resolve(dir, 'package.json'),
-        JSON.stringify({ ...packageJson, bin: bin! }, null, 2)
-      );
-      const stringBin = run();
-      expect(stringBin.status).toBe(1);
-      expect(stringBin.stderr).toContain('"bin" must be an object');
+      // A bin that names no single command must fail prepack rather than
+      // packing an arbitrary entry.
+      writeFileSync(resolve(dir, bin), '#!/usr/bin/env node\n');
+      for (const invalid of [
+        [bin],
+        { a: bin, b: bin },
+        '',
+        { '': bin },
+        { a: '' },
+        null,
+      ]) {
+        writeFileSync(
+          resolve(dir, 'package.json'),
+          JSON.stringify({ ...packageJson, bin: invalid }, null, 2)
+        );
+        const refused = run();
+        expect(refused.status).toBe(1);
+        expect(refused.stderr).toContain('"bin" must be one path');
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -167,9 +178,11 @@ describe('published launcher package', () => {
 
   it('ships one command: the bin stub, the Node entry of the desktop extension, the native export', () => {
     const dxt = readJson<DxtManifest>('manifest.json');
-    // npm's normalized bin form: an object keyed by the command name with a
-    // plain relative path, so `npm publish` rewrites nothing.
-    expect(packageJson.bin).toEqual({ 'octocode-mcp': 'out/octocode-mcp' });
+    // One command, `octocode-mcp`, at a plain relative path, in either npm form.
+    expect(binEntry(packageJson)).toEqual({
+      command: 'octocode-mcp',
+      path: 'out/octocode-mcp',
+    });
     expect(packageJson.main).toBeUndefined();
     // No install script: a package manager that blocks scripts changes nothing.
     expect(packageJson.scripts.postinstall).toBeUndefined();
@@ -184,6 +197,23 @@ describe('published launcher package', () => {
       'dist/native.js',
     ]) {
       expect(packageJson.files, entry).toContain(entry);
+    }
+    // A shipped script runs from the tarball: every module it imports ships
+    // too (npm always packs package.json itself).
+    const packed = new Set([...packageJson.files, 'package.json']);
+    for (const script of packageJson.files.filter(file =>
+      file.endsWith('.mjs')
+    )) {
+      const source = readFileSync(resolve(packageRoot, script), 'utf8');
+      for (const [, spec] of source.matchAll(
+        /from\s+['"](\.{1,2}\/[^'"]+)['"]/g
+      )) {
+        const shipped = relative(
+          packageRoot,
+          resolve(packageRoot, script, '..', spec!)
+        );
+        expect(packed.has(shipped), `${script} imports ${spec}`).toBe(true);
+      }
     }
     // One command (the bin) and one import, the engine locator the graph package uses: no internal file is public.
     expect(packageJson.exports).toEqual({ './native': './dist/native.js' });

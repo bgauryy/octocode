@@ -59,7 +59,7 @@ async fn mcp_walks_every_captured_line_following_only_the_cursor() {
     let workspace = Workspace::new();
     let file = workspace.write("cursor.txt", source());
     let runtime = workspace.runtime(&[]);
-    let queries = json!([{"path": file, "matchString": ["needle"]}]);
+    let queries = json!([{"rgCommand": format!("rg -i needle '{}'", file.display())}]);
     let whole = runtime
         .run_mcp(
             "whole".into(),
@@ -489,7 +489,7 @@ async fn a_cursor_call_refuses_another_field_beside_it() {
         .run(
             "first".into(),
             "localSearch".into(),
-            json!({"queries":[{"path":file,"matchString":["needle"]}],"responseChars":1200}),
+            json!({"queries":[{"rgCommand": format!("rg -i needle '{}'", file.display())}],"responseChars":1200}),
         )
         .await
         .expect("first page")
@@ -498,8 +498,17 @@ async fn a_cursor_call_refuses_another_field_beside_it() {
     let next = first["next"]["input"].clone();
     support::assert_cursor_only(&next);
     for (field, value) in [
-        ("path", json!(workspace.write("other.txt", source()))),
-        ("matchString", json_fixture(r#"["captured"]"#)),
+        (
+            "rgCommand",
+            json!(format!(
+                "rg -i needle '{}'",
+                workspace.write("other.txt", source()).display()
+            )),
+        ),
+        (
+            "rgCommand",
+            json!(format!("rg -i captured '{}'", file.display())),
+        ),
         ("page", json!(2)),
     ] {
         let mut input = next.clone();

@@ -24,7 +24,7 @@ const QUERIES: usize = 4;
 fn queries(root: &Fixture) -> [Value; QUERIES] {
     [
         json!({"operation":"match","path":root.0,"parser":"rust","rule":{"pattern":"pub fn source() {}"}}),
-        json!({"operation":"match","path":root.0,"parser":"rust","view":"files","rule":{"pattern":"pub fn source() {}"}}),
+        json!({"operation":"match","path":root.0,"parser":"rust","view":"paths","rule":{"pattern":"pub fn source() {}"}}),
         json!({"operation":"symbols","path":root.0}),
         json!({"operation":"match","path":root.0,"parser":"rust","sort":{"by":"matchCount","order":"desc"},"rule":{"pattern":"pub fn source() {}"}}),
     ]

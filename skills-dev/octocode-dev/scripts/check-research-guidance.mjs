@@ -127,7 +127,7 @@ function resolveCli() {
   const [cmd, pre] = cli.endsWith('.js') ? [process.execPath, [cli]] : [cli, []];
   try {
     execFileSync(cmd, [...pre, 'schema'], { stdio: 'pipe', timeout: 20000 });
-    return (tool) => JSON.parse(execFileSync(cmd, [...pre, 'schema', tool, '--view', 'query'], {
+    return (tool) => JSON.parse(execFileSync(cmd, [...pre, 'schema', tool, '--view', 'query', '--json'], {
       // Schema discovery performs no provider work; expose conditional fields
       // without requiring or using a developer's classification credential.
       stdio: 'pipe', timeout: 20000,

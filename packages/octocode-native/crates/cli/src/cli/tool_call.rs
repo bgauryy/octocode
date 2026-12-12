@@ -5,6 +5,7 @@ use super::tool_package::ToolPackage;
 use super::{OutputMode, cli_host, serve, start_failed};
 use octocode_contract_types::ErrorCode;
 use octocode_native::runtime::{Channel, HostLifetime, HostOptions, RuntimeError, ToolRuntime};
+use octocode_runtime_base::contracts::text_query;
 use octocode_runtime_base::id::ToolId;
 use serde_json::Value;
 
@@ -22,7 +23,7 @@ pub(super) async fn run_tool(tool: commands::ToolCommand, mode: OutputMode) -> u
                 validation_issues: None,
             };
             return Printed::finish(tool.name, Err(rejected), mode.json, &Value::Null, None)
-                .print(mode);
+                .print();
         }
     };
     if tool.args.all_pages {
@@ -99,7 +100,7 @@ pub(super) fn tool_input(tool: &str, args: &ToolArgs) -> Result<Value, String> {
             "--content - and --input - both read stdin: pass the JSON as an argument or with --input FILE. Usage: {cli} {tool} --content - '<json>'"
         ));
     }
-    let query = parse_json_query(tool, args.query_text()?)?;
+    let query = parse_query(tool, args.query_text()?)?;
     if !args.content_stdin {
         return Ok(query);
     }
@@ -159,11 +160,24 @@ pub(super) fn with_content(tool: &str, mut query: Value, content: String) -> Res
 }
 
 /// The JSON form's query text, parsed.
-fn parse_json_query(tool: &str, json: Option<String>) -> Result<Value, String> {
-    let query_text = json.ok_or_else(|| {
+fn parse_query(tool: &str, text: Option<String>) -> Result<Value, String> {
+    let text_field = ToolId::from_name(tool).and_then(text_query::field);
+    let query_text = text.ok_or_else(|| {
         let cli = ToolPackage::for_name(tool).cli();
-        format!("Missing query. Usage: {cli} {tool} '<json>' or --input FILE|-")
+        let form = if text_field.is_some() {
+            "'<command line>' or '<json>'"
+        } else {
+            "'<json>'"
+        };
+        format!("Missing query. Usage: {cli} {tool} {form} or --input FILE|-")
     })?;
+    // A tool whose query is one command line takes that line as the query:
+    // the one row holding it. A JSON envelope starts with `{`.
+    if let Some(field) = text_field
+        && !query_text.trim_start().starts_with('{')
+    {
+        return Ok(serde_json::json!({"queries": [{field: query_text.trim()}]}));
+    }
     serde_json::from_str::<Value>(&query_text)
         .map_err(|parse_error| format!("Invalid JSON query: {parse_error}"))
 }
@@ -202,7 +216,7 @@ pub(in crate::cli) enum Answered {
 /// runtime's [`ExitClass`](octocode_runtime_base::response::exit::ExitClass).
 async fn execute(runtime: &ToolRuntime, tool: &str, input: Value, mode: OutputMode) -> u8 {
     match answer(runtime, tool, input, mode.json).await {
-        Answered::Printed(printed) => (*printed).print(mode),
+        Answered::Printed(printed) => (*printed).print(),
         Answered::Exit(code) => code,
     }
 }

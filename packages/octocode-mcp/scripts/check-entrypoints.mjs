@@ -3,18 +3,10 @@
 import { readFileSync, statSync } from 'node:fs';
 import manifest from '../package.json' with { type: 'json' };
 import extension from '../manifest.json' with { type: 'json' };
+import { binEntry } from './bin-entry.mjs';
 
 const root = new URL('../', import.meta.url);
-if (
-  typeof manifest.bin !== 'object' ||
-  manifest.bin === null ||
-  Array.isArray(manifest.bin)
-) {
-  throw new Error(
-    'package.json "bin" must be an object mapping command names to paths'
-  );
-}
-const [bin] = Object.values(manifest.bin);
+const { path: bin } = binEntry(manifest);
 const entries = [
   bin,
   manifest.exports['./native'],

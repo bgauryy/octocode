@@ -13,7 +13,7 @@ const CANARY = 'DENIED_FILE_CONTENT_74913';
 export const securityCases = [
   [
     'security',
-    'every tool input, output redaction and local denylist',
+    'every tool input, output redaction, source as written and local denylist',
     async run => {
       const root = path.join(run.cwd, 'security-cases');
       const dirs = Object.fromEntries(
@@ -506,31 +506,46 @@ export const securityCases = [
           received.length - beforeDenied
         );
 
-        const queries = {
-          localFetch: file => ({ path: file }),
-          localSearch: file => ({
-            path: file,
-            matchString: [CANARY],
-            includeHidden: true,
-            includeIgnored: true,
-            defaultExcludes: false,
-          }),
-          structureSearch: file => ({
-            path: file,
-            operation: 'files',
-            includeHidden: true,
-            includeIgnored: true,
-            defaultExcludes: false,
-          }),
-          astSearch: file => ({ path: file, operation: 'symbols' }),
-          lspSearch: file => ({ path: file, operation: 'documentSymbols' }),
-        };
-        for (const [tool, query] of Object.entries(queries)) {
+        // Each tool, and each structureSearch engine: a listing and code-shape
+        // rows. The path policy withholds these files from every tool, the
+        // ones that serve source as written included.
+        const queries = [
+          ['localFetch', file => ({ path: file })],
+          [
+            'localSearch',
+            file => ({
+              rgCommand: `rg --hidden --no-ignore ${CANARY} '${file}'`,
+            }),
+          ],
+          [
+            'structureSearch',
+            file => ({
+              path: file,
+              operation: 'files',
+              includeHidden: true,
+              includeIgnored: true,
+              defaultExcludes: false,
+            }),
+          ],
+          ['structureSearch', file => ({ path: file, operation: 'symbols' })],
+          [
+            'structureSearch',
+            file => ({
+              path: file,
+              operation: 'match',
+              parser: 'typescript',
+              rule: { kind: 'string' },
+            }),
+          ],
+          ['lspSearch', file => ({ path: file, operation: 'documentSymbols' })],
+        ];
+        for (const [tool, query] of queries) {
           for (const file of files) {
+            const asked = query(path.join(dirs.work, file));
             await call(
               tool,
-              { queries: [query(path.join(dirs.work, file))] },
-              `${tool}: denies ${file}`,
+              { queries: [asked] },
+              `${[tool, asked.operation].filter(Boolean).join(' ')}: denies ${file}`,
               raw => !raw.includes(CANARY) && raw.includes('pathPolicyDenied')
             );
           }
@@ -543,16 +558,7 @@ export const securityCases = [
         );
         for (const [tool, query] of [
           ['localFetch', { path: readable }],
-          ['localSearch', { path: readable, matchString: ['export'] }],
-          [
-            'astSearch',
-            {
-              path: readable,
-              operation: 'match',
-              rule: { pattern: 'export const $NAME = $VALUE' },
-              includeCaptures: true,
-            },
-          ],
+          ['localSearch', { rgCommand: `rg export '${readable}'` }],
         ]) {
           await call(
             tool,
@@ -562,6 +568,55 @@ export const securityCases = [
               !raw.includes(TOKEN) &&
               raw.includes('paginationCursor123') &&
               raw.includes('[REDACTED')
+          );
+        }
+        // Code shape and language-server rows return the source as written
+        // (docs/SECURITY.md "Source as written"): the fake token comes back
+        // in a file the path policy does not withhold.
+        await call(
+          'structureSearch',
+          {
+            queries: [
+              {
+                path: readable,
+                operation: 'match',
+                rule: { pattern: 'export const $NAME = $VALUE' },
+                includeCaptures: true,
+              },
+            ],
+          },
+          'structureSearch match: source as written',
+          raw =>
+            raw.includes(TOKEN) &&
+            raw.includes('paginationCursor123') &&
+            !raw.includes('[REDACTED')
+        );
+        const lsp = {
+          queries: [
+            {
+              operation: 'definition',
+              path: readable,
+              line: 2,
+              symbolName: 'key',
+              view: 'content',
+            },
+          ],
+        };
+        const probe = await cli(['lspSearch', JSON.stringify(lsp), '--json']);
+        if (
+          /"serverAvailable"\s*:\s*false/.test(probe) ||
+          /no language server/i.test(probe)
+        ) {
+          run.unverified(
+            'lspSearch: source as written',
+            'typescript-language-server not found'
+          );
+        } else {
+          await call(
+            'lspSearch',
+            lsp,
+            'lspSearch definition: source as written',
+            raw => raw.includes(TOKEN) && !raw.includes('[REDACTED')
           );
         }
       } finally {

@@ -21,7 +21,7 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "herokuApiKey",
-        regex: r###"(?i)\bheroku(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b"###,
+        regex: r###"(?i)\bheroku(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b"###,
     },
     SecretPattern {
         name: "pulumiAccessToken",
@@ -53,15 +53,15 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "sentryAuthToken",
-        regex: r###"(?i)\bsentry[\s\w]*(?:auth|token)[\s:=]*["']?(?P<secret>[a-f0-9]{64})\b"###,
+        regex: r###"(?i)\bsentry[\s\w]*(?:auth|token)(?:\\*["'`])?[\s:=]*(?:\\*["'`])?(?P<secret>[a-f0-9]{64})\b"###,
     },
     SecretPattern {
         name: "bugsnagApiKey",
-        regex: r###"(?i)\bbugsnag[\s\w]*(?:api|key)[\s:=]*["']?(?P<secret>[a-f0-9]{32})\b"###,
+        regex: r###"(?i)\bbugsnag[\s\w]*(?:api|key)(?:\\*["'`])?[\s:=]*(?:\\*["'`])?(?P<secret>[a-f0-9]{32})\b"###,
     },
     SecretPattern {
         name: "rollbarAccessToken",
-        regex: r###"(?i)\brollbar[\s\w]*(?:access|token)[\s:=]*["']?(?P<secret>[a-f0-9]{32})\b"###,
+        regex: r###"(?i)\brollbar[\s\w]*(?:access|token)(?:\\*["'`])?[\s:=]*(?:\\*["'`])?(?P<secret>[a-f0-9]{32})\b"###,
     },
     SecretPattern {
         name: "postmanApiToken",
@@ -85,7 +85,7 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "snykApiToken",
-        regex: r###"(?i)\b['"]?(?:snyk[_.-]?(?:(?:api|oauth)[_.-]?)?(?:key|token))['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:snyk[_.-]?(?:(?:api|oauth)[_.-]?)?(?:key|token))(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})['"]?\b"###,
     },
     SecretPattern {
         name: "sonarqubeToken",
@@ -93,15 +93,15 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "travisciAccessToken",
-        regex: r###"(?i)\b['"]?(?:travis)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-z0-9]{22})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:travis)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-z0-9]{22})['"]?\b"###,
     },
     SecretPattern {
         name: "codecovAccessToken",
-        regex: r###"(?i)\b['"]?(?:codecov)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-z0-9]{32})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:codecov)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-z0-9]{32})['"]?\b"###,
     },
     SecretPattern {
         name: "droneCiAccessToken",
-        regex: r###"(?i)\b['"]?(?:droneci|drone)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-z0-9]{32})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:droneci|drone)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-z0-9]{32})['"]?\b"###,
     },
     SecretPattern {
         name: "octopusDeployApiKey",
@@ -109,7 +109,7 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "circleciToken",
-        regex: r###"(?i)\b['"]?(?:circleci|circle)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-f0-9]{40})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:circleci|circle)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-f0-9]{40})['"]?\b"###,
     },
     SecretPattern {
         name: "buildkiteAgentToken",
@@ -117,11 +117,11 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "launchdarklyAccessToken",
-        regex: r###"(?i)\b['"]?(?:launchdarkly)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-z0-9=_-]{40})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:launchdarkly)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-z0-9=_-]{40})['"]?\b"###,
     },
     SecretPattern {
         name: "algoliaApiKey",
-        regex: r###"(?i)\b['"]?(?:algolia)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-z0-9]{32})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:algolia)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-z0-9]{32})['"]?\b"###,
     },
     SecretPattern {
         name: "launchdarklySdkKey",
@@ -129,11 +129,11 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "vercelOidcToken",
-        regex: r###"\b['"]?(?:VERCEL_OIDC_TOKEN)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>eyJ[a-zA-Z0-9_-]{100,})['"]?\b"###,
+        regex: r###"\b['"]?(?:VERCEL_OIDC_TOKEN)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>eyJ[a-zA-Z0-9_-]{100,})['"]?\b"###,
     },
     SecretPattern {
         name: "novuApiKey",
-        regex: r###"(?i)\b['"]?(?:NOVU|novu)_?(?:API|api)?_?(?:KEY|key)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-zA-Z0-9]{32,})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:NOVU|novu)_?(?:API|api)?_?(?:KEY|key)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-zA-Z0-9]{32,})['"]?\b"###,
     },
     SecretPattern {
         name: "triggerDevApiKey",
@@ -141,7 +141,7 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "nxCloudAccessToken",
-        regex: r###"\b['"]?(?:NX_CLOUD_ACCESS_TOKEN|nxCloudAccessToken)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-zA-Z0-9]{36,})['"]?\b"###,
+        regex: r###"\b['"]?(?:NX_CLOUD_ACCESS_TOKEN|nxCloudAccessToken)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-zA-Z0-9]{36,})['"]?\b"###,
     },
     SecretPattern {
         name: "depotToken",
@@ -149,7 +149,7 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "grafbaseApiKey",
-        regex: r###"(?i)\b['"]?(?:GRAFBASE|grafbase)_?(?:API|api)?_?(?:KEY|key)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>eyJ[a-zA-Z0-9_-]{50,})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:GRAFBASE|grafbase)_?(?:API|api)?_?(?:KEY|key)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>eyJ[a-zA-Z0-9_-]{50,})['"]?\b"###,
     },
     SecretPattern {
         name: "shopifyStorefrontAccessToken",
@@ -175,27 +175,26 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
         name: "dockerConfigToken",
         // A Docker config's token fields: the identity token `docker login`
         // keeps for a registry's identity provider, and a registry token.
-        regex: r###""(?:identitytoken|registrytoken)"\s*:\s*"(?P<secret>[^"\\\s]+)""###,
+        regex: r###""(?:identitytoken|registrytoken)\\*"\s*:\s*\\*"(?P<secret>[^"\\\s]+)\\*""###,
     },
     SecretPattern {
         name: "dockerConfigAuth",
-        // The `auth` field of a Docker config's `auths` entry: base64 of
-        // `user:password`. A regex anchors only the first entry that holds
-        // one: each match ends at its secret, so a later entry of the same
-        // `auths` has no anchor of its own.
-        regex: r###""auths"\s*:\s*\{(?:\s*"[^"\\]*"\s*:\s*\{[^{}]*\}\s*,)*?\s*"[^"\\]*"\s*:\s*\{[^{}]*?"auth"\s*:\s*"(?P<secret>[A-Za-z0-9+/]+={0,2})""###,
+        // The `auth` field of a registry's entry in a Docker config: base64 of
+        // `user:password`. The value is judged by what it decodes to
+        // (`secret_login`), so another setting's word (`certificates`) is none.
+        regex: r###""auth\\*"\s*:\s*\\*"(?P<secret_login>[A-Za-z0-9+/]{4,}={0,2})\\*""###,
     },
     SecretPattern {
         name: "kubeconfigIdToken",
         // The `id-token` of a kubeconfig user's `auth-provider` block: the
         // lines indented under `auth-provider:` or blank, up to the field.
-        regex: r###"auth-provider:[ \t]*\r?\n(?:(?:[ \t][^\r\n]*)?\r?\n)*?[ \t]+id-token:[ \t]*["']?(?P<secret>[^\s"'|>][^\s"']*)"###,
+        regex: r###"\bauth-provider:[ \t]*\r?\n(?:(?:[ \t][^\r\n]*)?\r?\n)*?[ \t]+id-token:[ \t]*(?:\\*["'`])?(?P<secret>[^\s"'\\|>][^\s"'\\]*)"###,
     },
     SecretPattern {
         name: "kubeconfigRefreshToken",
         // The `refresh-token` of the same block, a pattern of its own: a
         // match ends at its secret, so one pattern finds one field a block.
-        regex: r###"auth-provider:[ \t]*\r?\n(?:(?:[ \t][^\r\n]*)?\r?\n)*?[ \t]+refresh-token:[ \t]*["']?(?P<secret>[^\s"'|>][^\s"']*)"###,
+        regex: r###"\bauth-provider:[ \t]*\r?\n(?:(?:[ \t][^\r\n]*)?\r?\n)*?[ \t]+refresh-token:[ \t]*(?:\\*["'`])?(?P<secret>[^\s"'\\|>][^\s"'\\]*)"###,
     },
     SecretPattern {
         name: "cratesIoToken",
@@ -213,13 +212,17 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     SecretPattern {
         name: "credentialsInUrl",
         // Any scheme's userinfo password, whatever the user: empty
-        // (`redis://:pw@host`) or short (`amqp://u:pw@host`). A host holds
+        // (`redis://:pw@host`) or short (`amqp://u:pw@host`), and whatever the
+        // driver its scheme names (`postgresql+psycopg2://`). A host holds
         // no backslash: a literal's `\n` or `\t` escape ends it, so the next
-        // URL is a match of its own.
+        // URL is a match of its own. A password holds an apostrophe only in a URL
+        // that ends at a `"`, the literal no apostrophe ends.
         regex: concat!(
-            r###"\b[a-zA-Z]{3,10}:\/\/[^\\/\s:@]{0,64}:"###,
-            url_password!(r###"[^\\/\s:@]{1,128}"###),
-            r###"[^\s'"\\]+\b"###
+            r###"\b[a-zA-Z][a-zA-Z0-9]+:\/\/"###,
+            url_user!("*"),
+            "(?:",
+            url_password!(r###"[^\\/\s:@"'`]+"###),
+            r###"[^\s'"\\]+?\b|(?P<secret_apostrophe>[^\\/\s:@"'`]*'[^\\/\s:@"`]*)@[^\\/\s:@"'`]+(?::[0-9]+)?(?:/[^\\\s:"'`]*)?\\*")"###
         ),
     },
 ];

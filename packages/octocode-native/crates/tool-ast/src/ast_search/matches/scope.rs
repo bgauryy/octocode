@@ -1,5 +1,6 @@
 //! Scope resolution and grammar choice: the validated scope, the grammar a
 //! query compiles in, and why a pattern cannot apply.
+use super::super::extension_filter::{self, ExtensionFilter};
 use super::query::MatchQuery;
 use super::types::{Scan, Scope};
 use octocode_contract_types::ErrorCode;
@@ -260,8 +261,11 @@ pub(super) fn infer_grammar(
         GrammarChoice::Several(_) | GrammarChoice::Invalid => Ok(None),
         // A walk that admitted no file at all, or withheld some, names no
         // grammar to set: its empty result and disclosures are the answer.
+        // Nor does one whose `extensions` say which files it asked for: the
+        // answer names those no grammar parses ([`UnreadExtensions`]).
         GrammarChoice::Absent
             if q.scan_offset() == 0
+                && !scope.only.is_set()
                 && scan.unparsed.files.count > 0
                 && scan.skipped.withheld.total() == 0
                 && octocode_tools_shared::leads::skipped::skipped_causes(&scan.skipped)
@@ -306,6 +310,7 @@ pub(super) fn resolve_scope(
             language,
             inferred: None,
             extensions: requested,
+            only: ExtensionFilter::default(),
             parsers: GlobParsers::default(),
             compiled: Vec::new(),
             inline: Some(code.to_owned()),
@@ -332,7 +337,13 @@ pub(super) fn resolve_scope(
     let parsers = GlobParsers::compile(&p.canonical, q.language_globs().as_ref())
         .map_err(|error| ToolError::graph_scan(&error, cancel))?;
     let named = requested.is_some();
-    let extensions = requested.or_else(|| meta.is_dir().then(structural_extensions));
+    let only = q.extensions();
+    let extensions = requested
+        .or_else(|| meta.is_dir().then(structural_extensions))
+        .map(|mut read| {
+            read.retain(|extension| only.keeps_extension(extension));
+            read
+        });
     // Validate against grammar capabilities, not the capped discovery prefix.
     // The literal prefilter may otherwise hide even a globally invalid query.
     if meta.is_dir()
@@ -344,7 +355,12 @@ pub(super) fn resolve_scope(
         } else {
             super::gaps::scope_rejection(q, &p.canonical, &parsers, (paths, cancel), every)?
         };
-        return Err(ToolError::new(error.code, error.message));
+        let compiles = |rule: &Value| compile_check(extensions, None, Some(rule)).is_ok();
+        return Err(super::continuations::body_lead(
+            ToolError::new(error.code, error.message),
+            q,
+            &compiles,
+        ));
     }
     Ok(Scope {
         canonical: p.canonical,
@@ -353,10 +369,77 @@ pub(super) fn resolve_scope(
         // Read from the scan's own walk (`infer_grammar`).
         inferred: None,
         extensions,
+        only,
         parsers,
         compiled: Vec::new(),
         inline: None,
     })
+}
+
+/// The extensions a directory match names and reads no file by: an answer
+/// without their files would read as "no match there".
+#[derive(Default)]
+pub(super) struct UnreadExtensions {
+    /// No structural grammar parses them.
+    ungrammared: std::collections::BTreeSet<String>,
+    /// Another grammar than `parser`'s parses them.
+    outside_parser: std::collections::BTreeSet<String>,
+    /// They are every extension the query names: no file could be read.
+    pub(super) all: bool,
+}
+
+impl UnreadExtensions {
+    /// Those of `q`'s scan, for the page that opens it. `parserGlobs` can
+    /// map any name, so a scan cut before its scope ended cannot tell.
+    pub(super) fn of(q: MatchQuery<'_>, scope: &Scope, scan: &Scan) -> Self {
+        if scope.is_file
+            || q.continues()
+            || q.scan_offset() > 0
+            || (scan.truncated && q.language_globs().is_some())
+        {
+            return Self::default();
+        }
+        let unread = scope.only.unread(
+            |extension| {
+                scope
+                    .extensions
+                    .as_ref()
+                    .is_some_and(|read| read.contains(extension))
+            },
+            scan.sources.iter().map(std::path::PathBuf::as_path),
+        );
+        let all = scope.only.all_in(&unread);
+        let grammars = structural_extensions();
+        let (outside_parser, ungrammared) = unread
+            .into_iter()
+            .partition(|extension| grammars.contains(extension));
+        Self {
+            ungrammared,
+            outside_parser,
+            all,
+        }
+    }
+
+    pub(super) fn diagnostics(&self, q: MatchQuery<'_>) -> Vec<Value> {
+        let parser = q.language().unwrap_or_default();
+        [
+            extension_filter::unread_diagnostic(
+                extension_filter::UNSUPPORTED_LANGUAGE,
+                ("Structural search has no grammar for", "files: none was searched."),
+                &self.ungrammared,
+                "Search their text with localSearch, or map their names to a grammar with parserGlobs.",
+            ),
+            extension_filter::unread_diagnostic(
+                "structural.language.mismatch",
+                (&format!("parser {parser} reads no"), "file: none was searched."),
+                &self.outside_parser,
+                "Omit parser: each extension then selects its own grammar.",
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
 }
 
 /// Every extension a structural grammar parses.

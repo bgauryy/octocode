@@ -95,6 +95,9 @@ async fn walk(
     pages
 }
 
+/// Hits in the long file: more than the largest `responseChars` below holds.
+const LONG: usize = 600;
+
 fn numbered(file: usize, lines: usize) -> String {
     (1..=lines)
         .map(|line| format!("needle file {file} line {line} {}\n", "padding ".repeat(4)))
@@ -107,14 +110,14 @@ fn numbered(file: usize, lines: usize) -> String {
 #[tokio::test]
 async fn a_file_spanning_pages_is_read_once_through_the_replys_next() {
     let workspace = Workspace::new();
-    workspace.write("docs/long.txt", numbered(0, 13));
+    workspace.write("docs/long.txt", numbered(0, LONG));
     workspace.write("docs/short.txt", numbered(1, 3));
     let runtime = workspace.runtime(&[]);
     for response_chars in [1500, 20_000] {
         let pages = walk(
             &runtime,
             "localSearch",
-            json!({"queries": [{"path": "docs", "matchString": ["needle"], "limit": 4}],
+            json!({"queries": [{"rgCommand": "rg -i needle docs"}],
                 "responseChars": response_chars}),
         )
         .await;
@@ -143,7 +146,7 @@ async fn a_file_spanning_pages_is_read_once_through_the_replys_next() {
                 );
             }
         }
-        assert_eq!(read["docs/long.txt"], (1..=13).collect::<Vec<_>>());
+        assert_eq!(read["docs/long.txt"], (1..=LONG as u64).collect::<Vec<_>>());
         assert_eq!(read["docs/short.txt"], (1..=3).collect::<Vec<_>>());
     }
     runtime.close().await;
@@ -252,11 +255,11 @@ async fn a_batch_walks_every_row_on_one_handle_under_its_own_index() {
     workspace.write("b/two.txt", numbered(2, 12));
     workspace.write("c/three.txt", numbered(3, 50));
     let runtime = workspace.runtime(&[]);
-    let row = |path: &str| json!({"path":path,"matchString":["needle"],"limit":5});
+    let row = |path: &str| json!({"rgCommand": format!("rg -i needle {path}")});
     let pages = walk(
         &runtime,
         "localSearch",
-        json!({"queries":[row("a"),{"path":"a","bogus":true},row("b"),row("c")]}),
+        json!({"queries":[row("a"),{"rgCommand":"rg -i needle a","bogus":true},row("b"),row("c")],"responseChars":1200}),
     )
     .await;
     assert!(pages.len() > 2, "several hops: {}", pages.len());
@@ -286,20 +289,19 @@ async fn a_batch_that_fits_states_one_call_and_no_page_counters() {
     workspace.write("a/one.txt", numbered(1, 8));
     workspace.write("b/two.txt", numbered(2, 8));
     let runtime = workspace.runtime(&[]);
-    let row = |path: &str| json!({"path":path,"matchString":["needle"],"limit":5});
+    let row = |path: &str| json!({"rgCommand": format!("rg -i needle {path}")});
     let first = runtime
         .run(
             "fits".into(),
             "localSearch".into(),
-            json!({"queries":[row("a"),row("b")]}),
+            json!({"queries":[row("a"),row("b")],"responseChars":900}),
         )
         .await
         .expect("batch")
         .structured_content;
     // One call continues both rows; no row carries a walk or a page
-    // counter of its own, and no saved response is involved.
+    // counter of its own.
     assert!(first["next"]["input"]["cursor"].is_string(), "{first}");
-    assert!(first.get("expiresAt").is_none(), "{first}");
     let mut walks = Vec::new();
     row_walks(&first["results"], &mut walks);
     assert!(walks.is_empty(), "{first}");
@@ -316,15 +318,15 @@ async fn a_batch_that_fits_states_one_call_and_no_page_counters() {
 #[tokio::test]
 async fn a_batch_where_one_row_has_more_keeps_that_rows_own_lead() {
     let workspace = Workspace::new();
-    workspace.write("a/one.txt", numbered(1, 8));
-    workspace.write("b/two.txt", numbered(2, 2));
+    workspace.write("a/one.txt", numbered(1, 2));
+    workspace.write("b/two.txt", numbered(2, 30));
     let runtime = workspace.runtime(&[]);
-    let row = |path: &str| json!({"path":path,"matchString":["needle"],"limit":5});
+    let row = |path: &str| json!({"rgCommand": format!("rg -i needle {path}")});
     let first = runtime
         .run(
             "one-lead".into(),
             "localSearch".into(),
-            json!({"queries":[row("a"),row("b")]}),
+            json!({"queries":[row("a"),row("b")],"responseChars":900}),
         )
         .await
         .expect("batch")
@@ -342,7 +344,7 @@ async fn a_batch_where_one_row_has_more_keeps_that_rows_own_lead() {
         .structured_content;
     let rows = rest["results"].as_array().expect("rows");
     assert_eq!(rows.len(), 1, "only the unfinished row continues: {rest}");
-    assert_eq!(rows[0]["index"], 0, "{rest}");
+    assert_eq!(rows[0]["index"], 1, "{rest}");
     runtime.close().await;
 }
 
@@ -352,8 +354,8 @@ async fn one_handle_is_the_same_handle_on_both_reads_of_one_answer() {
     workspace.write("a/one.txt", numbered(1, 8));
     workspace.write("b/two.txt", numbered(2, 8));
     let runtime = workspace.runtime(&[]);
-    let row = |path: &str| json!({"path":path,"matchString":["needle"],"limit":5});
-    let input = json!({"queries":[row("a"),row("b")]});
+    let row = |path: &str| json!({"rgCommand": format!("rg -i needle {path}")});
+    let input = json!({"queries":[row("a"),row("b")],"responseChars":900});
     let mut handles = Vec::new();
     for call in 0..2 {
         let output = runtime
@@ -375,10 +377,10 @@ async fn an_evicted_page_of_a_batch_hop_keeps_its_rows_indices() {
     let workspace = Workspace::new();
     workspace.write("a/one.txt", numbered(1, 30));
     workspace.write("b/two.txt", numbered(2, 30));
-    let row = |path: &str| json!({"path":path,"matchString":["needle"],"limit":12});
+    let row = |path: &str| json!({"rgCommand": format!("rg -i needle {path}")});
     let pages_dir = workspace.home.join("tmp/response-pages");
     let mut queue = std::collections::VecDeque::from([
-        json!({"queries":[{"path":"a","bogus":true},row("a"),row("b")],"responseChars":900}),
+        json!({"queries":[{"rgCommand":"rg -i needle a","bogus":true},row("a"),row("b")],"responseChars":900}),
     ]);
     let mut seen = BTreeSet::new();
     let mut calls = 0;

@@ -130,8 +130,15 @@ struct Repositories(Vec<(&'static str, &'static str, Answers)>);
 
 impl Answers {
     /// The commit object a ref (`c{g}`) names: [`COMMIT`], each file and
-    /// folder read through it (`file(path:)`, the root the empty path).
-    fn at_ref(&self, variables: &serde_json::Map<String, Value>) -> Value {
+    /// folder read through it (`file(path:)`, the root the empty path). A
+    /// path the commit lacks is `null` and a typed error, as GitHub answers.
+    fn at_ref(
+        &self,
+        variables: &serde_json::Map<String, Value>,
+        errors: &mut Vec<Value>,
+        repository: &str,
+    ) -> Value {
+        let group = repository.trim_start_matches('r');
         let mut commit = serde_json::Map::new();
         commit.insert("oid".into(), json!(COMMIT));
         for (alias, at) in variables {
@@ -141,6 +148,15 @@ impl Answers {
             } else if alias.starts_with('d') {
                 Some(json!({"entries": self.entries(at)}))
             } else {
+                continue;
+            };
+            let Some(object) = object else {
+                commit.insert(alias.clone(), Value::Null);
+                errors.push(json!({
+                    "type": "NOT_FOUND",
+                    "path": [repository, format!("c{group}"), alias],
+                    "message": format!("Could not resolve file for path '{at}'."),
+                }));
                 continue;
             };
             commit.insert(alias.clone(), json!({ "object": object }));
@@ -165,10 +181,8 @@ impl Respond for Repositories {
             };
             let alias = format!("r{group}");
             if variables.contains_key(&format!("c{group}")) {
-                data.insert(
-                    alias,
-                    json!({ format!("c{group}"): answers.at_ref(variables) }),
-                );
+                let commit = answers.at_ref(variables, &mut errors, &alias);
+                data.insert(alias, json!({ format!("c{group}"): commit }));
                 continue;
             }
             let objects = answers.answer(commit, variables, &mut errors, &alias);
@@ -687,4 +701,58 @@ async fn a_ref_the_answer_names_no_commit_for_is_unanswered() {
     let ahead = warm_at_head(&provider, &paths(&["src/a.rs"]), &context).await;
     assert_eq!(ahead.unanswered, vec![0], "{ahead:?}");
     assert_eq!(graphql_requests(&server).await, 1);
+}
+
+/// A read ahead at a ref says which files it spoke for, at the commit it
+/// states and no other: a file that exists and one that does not. It is not
+/// asked of them again there; a file its answer failed is.
+#[tokio::test]
+async fn a_read_ahead_speaks_for_its_files_at_the_commit_it_states_alone() {
+    let server = MockServer::start().await;
+    let answers = Answers::default().file("src/a.rs", "fn a() {}\n");
+    mount(&server, answers, GitRepository::new()).await;
+    let (provider, _) = keeping_provider(&server).await;
+    let names = paths(&["src/a.rs", "src/nope.rs"]);
+    let ahead = warm_at_head(&provider, &names, &context()).await;
+    let other = "f".repeat(40);
+    for name in &names {
+        assert!(ahead.spoke_for(0, name, COMMIT), "{name}: {ahead:?}");
+        assert!(!ahead.spoke_for(0, name, &other), "{name}: {ahead:?}");
+        assert!(!ahead.spoke_for(1, name, COMMIT), "{name}: {ahead:?}");
+    }
+    assert!(!ahead.spoke_for(0, "src/b.rs", COMMIT), "{ahead:?}");
+
+    let failing = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"r0": {"c0": {"oid": COMMIT, "f0": null, "f1": null, "d0": null}}},
+            "errors": [{"message": "denied", "path": ["r0", "c0", "f0"]}],
+        })))
+        .mount(&failing)
+        .await;
+    let (provider, _) = keeping_provider(&failing).await;
+    let ahead = warm_at_head(&provider, &names, &context()).await;
+    assert!(!ahead.spoke_for(0, "src/a.rs", COMMIT), "{ahead:?}");
+    assert!(ahead.spoke_for(0, "src/nope.rs", COMMIT), "{ahead:?}");
+
+    // A missing file says nothing where its folder was refused: whether the
+    // path is a link's was not answered.
+    let refused = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"r0": {"c0": {"oid": COMMIT, "f0": null, "f1": null, "d0": null}}},
+            "errors": [
+                {"type": "NOT_FOUND", "message": "absent", "path": ["r0", "c0", "f0"]},
+                {"type": "FORBIDDEN", "message": "denied", "path": ["r0", "c0", "d0"]},
+            ],
+        })))
+        .mount(&refused)
+        .await;
+    let (provider, _) = keeping_provider(&refused).await;
+    let ahead = warm_at_head(&provider, &names, &context()).await;
+    for name in &names {
+        assert!(!ahead.spoke_for(0, name, COMMIT), "{name}: {ahead:?}");
+    }
 }

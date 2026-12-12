@@ -35,7 +35,7 @@ Filter `events-scripts.jsonl` with `query` (`format: "jsonl"`, `where: [{path: "
 
 ```sh
 npx -y @octocodeai/octocode-mcp structureSearch '{"queries":[{"operation":"files","path":"<workspace>","include":["*observed-file.ts"]}]}'
-npx -y @octocodeai/octocode-mcp localSearch '{"queries":[{"path":"<observed-candidate-file>","matchString":["<mapped-symbol-or-source-span>"]}]}'
+npx -y @octocodeai/octocode-mcp localSearch '{"queries":[{"rgCommand":"rg -F <mapped-symbol-or-source-span> <observed-candidate-file>"}]}'
 npx -y @octocodeai/octocode-mcp localFetch '{"queries":[{"path":"<observed-candidate-file>","matchString":["<observed-declaration>"],"block":true}]}'
 npx -y @octocodeai/octocode-mcp lspSearch '{"queries":[{"operation":"callers","path":"<verified-local-file>","symbolName":"<verified-symbol>","line":12}]}'
 ```

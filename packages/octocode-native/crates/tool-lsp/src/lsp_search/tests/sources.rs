@@ -347,7 +347,7 @@ fn symbol_anchors_resolve_on_the_synchronized_text_not_the_disk() {
         .collect::<Vec<_>>();
     assert_eq!(
         tools,
-        ["localSearch", "astSearch"],
+        ["localSearch", "structureSearch"],
         "{:?}",
         moved_anchor.related
     );

@@ -64,27 +64,24 @@ async fn paths_resolve_like_listings_or_are_refused_unsent() {
     );
 }
 
-/// A path whose case differs is answered by one folder-tree walk at the
-/// resolved commit: one case-corrected `read` lead, and the one hint
-/// names where that lead is. No listing at `HEAD` is spent.
-#[tokio::test]
-async fn wrong_case_path_leads_once_to_the_case_corrected_read() {
-    let server = MockServer::builder().start().await;
+/// A repository holding `src/lib.rs`, asked for `src/Lib.rs`: the folder tree
+/// at the resolved commit names the one file that differs only in case.
+async fn mount_wrong_case(server: &MockServer) {
     let sha = "0123456789abcdef0123456789abcdef01234567";
     Mock::given(method("GET"))
         .and(path("/api/v3/repos/a/b/commits/HEAD"))
         .respond_with(ResponseTemplate::new(200).set_body_string(sha))
-        .mount(&server)
+        .mount(server)
         .await;
     mount_json(
-        &server,
+        server,
         "/api/v3/repos/a/b/contents/src%2FLib.rs",
         404,
         json_fixture(r#"{"message": "Not Found"}"#),
     )
     .await;
     octocode_test_support::mock_http::mount_folder_tree(
-        &server,
+        server,
         "/api/v3/repos/a/b",
         sha,
         "src",
@@ -96,6 +93,52 @@ async fn wrong_case_path_leads_once_to_the_case_corrected_read() {
         ),
     )
     .await;
+}
+
+/// The one file that differs from the path only in case is read in the same
+/// call, at the commit the failed read resolved, and the read says which file
+/// it is. No listing at `HEAD` is spent.
+#[tokio::test]
+async fn a_path_wrong_only_in_case_is_read_in_its_own() {
+    let server = MockServer::builder().start().await;
+    mount_wrong_case(&server).await;
+    mount_json(
+        &server,
+        "/api/v3/repos/a/b/contents/src%2Flib.rs",
+        200,
+        json!({"type": "file", "encoding": "base64", "size": 8, "sha": "1",
+               "content": STANDARD.encode("fn a(){}")}),
+    )
+    .await;
+    let provider = mock_provider(&server, RetryPolicy::default());
+    let read = run_default(
+        &provider,
+        json_fixture(r#"{"owner": "a", "repo": "b", "path": "src/Lib.rs"}"#),
+    )
+    .await
+    .unwrap_or_else(|failure| panic!("the file is read: {}", failure.message));
+    let data = &read.data;
+    assert!(data["content"].to_string().contains("fn a(){}"), "{data}");
+    let said = data["warnings"].to_string();
+    assert!(
+        said.contains("`src/Lib.rs`") && said.contains("`src/lib.rs`"),
+        "{data}"
+    );
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.url.query().is_some_and(|q| q.contains("ref=HEAD"))),
+        "a listing at HEAD was spent: {requests:?}"
+    );
+}
+
+/// Where that file cannot be read either, the failure keeps the one
+/// case-corrected `read` lead.
+#[tokio::test]
+async fn a_case_corrected_read_that_fails_stays_a_lead() {
+    let server = MockServer::builder().start().await;
+    mount_wrong_case(&server).await;
     let provider = mock_provider(&server, RetryPolicy::default());
     let Err(failure) = run_default(
         &provider,
@@ -113,13 +156,6 @@ async fn wrong_case_path_leads_once_to_the_case_corrected_read() {
     assert_eq!(
         failure.hints,
         vec!["Only the path's case differs.".to_owned()]
-    );
-    let requests = server.received_requests().await.unwrap_or_default();
-    assert!(
-        !requests
-            .iter()
-            .any(|request| request.url.query().is_some_and(|q| q.contains("ref=HEAD"))),
-        "a listing at HEAD was spent: {requests:?}"
     );
 }
 

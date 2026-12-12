@@ -36,11 +36,11 @@
 
 use super::js_oxc_receiver::ReceiverScopes;
 use super::js_oxc_shared::{SpanPositions, property_key_name};
-use octocode_engine::graph::{GraphDeclaredType, GraphFactCall, GraphPosition};
+use octocode_engine::graph::{GraphDeclaredType, GraphFactCall};
 use oxc_ast::ast::*;
 use oxc_ast_visit::{VisitJs, walk_js};
 use oxc_semantic::ScopeFlags;
-use oxc_span::{GetSpan, Span};
+use oxc_span::Span;
 
 mod local_calls;
 mod names;
@@ -56,33 +56,14 @@ pub(super) fn collect_program_calls(
     program: &Program,
     li: &SpanPositions,
     calls: &mut Vec<GraphFactCall>,
-    heritage: &mut Vec<GraphHeritage>,
 ) {
     let mut collector = CallCollector {
         owner: None,
         li,
         calls,
-        heritage,
         receivers: ReceiverScopes::for_program(program),
     };
     collector.visit_program(program);
-}
-
-/// One base type named by a class `extends`/`implements` clause or an
-/// interface `extends` clause, keyed by the declaring name token so the
-/// caller can attach it to that declaration's id.
-pub(super) struct GraphHeritage {
-    /// Start of the declaring class/interface name token: equal to the
-    /// declaration's `selectionRange.start`.
-    pub(super) name_start: GraphPosition,
-    /// `"class"` or `"interface"`: the declaration kind it attaches to.
-    pub(super) declaration_kind: &'static str,
-    /// `"extends"` or `"implements"`.
-    pub(super) relation: &'static str,
-    /// The base type as written, without type arguments (`Base`, `ns.Base`).
-    pub(super) to: String,
-    /// 1-based line of the base type reference.
-    pub(super) line: u32,
 }
 
 /// Placeholder owner for calls outside any named declaration.
@@ -94,7 +75,6 @@ struct CallCollector<'c, 'l> {
     owner: Option<String>,
     li: &'c SpanPositions<'l>,
     calls: &'c mut Vec<GraphFactCall>,
-    heritage: &'c mut Vec<GraphHeritage>,
     /// Lexical bindings and `this` fields for receiver types.
     receivers: ReceiverScopes,
 }
@@ -138,48 +118,6 @@ impl CallCollector<'_, '_> {
         self.receivers.push_scope();
         walk(self);
         self.receivers.pop_scope();
-    }
-
-    fn push_heritage(
-        &mut self,
-        name_span: Span,
-        declaration_kind: &'static str,
-        relation: &'static str,
-        to: String,
-        span: Span,
-    ) {
-        self.heritage.push(GraphHeritage {
-            name_start: self.li.position(name_span.start),
-            declaration_kind,
-            relation,
-            to,
-            line: self.li.position(span.start).line + 1,
-        });
-    }
-
-    /// `extends`/`implements` of a named class (declaration or expression).
-    /// A computed base (`extends mixin(A)`) is not a type name: its call is
-    /// already a `calls` fact.
-    fn collect_class_heritage(&mut self, class: &Class) {
-        let Some(id) = &class.id else {
-            return;
-        };
-        if let Some(heritage) = &class.heritage
-            && let Some(name) = dotted_expression_name(&heritage.expression)
-        {
-            self.push_heritage(
-                id.span,
-                "class",
-                "extends",
-                name,
-                heritage.expression.span(),
-            );
-        }
-        for implemented in &class.implements {
-            if let Some(name) = ts_type_name(&implemented.expression) {
-                self.push_heritage(id.span, "class", "implements", name, implemented.span);
-            }
-        }
     }
 
     /// Owner for a member (`key: value`, class field, method): its own key

@@ -1,5 +1,5 @@
 //! What a build's walk left out of the graph: the files no graph grammar
-//! parses (`leads::unparsed`'s record and sentence, as astSearch names the
+//! parses (`leads::unparsed`'s record and sentence, as structureSearch names the
 //! ones no AST grammar does), and, when the scan parsed no file, what the
 //! walk skipped, as every local tool discloses it (the walk's ledger,
 //! `leads::skipped`'s sentence and lead).
@@ -167,7 +167,7 @@ pub(super) fn note_skipped(
     if parsed_any {
         return Ok(());
     }
-    let Some(disclosure) = skipped::unsearched_ledger(&walked) else {
+    let Some(disclosure) = skipped::unsearched_ledger(ToolId::GraphBuild, &walked) else {
         return Ok(());
     };
     // The same build with exactly the skipping causes lifted.

@@ -122,8 +122,9 @@ pub async fn execute(
         _ => {}
     }
     let mut query = HistorySearch::new(query).map_err(history_failure)?;
-    crate::gh_shared::reject_boolean_keywords(&gh_search_history_query::keywords(&query))
-        .map_err(history_failure)?;
+    if let Err(refusal) = query::keyword_form(&query, transport.endpoint().deployment()) {
+        return Err(failures::keyword_failure(&query, refusal));
+    }
     let page = gh_search_history_query::page(&query).unwrap_or(1);
     let per = gh_search_history_query::limit(&query);
     let searching = query::uses_search(&query);
@@ -202,6 +203,7 @@ pub async fn execute(
         return Ok(empty);
     }
     result.warnings.splice(0..0, unconfirmed);
+    result.warnings.extend(query::dash_note(&query));
     rows::sanitize_items(&mut result.items, security).map_err(history_failure)?;
     // Rows that state a fact a search item lacks read it: a pull request's
     // whole comment count (the count GitHub's sort and filters use) and its

@@ -282,6 +282,11 @@ impl OpenDocuments {
         self.versions.contains_key(uri) && !self.waited.contains(uri)
     }
 
+    /// Whether `uri` is open and a caller waited after its open.
+    pub(super) fn waited(&self, uri: &str) -> bool {
+        self.versions.contains_key(uri) && self.waited.contains(uri)
+    }
+
     /// A caller waited after `uri`'s open (kept only while it is open).
     pub(super) fn mark_waited(&mut self, uri: &str) {
         if self.versions.contains_key(uri) {

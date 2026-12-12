@@ -117,7 +117,10 @@ impl LinePlan {
             reference,
             groups,
             rows: at,
-            keywords: query.keywords.iter().map(ToString::to_string).collect(),
+            keywords: crate::gh_search_code::query::wanted(query)
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
             alternatives: crate::gh_search_code::query::alternatives(query)
                 .into_iter()
                 .map(str::to_owned)

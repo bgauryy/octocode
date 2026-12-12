@@ -49,7 +49,10 @@ pub fn path(query: &LocalFetchQuery) -> &str {
 
 /// A `matchString` read's matcher: its patterns' engine and case mode.
 pub(crate) fn matcher(query: &LocalFetchQuery) -> Option<(RegexEngine, CaseMode)> {
-    match_view!(query, q => Some((q.regex_engine, q.case_mode)), else => None)
+    match_view!(query, q => Some((
+        q.regex_engine.unwrap_or(RegexEngine::Literal),
+        q.case_mode,
+    )), else => None)
 }
 
 /// Sets a `matchString` read's case mode; any other read has none.
@@ -241,7 +244,18 @@ pub fn set_line_spans(
     Ok(())
 }
 
-pub fn last_window_span(query: &LocalFetchQuery, total_lines: usize) -> Option<(usize, usize)> {
+/// The file's last window a read whose every range starts past the end of
+/// its `total_lines` lines repairs to: as wide as the widest range asked,
+/// and no wider than `page_lines`, the last lines one page holds
+/// ([`super::super::pagination::tail_page_lines`]), so an open-ended or wide
+/// range reads the file's last page, never the whole file. `None` when a
+/// range reaches into the file (that read is served, clamped) or the file
+/// has no line.
+pub fn last_window_span(
+    query: &LocalFetchQuery,
+    total_lines: usize,
+    page_lines: usize,
+) -> Option<(usize, usize)> {
     let requested = line_ranges(query);
     if total_lines == 0
         || requested.is_empty()
@@ -252,7 +266,8 @@ pub fn last_window_span(query: &LocalFetchQuery, total_lines: usize) -> Option<(
     let width = requested
         .iter()
         .map(|range| range.end.saturating_sub(range.start) + 1)
-        .max()?;
+        .max()?
+        .min(page_lines.max(1));
     Some((total_lines.saturating_sub(width - 1).max(1), total_lines))
 }
 

@@ -1,5 +1,5 @@
 use octocode_contract_types::{
-    AstParser, AstSearchQuerySyntaxTreeContent, AstSearchQuerySyntaxTreePath, ErrorCode,
+    AstParser, ErrorCode, StructureSearchQuerySyntaxTreeFile, StructureSearchQuerySyntaxTreeSnippet,
 };
 use octocode_engine::num::{saturating_u32, saturating_usize};
 use octocode_runtime_base::id::ToolId;
@@ -15,8 +15,8 @@ use render::render_tree_page;
 /// Both generated source forms share the same reader and page renderer.
 #[derive(Clone, Copy)]
 pub(super) enum SyntaxQuery<'a> {
-    File(&'a AstSearchQuerySyntaxTreePath),
-    Snippet(&'a AstSearchQuerySyntaxTreeContent),
+    File(&'a StructureSearchQuerySyntaxTreeFile),
+    Snippet(&'a StructureSearchQuerySyntaxTreeSnippet),
 }
 
 impl<'a> SyntaxQuery<'a> {
@@ -159,6 +159,7 @@ fn run_syntax(
                 .validate_read(path)
                 .map_err(|error| one_file_error(path, paths, super::errors::policy_error(error)))?;
             validate_language(&p.canonical)?;
+            super::language::require_grammar(&p.canonical, path, language.as_deref())?;
             let display_path = super::RowPaths::new(paths, &p.canonical, true)
                 .delivered(&p.canonical.to_string_lossy());
             let Some(bytes) = super::source::read_parse_source(&p.canonical)? else {
@@ -176,16 +177,16 @@ fn run_syntax(
         }
     };
     let canonical = canonical.as_path();
-    // Node rows expose grammar labels and coordinates, never source text:
-    // the coordinates of the text a read shows, as every view states them,
-    // so no node's extent tells a hidden value's length.
+    // Node rows expose grammar labels and coordinates of the source as
+    // written, as every view states them.
     let cancelled = || cancel.check().is_err();
     let mut maps = super::source::mapping_budget(cancel, &cancelled);
-    let (admitted, _) = super::source::admitted_for_match(canonical, &bytes, &mut maps)?;
+    let admitted = super::source::admitted(canonical, &bytes, &mut maps)?;
     let content = admitted.text();
     let source_snapshot = octocode_runtime_base::digest::json_sha256(&json!([
-        // Node-row shape version (1-based columns).
-        "rows-v4",
+        // Node-row shape version (1-based columns; a node on one line states
+        // the line once).
+        "rows-v5",
         // A file's canonical path is absolute; inline source is its field's
         // name, and its text is the digest below.
         canonical.to_string_lossy(),
@@ -211,11 +212,14 @@ fn run_syntax(
     let page = read_page(q, &source, budget, &source_snapshot, &mut maps, cancel)?;
     let snapshot = view_snapshot(&source_snapshot, &page.r);
     // A page without a snapshot pins nothing: it pages the current tree, as
-    // every astSearch and structureSearch listing does; only a snapshot
+    // every structureSearch listing and match page does; only a snapshot
     // that no longer matches is stale.
     if q.continues() && q.snapshot().is_some_and(|given| given != snapshot) {
         return Ok(octocode_runtime_base::response::result::stale_snapshot(
-            octocode_runtime_base::response::result::restart_query(ToolId::AstSearch, &q.row(&[])),
+            octocode_runtime_base::response::result::restart_query(
+                ToolId::StructureSearch,
+                &q.row(&[]),
+            ),
         ));
     }
     let mut out = render_tree_page(q, display_path.as_deref(), &page, &snapshot);
@@ -276,7 +280,7 @@ fn check_line(q: SyntaxQuery<'_>, line: u32, content: &str) -> Result<(), ToolEr
     );
     let repaired = q.row(&["line"]);
     error.calls = Some(Box::new(json!({
-        "repair": octocode_runtime_base::response::result::restart_query(ToolId::AstSearch, &repaired)
+        "repair": octocode_runtime_base::response::result::restart_query(ToolId::StructureSearch, &repaired)
     })));
     Err(error)
 }

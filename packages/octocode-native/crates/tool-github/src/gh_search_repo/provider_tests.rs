@@ -35,7 +35,50 @@ fn page(items: Vec<Value>) -> Value {
     json!({"total_count": items.len(), "incomplete_results": false, "items": items})
 }
 
+/// GitHub's GraphQL match counts: each aliased search of a request by the
+/// count `0` gives its query string.
+struct MatchCounts(fn(&str) -> usize);
+
+impl wiremock::Respond for MatchCounts {
+    fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+        let body: Value = serde_json::from_slice(&request.body).expect("GraphQL body");
+        let counts = body["variables"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(name, terms)| {
+                let count = (self.0)(terms.as_str().expect("a search"));
+                (
+                    format!("p{}", &name[1..]),
+                    json!({ "repositoryCount": count }),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>();
+        ResponseTemplate::new(200).set_body_json(json!({ "data": counts }))
+    }
+}
+
+async fn mount_counts(server: &MockServer, count: fn(&str) -> usize) {
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(MatchCounts(count))
+        .mount(server)
+        .await;
+}
+
+/// The paths `server` was asked, in order.
+async fn asked(server: &MockServer) -> Vec<String> {
+    server
+        .received_requests()
+        .await
+        .expect("recorded")
+        .iter()
+        .map(|request| request.url.path().to_owned())
+        .collect()
+}
+
 mod backed;
+mod keywords;
 mod language;
 mod lines;
 mod owner_listing;

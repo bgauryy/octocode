@@ -20,7 +20,6 @@ use std::sync::Arc;
 
 mod collect;
 mod file_search;
-mod file_terms;
 mod judge_gate;
 mod listed;
 mod mode;
@@ -67,6 +66,11 @@ pub trait TextSearchPathFilter: Send + Sync {
     /// A symlink [`Self::allows`] admitted that the walk did not follow (it
     /// searches regular files only), so the caller can count it.
     fn skipped_symlink(&self, _path: &Path) {}
+    /// A file the search read, with the stamp it read it at: its open's own
+    /// `fstat`, or the stamp an index proved it absent by. A caller that
+    /// proves what the search read takes this stamp instead of a second stat,
+    /// and it is the stamp of the bytes searched.
+    fn searched(&self, _path: &Path, _stamp: crate::stamp::SourceStamp) {}
 }
 
 /// Default per-file byte ceiling for the search path. A file larger than this is
@@ -221,6 +225,28 @@ fn rust_matcher_builder(opts: &TextSearchOptions) -> RegexMatcherBuilder {
         b.line_terminator(Some(b'\n'));
     }
     b
+}
+
+/// Whether a search of `opts` can match across a line break, as ripgrep's
+/// searcher decides it (`Searcher::multi_line_with_matcher`): a multiline
+/// search whose matcher may match `\n`. A PCRE2 matcher names no byte it
+/// never matches, so it may. Then `rg -c` counts matches, not lines.
+#[must_use]
+pub fn spans_line_breaks(opts: &TextSearchOptions) -> bool {
+    use grep_matcher::Matcher;
+    if !opts.multiline.unwrap_or(false) {
+        return false;
+    }
+    if opts.syntax == PatternSyntax::Pcre2 {
+        return true;
+    }
+    rust_matcher_builder(opts)
+        .build(&rust_spelling(opts, &opts.pattern))
+        .is_ok_and(|matcher| {
+            matcher
+                .non_matching_bytes()
+                .is_none_or(|never| !never.contains(b'\n'))
+        })
 }
 
 /// `pattern` as the Rust regex engine reads it: a literal is escaped.

@@ -97,15 +97,18 @@ pub(super) fn render_tree_page(
     }
     if let Some(next) = next
         && let Some(lead) = octocode_runtime_base::response::collection::continued_page(
-            ToolId::AstSearch,
+            ToolId::StructureSearch,
             q.row(&[]),
             "rowOffset",
             *next,
             &[("snapshot", json!(snapshot))],
         )
     {
-        out["calls"] =
-            octocode_runtime_base::response::collection::walk_calls(ToolId::AstSearch, None, lead);
+        out["calls"] = octocode_runtime_base::response::collection::walk_calls(
+            ToolId::StructureSearch,
+            None,
+            lead,
+        );
     }
     if r.status == "partial" {
         use octocode_runtime_base::response::paging::{mark_partial, terminal_limit};
@@ -180,8 +183,9 @@ pub(super) fn node_page_row(n: &octocode_syntax::structural::SyntaxTreeNode) -> 
     json!({"node": node, "sourceRange": {"startByte": n.source_span.start_byte, "endByte": n.source_span.end_byte}})
 }
 
-/// One node as `"<id> [<field>:]<kind> <startLine>:<startColumn>-<endLine>:<endColumn>
-/// ^<parentId>"` (1-based lines and columns, end exclusive). The grammar field
+/// One node as `"<id> [<field>:]<kind> <startLine>:<startColumn>-[<endLine>:]<endColumn>
+/// ^<parentId>"` (1-based lines and columns, end exclusive; `endLine` only
+/// when the node ends on another line). The grammar field
 /// the node fills in its parent prefixes its kind (`name:identifier`), as
 /// tree-sitter prints `name: (identifier)`; an anonymous token's kind is
 /// quoted (`"("`); the root has no parent.
@@ -207,7 +211,12 @@ fn node_row(
         octocode_runtime_base::num::one_based_column(start_column),
         octocode_runtime_base::num::one_based_column(end_column),
     );
-    let mut row = format!("{id} {kind} {start_line}:{start_column}-{end_line}:{end_column}");
+    // A node on one line states that line once.
+    let mut row = if start_line == end_line {
+        format!("{id} {kind} {start_line}:{start_column}-{end_column}")
+    } else {
+        format!("{id} {kind} {start_line}:{start_column}-{end_line}:{end_column}")
+    };
     if let Some(parent) = parent {
         row.push_str(&format!(" ^{parent}"));
     }

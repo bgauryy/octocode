@@ -21,7 +21,7 @@ fn span_collection_keeps_every_span_its_held_bound_admits() {
     let file = format!("{}/many.txt", t.path());
     let bound = held_by_spans(&file, spans);
     let mut options = opts(t.path(), "needle");
-    options.output = SearchOutput::Spans(SpanValues::Every);
+    options.output = SearchOutput::Spans;
     options.max_held_bytes = Some(bound - 1);
     let refused = search(options.clone()).expect_err("one byte past the bound");
     assert_eq!(
@@ -59,7 +59,7 @@ fn long_line_spans_are_held_against_the_bound() {
     let file = format!("{}/long.txt", t.path());
     let bound = held_by_spans(&file, spans);
     let mut options = opts(t.path(), "needle");
-    options.output = SearchOutput::Spans(SpanValues::Every);
+    options.output = SearchOutput::Spans;
     options.max_held_bytes = Some(bound - 1);
     let refused = search(options.clone()).expect_err("one byte past the bound");
     assert_eq!(
@@ -86,7 +86,7 @@ fn a_search_past_its_held_bound_is_refused_not_cut() {
     // Less than one file's spans: no search that keeps rows fits.
     let bound = held_by_spans(&file, lines) / 2;
     for syntax in [PatternSyntax::Literal, PatternSyntax::Pcre2] {
-        for output in [SearchOutput::Lines, SearchOutput::Spans(SpanValues::Every)] {
+        for output in [SearchOutput::Lines, SearchOutput::Spans] {
             let mut options = opts(t.path(), "needle");
             options.syntax = syntax;
             options.output = output;
@@ -112,7 +112,7 @@ fn only_matching_emits_one_match_per_submatch() {
     let t = TmpDir::new();
     t.write("a.txt", "ab ab ab\n");
     let mut o = opts(t.path(), "ab");
-    o.output = SearchOutput::Spans(SpanValues::Every);
+    o.output = SearchOutput::Spans;
     let r = search(o).expect("ok");
     let f = &r.files[0];
     assert_eq!(f.match_count, 3);
@@ -126,7 +126,7 @@ fn only_matching_value_is_the_span_not_the_line() {
     let t = TmpDir::new();
     t.write("a.txt", "prefix_NEEDLE_suffix\n");
     let mut o = opts(t.path(), "NEEDLE");
-    o.output = SearchOutput::Spans(SpanValues::Every);
+    o.output = SearchOutput::Spans;
     let r = search(o).expect("ok");
     assert_eq!(r.files[0].matches.len(), 1);
     assert_eq!(r.files[0].matches[0].value, "NEEDLE");
@@ -144,7 +144,7 @@ fn only_matching_enumerates_every_hit_on_one_minified_line() {
         "a=\"x.cursor.sh\";b=\"y.cursor.sh\";c=\"z.cursor.sh\";\n",
     );
     let mut o = opts(t.path(), r"\w+\.cursor\.sh");
-    o.output = SearchOutput::Spans(SpanValues::Every);
+    o.output = SearchOutput::Spans;
     let r = search(o).expect("ok");
     let vals: Vec<&str> = r.files[0]
         .matches
@@ -152,42 +152,6 @@ fn only_matching_enumerates_every_hit_on_one_minified_line() {
         .map(|m| m.value.as_str())
         .collect();
     assert_eq!(vals, vec!["x.cursor.sh", "y.cursor.sh", "z.cursor.sh"]);
-}
-
-#[test]
-fn only_matching_unique_keeps_distinct_values_in_first_occurrence_order() {
-    let t = TmpDir::new();
-    t.write("a.txt", "ab ab cd ab cd ef\n");
-    let mut o = opts(t.path(), r"\w+");
-    o.output = SearchOutput::Spans(SpanValues::Every);
-    o.output = SearchOutput::Spans(SpanValues::Unique);
-    let r = search(o).expect("ok");
-    let vals: Vec<&str> = r.files[0]
-        .matches
-        .iter()
-        .map(|m| m.value.as_str())
-        .collect();
-    assert_eq!(vals, vec!["ab", "cd", "ef"]);
-    assert!(r.files[0].matches.iter().all(|m| m.count.is_none()));
-}
-
-#[test]
-fn only_matching_count_unique_attaches_frequency_sorted_descending() {
-    let t = TmpDir::new();
-    t.write("a.txt", "ab ab cd ab cd ef\n");
-    let mut o = opts(t.path(), r"\w+");
-    o.output = SearchOutput::Spans(SpanValues::Every);
-    o.output = SearchOutput::Spans(SpanValues::Counted);
-    let r = search(o).expect("ok");
-    let vals: Vec<(&str, Option<u32>)> = r.files[0]
-        .matches
-        .iter()
-        .map(|m| (m.value.as_str(), m.count))
-        .collect();
-    assert_eq!(
-        vals,
-        vec![("ab", Some(3)), ("cd", Some(2)), ("ef", Some(1))]
-    );
 }
 
 #[test]
@@ -204,7 +168,7 @@ fn non_utf8_line_spans_and_columns_map_through_lossy_decoding() {
     let t = TmpDir::new();
     fs::write(t.0.join("latin.txt"), b"caf\xe9\xe9\xe9 foo bar\n").expect("write");
     let mut o = opts(t.path(), "foo");
-    o.output = SearchOutput::Spans(SpanValues::Every);
+    o.output = SearchOutput::Spans;
     let r = search(o).expect("ok");
     let m = &r.files[0].matches[0];
     assert_eq!(m.value, "foo");
@@ -230,7 +194,7 @@ fn only_matching_long_line_columns_are_linear_and_exact() {
     // A file root is searched on this thread, where the cursor's count is kept.
     let file = t.write("long.txt", line);
     let mut o = opts(file.to_string_lossy().into_owned(), "x");
-    o.output = SearchOutput::Spans(SpanValues::Every);
+    o.output = SearchOutput::Spans;
     let before = crate::search::text_search::sink::stepped();
     let r = search(o).expect("ok");
     let stepped = crate::search::text_search::sink::stepped() - before;
@@ -272,7 +236,7 @@ fn non_utf8_lines_decode_like_every_reader_and_name_their_file() {
     assert!(latin.matches[0].value.contains("naïve"), "{latin:?}");
     assert!(!latin.matches[0].value.contains('\u{fffd}'), "{latin:?}");
     let mut o = opts(t.path(), "foo");
-    o.output = SearchOutput::Spans(SpanValues::Every);
+    o.output = SearchOutput::Spans;
     let r = search(o).expect("ok");
     let latin = r
         .files
@@ -301,7 +265,7 @@ fn empty_matches_end_with_their_line() {
         options.output = output;
         search(options).expect("search ok")
     };
-    let result = spans("^.*$", SearchOutput::Spans(SpanValues::Every));
+    let result = spans("^.*$", SearchOutput::Spans);
     let rows: Vec<(u32, String)> = result.files[0]
         .matches
         .iter()
@@ -317,7 +281,7 @@ fn empty_matches_end_with_their_line() {
     assert_eq!(result.stats.match_count, Some(2));
     // `x*` matches empty at each of a line's characters and at its end:
     // 20 on a 19-character line, 11 on a 10-character one, as rg -o counts.
-    let result = spans("x*", SearchOutput::Spans(SpanValues::Every));
+    let result = spans("x*", SearchOutput::Spans);
     assert_eq!(result.files[0].matches.len(), 31);
     assert!(result.files[0].matches.iter().all(|m| m.line <= 2));
     assert_eq!(result.stats.match_count, Some(31));
@@ -340,15 +304,11 @@ fn every_row_states_the_bytes_of_its_line_its_first_match_covers() {
         (0, SearchOutput::Lines, SourceValues::Hashed),
         (1, SearchOutput::Lines, SourceValues::Hashed),
         (0, SearchOutput::Lines, SourceValues::Deferred),
-        (
-            0,
-            SearchOutput::Spans(SpanValues::Every),
-            SourceValues::Hashed,
-        ),
+        (0, SearchOutput::Spans, SourceValues::Hashed),
     ] {
         let mut options = opts(t.path(), pattern);
         options.context = crate::types::SearchContext::symmetric(context);
-        let spans = matches!(output, SearchOutput::Spans(_));
+        let spans = output == SearchOutput::Spans;
         options.output = output;
         options.values = values;
         let result = search(options).expect("search");

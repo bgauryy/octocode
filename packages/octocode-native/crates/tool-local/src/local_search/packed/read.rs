@@ -213,7 +213,6 @@ impl<'a> Reader<'a> {
             self.bytes(32)?.try_into().ok()?
         };
         let last_line = self.optional()?;
-        let count = self.optional()?;
         let rank = self.optional()?;
         let window_start = self.optional()?;
         let before = u32::try_from(self.number()?).ok()?;
@@ -231,7 +230,6 @@ impl<'a> Reader<'a> {
             deferred,
             value,
             value_digest,
-            count,
             rank,
             window_start,
         })

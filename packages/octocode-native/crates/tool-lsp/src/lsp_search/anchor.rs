@@ -64,7 +64,6 @@ pub(super) enum AnchorError {
     },
     UndeclaredSymbol {
         name: String,
-        path: String,
     },
     AmbiguousDeclarations {
         name: String,
@@ -105,9 +104,9 @@ impl std::fmt::Display for AnchorError {
                 f,
                 "No declaration outline for this file type, so `{name}` cannot anchor by name: send the line that spells it (find it with localSearch)."
             ),
-            Self::UndeclaredSymbol { name, path } => write!(
+            Self::UndeclaredSymbol { name } => write!(
                 f,
-                "`{name}` was not found in {path}: the file declares no such name. Without line, symbolName anchors at its one declaration; to anchor on a use, send its line (find it with localSearch)."
+                "`{name}` was not found in path: the file declares no such name. Without line, symbolName anchors at its one declaration; to anchor on a use, send its line (find it with localSearch)."
             ),
             Self::AmbiguousDeclarations {
                 name,
@@ -274,7 +273,6 @@ fn declared_line(path: &str, source: &str, name: &str) -> Result<u32, AnchorErro
                 [line] => Ok(*line),
                 _ => Err(AnchorError::UndeclaredSymbol {
                     name: name.to_owned(),
-                    path: path.to_owned(),
                 }),
             }
         }
@@ -859,7 +857,7 @@ fn resolve_symbol(
 }
 
 /// The implementing type of a Rust impl block's name: `Trait for Type`
-/// (an astSearch impl row), `impl<…> Trait for Type<…>` or `impl Type`
+/// (a structureSearch impl row), `impl<…> Trait for Type<…>` or `impl Type`
 /// (rust-analyzer's document symbols). Generic arguments are dropped so the
 /// type's identifier is the anchor, the one an inherent impl row names.
 /// `None` for any other name (an identifier never holds a space).

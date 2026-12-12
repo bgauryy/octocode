@@ -10,7 +10,7 @@ Captures write under the session's own tmp folder (`open` returns `sessionTmpDir
 
 | Question | Command |
 | --- | --- |
-| Which file mentions `X` | `octocode-mcp localSearch` on `files` or the run folder with `matchString:["X"]`, `view:"files"`, `includeHidden:true`, `includeIgnored:true`, `defaultExcludes:false` (shell fallback: `rg -F -l 'X' <run-folder>`). |
+| Which file mentions `X` | `octocode-mcp localSearch` on `files` or the run folder with `rgCommand` `rg -l -F --hidden --no-ignore X <run-folder>` (shell fallback: `rg -F -l 'X' <run-folder>`). |
 | Find capture files by glob | `octocode-mcp structureSearch` with `operation:"files"`, `include` globs, `includeHidden:true`, `includeIgnored:true`, `defaultExcludes:false`. |
 | Failed HTTP requests in HAR | `query` `/log/entries` with `where:[{path:"/response/status",op:"gte",value:400}]`, or `helper` `{name:"har-pager", args:["<file>","--filter","failures"]}`. |
 | Filter JSON/JSONL or read a slice | `query` rows (`pointer`, `where`, `select`, `cursor`, `limit`) or window (`pointer`, `offset`, `length` in the reply's `unit`). |

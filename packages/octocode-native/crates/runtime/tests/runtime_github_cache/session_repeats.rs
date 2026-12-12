@@ -212,39 +212,12 @@ async fn each_call_resolves_its_branch_once_and_batches_read_the_pinned_sha() {
     runtime.close().await;
 }
 
-/// A GraphQL search index of creation seconds: each aliased `search` counts
-/// the repositories created at or before its query's `created:<=` bound.
-struct CreatedCounts(Vec<i64>);
-
-impl wiremock::Respond for CreatedCounts {
-    fn respond(&self, request: &Request) -> ResponseTemplate {
-        let body: serde_json::Value = serde_json::from_slice(&request.body).expect("GraphQL body");
-        let mut data = serde_json::Map::new();
-        for (name, term) in body["variables"].as_object().into_iter().flatten() {
-            let to = term
-                .as_str()
-                .and_then(|term| term.split("created:<=").nth(1))
-                .and_then(|rest| rest.split_whitespace().next())
-                .and_then(octocode_runtime_base::civil_date::parse_rfc3339)
-                .map(|(secs, _)| secs)
-                .expect("a created bound");
-            let count = self.0.iter().filter(|at| **at <= to).count();
-            data.insert(
-                format!("p{}", &name[1..]),
-                json!({"repositoryCount": count}),
-            );
-        }
-        ResponseTemplate::new(200).set_body_json(json!({ "data": data }))
-    }
-}
-
-/// A search past GitHub's 1,000-result window states its `next.split`, cut
-/// by counts GitHub's GraphQL search gives. Repeated in one session inside
-/// the search window, the call sends nothing at all: the counts are search
-/// answers too, kept and reused with the page, and the parts they cut are
-/// the same.
+/// A search past GitHub's 1,000-result window states its `next.split` and
+/// sends nothing for it but the search. Repeated in one session inside the
+/// search window, the call sends nothing at all, and its split has the same
+/// parts.
 #[tokio::test]
-async fn a_repeated_capped_search_and_its_split_counts_send_nothing() {
+async fn a_capped_search_sends_one_request_and_its_repeats_none() {
     const MATCHED: usize = 2_500;
     let server = MockServer::builder().start().await;
     Mock::given(method("GET"))
@@ -259,16 +232,6 @@ async fn a_repeated_capped_search_and_its_split_counts_send_nothing() {
                 "language": "JavaScript", "homepage": null, "license": null
             }]
         })))
-        .mount(&server)
-        .await;
-    // Spread over the last ten years, up to a day before now.
-    let now = octocode_runtime_base::civil_date::unix_secs();
-    let created = (0..MATCHED)
-        .map(|n| now - 86_400 - i64::try_from(n).expect("count") * 126_000)
-        .collect::<Vec<_>>();
-    Mock::given(method("POST"))
-        .and(path("/api/graphql"))
-        .respond_with(CreatedCounts(created))
         .mount(&server)
         .await;
     let workspace = Workspace::new();
@@ -288,18 +251,10 @@ async fn a_repeated_capped_search_and_its_split_counts_send_nothing() {
         first.structured_content
     );
     let after_first = server.received_requests().await.unwrap();
-    let first_sent = sent(&after_first);
     assert_eq!(
-        first_sent
-            .iter()
-            .filter(|r| r.ends_with("/search/repositories"))
-            .count(),
-        1,
-        "{first_sent:?}"
-    );
-    assert!(
-        first_sent.iter().any(|r| r == "POST /api/graphql"),
-        "the split counts: {first_sent:?}"
+        sent(&after_first),
+        ["GET /api/v3/search/repositories"],
+        "the split is cut from the answer, not asked for"
     );
     for _ in 0..2 {
         let outcome = call(&runtime, "ghSearchRepo", query.clone()).await.unwrap();

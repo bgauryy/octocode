@@ -42,8 +42,8 @@ static NEEDS_UNICODE: LazyLock<Box<[bool]>> = LazyLock::new(|| {
     PATTERNS
         .iter()
         .map(|pattern| {
-            let wb = ascii_word_boundaries(pattern.regex);
-            ascii_classes(&wb) != wb
+            let full = ascii_word_boundaries(pattern.regex);
+            ascii_classes(&full) != full
         })
         .collect()
 });
@@ -117,6 +117,11 @@ pub(super) fn ascii_classes(pattern: &str) -> String {
     out
 }
 
+/// The source of `pattern`'s ASCII form.
+pub(super) fn ascii_source(pattern: &str) -> String {
+    ascii_classes(&ascii_word_boundaries(pattern))
+}
+
 fn compiled(cells: &'static Cells, idx: usize, source: impl FnOnce() -> String) -> &'static Regex {
     // Built-in pattern strings are constants validated by the pattern tests; a
     // compile failure is a build-time bug, not a runtime condition.
@@ -133,14 +138,15 @@ fn compiled(cells: &'static Cells, idx: usize, source: impl FnOnce() -> String) 
     })
 }
 
-/// Each search cache's lazy DFA, at most: below the 2 MiB default so kept
-/// caches stay lean, and large enough that every pattern searches
-/// with one. A cache too small for a pattern's states (the labelled
-/// assignments' did not fit 256 KiB) leaves it to the PikeVM on every text:
-/// measured on 6 MB of this repository's source, 1.85 s for the patterns'
-/// searches at 256 KiB against 0.15 s at 1 MiB, the same matches. The cache
-/// grows only as a search builds states.
-const LAZY_DFA_BYTES: usize = 1024 * 1024;
+/// Each search cache's lazy DFA, at most: the engine's default, and large
+/// enough that every pattern searches with one and keeps its states. A cache
+/// too small for a pattern's states leaves it to the PikeVM on every text (the
+/// labelled assignments' at 256 KiB: 1.85 s against 0.15 s on 6 MB of this
+/// repository's source), or drops and builds them again as it reads (the token
+/// assignment's at 1 MiB: 340 ms against 276 ms on 112 MB of package sources).
+/// The matches are the same. The cache grows only as a search builds states, so
+/// only the few patterns that need this much hold it.
+pub(super) const LAZY_DFA_BYTES: usize = 2 * 1024 * 1024;
 
 /// The NFA size a pattern may compile to: the `regex` crate's default.
 const NFA_BYTES: usize = 10 * (1 << 20);
@@ -176,9 +182,7 @@ pub(super) fn pattern_regex(idx: usize) -> &'static Regex {
 /// The ASCII Regex of pattern `idx`. It answers exactly for a text that
 /// [`Classes::of`] sends to it.
 pub(super) fn ascii_pattern_regex(idx: usize) -> &'static Regex {
-    compiled(&ASCII_CELLS, idx, || {
-        ascii_classes(&ascii_word_boundaries(PATTERNS[idx].regex))
-    })
+    compiled(&ASCII_CELLS, idx, || ascii_source(PATTERNS[idx].regex))
 }
 
 /// The characters outside ASCII that the full form's `\\w`, `\\d` or `\\s` holds,
@@ -503,7 +507,7 @@ impl Compiled {
         Self {
             ascii: PATTERNS
                 .iter()
-                .map(|p| compile(ascii_classes(&ascii_word_boundaries(p.regex))))
+                .map(|p| compile(ascii_source(p.regex)))
                 .collect(),
             unicode: PATTERNS
                 .iter()

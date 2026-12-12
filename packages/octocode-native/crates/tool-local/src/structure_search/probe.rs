@@ -29,7 +29,10 @@ pub(super) fn note_empty(
         return;
     }
     let causes = seen.unproven(walk);
-    let Some(disclosure) = octocode_tools_shared::leads::skipped::unsearched(&causes) else {
+    let Some(disclosure) = octocode_tools_shared::leads::skipped::unsearched(
+        octocode_runtime_base::id::ToolId::StructureSearch,
+        &causes,
+    ) else {
         return;
     };
     let lead = octocode_tools_shared::leads::skipped::lead(

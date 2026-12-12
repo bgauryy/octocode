@@ -11,7 +11,7 @@ Vocabulary for the edges the graph shows. Metrics are component-level hypotheses
 | Afferent coupling (Ca) | Incoming dependents of a module | graphQuery `dependents`, `hubs` with `direction: "in"` |
 | Efferent coupling (Ce) | Outgoing dependencies of a module | graphQuery `deps`, `hubs` with `direction: "out"` |
 | Instability (I) | Ce / (Ca + Ce): 0 stable, 1 unstable | No detector: compute from the Ca and Ce rows above |
-| Abstractness (A) | Share of abstract types in a component | No detector: count exported traits, interfaces and types with astSearch `symbols` |
+| Abstractness (A) | Share of abstract types in a component | No detector: count exported traits, interfaces and types with structureSearch `symbols` |
 | Main sequence | A + I = 1; zone of pain (stable and concrete), zone of uselessness (abstract and unused) | No detector; foundation modules (text, types, config) sit in the zone of pain by design, so confirm with real consumers |
 | Cumulative component dependency (CCD, NCCD) | Sum of each file's transitive reach; normalized against a balanced tree | `issues` summary `health.ccd`, `health.nccd`, `averageReach` |
 | Stable dependencies principle | Depend toward stability | A stable module importing an unstable one is a candidate |

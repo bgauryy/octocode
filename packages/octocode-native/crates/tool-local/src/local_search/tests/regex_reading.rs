@@ -37,11 +37,11 @@ fn a_literal_miss_says_it_matches_as_a_regex_and_offers_the_call() {
             "the literal answer stands: {row}"
         );
         // The one recovery of the miss is the regex reading: its hint names
-        // the field the call sets.
+        // the flag the call drops.
         assert!(
             row["hints"][0]
                 .as_str()
-                .is_some_and(|hint| hint.contains("regexEngine")),
+                .is_some_and(|hint| hint.contains("without -F")),
             "{row}"
         );
         let call = one_recovery(&row).unwrap_or_else(|| panic!("a call: {row}"));
@@ -147,7 +147,7 @@ fn refused(fields: serde_json::Value) -> octocode_runtime_base::response::result
 }
 
 /// Each regex refusal carries the fix of its own cause, and only that: a
-/// line break is fixed by `multiline` (its error names it, so no hint tells
+/// line break is fixed by `-U` (its error names it, so no hint tells
 /// another fix), a pattern only PCRE2 compiles by that engine, a pattern no
 /// engine compiles by correcting it or reading it as literal text. The
 /// tool's shared fallback adds none of them to another cause.
@@ -168,7 +168,7 @@ fn a_regex_refusal_hints_the_fix_of_its_own_cause() {
         line_break.code,
         octocode_contract_types::ErrorCode::InvalidPattern
     );
-    assert!(line_break.message.contains("multiline"), "{line_break:?}");
+    assert!(line_break.message.contains("-U"), "{line_break:?}");
     assert!(line_break.hints.is_empty(), "{line_break:?}");
     for pattern in ["(?=a)b", "(?<!a)b", "(a)\\1"] {
         let error = refused(serde_json::json!({"matchString": [pattern], "regexEngine": "rust"}));
@@ -191,7 +191,7 @@ fn a_regex_refusal_hints_the_fix_of_its_own_cause() {
 }
 
 /// A `fileType` that is no ripgrep type is refused with the type its files
-/// are of when the name is an extension, and with the field that selects by
+/// are of when the name is an extension, and with the flag that selects by
 /// name when no type holds such files; a type name is taken.
 #[test]
 fn an_unknown_file_type_names_the_type_of_its_extension() {
@@ -213,8 +213,5 @@ fn an_unknown_file_type_names_the_type_of_its_extension() {
     let [hint] = none.hints.as_slice() else {
         panic!("one hint: {none:?}");
     };
-    assert!(
-        hint.contains("include") && hint.contains("*.nosuchtype0"),
-        "{hint}"
-    );
+    assert!(hint.contains("-g '*.nosuchtype0'"), "{hint}");
 }

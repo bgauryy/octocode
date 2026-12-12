@@ -160,7 +160,7 @@ async fn client_streaming_request_across_idle_boundary_completes_without_mid_rea
     let id = fixture.identity(&cwd);
     let env = served_env(fixture.env.clone());
     let proc_id = own_process_identity();
-    let input = json!({ "queries": [{ "matchString": ["alpha"], "path": "." }] });
+    let input = json!({ "queries": [{ "rgCommand": "rg -i alpha" }] });
     let req = Request {
         tool: "localSearch",
         input: &input,

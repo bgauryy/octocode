@@ -3,23 +3,24 @@
 //! row's `path`, and `testCode`, the engine's one test-path rule
 //! ([`octocode_engine::text::test_paths::is_test_path`]). Every file GitHub
 //! returns is judged here, so a page lists exactly the files the filters
-//! keep. The search is sent only what says the same thing exactly:
-//! `include` globs that are all `*.<ext>` search as `extension:` (GitHub's
-//! extension match ignores case, so it returns a superset that the globs
-//! then judge), and testCode `"exclude"` leaves out the `test/` and
+//! keep. The search is sent what every kept file meets ([`Narrowed`]), so
+//! its pages hold fewer files the filters then drop: the file names, folders
+//! and extensions the `include` globs state. testCode `"exclude"` leaves out
+//! the `test/` and
 //! `tests/` folders at the searched root (`-path:` is anchored at the root
 //! and matches whole segments in any case, live 2026-12-04 on pallets/flask,
 //! vitejs/vite and pytest-dev/pytest; every file under them is test code by
 //! the rule). An `exclude` of `*.<ext>` is not sent as `-extension:`: that
 //! would also drop `X.EXT`, which the glob keeps.
+use crate::include_globs::IncludeGlobs;
 use octocode_contract_types::{GhSearchCodeQuery, TestCode};
-use octocode_engine::search::glob::Globs;
+use octocode_engine::search::glob::{self, Globs};
 use octocode_engine::text::test_paths::is_test_path;
 use octocode_github::{ProviderError, ProviderErrorKind};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-/// A base no repository path names: the globs compile against it and every
-/// candidate is joined to it, so no file system is read.
+/// A base no repository path names: the `exclude` globs compile against it and
+/// every candidate is joined to it, so no file system is read.
 const BASE: &str = "/octocode-search-base";
 
 /// The root folders testCode `"exclude"` leaves out in the search itself:
@@ -60,7 +61,8 @@ impl LeftOut {
 
 /// A row's compiled path filters.
 pub(super) struct PathFilters {
-    globs: Option<Globs>,
+    include: Option<IncludeGlobs>,
+    exclude: Option<Globs>,
     /// The folder globs are read below (`path`, trimmed; `""`: the root).
     base: String,
     test_code: Option<TestCode>,
@@ -70,22 +72,18 @@ impl PathFilters {
     /// The row's filters; a glob that does not compile is the caller's
     /// mistake, refused before any search is sent.
     pub(super) fn of(query: &GhSearchCodeQuery) -> Result<Self, ProviderError> {
-        let globs = if query.include.is_empty() && query.exclude.is_empty() {
-            None
-        } else {
-            Some(
-                octocode_engine::search::glob::compile(
-                    Path::new(BASE),
-                    &query.include,
-                    &query.exclude,
-                )
-                .map_err(|error| {
-                    ProviderError::new(ProviderErrorKind::Validation, error.to_string())
-                })?,
-            )
-        };
+        let refused = |message| ProviderError::new(ProviderErrorKind::Validation, message);
+        let include = (!query.include.is_empty())
+            .then(|| IncludeGlobs::new(query.include.iter().map(String::as_str)))
+            .transpose()
+            .map_err(refused)?;
+        let exclude = (!query.exclude.is_empty())
+            .then(|| glob::compile(Path::new(BASE), &[], &query.exclude))
+            .transpose()
+            .map_err(|error| refused(error.to_string()))?;
         Ok(Self {
-            globs,
+            include,
+            exclude,
             base: query
                 .path
                 .as_deref()
@@ -97,20 +95,23 @@ impl PathFilters {
 
     /// Whether no filter is set: every file is kept.
     pub(super) fn is_empty(&self) -> bool {
-        self.globs.is_none() && self.test_code.is_none()
+        self.include.is_none() && self.exclude.is_none() && self.test_code.is_none()
     }
 
     /// The filter that leaves the file at `path` (repo-relative) out, the
     /// first of `include`, `exclude` and `testCode`; `None` keeps it. An
-    /// include glob must match the file itself, and an exclude glob matching
-    /// it or a folder above it drops it, as a walk never enters an excluded
-    /// folder.
+    /// include glob must match the file itself or name a folder above it
+    /// (`src/`), and an exclude glob matching it or a folder above it drops
+    /// it, as a walk never enters an excluded folder.
     pub(super) fn leaves_out(&self, path: &str) -> Option<Filter> {
-        if let Some(globs) = &self.globs {
-            let below = self.below(path);
-            if !globs.includes(&below, false) {
-                return Some(Filter::Include);
-            }
+        let below = self.below(path);
+        if let Some(include) = &self.include
+            && !include.matches_file(below)
+        {
+            return Some(Filter::Include);
+        }
+        if let Some(globs) = &self.exclude {
+            let below = Path::new(BASE).join(below);
             let excluded = below
                 .ancestors()
                 .take_while(|folder| *folder != Path::new(BASE))
@@ -128,54 +129,141 @@ impl PathFilters {
     }
 
     /// `path` as the globs read it: below [`PathFilters::base`] when it lies
-    /// there, joined to [`BASE`].
-    fn below(&self, path: &str) -> PathBuf {
+    /// there.
+    fn below<'a>(&self, path: &'a str) -> &'a str {
         let path = path.trim_matches('/');
-        let relative = if self.base.is_empty() {
+        if self.base.is_empty() {
             path
         } else {
             path.strip_prefix(self.base.as_str())
                 .and_then(|rest| rest.strip_prefix('/'))
                 .unwrap_or(path)
-        };
-        Path::new(BASE).join(relative)
+        }
     }
 }
 
-/// The extensions the row searches: `extensions`, else the extensions of
-/// `include` globs that are all `*.<ext>` (each a separate search, as
-/// `extensions` are), else none.
-pub(super) fn search_extensions(query: &GhSearchCodeQuery) -> Vec<&str> {
-    if !query.extensions.is_empty() {
-        return query
-            .extensions
-            .iter()
-            .map(|extension| extension.as_str())
-            .collect();
+/// What the search is told of the files the row's `extensions` and `include`
+/// keep. GitHub lists a file that meets any value of one repeated qualifier
+/// and all of the different ones (live 2026-12-12 on BurntSushi/ripgrep and
+/// vercel/next.js: `extension:rs` 46 files, `extension:toml` 12, both 58;
+/// `path:` and `filename:` alike), in any case of a name. So a list is
+/// stated only when each `include` glob gives a value for it: the files
+/// GitHub returns then hold every file the globs keep.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Narrowed<'a> {
+    /// The row's `extensions`, else the ones the globs end in; none beside
+    /// `names`, which state them.
+    pub(super) extensions: Vec<&'a str>,
+    /// Folders below the row's `path`.
+    pub(super) folders: Vec<String>,
+    pub(super) names: Vec<&'a str>,
+}
+
+impl<'a> Narrowed<'a> {
+    /// The forms a search can be told, from all the globs state down to the
+    /// row's own `extensions`: a search too long in one form is sent in the
+    /// next ([`super::query::SEARCH_BYTES`]). Each hit is judged by the
+    /// globs, so a looser form lists the same files.
+    pub(super) fn forms(query: &'a GhSearchCodeQuery) -> [Self; 3] {
+        let own: Vec<&str> = query.extensions.iter().map(|e| e.as_str()).collect();
+        let stated = match own.as_slice() {
+            [] => stated(query.include.iter().map(|glob| glob_extensions(glob))),
+            _ => own.clone(),
+        };
+        let told = |extensions| Self {
+            extensions,
+            ..Self::default()
+        };
+        [Self::of(query), told(stated), told(own)]
     }
-    let extensions = query
-        .include
-        .iter()
-        .map(|glob| glob_extension(glob))
-        .collect::<Option<Vec<_>>>()
-        .unwrap_or_default();
+
+    pub(super) fn of(query: &'a GhSearchCodeQuery) -> Self {
+        let include = || query.include.iter().map(String::as_str);
+        // A name the row asks for is its own `filename:`, which a file must
+        // meet as well as the globs.
+        let names = match query.name_contains {
+            Some(_) => Vec::new(),
+            None => stated(include().map(|glob| glob_name(glob).map(|name| vec![name]))),
+        };
+        let extensions = if query.extensions.is_empty() {
+            match names.as_slice() {
+                [] => stated(include().map(glob_extensions)),
+                _ => Vec::new(),
+            }
+        } else {
+            let sent = query.extensions.iter();
+            sent.map(|extension| extension.as_str()).collect()
+        };
+        Self {
+            extensions,
+            folders: stated(include().map(|glob| glob_folder(glob).map(|folder| vec![folder]))),
+            names,
+        }
+    }
+}
+
+/// The distinct values of `globs`, when each glob states some.
+fn stated<T: PartialEq>(globs: impl Iterator<Item = Option<Vec<T>>>) -> Vec<T> {
     let mut distinct = Vec::new();
-    for extension in extensions {
-        if !distinct.contains(&extension) {
-            distinct.push(extension);
+    let values = globs.collect::<Option<Vec<_>>>().unwrap_or_default();
+    for value in values.into_iter().flatten() {
+        if !distinct.contains(&value) {
+            distinct.push(value);
         }
     }
     distinct
 }
 
-/// The `<ext>` of a `*.<ext>` glob: a bare suffix of word characters.
-fn glob_extension(glob: &str) -> Option<&str> {
-    let extension = glob.strip_prefix("*.")?;
-    (!extension.is_empty()
-        && extension
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-    .then_some(extension)
+/// The name of the one file an `include` glob matches in each folder: its
+/// last segment, read literally (`**/constants.ts`).
+fn glob_name(glob: &str) -> Option<&str> {
+    let name = glob.rsplit('/').next()?;
+    (literal(glob, name) && !name.is_empty()).then_some(name)
+}
+
+/// The folder an `include` glob is anchored in, below the row's `path`: its
+/// leading literal segments (`src/app` for `src/app/**/*.ts`). A glob with
+/// no `/` before its end matches at any depth.
+fn glob_folder(glob: &str) -> Option<String> {
+    let path = glob.strip_prefix('/').unwrap_or(glob);
+    let (folders, _) = path.trim_end_matches('/').rsplit_once('/')?;
+    let folders: Vec<&str> = folders
+        .split('/')
+        .take_while(|segment| literal(glob, segment))
+        .collect();
+    (!folders.is_empty()
+        && folders
+            .iter()
+            .all(|folder| !matches!(*folder, "" | "." | "..")))
+    .then(|| folders.join("/"))
+}
+
+/// The extensions an `include` glob's files end in: `ts` for `*.ts` and
+/// `src/**/*.test.ts`, `ts` and `tsx` for `*.{ts,tsx}`.
+fn glob_extensions(glob: &str) -> Option<Vec<&str>> {
+    let (stem, extension) = glob.rsplit('/').next()?.rsplit_once('.')?;
+    let listed = extension
+        .strip_prefix('{')
+        .and_then(|list| list.strip_suffix('}'))
+        .unwrap_or(extension);
+    let extensions: Vec<&str> = listed.split(',').collect();
+    let word = |extension: &&str| {
+        !extension.is_empty()
+            && extension
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    };
+    // A `{` the stem opens spans the dot: what follows is a part of a name.
+    (!stem.is_empty()
+        && !glob.starts_with(['!', '#'])
+        && stem.matches('{').count() == stem.matches('}').count()
+        && extensions.iter().all(word))
+    .then_some(extensions)
+}
+
+/// Whether `part` of `glob` is read as its own characters.
+fn literal(glob: &str, part: &str) -> bool {
+    !glob.starts_with(['!', '#']) && !part.contains(['*', '?', '[', ']', '{', '}', '\\'])
 }
 
 /// The folders the search itself leaves out for testCode `"exclude"`, each

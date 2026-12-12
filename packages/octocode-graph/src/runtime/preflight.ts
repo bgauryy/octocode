@@ -16,9 +16,7 @@ const HINTS: Record<string, string> = {
   cli: 'install `octocode-mcp` on PATH or set OCTOCODE_CLI to an installed executable',
   graph: '`octocode-mcp` lacks `graphBuild`/`graphQuery`: rebuild or update it',
   structureSearch:
-    'check `octocode-mcp structureSearch` for this workspace (WORKSPACE_ROOT, allowed roots); a refused listing stops the run',
-  astSearch:
-    'AST outlines in the viewer stay empty until `octocode-mcp astSearch` works here',
+    'check `octocode-mcp structureSearch` for this workspace (WORKSPACE_ROOT, allowed roots); a refused listing stops the run, and AST outlines in the viewer stay empty',
   lspSearch: 'static calls are available without LSP confirmation',
   opener: 'open the printed URL by hand (no `open`/`xdg-open`)',
 };
@@ -41,7 +39,6 @@ export interface Layers {
   cli: string;
   graph?: string;
   structureSearch?: string;
-  astSearch?: string;
   lspSearch?: string;
   opener?: string;
 }
@@ -65,7 +62,6 @@ export async function preflight() {
       },
     ],
   });
-  r.astSearch = (await cliOk(['schema', 'astSearch'])) ? 'ok' : 'missing';
   r.lspSearch = (await cliOk(['schema', 'lspSearch']))
     ? 'ok (tool advertised; confirmation depends on the language server)'
     : 'missing';

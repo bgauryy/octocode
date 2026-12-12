@@ -20,6 +20,18 @@ fn with_leads(error: ProviderError, calls: Option<Value>, hints: Vec<String>) ->
     failure
 }
 
+/// Keywords one search cannot answer as they combine: the refusal, and the
+/// searches that ask the same question as its one `repair` batch.
+pub(super) fn keyword_failure(
+    query: &HistorySearch,
+    refusal: crate::gh_shared::keywords::Refusal,
+) -> GhFailure {
+    let error = ProviderError::new(ProviderErrorKind::Validation, refusal.message);
+    let calls = leads::one_search_per_combination(query, refusal.searches)
+        .map(|batch| json!({ "repair": batch }));
+    with_leads(error, calls, Vec::new())
+}
+
 /// Points the query at the repository's canonical name when it was renamed
 /// ([`crate::gh_shared::rescope_on_rename`]), returning the rename
 /// warnings; `None` when the name stands. A missing repository keeps the

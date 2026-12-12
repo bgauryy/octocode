@@ -18,7 +18,7 @@ use super::scan::parser_extension;
 use super::scope::scope_extension;
 use super::types::{Scan, Scope};
 use crate::ast_search::RowPaths;
-use octocode_contract_types::AstSearchQueryMatch0;
+use octocode_contract_types::StructureSearchQueryMatch;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::policy::path::PathPolicy;
@@ -48,7 +48,7 @@ pub(super) struct QualifiedMiss {
     /// The rule listing each pattern and every longer spelling found: one
     /// query, or one per grammar when the scan read several (a pattern
     /// compiles in the grammar it is written in).
-    queries: Vec<AstSearchQueryMatch0>,
+    queries: Vec<StructureSearchQueryMatch>,
     /// The summary `view` the call asked for, which the lead keeps
     /// ([`asked_view`]).
     view: Option<Value>,
@@ -498,14 +498,13 @@ fn directory_probe(
             let probe = || {
                 let limit = octocode_runtime_base::security::SourceLimits::REAL.whole_source as u64;
                 let text = source_text(source);
-                let judge = super::super::source::judge();
                 let matches = |rule: &Value| match octocode_syntax::structural::file_matches(
                     source,
                     extension,
                     None,
                     Some(rule),
                     digest,
-                    (limit, Some(&judge)),
+                    limit,
                     &stop,
                 ) {
                     Ok(Rebuilt::Matches(matches)) => Some(matches),
@@ -563,7 +562,7 @@ fn kept_spellings(
 
 /// Where a [`QualifiedMiss`] note sends its reader. The empty page's hint
 /// says it; the diagnostic beside matches leaves it to its code's reference.
-const RECOVERY: &str = "The related astSearch rule with `any` lists every spelling found.";
+const RECOVERY: &str = "The related structureSearch rule with `any` lists every spelling found.";
 
 impl QualifiedMiss {
     /// The note that counts the longer spellings (a hint on an empty page, a
@@ -630,7 +629,7 @@ impl QualifiedMiss {
             out,
             "broadenSearch",
             octocode_runtime_base::response::result::Continuation::related_input(
-                ToolId::AstSearch,
+                ToolId::StructureSearch,
                 json!({"queries": rows}),
             )
             // The diagnostic says spellings were left out: the row needs the

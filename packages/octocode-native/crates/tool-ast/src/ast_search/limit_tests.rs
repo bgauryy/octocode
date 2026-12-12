@@ -82,7 +82,7 @@ fn match_content_pages_hold_at_most_limit_matches() {
 #[test]
 fn match_file_pages_hold_at_most_limit_files() {
     let root = fixture();
-    check(&root, |limit| matches(&root, "files", limit), file_rows, 6);
+    check(&root, |limit| matches(&root, "paths", limit), file_rows, 6);
 }
 
 #[test]

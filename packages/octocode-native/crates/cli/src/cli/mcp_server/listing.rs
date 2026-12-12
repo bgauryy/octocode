@@ -40,7 +40,12 @@ fn entry(
         &mcp["gatedClauses"],
         |needs| listed.contains(&needs),
     );
-    let mut input_schema = mcp["inputSchema"].clone();
+    // Without an operation whose tool is not listed: a session is never
+    // offered a call admission refuses.
+    let mut input_schema =
+        super::super::schema::unlisted_gate(mcp, |needs| listed.contains(&needs))
+            .and_then(|key| mcp["gatedViews"].get(&key)?.get("inputSchema").cloned())
+            .unwrap_or_else(|| mcp["inputSchema"].clone());
     if octocode_runtime_base::id::ToolId::from_name(name)
         .is_some_and(octocode_runtime_base::id::ToolId::lists_lsp_servers)
         && let (Some(text), Some(servers)) = (description.as_str(), lsp_servers)

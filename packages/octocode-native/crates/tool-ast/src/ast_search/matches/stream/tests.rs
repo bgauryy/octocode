@@ -186,3 +186,51 @@ fn a_bounded_stream_pages_only_its_own_matches() {
     }
     assert_eq!(seen, [(0, 2), (0, 3), (0, 4), (1, 0)]);
 }
+
+/// A file view's page is priced as it publishes ([`ListedCost`]): grouped by
+/// folder where that is shorter, so a page holds every file its grouped
+/// form fits, and a rank that returns to a folder opens it again.
+#[test]
+fn a_file_page_holds_what_its_published_form_fits() {
+    use octocode_runtime_base::response::groups::{Order, folder_header_chars};
+    let dir = "a/very/long/folder/name";
+    let entries = (0..10)
+        .map(|_| ListedFile {
+            flat: 60,
+            dir: dir.to_owned(),
+            named: 10,
+        })
+        .collect::<Vec<_>>();
+    let grouped = folder_header_chars(dir) - 1 + 10 * 10;
+    assert!(
+        grouped < 200 && 10 * 60 > 200,
+        "the fixture tells the forms apart"
+    );
+    assert_eq!(
+        fill_listed(&entries, 0, (usize::MAX, 200, 0), Order::Merged),
+        0..10
+    );
+    // A census beside page 1 counts too; `limit` still caps it.
+    assert_eq!(
+        fill_listed(&entries, 0, (usize::MAX, grouped, 1), Order::Merged).len(),
+        9
+    );
+    assert_eq!(fill_listed(&entries, 0, (3, 200, 0), Order::Merged), 0..3);
+    // Alternating folders: merged groups pay each header once, runs pay one
+    // per switch, so runs fit fewer.
+    let mixed = (0..10)
+        .map(|index| ListedFile {
+            flat: 60,
+            dir: format!("{dir}{}", index % 2),
+            named: 10,
+        })
+        .collect::<Vec<_>>();
+    let merged = fill_listed(&mixed, 0, (usize::MAX, 200, 0), Order::Merged).len();
+    let runs = fill_listed(&mixed, 0, (usize::MAX, 200, 0), Order::Runs).len();
+    assert!(runs < merged, "runs {runs} merged {merged}");
+    // A page never holds less than one file.
+    assert_eq!(
+        fill_listed(&entries, 4, (usize::MAX, 1, 0), Order::Merged),
+        4..5
+    );
+}

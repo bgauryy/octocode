@@ -314,7 +314,7 @@ fn a_stored_anchor_never_answers_for_edited_text() {
     assert_ne!(edited.position.line, first.position.line);
 }
 
-/// A Rust impl row's name (astSearch `Trait for Type`, rust-analyzer's
+/// A Rust impl row's name (structureSearch `Trait for Type`, rust-analyzer's
 /// `impl Trait for Type` / `impl Type`) anchors on the implementing
 /// type, the identifier an inherent impl row names.
 #[test]
@@ -421,10 +421,10 @@ fn a_name_the_file_does_not_declare_is_refused() {
     let refusal = resolve_anchor(&named(""), "/w/a.rs", "file:///w/a.rs", Some(source))
         .expect_err("a use is no declaration")
         .to_string();
-    assert!(
-        refusal.contains("`run` was not found in /w/a.rs"),
-        "{refusal}"
-    );
+    assert!(refusal.contains("`run` was not found in path"), "{refusal}");
+    // The request names the file: the refusal does not echo it, least of
+    // all as the absolute path it resolved to.
+    assert!(!refusal.contains("/w/a.rs"), "{refusal}");
     assert!(
         refusal.contains("line") && refusal.contains("localSearch"),
         "{refusal}"

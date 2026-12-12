@@ -7,8 +7,17 @@ async fn literal_and_regex_matchers_have_explicit_distinct_semantics() {
     let workspace = Workspace::new();
     workspace.write("src/example.txt", "a.c\nabc\nx|y\nx\ny\n");
     let runtime = workspace.runtime(&[]);
-    for (engine, expected) in [("literal", vec![1, 3]), ("rust", vec![1, 2, 3, 4, 5])] {
-        let found=call(&runtime,"localSearch",json!({"path":workspace.workspace,"matchString":["a.c","x|y"],"regexEngine":engine,"contextLines":{"before":0,"after":0}})).await.expect("search");
+    for (engine, flag, expected) in [
+        ("literal", "-F", vec![1, 3]),
+        ("rust", "", vec![1, 2, 3, 4, 5]),
+    ] {
+        let command = format!(
+            "rg {flag} -B 0 -A 0 -e 'a.c' -e 'x|y' '{}'",
+            workspace.workspace.display()
+        );
+        let found = call(&runtime, "localSearch", json!({"rgCommand": command}))
+            .await
+            .expect("search");
         assert_eq!(row_status(&found), "success");
         let lines = crate::support::hit_objects(row_data(&found))["files"][0]["matches"]
             .as_array()
@@ -18,6 +27,32 @@ async fn literal_and_regex_matchers_have_explicit_distinct_semantics() {
             .collect::<Vec<_>>();
         assert_eq!(lines, expected, "{engine}: {}", found.structured_content);
     }
+    runtime.close().await;
+}
+
+/// `rg PATTERN FILE FILE` searches each file, as rg does, and the reply says
+/// which result is which path's.
+#[tokio::test]
+async fn a_command_of_several_paths_answers_for_each() {
+    let workspace = Workspace::new();
+    for (name, text) in [("a.rs", "let needle = 1;\n"), ("b/c.rs", "\nneedle();\n")] {
+        workspace.write(name, text);
+    }
+    let runtime = workspace.runtime(&[]);
+    let root = workspace.workspace.display();
+    let command = format!("rg -n needle '{root}/a.rs' '{root}/b/c.rs'");
+    let found = call(&runtime, "localSearch", json!({"rgCommand": command}))
+        .await
+        .expect("search");
+    let reply = &found.structured_content;
+    let results = reply["results"].as_array().expect("results");
+    assert_eq!(results.len(), 2, "{reply}");
+    let text = reply.to_string();
+    assert!(
+        text.contains("let needle = 1;") && text.contains("needle();"),
+        "{text}"
+    );
+    assert!(text.contains("one query per path"), "{text}");
     runtime.close().await;
 }
 
@@ -37,7 +72,7 @@ async fn excluded_source_is_disclosed_and_reachable_by_an_explicit_request() {
     let found = call(
         &runtime,
         "localSearch",
-        json!({"path":workspace.workspace,"matchString":["transport_free_cmd"],"view":"files"}),
+        json!({"rgCommand": format!("rg -l -i transport_free_cmd '{}'", workspace.workspace.display())}),
     )
     .await
     .expect("search");
@@ -67,14 +102,16 @@ async fn excluded_source_is_disclosed_and_reachable_by_an_explicit_request() {
             .as_array()
             .into_iter()
             .flatten()
-            .any(|call| call["input"]["queries"][0]["defaultExcludes"] == false),
+            .any(|call| call["input"]["queries"][0]["rgCommand"]
+                .as_str()
+                .is_some_and(|command| command.contains("--no-ignore"))),
         "{}",
         row_data(&found)
     );
     let all = call(
         &runtime,
         "localSearch",
-        json!({"queries":[{"path":workspace.workspace,"matchString":["transport_free_cmd"],"view":"files","defaultExcludes":false}]}),
+        json!({"queries":[{"rgCommand": format!("rg -l -i --no-ignore transport_free_cmd '{}'", workspace.workspace.display())}]}),
     )
     .await
     .expect("the explicit request executes");
@@ -112,7 +149,7 @@ async fn long_unicode_lines_show_a_window_around_the_hit_and_lead_to_the_whole_l
     let mut values = Vec::new();
     for mcp in [false, true] {
         let input = json!({"queries":[{
-            "path":workspace.workspace,"matchString":["needleHere"]
+            "rgCommand": format!("rg -i needleHere '{}'", workspace.workspace.display())
         }]});
         let request = format!("unicode-{mcp}");
         let output = if mcp {
@@ -219,7 +256,7 @@ async fn a_decoded_source_read_preserves_the_hit_and_hides_only_its_secret() {
         let found = call(
             &runtime,
             "localSearch",
-            json!({"path":path,"matchString":["needle"]}),
+            json!({"rgCommand": format!("rg -i needle '{}'", path.display())}),
         )
         .await
         .expect("search");
@@ -267,7 +304,8 @@ async fn a_utf16_size_refusal_preserves_search_evidence_and_other_reads() {
     let over = workspace.write("a-over.txt", utf16(&text));
     let under = workspace.write("b-under.txt", utf16("first\nneedle here\n"));
     let runtime = workspace.runtime(&[]);
-    let search = |path: &std::path::Path| json!({"path":path,"matchString":["needle"]});
+    let search =
+        |path: &std::path::Path| json!({"rgCommand": format!("rg -i needle '{}'", path.display())});
     let found = call(&runtime, "localSearch", search(&over))
         .await
         .expect("search");
@@ -322,9 +360,12 @@ async fn a_utf16_size_refusal_preserves_search_evidence_and_other_reads() {
 }
 
 /// A value in another form its schema gives one reading (one value for a
-/// list, a number as JSON text) runs, and the response carries one warning
-/// naming the field and the form to send. A field under another name is
-/// never read: the row is refused, and the refusal names the declared field.
+/// list, a number as JSON text) runs. So does a declared field sent one level
+/// from its one place (`startLine` and `endLine` beside `path`, which only a
+/// range takes): its rows are those of the call written correctly, and one
+/// warning names the reading. A field under another name is never read, and a
+/// misplaced one whose place is taken or lacks what it requires stays: the row
+/// is refused, and the refusal names the field.
 #[tokio::test]
 async fn a_schema_derived_reading_runs_and_an_undeclared_name_is_refused() {
     let workspace = Workspace::new();
@@ -336,17 +377,19 @@ async fn a_schema_derived_reading_runs_and_an_undeclared_name_is_refused() {
         (
             "localSearch",
             json!({"path":root,"pattern":"defects-queue"}),
-            "matchString",
+            "rgCommand",
         ),
         (
             "localSearch",
             json!({"path":root,"matchString":["defects"],"excludeDir":"x"}),
-            "exclude",
+            "rgCommand",
         ),
+        ("localFetch", json!({"path":file,"zzLine":1}), "zzLine"),
+        ("localFetch", json!({"path":file,"endLine":1}), "endLine"),
         (
             "localFetch",
-            json!({"path":file,"startLine":1,"endLine":1}),
-            "ranges",
+            json!({"path":file,"ranges":[{"startLine":2}],"startLine":1}),
+            "startLine",
         ),
     ] {
         let refused = call(&runtime, tool, row.clone())
@@ -359,18 +402,25 @@ async fn a_schema_derived_reading_runs_and_an_undeclared_name_is_refused() {
             "{tool} {row}: {shown}"
         );
     }
-    for (tool, row, field) in [
-        (
-            "localSearch",
-            json!({"path":root,"matchString":["defects"],"exclude":"x"}),
-            "exclude as a list",
-        ),
-        (
-            "localFetch",
-            json!({"path":file,"limit":"1"}),
-            "limit from JSON text",
-        ),
-    ] {
+    let placed = json!({"path":file,"ranges":[{"startLine":2,"endLine":2}]});
+    let placed = call(&runtime, "localFetch", placed).await.expect("runs");
+    assert!(row_data(&placed).to_string().contains("other"));
+    assert!(placed.structured_content.get("warnings").is_none());
+    let beside = json!({"path":file,"startLine":2,"endLine":2});
+    let beside = call(&runtime, "localFetch", beside).await.expect("runs");
+    assert_eq!(
+        beside.structured_content["results"],
+        placed.structured_content["results"]
+    );
+    assert_eq!(
+        beside.structured_content["warnings"],
+        json!(["read queries[0]: startLine as ranges[0].startLine, endLine as ranges[0].endLine"])
+    );
+    for (tool, row, field) in [(
+        "localFetch",
+        json!({"path":file,"limit":"1"}),
+        "limit from JSON text",
+    )] {
         let found = call(&runtime, tool, row.clone()).await.expect("runs");
         assert_eq!(
             row_status(&found),
@@ -421,7 +471,7 @@ async fn a_search_in_a_work_tree_states_its_checked_out_commit() {
     workspace.write("repo/src/lib.rs", "fn needle() {}\n");
     workspace.write("loose.rs", "fn needle() {}\n");
     let runtime = workspace.runtime(&[]);
-    let search = |path: std::path::PathBuf| json!({"path":path,"matchString":["needle"]});
+    let search = |path: std::path::PathBuf| json!({"rgCommand": format!("rg -i needle '{}'", path.display())});
     let inside = call(
         &runtime,
         "localSearch",

@@ -9,9 +9,9 @@
 import { isMainModule } from './lib/entrypoint.mjs';
 import { ROOT } from './lib/workspaces.mjs';
 import { stageSkills } from '../../../packages/octocode-mcp/scripts/stage-skills.mjs';
-import { cpSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { builtinModules } from 'node:module';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 const nodeBuiltins = new Set([...builtinModules, ...builtinModules.map(name => `node:${name}`)]);
 
@@ -101,6 +101,37 @@ export function assertDeclaredRuntimeImports({
     throw new Error(
       `${label} has undeclared external runtime import(s): ${undeclared.join(', ')}`
     );
+  }
+}
+
+/**
+ * Make `dir` hold exactly `outputs` (`{path, contents, mode?}`, each `path` inside `dir`) while other processes load
+ * from it: every output is written whole to a folder beside `dir` first, then renamed over its old file, and files the
+ * build no longer emits go last. A failed build leaves the old files as they were.
+ */
+export function publishOutputs(dir, outputs) {
+  const staging = join(dirname(dir), `.${basename(dir)}-${process.pid}`);
+  try {
+    const ready = outputs.map(({ path, contents, mode }) => {
+      const name = relative(dir, path);
+      if (name.startsWith('..') || isAbsolute(name)) throw new Error(`build output ${path} is outside ${dir}`);
+      const staged = join(staging, name);
+      mkdirSync(dirname(staged), { recursive: true });
+      writeFileSync(staged, contents);
+      if (mode !== undefined) chmodSync(staged, mode);
+      return { staged, name };
+    });
+    for (const { staged, name } of ready) {
+      mkdirSync(dirname(join(dir, name)), { recursive: true });
+      renameSync(staged, join(dir, name));
+    }
+    const emitted = new Set(ready.map(({ name }) => name));
+    for (const entry of readdirSync(dir, { withFileTypes: true, recursive: true })) {
+      const path = join(entry.parentPath, entry.name);
+      if (!entry.isDirectory() && !emitted.has(relative(dir, path))) rmSync(path);
+    }
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
   }
 }
 

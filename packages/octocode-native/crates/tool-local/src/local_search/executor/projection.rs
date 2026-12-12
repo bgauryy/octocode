@@ -24,6 +24,22 @@ pub(super) struct Annotated {
     pub(super) notes: Vec<String>,
 }
 
+/// Each whole hit line of `files` without its indentation (`minify`), as
+/// the page cut priced it: a span or window row keeps its column's text.
+fn minify_rows(files: &mut [SearchFile]) {
+    for row in files
+        .iter_mut()
+        .flat_map(|file| file.matches.iter_mut().flatten())
+    {
+        if row.column.is_none() && row.window_start.is_none() {
+            let shown = super::super::layout::minified(&row.value);
+            if shown.len() < row.value.len() {
+                row.value = shown.to_owned();
+            }
+        }
+    }
+}
+
 /// Project the page's shown rows and annotate them (see [`Annotated`]).
 pub(super) fn annotate_rows<'q>(
     scope: &PageScope<'q, impl CancellationCheck>,
@@ -45,9 +61,15 @@ pub(super) fn annotate_rows<'q>(
         .then(|| super::super::enclosing::declaring_symbol(query))
         .flatten();
     let mut notes = Vec::new();
-    annotate_match_keys(&mut files, output_root, expected_digest, security);
-    // A matchOnly row is the hit's text and place; content rows name its owner.
-    let enclosing_note = if local_search_query::view(query) == View::MatchOnly {
+    let minify = local_search_query::minify(query);
+    if minify {
+        minify_rows(&mut files);
+    } else {
+        annotate_match_keys(&mut files, output_root, expected_digest, security);
+    }
+    // A matchOnly row is the hit's text and place; content rows name its
+    // owner, unless minified.
+    let enclosing_note = if !local_search_query::names_rows(query) {
         None
     } else {
         annotate_enclosing(
@@ -94,12 +116,10 @@ fn is_count_view(query: &LocalSearchQuery) -> bool {
     )
 }
 
-/// The runtime's own order (path), then `reverse`. The time and matchCount
-/// orders arrive from the engine with `reverse` applied: a matchCount order
-/// ranks by occurrences, which a file's view-sized `match_count` (its lines,
-/// spans or 1) does not state. Every order the runtime (re)establishes —
-/// path, traversal — is reversed here, as the schema promises ("after sort,
-/// before pagination").
+/// The runtime's own order (path), then `reverse`. The time orders arrive
+/// from the engine with `reverse` applied. Every order the runtime
+/// (re)establishes — path, traversal — is reversed here, as the schema
+/// promises ("after sort, before pagination").
 pub(crate) fn order_files(
     query: &LocalSearchQuery,
     files: &mut [octocode_engine::types::TextSearchFile],
@@ -110,7 +130,7 @@ pub(crate) fn order_files(
     }
     let engine_sorted = matches!(
         sort,
-        SearchSort::Modified | SearchSort::Accessed | SearchSort::Created | SearchSort::MatchCount
+        SearchSort::Modified | SearchSort::Accessed | SearchSort::Created
     );
     if local_search_query::reverse(query).unwrap_or(false) && !engine_sorted {
         files.reverse();
@@ -189,7 +209,6 @@ fn project_files(
             let span = (facts.start as usize, facts.end as usize);
             SearchFile {
                 sorted_at: sorted_at(query, f.sort_time),
-                ranked: None,
                 declarations: Vec::new(),
                 matches: (!layout.list).then_some(shown),
                 total_occurrences: (local_search_query::view(query) == View::CountMatches)

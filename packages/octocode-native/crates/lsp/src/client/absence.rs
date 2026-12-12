@@ -214,10 +214,8 @@ impl NativeLspClient {
             let mark = connection.activity_mark();
             let window = clock.deadline_after(quiet);
             let window = deadline.map_or(window, |at| window.min(at));
-            let left = window.saturating_duration_since(clock.now());
-            let left = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
             let drained = progress
-                .wait_until_idle_after(progress.subscribe(), 0, left)
+                .wait_until_idle_after(progress.subscribe(), 0, clock.millis_until(window))
                 .await;
             if drained != Readiness::Timeout {
                 return true;

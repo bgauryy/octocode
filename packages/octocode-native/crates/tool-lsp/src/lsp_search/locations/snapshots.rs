@@ -253,11 +253,34 @@ pub(super) fn document_symbols_payload(
     for item in &outline {
         flatten_document_symbol(item, &mut symbols, None);
     }
-    // The outline's kinds as the document's language names them.
+    // The outline's kinds as the document's language names them, and each
+    // name beside its kind without the kind word a server label leads with
+    // (`impl Greeter`, kind `impl`, is named `Greeter`), in the rows and in
+    // the `parent` their members name.
     let path = lsp_search_query::path(query).unwrap_or_default();
+    let mut renamed = rustc_hash::FxHashMap::<(String, u64), String>::default();
     for symbol in &mut symbols {
-        if let Some(kind) = symbol.get("kind").and_then(Value::as_str) {
-            symbol["kind"] = json!(crate::lsp_search::render::kind_in(kind.to_owned(), path));
+        let Some(kind) = symbol.get("kind").and_then(Value::as_str) else {
+            continue;
+        };
+        let kind = crate::lsp_search::render::kind_in(kind.to_owned(), path);
+        if let Some(name) = symbol.get("name").and_then(Value::as_str) {
+            let named = crate::lsp_search::render::outline_name(name, &kind);
+            if named != name {
+                let line = symbol.get("line").and_then(Value::as_u64).unwrap_or(0);
+                renamed.insert((name.to_owned(), line), named.to_owned());
+                symbol["name"] = json!(named);
+            }
+        }
+        symbol["kind"] = json!(kind);
+    }
+    for symbol in &mut symbols {
+        let parent = symbol.get("parent").and_then(Value::as_str);
+        let line = symbol.get("parentLine").and_then(Value::as_u64);
+        if let (Some(parent), Some(line)) = (parent, line)
+            && let Some(named) = renamed.get(&(parent.to_owned(), line))
+        {
+            symbol["parent"] = json!(named);
         }
     }
     let bound = lsp_search_query::max_depth(query);
@@ -317,7 +340,7 @@ pub(super) fn document_symbols_payload(
     };
     // A page is cut at top-level rows, but the outline serves each with its
     // members: the block counts the rows served, members included (as an
-    // astSearch outline does), so a stated total is what the walk delivers.
+    // structureSearch outline does), so a stated total is what the walk delivers.
     if let Some(block) = pagination.as_object_mut() {
         let at = segment
             .spans

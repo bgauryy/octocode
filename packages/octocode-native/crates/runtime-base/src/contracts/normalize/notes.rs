@@ -5,7 +5,8 @@ use super::{Note, sketch};
 use serde_json::Value;
 
 /// How the value at `label` was read: from the JSON its text holds, as the
-/// one-item list its type declares, or as the value it now holds. The
+/// one-item list its type declares, as the one item its list holds, or as the
+/// value it now holds. The
 /// reading is stated, never an instruction: the call ran as read.
 pub(super) fn reading(label: &str, received: &Value, meant: &Value) -> String {
     let from_text = received
@@ -20,6 +21,12 @@ pub(super) fn reading(label: &str, received: &Value, meant: &Value) -> String {
         .is_some_and(|items| items.len() == 1 && items[0] == *received)
     {
         return format!("{label} as a list");
+    }
+    if received
+        .as_array()
+        .is_some_and(|items| items.len() == 1 && items[0] == *meant)
+    {
+        return format!("{label} as its one item");
     }
     format!("{label}: {}", sketch(meant))
 }

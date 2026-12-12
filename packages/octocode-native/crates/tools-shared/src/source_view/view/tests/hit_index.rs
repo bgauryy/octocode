@@ -1,13 +1,14 @@
-//! A `matchString` read leads with every hit line's number, each run of hits
-//! inside one multi-line declaration or Markdown section as a span row with
-//! the hits as its tag (`S-E:name (hits a, b)`, a run outside any declaration
-//! `F:(hits a, b)`), under the `[hits]` marker line, when that block takes at
-//! most half the page: no line text twice. On a one-page read (without
-//! `block:true`) it leads when at least one hit's declaration or section
-//! extends outside the returned windows and adding the block still fits on one
-//! page; on an overflowing read the windows then page as before, so the walk
-//! still reads every window once. A read of several patterns states the hits
-//! of each.
+//! A paged `matchString` read leads with every hit line's number, each run of
+//! hits inside one multi-line declaration or Markdown section as a span row
+//! with the hits as its tag (`S-E:name (hits a, b)`, a run outside any
+//! declaration `F:(hits a, b)`), under the `[hits]` marker line, when that
+//! block takes at most half the page: no line text twice. On a one-page read
+//! (without `block:true`) it leads when at least one hit's declaration or
+//! section extends outside the returned windows and adding the block still
+//! fits on one page, and names each such span once (`S-E:name`): the body
+//! already shows every hit. On an overflowing read the windows then page as
+//! before, so the walk still reads every window once. A read of several
+//! patterns states the hits of each.
 use super::*;
 
 fn source() -> String {
@@ -109,9 +110,28 @@ fn an_overflowing_match_read_lists_every_hit_line_number_under_its_declaration()
     );
     assert_eq!(listed_hits(index), hits, "every hit once, in file order");
     // The windows still walk once, as a read that fits one page shows them
-    // (a page cut at a gap leaves out the marker at its edge).
+    // (a page cut at a gap leaves out the marker at its edge). That read's
+    // body shows every hit, so its lead names each declaration of the paged
+    // lead once, without the hit numbers, and no run outside one.
     let whole = read(&matching(&patterns), 1_000_000);
-    assert_eq!(whole.outline.as_deref(), Some(index), "{whole:?}");
+    let spans = |block: &str| {
+        let mut named: Vec<String> = Vec::new();
+        for row in block.lines().skip(1) {
+            let (start, end, text) =
+                octocode_runtime_base::response::numbered::span_row(row).expect("a span row");
+            let Some(end) = end else { continue };
+            let name = text.rsplit_once(" (hits ").map_or(text, |(name, _)| name);
+            let span = format!("{start}-{end}:{name}");
+            if !named.contains(&span) {
+                named.push(span);
+            }
+        }
+        named
+    };
+    let one_page = whole.outline.as_deref().expect("a one-page lead");
+    assert_eq!(one_page.lines().next(), Some(HITS_MARKER), "{one_page}");
+    assert!(!one_page.contains("(hits "), "{one_page}");
+    assert_eq!(spans(one_page), spans(index), "{whole:?}");
     let rows = |text: &str| {
         text.split_inclusive('\n')
             .filter(|record| !octocode_runtime_base::response::numbered::is_separator(record))
@@ -119,12 +139,17 @@ fn an_overflowing_match_read_lists_every_hit_line_number_under_its_declaration()
             .collect::<Vec<_>>()
     };
     assert_eq!(rows(&joined), rows(&whole.content.expect("windows")));
-    // Each pattern's hits are stated, so a flooding pattern shows.
+    // Each pattern's hits are stated in the order sent, without the patterns
+    // the caller just sent, so a flooding pattern shows.
     let per_pattern = |pattern: &str| lines.iter().filter(|line| line.contains(pattern)).count();
     let stated = format!(
-        "Hit lines per matchString entry: \"return a\" {}, \"value + 7\" {}.",
+        "Hit lines per entry, in order: {}, {}.",
         per_pattern("return a"),
         per_pattern("value + 7")
+    );
+    assert!(
+        !stated.contains("return a") && per_pattern("return a") != per_pattern("value + 7"),
+        "the counts differ: {stated}"
     );
     assert!(first.warnings.contains(&stated), "{:?}", first.warnings);
 }
@@ -143,12 +168,21 @@ fn a_one_page_match_read_leads_with_enclosing_spans_without_splitting_the_page()
         "{unenclosed:?}"
     );
     // One hit inside `f0` (`lines 3-7`), whose 1-line context (`4-6`) stops short
-    // of `f0`'s head (`3`) and closing brace (`7`): leads with `3-7:f0 (hits 5)`.
+    // of `f0`'s head (`3`) and closing brace (`7`): leads with `3-7:f0`; the
+    // body's `4:` row is the hit, so the lead lists no hit line again.
     let one_hit = read(&matching(&["value + 0;"]), 1_000_000);
     assert!(one_hit.next.is_none(), "{one_hit:?}");
     assert_eq!(
         one_hit.outline.as_deref(),
-        Some("[hits]\n3-7:f0 (hits 4)\n"),
+        Some("[hits]\n3-7:f0\n"),
+        "{one_hit:?}"
+    );
+    assert_eq!(one_hit.matched_lines, [4], "{one_hit:?}");
+    assert!(
+        one_hit
+            .content
+            .as_deref()
+            .is_some_and(|content| content.contains("  const a = value + 0;")),
         "{one_hit:?}"
     );
     assert!(
@@ -185,7 +219,7 @@ fn a_one_page_match_read_leads_with_enclosing_spans_without_splitting_the_page()
     );
     assert_eq!(
         md_read.outline.as_deref(),
-        Some("[hits]\n1-9:Guide (hits 3)\n"),
+        Some("[hits]\n1-9:Guide\n"),
         "{md_read:?}"
     );
     let bare = query(json!({"matchString": ["return a"]}));

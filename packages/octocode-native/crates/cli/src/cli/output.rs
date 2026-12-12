@@ -1,4 +1,4 @@
-use super::{OutputMode, stdout_is_terminal};
+use super::stdout_is_terminal;
 use octocode_native::runtime::error::tool_error_result;
 use octocode_native::runtime::{ErrorClass, RuntimeError};
 use octocode_runtime_base::id::ToolId;
@@ -22,8 +22,8 @@ pub(super) struct Printed {
     /// Whether `body` is the serialized JSON (printed indented on a
     /// terminal) rather than a view's lines.
     pub(super) json: bool,
-    /// A failed call's text when its body is the JSON envelope, for a person
-    /// watching stderr ([`OutputMode::tells_stderr`]).
+    /// A failed call's text when its body is the JSON envelope: the MCP
+    /// stdio bridge's `stderr` beside it.
     pub(super) error_text: Option<String>,
     /// Text-mode notes for stderr (counts, pages, leads) beside line output.
     pub(super) notes: Option<String>,
@@ -170,10 +170,9 @@ impl Printed {
         })
     }
 
-    /// Print the body in the call's output `mode`, and a JSON error's text
-    /// on stderr when [`OutputMode::tells_stderr`]; a failed write (other
-    /// than a closed pipe) is exit 5.
-    pub(super) fn print(&self, mode: OutputMode) -> u8 {
+    /// Print the body as the call asked (JSON or its view); a failed write
+    /// (other than a closed pipe) is exit 5.
+    pub(super) fn print(&self) -> u8 {
         let printed = if self.json {
             write_serialized_json(&self.body)
         } else {
@@ -188,11 +187,6 @@ impl Printed {
             }
             printed
         };
-        if let Some(text) = self.error_text.as_deref()
-            && mode.tells_stderr()
-        {
-            eprintln!("{text}");
-        }
         if printed == 0 { self.exit } else { printed }
     }
 }

@@ -2,10 +2,10 @@ use super::super::RowPaths;
 use super::scan::{parser_extension, scan_directory};
 use super::types::{Scan, ScannedFile, Scope};
 use super::*;
-use octocode_contract_types::AstSearchQuery;
 use octocode_runtime_base::execution::cancel::NeverCancel;
 use octocode_runtime_base::test_support::{Fixture, simple_policy};
 use octocode_syntax::structural::FileMatches;
+use octocode_tools_shared::structure_rows::CodeShape;
 use serde_json::{Value, json};
 
 /// A nested Rust fixture where `$A` matches every named node.
@@ -20,14 +20,14 @@ fn nested() -> Fixture {
     root
 }
 
-fn typed(row: Value) -> AstSearchQuery {
+fn typed(row: Value) -> CodeShape {
     serde_json::from_value(row).expect("canonical match row")
 }
 
-fn matched(row: &AstSearchQuery) -> MatchQuery<'_> {
+fn matched(row: &CodeShape) -> MatchQuery<'_> {
     match row {
-        AstSearchQuery::Match0(query) => MatchQuery::Content(query),
-        AstSearchQuery::MatchView(query) => MatchQuery::Summary(query),
+        CodeShape::Match(query) => MatchQuery::Content(query),
+        CodeShape::MatchPaths(query) => MatchQuery::Summary(query),
         _ => panic!("a match row"),
     }
 }
@@ -45,7 +45,7 @@ fn a_scan_keeps_only_what_its_view_shows() {
     let root = nested();
     let (paths, _) = simple_policy(&root.0);
     let mut totals = Vec::new();
-    for view in ["files", "countMatches", "content"] {
+    for view in ["paths", "countMatches", "content"] {
         let query = typed(
             json!({"operation":"match","path":root.0,"rule":{"pattern":"$A"},"parser":"rust","view":view}),
         );
@@ -101,11 +101,7 @@ fn a_priced_scan_pages_exactly_as_a_held_scan() {
                             q.pattern_text().as_deref(),
                             None,
                             &digest,
-                            (
-                                octocode_runtime_base::security::SourceLimits::REAL.whole_source
-                                    as u64,
-                                Some(&super::super::source::judge()),
-                            ),
+                            octocode_runtime_base::security::SourceLimits::REAL.whole_source as u64,
                             &|| false,
                         )
                         .expect("rebuild")

@@ -360,7 +360,6 @@ pub fn typed(tool: ToolId, row: &Value) -> Value {
     }
     through! {
         ArtifactSearch => t::ArtifactSearchQuery,
-        AstSearch => t::AstSearchQuery,
         Clasify => t::ClasifyQuery,
         GhCloneRepo => t::GhCloneRepoQuery,
         GhGetFileContent => t::GhGetFileContentQuery,

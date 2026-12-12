@@ -17,21 +17,18 @@ import { expandFlow, resolveParams } from '../dist/engine/flows/flow-core.mjs';
 // native=<tool> or plan; config is syntax-only. Shell is tokenized, never
 // executed. Raw/external/unclassified examples stay visible in the report.
 const root = resolve(import.meta.dirname, '..');
-const nativeContractFile = resolve(
+// A documented request is what an agent sends: each tool's published MCP input (a text-query tool's row is
+// its command, which native reads into the query its contract checks).
+const presentationFile = resolve(
   root,
-  '../octocode-config/contract/tool-contract.json'
+  '../octocode-config/contract/cli-presentation.json'
 );
 const native = (() => {
-  if (!existsSync(nativeContractFile)) return null;
-  const contract = JSON.parse(readFileSync(nativeContractFile, 'utf8'));
-  const defs = contract.$defs ?? {};
+  if (!existsSync(presentationFile)) return null;
+  const presentation = JSON.parse(readFileSync(presentationFile, 'utf8'));
   return new Map(
-    (contract.tools ?? []).map(tool => {
-      const inputJson = { ...tool.inputSchema, $defs: defs };
-      const querySchema = z.fromJSONSchema({
-        ...tool.querySchema,
-        $defs: defs,
-      });
+    (presentation.tools ?? []).map(tool => {
+      const inputJson = (tool.selection ?? tool).mcp.inputSchema;
       return [
         tool.name,
         {
@@ -42,7 +39,6 @@ const native = (() => {
             run: () => {},
           }),
           inputValidator: z.fromJSONSchema(inputJson),
-          querySchema,
         },
       ];
     })
@@ -165,7 +161,6 @@ function validateNative(name, input) {
       ? { input }
       : input
   );
-  for (const query of input.queries ?? []) entry.querySchema.parse(query);
 }
 
 function validateChrome(name, input) {

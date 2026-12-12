@@ -1,7 +1,6 @@
 //! Local walks: structureSearch dispatch and file discovery, the shared default prune, and `defaultExcludes: false`.
 
 use crate::support::{Workspace, call, row_data, row_status};
-use octocode_contract_types::ErrorCode;
 use octocode_native::runtime::{HostOptions, ToolRuntime};
 use octocode_runtime_base::config::RuntimeSurface;
 use octocode_test_support::json_fixture;
@@ -71,14 +70,6 @@ async fn structure_search_dispatches_on_both_surfaces_and_owns_file_discovery() 
         "{rendered}"
     );
 
-    let retired = call(
-        &runtime,
-        "astSearch",
-        json!({"operation":"files","path":workspace.workspace}),
-    )
-    .await
-    .expect_err("astSearch no longer discovers files");
-    assert_eq!(retired.code, ErrorCode::InvalidInput);
     runtime.close().await;
 }
 
@@ -168,7 +159,7 @@ async fn local_walks_share_one_default_prune_and_exclude_adds() {
     let searched = call(
         &runtime,
         "localSearch",
-        json!({"path":root,"matchString":["needle"],"includeHidden":true,"exclude":exclude}),
+        json!({"rgCommand": format!("rg -i -g '!extra' -g '!extra/**' --hidden needle '{}'", root.display())}),
     )
     .await
     .expect("localSearch");
@@ -215,11 +206,11 @@ async fn local_walks_share_one_default_prune_and_exclude_adds() {
 
     let matched = call(
         &runtime,
-        "astSearch",
+        "structureSearch",
         json!({"operation":"match","path":root,"parser":"rust","rule":{"pattern":"pub fn needle() {}"},"includeHidden":true,"exclude":exclude}),
     )
     .await
-    .expect("astSearch match");
+    .expect("structureSearch match");
     assert_eq!(
         paths_of(&matched, "files"),
         syntax_visible,
@@ -229,11 +220,11 @@ async fn local_walks_share_one_default_prune_and_exclude_adds() {
 
     let symbols = call(
         &runtime,
-        "astSearch",
+        "structureSearch",
         json!({"operation":"symbols","path":root,"exclude":exclude}),
     )
     .await
-    .expect("astSearch symbols");
+    .expect("structureSearch symbols");
     let symbol_paths = paths_of(&symbols, "files");
     assert!(
         symbol_paths
@@ -245,7 +236,7 @@ async fn local_walks_share_one_default_prune_and_exclude_adds() {
     runtime.close().await;
 }
 
-/// `graphBuild` reads what `localSearch` and `astSearch` read: the one default
+/// `graphBuild` reads what `localSearch` and `structureSearch` read: the one default
 /// prune and no list of its own, so `obj/` is in all three. What the prune
 /// leaves out is a disclosed gap, not a silent one.
 #[tokio::test]
@@ -263,17 +254,17 @@ async fn graph_build_reads_what_the_other_walks_read_and_discloses_the_prune() {
     let searched = call(
         &runtime,
         "localSearch",
-        json!({"path":root,"matchString":["needle"]}),
+        json!({"rgCommand": format!("rg -i needle '{}'", root.display())}),
     )
     .await
     .expect("localSearch");
     let matched = call(
         &runtime,
-        "astSearch",
+        "structureSearch",
         json!({"operation":"match","path":root,"parser":"rust","rule":{"pattern":"pub fn needle() {}"}}),
     )
     .await
-    .expect("astSearch");
+    .expect("structureSearch");
     for files in [rendered(&searched), rendered(&matched)] {
         assert!(files.contains("a.rs") && files.contains("b.rs"), "{files}");
         assert!(!files.contains("c.rs"), "{files}");
@@ -339,7 +330,7 @@ async fn default_excludes_false_walks_dependency_directories() {
     let pruned = call(
         &runtime,
         "localSearch",
-        json!({"path":workspace.workspace,"matchString":["needle"]}),
+        json!({"rgCommand": format!("rg -i needle '{}'", workspace.workspace.display())}),
     )
     .await
     .expect("default prune");
@@ -378,7 +369,7 @@ async fn default_excludes_false_walks_dependency_directories() {
     let all = call(
         &runtime,
         "localSearch",
-        json!({"path":workspace.workspace,"matchString":["needle"],"defaultExcludes":false}),
+        json!({"rgCommand": format!("rg -i --no-ignore needle '{}'", workspace.workspace.display())}),
     )
     .await
     .expect("defaults off");
@@ -429,7 +420,7 @@ async fn skipped_paths_of_a_nested_walk_are_spelled_from_the_workspace_root() {
         ),
         (
             "localSearch",
-            json!({"path":scope,"matchString":["needle"],"includeHidden":true}),
+            json!({"rgCommand": format!("rg -i --hidden needle '{}'", scope.display())}),
             vec![("withheld", "pkg/deploy")],
         ),
     ] {
@@ -484,7 +475,7 @@ async fn two_calls_in_one_process_walk_under_their_own_global_ignore() {
             let output = call(
                 &runtime,
                 "localSearch",
-                json!({"path":root,"matchString":["needle"]}),
+                json!({"rgCommand": format!("rg -i needle '{}'", root.display())}),
             )
             .await
             .expect("search");
@@ -551,7 +542,7 @@ async fn global_ignore_rules_apply_per_repository_below_a_plain_root() {
     let searched = call(
         &runtime,
         "localSearch",
-        json!({"path":root,"matchString":["needle"]}),
+        json!({"rgCommand": format!("rg -i needle '{}'", root.display())}),
     )
     .await
     .expect("search");
@@ -597,7 +588,7 @@ async fn global_ignore_rules_apply_per_repository_below_a_plain_root() {
 }
 
 /// One process, two calls, two environments: localSearch, structureSearch,
-/// astSearch and graphBuild each walk under the global ignore file their own
+/// structureSearch and graphBuild each walk under the global ignore file their own
 /// call's environment names, so the daemon's key holds no variable that
 /// names it.
 #[tokio::test]
@@ -633,7 +624,7 @@ async fn every_walking_tool_applies_its_own_calls_global_ignore() {
             let searched = call(
                 &runtime,
                 "localSearch",
-                json!({"path":root,"matchString":["needle"]}),
+                json!({"rgCommand": format!("rg -i needle '{}'", root.display())}),
             )
             .await
             .expect("localSearch");
@@ -646,11 +637,11 @@ async fn every_walking_tool_applies_its_own_calls_global_ignore() {
             .expect("structureSearch");
             let matched = call(
                 &runtime,
-                "astSearch",
+                "structureSearch",
                 json!({"operation":"match","path":root,"parser":"rust","rule":{"pattern":"pub fn needle() {}"}}),
             )
             .await
-            .expect("astSearch");
+            .expect("structureSearch");
             let built = call(&runtime, "graphBuild", json!({"path":root}))
                 .await
                 .expect("graphBuild");
@@ -672,8 +663,8 @@ async fn every_walking_tool_applies_its_own_calls_global_ignore() {
     assert_eq!(two.0, ["keep", "a_secret"], "localSearch {two:?}");
     assert_eq!(one.1, ["keep", "b_scratch"], "structureSearch {one:?}");
     assert_eq!(two.1, ["keep", "a_secret"], "structureSearch {two:?}");
-    assert_eq!(one.2, ["keep", "b_scratch"], "astSearch {one:?}");
-    assert_eq!(two.2, ["keep", "a_secret"], "astSearch {two:?}");
+    assert_eq!(one.2, ["keep", "b_scratch"], "structureSearch {one:?}");
+    assert_eq!(two.2, ["keep", "a_secret"], "structureSearch {two:?}");
     assert_eq!(one.3, 2, "graphBuild {one:?}");
     assert_eq!(two.3, 2, "graphBuild {two:?}");
 }

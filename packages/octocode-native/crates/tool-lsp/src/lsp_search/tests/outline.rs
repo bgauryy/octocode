@@ -30,7 +30,9 @@ fn document_symbols_are_compact_outline_rows() {
     let mut greeter = symbol("Greeter", 5, (2, 8), (2, 7));
     greeter["children"] = serde_json::json!([symbol("greet", 6, (3, 5), (3, 5))]);
     // Rust `impl` blocks are `object` symbols (an `impl`, as the syntax
-    // tools name it); their members are listed.
+    // tools name it); their members are listed. rust-analyzer's label leads
+    // with the kind word, which the row states once, as structureSearch does
+    // (`impl Greeter`, not `impl impl Greeter`).
     let mut implementation = symbol("impl Greeter", 19, (16, 20), (16, 5));
     implementation["children"] = serde_json::json!([symbol("new", 12, (17, 19), (17, 7))]);
     // A function's locals are its body's, left out of the outline and
@@ -82,7 +84,7 @@ fn document_symbols_are_compact_outline_rows() {
                         "endLine": 15
                     },
                     {
-                        "symbolName": "impl Greeter",
+                        "symbolName": "Greeter",
                         "kind": "impl",
                         "line": 17,
                         "endLine": 21,
@@ -578,7 +580,7 @@ fn capped_declaration_content_numbers_every_line() {
 }
 
 /// Every rung names a syntax kind as the syntax tools do: each maps onto a
-/// declaration kind localSearch and astSearch state (astSearch
+/// declaration kind localSearch and structureSearch state (structureSearch
 /// `symbolKinds` takes it), a union onto `struct`.
 #[test]
 fn syntax_kinds_speak_the_syntax_declaration_vocabulary() {

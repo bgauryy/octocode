@@ -107,7 +107,9 @@ pub(super) fn group_files(
 }
 
 /// A `files`/`countMatches` view row: the file, with its count when asked;
-/// sized with its path as delivered.
+/// sized as the entry string the response states it as
+/// ([`octocode_runtime_base::response::groups::summary_strings`]), with its
+/// path as delivered.
 pub(super) fn listed_file(
     q: MatchQuery<'_>,
     path: String,
@@ -119,8 +121,10 @@ pub(super) fn listed_file(
     } else {
         json!({"path":path})
     };
-    // The row's text with its shown path swapped for the delivered one.
-    let chars = octocode_engine::json_size::utf16_units(&row)
+    let mut stated = [row.clone()];
+    octocode_runtime_base::response::groups::summary_strings(&mut stated);
+    // The entry's text with its shown path swapped for the delivered one.
+    let chars = octocode_engine::json_size::utf16_units(&stated[0])
         .unwrap_or(0)
         .saturating_sub(octocode_engine::json_size::string_body_units(&path))
         + row_paths.chars(&path)
@@ -152,10 +156,10 @@ fn matched_group(path: String, sizes: Vec<usize>, row_paths: RowPaths<'_>) -> Gr
 }
 
 /// What the header of the file shown as `path` adds to each page its
-/// matches are on: its path as delivered, its row's wrapper and its
-/// `declarations` list ([`super::enclosing`]).
+/// matches are on: its path as delivered, its row's wrapper (with its
+/// comma) and its `declarations` list ([`super::enclosing`]).
 pub(super) fn header_chars(path: &str, row_paths: RowPaths<'_>) -> usize {
-    row_paths.chars(path) + 32 + DECLARATIONS_FIELD_CHARS
+    row_paths.chars(path) + "{\"path\":\"\",\"matches\":[]},".len() + DECLARATIONS_FIELD_CHARS
 }
 
 /// A priced file changed after the scan priced it: its rows can no longer
@@ -275,10 +279,7 @@ fn rebuild_file(
         None,
         q.rule().as_ref(),
         digest,
-        (
-            octocode_runtime_base::security::SourceLimits::REAL.whole_source as u64,
-            Some(&super::super::source::judge()),
-        ),
+        octocode_runtime_base::security::SourceLimits::REAL.whole_source as u64,
         &|| cancel.check().is_err(),
     ) {
         Ok(octocode_syntax::structural::Rebuilt::Matches(matches)) => matches,
@@ -307,6 +308,80 @@ fn rebuild_file(
     Ok(Ok(rows))
 }
 
+/// Whether the `index`-th of a file's `rows` keeps its start column: a row
+/// on a line another starts on, or on a line read in byte windows, says
+/// where on the line it is ([`show`]).
+fn keeps_column(rows: &[MatchRow], index: usize, view: &FileView) -> bool {
+    let line = |at: usize| rows.get(at).map(|row| row.node.start.0);
+    line(index).is_some_and(|start| {
+        keeps_column_of(
+            start,
+            (index.checked_sub(1).and_then(line), line(index + 1)),
+            &view.long_lines,
+        )
+    })
+}
+
+/// Whether a row starting on `line`, between rows starting on `neighbors`
+/// (the one before, the one after) in a file whose `long` lines are read in
+/// byte windows, keeps its start column ([`keeps_column`]).
+fn keeps_column_of(
+    line: u32,
+    (before, after): (Option<u32>, Option<u32>),
+    long: &std::collections::BTreeSet<u32>,
+) -> bool {
+    before == Some(line) || after == Some(line) || long.contains(&line)
+}
+
+/// What a kept start column at 0-based `column` adds to a hit string
+/// (` (col N)`).
+fn column_tag_chars(column: u32) -> usize {
+    " (col )".len()
+        + octocode_runtime_base::num::one_based_column(column)
+            .to_string()
+            .len()
+}
+
+/// What the start column the `index`-th of a file's `rows` keeps
+/// ([`keeps_column`]) adds to its published hit string (` (col N)`): its row
+/// price leaves it out ([`super::stated_chars`]). A row with its captures
+/// ([`super::rows::is_lean`]) keeps its whole range, priced with it.
+pub(super) fn column_chars(rows: &[MatchRow], index: usize, view: &FileView) -> usize {
+    match rows.get(index) {
+        Some(row)
+            if row.value.as_object().is_some_and(super::rows::is_lean)
+                && keeps_column(rows, index, view) =>
+        {
+            column_tag_chars(row.node.start.1)
+        }
+        _ => 0,
+    }
+}
+
+/// [`column_chars`] of the `index`-th of a file's rows, each starting on
+/// `lines` (in order), at 0-based `column`, in a file whose `long` lines are
+/// read in byte windows, for a row that states no end column.
+pub(super) fn column_chars_at(
+    lines: &[u32],
+    index: usize,
+    column: u32,
+    long: &std::collections::BTreeSet<u32>,
+) -> usize {
+    let line = |at: usize| lines.get(at).copied();
+    match line(index) {
+        Some(start)
+            if keeps_column_of(
+                start,
+                (index.checked_sub(1).and_then(line), line(index + 1)),
+                long,
+            ) =>
+        {
+            column_tag_chars(column)
+        }
+        _ => 0,
+    }
+}
+
 /// `group`'s row with the matches `slice` a page shows of its file's `rows`,
 /// each naming the declaration it sits in from `outline`, the file's
 /// ([`Outline::annotate`](super::enclosing::Outline::annotate)), listed before them. Positions are ordered by
@@ -324,15 +399,8 @@ pub(super) fn show(
     let mut shown = slice
         .map(|index| {
             let row = &rows[index];
-            let same_line = |other: &MatchRow| other.node.start.0 == row.node.start.0;
-            let before = index.checked_sub(1).and_then(|i| rows.get(i));
             let mut value = row.value.clone();
-            // A row on a line another starts on, or on a line read in byte
-            // windows, keeps its column: it says where on the line it is.
-            if before.is_some_and(same_line)
-                || rows.get(index + 1).is_some_and(same_line)
-                || view.long_lines.contains(&row.node.start.0)
-            {
+            if keeps_column(rows, index, view) {
                 octocode_tools_shared::same_line::mark(&mut value);
             }
             (row.node.start, value)

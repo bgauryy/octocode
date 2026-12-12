@@ -63,7 +63,7 @@ async fn a_lost_memory_session_expires_without_reacquiring_the_source() {
         .run(
             "capture".into(),
             "localSearch".into(),
-            json!({"queries":[{"path":file,"matchString":["needle"]}],"responseChars":800}),
+            json!({"queries":[{"rgCommand": format!("rg -i needle '{}'", file.display())}],"responseChars":800}),
         )
         .await
         .expect("capture");
@@ -107,11 +107,11 @@ async fn symbol_fragments_preserve_every_alias_and_member_once() {
     while let Some(input) = pending.take() {
         assert!(pages < 200, "finite symbol fragments");
         let output = runtime
-            .run(format!("symbol-{pages}"), "astSearch".into(), input)
+            .run(format!("symbol-{pages}"), "structureSearch".into(), input)
             .await
             .expect("symbol fragment")
             .structured_content;
-        support::checks::assert_output_contract("astSearch", &output);
+        support::checks::assert_output_contract("structureSearch", &output);
         oversized |= output.get("oversized").is_some();
         // Each declaration is a line-first outline string (Q5, formed by the
         // hoist stage); a member follows its parent one depth deeper, so a

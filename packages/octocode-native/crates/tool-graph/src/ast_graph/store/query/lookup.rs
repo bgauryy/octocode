@@ -58,7 +58,13 @@ const REFERENCE_FIELDS: [&str; 17] = [
 /// (`unread`) or the config file that seeded an impact row (`config`): each
 /// path is a file's, restated from the workspace whether or not the
 /// snapshot holds it (a README, a script, a manifest).
-const MENTION_FIELDS: [&str; 4] = ["mentionedIn", "textMentions", "unread", "config"];
+const MENTION_FIELDS: [&str; 5] = [
+    "mentionedIn",
+    "computedPrefixIn",
+    "textMentions",
+    "unread",
+    "config",
+];
 
 /// Each `path:line` mention under `value` with its path restated from the
 /// workspace.

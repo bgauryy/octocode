@@ -2,7 +2,7 @@
 //! and the recovery `next` call.
 use super::*;
 use octocode_contract_types::{
-    CaseMode, ContextLines, LocalFetchQuery, LocalFetchQueryContentMatchString, RegexEngine,
+    CaseMode, ContextLines, LocalFetchQuery, LocalFetchQueryContentMatchString,
 };
 use octocode_tools_shared::source_view::local_fetch_query::{outline_lead, read_lead};
 
@@ -21,7 +21,7 @@ fn symbol_read(path: &str, symbol: &str, case_mode: CaseMode) -> Option<LocalFet
             path: path.try_into().ok()?,
             ranges: Vec::new(),
             read_progress: None,
-            regex_engine: RegexEngine::Literal,
+            regex_engine: None,
             snapshot: None,
             view: None,
         }
@@ -131,7 +131,7 @@ pub(in super::super) fn attach_recovery_next(value: &mut Value, query: &LspSearc
 }
 
 /// The recovery of an anchor that resolves to nothing.
-pub(crate) const ANCHOR_HINT: &str = "Symbol anchor not found: find the exact name and line with localSearch (where it is spelled) or astSearch (where it is declared), as the related calls do, then retry; do not guess another identity.";
+pub(crate) const ANCHOR_HINT: &str = "Symbol anchor not found: find the exact name and line with localSearch (where it is spelled) or structureSearch (where it is declared), as the related calls do, then retry; do not guess another identity.";
 
 pub(in super::super) fn anchor_recovery(
     value: &mut Value,
@@ -164,7 +164,7 @@ pub(in super::super) fn anchor_recovery(
 }
 
 /// The two calls that find an anchor's line in `path`: a whole-word
-/// localSearch of the spelling and an astSearch of the file's declarations
+/// localSearch of the spelling and a structureSearch of the file's declarations
 /// named `name`.
 fn attach_line_finders(value: &mut Value, name: &str, path: &str) {
     for lead in line_finders(name, path) {
@@ -177,7 +177,7 @@ pub(in super::super) fn line_finders(name: &str, path: &str) -> Vec<Value> {
     let text = text_search_lead(name, path, &[], None)
         .map(octocode_runtime_base::response::result::Continuation::build);
     let declarations = octocode_runtime_base::response::result::Continuation::related(
-        ToolId::AstSearch,
+        ToolId::StructureSearch,
         json!({"operation": "symbols", "path": path, "symbolFilter": {"terms": [name]}}),
     )
     .build();

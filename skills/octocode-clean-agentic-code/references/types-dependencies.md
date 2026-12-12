@@ -4,7 +4,7 @@ Load when a candidate is a redundant type or schema declaration, or a declared, 
 
 ## Types and schemas
 
-- Consumers: `lspSearch` references (aliases, interfaces lack call hierarchy); constraints: exact read + `astSearch`. Empty references: still check public exports, generated consumers, protocol and version boundaries.
+- Consumers: `lspSearch` references (aliases, interfaces lack call hierarchy); constraints: exact read + `structureSearch` `match`. Empty references: still check public exports, generated consumers, protocol and version boundaries.
 - Same shape ≠ same role: merge only on proven semantic identity (`UserId`, `ProductId` as `string` stay apart).
 
 | Signal | Check / action |

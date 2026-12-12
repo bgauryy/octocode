@@ -43,7 +43,7 @@ fn qualified_hints(out: &Value) -> Vec<&str> {
 
 /// The broadenSearch lead's rows.
 fn lead_rows(out: &Value) -> Vec<Value> {
-    checks::find_related_call(out, "astSearch", |input| {
+    checks::find_related_call(out, "structureSearch", |input| {
         input["queries"][0]["rule"].get("any").is_some()
     })
     .and_then(|call| call["input"]["queries"].as_array().cloned())
@@ -62,7 +62,7 @@ fn matched(root: &std::path::Path, path: &std::path::Path, pattern: &str) -> Val
 fn lead_count(root: &std::path::Path, rows: &[Value]) -> u64 {
     rows.iter()
         .map(|row| {
-            octocode_runtime_base::contracts::validate_query("astSearch", row.clone())
+            octocode_runtime_base::contracts::validate_query("structureSearch", row.clone())
                 .expect("a valid lead row");
             let listed = run(root, row.clone()).expect("lead runs");
             assert!(qualified_notes(&listed).is_empty(), "{listed}");
@@ -221,7 +221,7 @@ fn an_empty_page_explains_its_miss_and_counts_the_longer_spellings() {
         .flatten()
         .any(|diagnostic| diagnostic["code"] == "structural.pattern.exact");
     assert!(explained, "{out}");
-    let exact_lead = checks::find_related_call(&out, "astSearch", |input| {
+    let exact_lead = checks::find_related_call(&out, "structureSearch", |input| {
         input["queries"][0]["rule"].get("kind").is_some()
     });
     assert!(exact_lead.is_some(), "{out}");
@@ -291,6 +291,7 @@ fn a_file_without_a_source_is_unprobed_and_the_rest_still_count() {
         language: None,
         inferred: None,
         extensions: None,
+        only: Default::default(),
         parsers: Default::default(),
         compiled: Vec::new(),
         inline: None,
@@ -317,7 +318,7 @@ fn a_file_without_a_source_is_unprobed_and_the_rest_still_count() {
 /// note says only what is unknown and leads nowhere.
 #[test]
 fn the_note_states_unprobed_files_and_keeps_its_count() {
-    let query: octocode_contract_types::AstSearchQueryMatch0 =
+    let query: octocode_contract_types::StructureSearchQueryMatch =
         serde_json::from_value(json_fixture(
             r#"{
                 "operation": "match",
@@ -339,7 +340,7 @@ fn the_note_states_unprobed_files_and_keeps_its_count() {
         view: None,
         later: false,
     };
-    let explained = json_fixture(r#"{"kind": "related", "tool": "astSearch"}"#);
+    let explained = json_fixture(r#"{"kind": "related", "tool": "structureSearch"}"#);
     let mut out = json!({"calls": {"broadenSearch": explained}});
     miss(Some("a.rs:4"), vec![query]).attach(&mut out);
     let notes = qualified_notes(&out);
@@ -560,7 +561,7 @@ fn a_nested_bare_call_names_the_calls_on_a_receiver() {
 
 /// The lead of a rule whose `any` holds the pattern at `at`.
 fn lead_rows_at(out: &Value, at: &str) -> Vec<Value> {
-    checks::find_related_call(out, "astSearch", |input| {
+    checks::find_related_call(out, "structureSearch", |input| {
         input["queries"][0]["rule"]
             .pointer(at)
             .is_some_and(|holder| holder.get("any").is_some())
@@ -699,7 +700,7 @@ const CALLS_TS: &str = "function f(client: C) {\n  runTask(\"inside\");\n  clien
 fn a_lead_keeps_the_view_the_call_asked_for() {
     let root = Fixture::new();
     root.write("calls.ts", CALLS_TS);
-    for view in ["countMatches", "files"] {
+    for view in ["countMatches", "paths"] {
         let out = run(
             &root.0,
             json!({"operation":"match","path":root.0,"rule":{"pattern":"runTask($$$A)"},"view":view}),
@@ -708,7 +709,7 @@ fn a_lead_keeps_the_view_the_call_asked_for() {
         let rows = lead_rows(&out);
         assert_eq!(rows.len(), 1, "{out}");
         assert_eq!(rows[0]["view"], view, "{out}");
-        octocode_runtime_base::contracts::validate_query("astSearch", rows[0].clone())
+        octocode_runtime_base::contracts::validate_query("structureSearch", rows[0].clone())
             .expect("a valid lead row");
         let listed = run(&root.0, rows[0].clone()).expect("lead runs");
         let file = &listed["files"][0];

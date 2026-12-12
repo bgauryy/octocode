@@ -3,7 +3,7 @@
 //!
 //! An outcome depends on the file's bytes, the parser that reads it, the
 //! query, what the demand keeps (the caller's price is a function of the
-//! match and the caller's key), the byte and parse limits and the judge. It
+//! match and the caller's key), and the byte and parse limits. It
 //! is kept under all of them with the file's stamp, read before its bytes
 //! were, and only when that stamp was settled when the scan started
 //! ([`SourceStamp::settled_by`]), so any later write moves the stamp. An
@@ -41,14 +41,13 @@ pub(in crate::structural) struct Kept {
     settled_ns: u64,
 }
 
-/// What a scan's outcomes depend on besides each file: its query, its byte
-/// and parse limits, and whether a judge reads its sources.
+/// What a scan's outcomes depend on besides each file: its query and its
+/// byte and parse limits.
 pub(in crate::structural) struct Inputs<'a> {
     pub(in crate::structural) pattern: Option<&'a str>,
     pub(in crate::structural) rule: Option<&'a serde_json::Value>,
     pub(in crate::structural) max_file_bytes: u64,
     pub(in crate::structural) parse_budget: usize,
-    pub(in crate::structural) judged: bool,
 }
 
 impl Kept {
@@ -63,7 +62,9 @@ impl Kept {
         let demand = match demand {
             StructuralDemand::Matches => return None,
             StructuralDemand::Count | StructuralDemand::Exists => "count",
-            StructuralDemand::Priced(_) | StructuralDemand::Paged(..) => "priced",
+            StructuralDemand::Priced(_) => "priced",
+            // A paged window also keeps what naming each match adds.
+            StructuralDemand::Paged(..) => "named",
         };
         let query = serde_json::to_string(&(inputs.pattern, inputs.rule)).ok()?;
         let query = octocode_engine::digest::sha256(query.as_bytes());
@@ -73,11 +74,10 @@ impl Kept {
             .and_then(|since| u64::try_from(since.as_nanos()).ok())?;
         Some(Self {
             prefix: format!(
-                "{}:{caller}\0{demand}\0{query}\0{}\0{}\0{}",
+                "{}:{caller}\0{demand}\0{query}\0{}\0{}",
                 caller.len(),
                 inputs.max_file_bytes,
                 inputs.parse_budget,
-                inputs.judged
             ),
             settled_ns,
         })
@@ -145,6 +145,7 @@ impl Kept {
                 FileMatches::Priced(prices) => prices.len() * 4,
                 FileMatches::Held(_) | FileMatches::Counted(_) => 0,
             }
+            + copy.names.len() * std::mem::size_of::<crate::structural::types::MatchName>()
             + copy.source_sha256.as_ref().map_or(0, String::len)
             + copy
                 .diagnostics
@@ -185,6 +186,7 @@ fn copied(file: &StructuralSearchDetailedFileResult) -> Option<StructuralSearchD
         language_id: file.language_id.clone(),
         skipped_reason: file.skipped_reason.clone(),
         matches,
+        names: file.names.clone(),
         recovered: file.recovered,
         recovered_bodies: file.recovered_bodies.clone(),
         diagnostics: file.diagnostics.clone(),

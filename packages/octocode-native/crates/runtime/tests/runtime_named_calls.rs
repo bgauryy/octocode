@@ -174,14 +174,14 @@ async fn an_ast_exact_miss_carries_the_calls_its_recovery_names() {
     let runtime = workspace.runtime(&[]);
     let outcome = call(
         &runtime,
-        "astSearch",
+        "structureSearch",
         json!({"path": file, "operation": "match",
             "rule": {"pattern": "function target() { return 2; }"}}),
     )
     .await
     .expect("match");
     assert_eq!(row_status(&outcome), "empty", "{}", row_data(&outcome));
-    assert_names_and_carries(row_data(&outcome), "astSearch");
+    assert_names_and_carries(row_data(&outcome), "structureSearch");
     runtime.close().await;
 }
 

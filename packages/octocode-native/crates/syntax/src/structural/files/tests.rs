@@ -74,7 +74,6 @@ fn lpt_chunk_order_schedules_tail_large_ast_file_in_first_wave_with_exact_walk_o
             max_files: Some(600),
             skip_files: None,
             max_file_bytes: Some(8 * 1024 * 1024),
-            judge: None,
             global_ignore: Default::default(),
             kept: None,
         },

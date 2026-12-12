@@ -9,7 +9,7 @@ The grammar-free primitives: no Tree-sitter grammar or oxc parser links here (th
 | Dependency | Owned job |
 |---|---|
 | `aho-corasick` | Literal prescans for search classification |
-| `grep-matcher`, `grep-regex`, `grep-pcre2`, `grep-searcher` | In-process text search: the Rust-regex lane, the opt-in PCRE2 lane (`regexEngine:"pcre2"`), and per-file searching |
+| `grep-matcher`, `grep-regex`, `grep-pcre2`, `grep-searcher` | In-process text search: the Rust-regex lane, the opt-in PCRE2 lane (`localSearch` `-P`; `regexEngine:"pcre2"` on the read tools), and per-file searching |
 | `ignore`, `globset` | Gitignore-aware traversal (the local walk policy) and walk globs (`search/glob.rs`) |
 | `memchr`, `simdutf8` | Byte, newline, and SIMD UTF-8 validation across text search, source admission, and trigram indexing |
 | `crc32fast`, `zerocopy` | The trigram index's on-disk frame (`search/trigram_index/codec.rs`) |
@@ -121,7 +121,7 @@ It depends on no Octocode crate, so other projects can use it. Keep it that way.
 
 | Dependency | Owned job |
 |---|---|
-| `ignore` | Gitignore-aware walks for `astSearch` |
+| `ignore` | Gitignore-aware walks for `structureSearch` code shape |
 | `memchr` | Byte scans over source text |
 | `foldhash`, `rustc-hash` | Non-cryptographic internal sets and maps in AST matching |
 | `regex` | Native patterns |

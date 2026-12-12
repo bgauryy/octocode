@@ -1,6 +1,11 @@
 use super::*;
 use octocode_test_support::json_fixture;
 
+/// `count` paths as the `u64` a stated count holds.
+fn wide(count: usize) -> u64 {
+    u64::try_from(count).expect("a count fits u64")
+}
+
 /// A lead is the query's search, not the caller's words about it: the
 /// brief fields are the caller's to restate for the new call.
 #[test]
@@ -27,19 +32,23 @@ fn a_lead_repeats_the_search_without_the_callers_brief() {
 /// walk was whole, so nothing is partial.
 #[test]
 fn every_tool_discloses_skipped_paths_in_one_shape() {
-    assert_eq!(unsearched(&[]), None);
-    let said = unsearched(&[Cause::Ignored, Cause::DefaultExcluded]).expect("said");
+    assert_eq!(unsearched(ToolId::StructureSearch, &[]), None);
+    let said = unsearched(
+        ToolId::StructureSearch,
+        &[Cause::Ignored, Cause::DefaultExcluded],
+    )
+    .expect("said");
     assert_eq!(said.causes, [Cause::Ignored, Cause::DefaultExcluded]);
     assert!(said.text.contains("skippedPaths"), "{}", said.text);
     for cause in &said.causes {
-        let (field, value) = cause.flag();
+        let (field, value) = cause.flag(ToolId::StructureSearch);
         assert!(
             said.text.contains(&format!("{field}:{value}")),
             "{}",
             said.text
         );
     }
-    let (hidden, _) = Cause::Hidden.flag();
+    let (hidden, _) = Cause::Hidden.flag(ToolId::StructureSearch);
     assert!(!said.text.contains(hidden), "{}", said.text);
     let mut out = serde_json::json!({});
     attach(
@@ -106,16 +115,38 @@ fn every_tool_discloses_skipped_paths_in_one_shape() {
 #[test]
 fn a_ledger_is_disclosed_by_its_counts() {
     let mut walked = octocode_runtime_base::policy::discovery::WalkSkips::default();
-    assert_eq!(unsearched_ledger(&walked), None);
+    assert_eq!(unsearched_ledger(ToolId::StructureSearch, &walked), None);
     walked.ignored.insert("target/".to_owned());
     walked.ignored_excluded = true;
     walked.hidden.insert(".notes/".to_owned());
-    let said = unsearched_ledger(&walked).expect("said");
+    let said = unsearched_ledger(ToolId::StructureSearch, &walked).expect("said");
     assert_eq!(
         said.causes,
         [Cause::Ignored, Cause::Hidden, Cause::DefaultExcluded]
     );
-    assert_eq!(Some(&said), unsearched(&said.causes).as_ref());
+    assert_eq!(
+        Some(&said),
+        unsearched(ToolId::StructureSearch, &said.causes).as_ref()
+    );
+}
+
+/// A tool whose query has no `defaultExcludes` lifts its default prune with
+/// `includeIgnored`, as ripgrep's `--no-ignore` does, and a tool written as
+/// one command names that flag as its command writes it, once.
+#[test]
+fn a_tool_without_default_excludes_lifts_its_prune_with_include_ignored() {
+    assert!(!octocode_runtime_base::contracts::query_declares(
+        ToolId::LocalSearch,
+        "defaultExcludes"
+    ));
+    let causes = [Cause::Ignored, Cause::DefaultExcluded];
+    let said = unsearched(ToolId::LocalSearch, &causes).expect("said");
+    assert_eq!(said.text.matches("--no-ignore").count(), 1, "{}", said.text);
+    assert!(!said.text.contains("defaultExcludes"), "{}", said.text);
+    let query = json_fixture(r#"{"path": "src", "matchString": ["needle"]}"#);
+    let row = &lead(ToolId::LocalSearch, &query, &[Cause::DefaultExcluded])["input"]["queries"][0];
+    assert_eq!(row["includeIgnored"], true, "{row}");
+    assert!(row.get("defaultExcludes").is_none(), "{row}");
 }
 
 /// Final round, item 4: a skip's disclosure quotes the walk's path and
@@ -170,8 +201,8 @@ fn withheld_entries_stay_one_counted_entry_per_holding_directory() {
             .entries
             .iter()
             .filter(|entry| entry.reason.as_deref() == Some(reason))
-            .map(|entry| entry.count.unwrap_or(1))
-            .sum::<i64>()
+            .map(counted)
+            .sum::<u64>()
     };
     let grouped = skipped_paths(entries.clone(), false, false)
         .expect("valid")
@@ -183,14 +214,20 @@ fn withheld_entries_stay_one_counted_entry_per_holding_directory() {
         .collect::<Vec<_>>();
     let mut held = credentials
         .iter()
-        .map(|entry| (entry.path.as_str().to_owned(), entry.count))
+        .map(|entry| {
+            (
+                entry.path.as_str().to_owned(),
+                entry.count.map(NonZeroU64::get),
+            )
+        })
         .collect::<Vec<_>>();
     held.sort();
+    // A withheld entry states its count, one included.
     assert_eq!(
         held,
         [
-            ("/w/ext/a".to_owned(), None),
-            ("/w/ext/a/e".to_owned(), None),
+            ("/w/ext/a".to_owned(), Some(1)),
+            ("/w/ext/a/e".to_owned(), Some(1)),
             ("/w/ext/b/c".to_owned(), Some(3)),
         ],
         "{grouped:?}"
@@ -211,11 +248,160 @@ fn withheld_entries_stay_one_counted_entry_per_holding_directory() {
         let written = entries
             .iter()
             .filter(|entry| entry.reason.as_deref() == Some(reason))
-            .map(|entry| saturating_i64(entry.count))
-            .sum::<i64>();
+            .map(|entry| wide(entry.count))
+            .sum::<u64>();
         assert_eq!(total(&grouped, reason), written, "{reason}: {grouped:?}");
         assert_eq!(total(&every, reason), written, "{reason}: {every:?}");
     }
+}
+
+/// Past [`NAMED_TOP`] holding directories of one reason, a page names the
+/// ones holding the most and folds the rest into one entry at the deepest
+/// directory holding them all, their count summed: every withheld file is
+/// still counted, none is named, and a monorepo's page is not spent on its
+/// holders.
+#[test]
+fn withheld_holders_past_the_cap_fold_into_one_counted_entry() {
+    let withheld = |path: String, count: usize| SkippedEntry {
+        path,
+        cause: SkippedPathCause::Withheld,
+        reason: Some("credential file".to_owned()),
+        count,
+    };
+    let holders = NAMED_TOP + 5;
+    // Holder `i` holds `i + 1` files: the last NAMED_TOP hold the most.
+    let entries = (0..holders)
+        .map(|i| withheld(format!("/w/pkg/m{i:02}"), i + 1))
+        .chain([SkippedEntry {
+            path: "/w/link".to_owned(),
+            cause: SkippedPathCause::Withheld,
+            reason: Some("symlink not followed".to_owned()),
+            count: 1,
+        }])
+        .collect::<Vec<_>>();
+    let written = (1..=holders).sum::<usize>();
+    let grouped = skipped_paths(entries.clone(), false, false)
+        .expect("valid")
+        .expect("entries");
+    let credentials = grouped
+        .entries
+        .iter()
+        .filter(|entry| entry.reason.as_deref() == Some("credential file"))
+        .collect::<Vec<_>>();
+    assert_eq!(credentials.len(), NAMED_TOP + 1, "{grouped:?}");
+    let named = credentials
+        .iter()
+        .filter(|entry| entry.path.as_str() != "/w/pkg")
+        .map(|entry| entry.path.as_str().to_owned())
+        .collect::<std::collections::BTreeSet<_>>();
+    let fullest = (holders - NAMED_TOP..holders)
+        .map(|i| format!("/w/pkg/m{i:02}"))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(named, fullest, "{grouped:?}");
+    let folded = credentials
+        .iter()
+        .find(|entry| entry.path.as_str() == "/w/pkg")
+        .expect("the rest, at the directory holding them all");
+    assert_eq!(
+        folded.count,
+        NonZeroU64::new(wide((1..=holders - NAMED_TOP).sum::<usize>())),
+        "{grouped:?}"
+    );
+    let total = credentials.iter().map(|entry| counted(entry)).sum::<u64>();
+    assert_eq!(total, wide(written), "{grouped:?}");
+    assert!(
+        grouped
+            .entries
+            .iter()
+            .any(|entry| entry.reason.as_deref() == Some("symlink not followed")),
+        "another reason keeps its own entry: {grouped:?}"
+    );
+    let every = skipped_paths(entries.clone(), true, false)
+        .expect("valid")
+        .expect("entries");
+    assert_eq!(every.entries.len(), entries.len(), "{every:?}");
+}
+
+/// A withheld entry states how many entries the path policy withheld at
+/// its path, one included: its path is the directory holding them, so a
+/// lone withheld file without a count reads as that directory withheld.
+/// Folded past [`NAMED_TOP`] or not, with every path kept or not, the
+/// stated counts sum to the entries withheld. Every other cause states a
+/// count only for several paths.
+#[test]
+fn a_withheld_entry_always_states_how_many_it_holds() {
+    let entry = |path: String, cause, count: usize| SkippedEntry {
+        path,
+        cause,
+        reason: Some("credential file".to_owned()),
+        count,
+    };
+    for every_path in [false, true] {
+        for counts in [vec![1], vec![2], vec![1, 3], vec![1; NAMED_TOP + 2]] {
+            let entries = counts
+                .iter()
+                .enumerate()
+                .map(|(i, count)| entry(format!("/w/m{i:02}"), SkippedPathCause::Withheld, *count))
+                .collect::<Vec<_>>();
+            let shown = skipped_paths(entries, every_path, false)
+                .expect("valid")
+                .expect("entries");
+            let stated = shown
+                .entries
+                .iter()
+                .map(|entry| {
+                    entry
+                        .count
+                        .expect("a withheld entry states its count")
+                        .get()
+                })
+                .sum::<u64>();
+            let withheld = wide(counts.iter().sum::<usize>());
+            assert_eq!(stated, withheld, "{every_path} {counts:?}: {shown:?}");
+        }
+    }
+    let hidden = skipped_paths(
+        [entry("/w/.h".to_owned(), SkippedPathCause::Hidden, 1)],
+        false,
+        false,
+    )
+    .expect("valid")
+    .expect("entries");
+    assert!(
+        hidden
+            .entries
+            .iter()
+            .all(|entry| entry.count.is_none_or(|count| count.get() > 1)),
+        "{hidden:?}"
+    );
+}
+
+/// A named holder at the directory the fold lands on takes the folded
+/// count: one entry per directory and reason, every file still counted.
+#[test]
+fn a_fold_onto_a_named_holder_is_one_entry() {
+    let withheld = |path: String, count: usize| SkippedEntry {
+        path,
+        cause: SkippedPathCause::Withheld,
+        reason: Some("credential file".to_owned()),
+        count,
+    };
+    // The root holds the most, so it is named; the rest share only the root.
+    let entries = std::iter::once(withheld("/w".to_owned(), 50))
+        .chain((0..NAMED_TOP + 3).map(|i| withheld(format!("/w/m{i:02}"), 1)))
+        .collect::<Vec<_>>();
+    let grouped = skipped_paths(entries.clone(), false, false)
+        .expect("valid")
+        .expect("entries");
+    let at_root = grouped
+        .entries
+        .iter()
+        .filter(|entry| entry.path.as_str() == "/w")
+        .collect::<Vec<_>>();
+    assert_eq!(at_root.len(), 1, "{grouped:?}");
+    assert_eq!(grouped.entries.len(), NAMED_TOP, "{grouped:?}");
+    let total = grouped.entries.iter().map(counted).sum::<u64>();
+    assert_eq!(total, 50 + wide(NAMED_TOP + 3), "{grouped:?}");
 }
 
 /// `sampled` says the walk did not finish, whatever was collapsed: an
@@ -300,7 +486,13 @@ fn a_group_of_several_paths_names_the_directory_holding_them() {
     let listed = shown
         .entries
         .iter()
-        .map(|entry| (entry.cause, entry.path.as_str(), entry.count))
+        .map(|entry| {
+            (
+                entry.cause,
+                entry.path.as_str(),
+                entry.count.map(NonZeroU64::get),
+            )
+        })
         .collect::<Vec<_>>();
     assert_eq!(
         listed,
@@ -338,7 +530,7 @@ fn default_excluded_entries_name_their_rule() {
             (
                 entry.path.as_str(),
                 entry.reason.as_deref().unwrap_or_default(),
-                entry.count,
+                entry.count.map(NonZeroU64::get),
             )
         })
         .collect::<Vec<_>>();
@@ -372,7 +564,7 @@ fn many_unparsed_files_group_by_type() {
         .expect("paths")
         .expect("some");
     assert_eq!(many.entries.len(), 1, "{:?}", many.entries);
-    assert_eq!(many.entries[0].count, Some(25));
+    assert_eq!(many.entries[0].count, NonZeroU64::new(25));
     assert_eq!(many.entries[0].path.as_str(), "/w/data");
 }
 
@@ -428,13 +620,7 @@ fn a_spread_cause_is_named_per_top_directory() {
     let entries = shown
         .entries
         .iter()
-        .map(|entry| {
-            (
-                entry.path.as_str().to_owned(),
-                entry.cause,
-                entry.count.unwrap_or(1),
-            )
-        })
+        .map(|entry| (entry.path.as_str().to_owned(), entry.cause, counted(entry)))
         .collect::<Vec<_>>();
     assert_eq!(
         entries,
@@ -511,5 +697,5 @@ fn a_scoped_disclosure_names_the_fullest_entries_up_to_its_cap() {
     assert_eq!(named, fullest, "{shown:?}");
     let rest = &shown.entries[NAMED_TOP];
     assert_eq!(rest.path.as_str(), root.to_string_lossy());
-    assert_eq!(rest.count, Some(4), "{shown:?}");
+    assert_eq!(rest.count, NonZeroU64::new(4), "{shown:?}");
 }

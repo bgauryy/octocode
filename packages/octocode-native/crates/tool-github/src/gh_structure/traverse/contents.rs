@@ -438,9 +438,10 @@ fn folder_reference(at: &Listing<'_>, path: &str) -> String {
 /// 404), before any Contents read of it: a Contents read of a link to a file
 /// answers the target's bytes. The deepest folder above it whose tree
 /// answers names the next entry on its path. A file, link or submodule at
-/// the root is refused as no directory, unread. The Contents read goes ahead
+/// the root is refused as no directory, unread; one its own parent's whole
+/// tree does not list is missing, unasked. The Contents read goes ahead
 /// only where it answers no file's bytes: a directory's listing, or GitHub's
-/// not-found for a path that is absent or lies below a file or link. With no
+/// not-found for a path below a missing folder, a file or a link. With no
 /// tree above it, or a folder on its path that answers no tree, nothing says
 /// the root is no link, and it is not read. The commit tree's not-found or
 /// upstream failure stays visible to the caller when no ancestor answers.
@@ -483,6 +484,12 @@ async fn untreed_root(
                     Err(not_a_directory(path, git_kind(entry)))
                 }
                 Some(entry) if deeper && entry.kind == "tree" => Err(unchecked_root(path)),
+                // The root's own parent folder is whole and lists no such
+                // name: GitHub's not-found is known, so it is not asked for.
+                None if !deeper => Err(ProviderError {
+                    status: Some(404),
+                    ..ProviderError::new(ProviderErrorKind::NotFound, "Not Found")
+                }),
                 _ => Ok(()),
             };
         }

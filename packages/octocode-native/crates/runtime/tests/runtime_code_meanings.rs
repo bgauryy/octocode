@@ -17,7 +17,7 @@ async fn a_fired_reason_is_its_code_and_no_response_explains_it() {
     let fired = runtime
         .run(
             "fired".into(),
-            "astSearch".into(),
+            "structureSearch".into(),
             json!({"queries":[row("broken/a.ts"),row("broken/b.ts")]}),
         )
         .await
@@ -40,7 +40,7 @@ async fn a_fired_reason_is_its_code_and_no_response_explains_it() {
     let clean = runtime
         .run(
             "clean".into(),
-            "astSearch".into(),
+            "structureSearch".into(),
             json!({"queries":[row("clean/c.ts")]}),
         )
         .await

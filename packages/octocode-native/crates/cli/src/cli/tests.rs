@@ -439,6 +439,34 @@ fn tool_input_reads_a_file_and_rejects_bad_json() {
     );
 }
 
+/// A tool whose query is one command line (core's `textQuery`) takes that
+/// line as the query: `localSearch 'rg -c -F name src'` is the one row
+/// holding it. A JSON envelope still reads as JSON, and every other tool
+/// takes only JSON.
+#[test]
+fn a_text_query_tool_takes_its_command_line_as_the_query() {
+    let field = octocode_runtime_base::contracts::text_query::field(
+        octocode_runtime_base::id::ToolId::LocalSearch,
+    )
+    .expect("localSearch reads a command line");
+    let call = |tool: &str, query: &str| {
+        let args = super::commands::ToolArgs {
+            args: vec![query.to_owned()],
+            input: None,
+            content_stdin: false,
+            all_pages: false,
+        };
+        super::tool_call::tool_input(tool, &args)
+    };
+    assert_eq!(
+        call("localSearch", "rg -c -F NewRegistry src"),
+        Ok(json!({"queries": [{field: "rg -c -F NewRegistry src"}]}))
+    );
+    let envelope = json!({"queries": [{field: "rg -l needle"}]});
+    assert_eq!(call("localSearch", &envelope.to_string()), Ok(envelope));
+    assert!(call("structureSearch", "rg needle").is_err_and(|e| e.starts_with("Invalid JSON")));
+}
+
 /// A usage line names the command that serves the tool: `octocode-mcp` for
 /// the research tools, `octocode-graph` for the graph tools.
 #[test]
@@ -455,7 +483,7 @@ fn a_missing_query_names_the_cli_that_serves_the_tool() {
     ] {
         let error = super::tool_call::tool_input(tool, &missing).expect_err("no query");
         assert!(
-            error.contains(&format!("Usage: {cli} {tool} '<json>'")),
+            error.contains(&format!("Usage: {cli} {tool} '<")),
             "{error}"
         );
     }

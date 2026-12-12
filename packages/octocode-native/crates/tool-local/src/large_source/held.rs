@@ -16,6 +16,19 @@ pub(super) struct Want {
     pub(super) room: usize,
 }
 
+impl Want {
+    /// Line `line` with no byte of it held: what a pass that only proves its
+    /// source asks for.
+    pub(super) fn probe(line: usize) -> Self {
+        Self {
+            first: line,
+            last: line,
+            from: 0,
+            room: 0,
+        }
+    }
+}
+
 #[cfg(test)]
 impl Want {
     pub(super) fn lines(first: usize, last: usize) -> Self {
@@ -110,6 +123,11 @@ pub(super) struct Held {
 }
 
 impl Held {
+    /// The source byte its requested lines start at; `None` while it saw none.
+    pub(super) fn source_start(&self) -> Option<usize> {
+        self.range.as_ref().map(|range| range.start)
+    }
+
     fn new(want: Want) -> Self {
         Self {
             first: want.first,

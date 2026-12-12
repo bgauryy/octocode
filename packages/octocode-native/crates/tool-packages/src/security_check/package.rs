@@ -14,8 +14,8 @@ use super::update::{self, Latest};
 use super::upgrade;
 use crate::artifact::query::artifact_type;
 use crate::artifact::{
-    ArtifactError, ArtifactItem, ArtifactProviderContext, ArtifactProviderPage, Pin, exact_pins,
-    execute_artifact, lookalike,
+    ArtifactError, ArtifactItem, ArtifactProviderContext, ArtifactProviderPage, Pin, VersionSpec,
+    exact_pins, execute_artifact, lookalike, lookup_text, order_of, spec_of,
 };
 use octocode_contract_types::{ArtifactSearchQuery, ErrorCode, SecurityCheckView};
 use octocode_runtime_base::id::ToolId;
@@ -108,7 +108,14 @@ async fn target_of(
             Confirmed {
                 ecosystem: package.ecosystem,
                 name: package.name.to_owned(),
-                version: package.version.map(str::to_owned),
+                version: match registry_kind(package) {
+                    // The version the registry answered the first page with.
+                    Some(_) => package
+                        .version
+                        .filter(|version| !ecosystem::names_branch(package.ecosystem, version))
+                        .map(str::to_owned),
+                    None => one_version(package),
+                },
                 resume: Some(token.to_owned()),
                 release: package.release.map(str::to_owned),
                 import: None,
@@ -1108,12 +1115,13 @@ async fn confirm(
 ) -> Result<(Confirmed, Notes), ArtifactError> {
     let name = package.name;
     let Some(kind) = ecosystem::registry(package.ecosystem)? else {
-        // No registry reads this ecosystem: OSV hears the name as given.
+        // No registry reads this ecosystem: OSV hears the name as given,
+        // and a version only where the request names one.
         return Ok((
             Confirmed {
                 ecosystem: package.ecosystem,
                 name: name.to_owned(),
-                version: package.version.map(str::to_owned),
+                version: one_version(package),
                 resume: None,
                 release: package.release.map(str::to_owned),
                 import: None,
@@ -1181,7 +1189,8 @@ async fn confirm(
             Confirmed {
                 ecosystem: package.ecosystem,
                 name: name.to_owned(),
-                version: package.version.map(str::to_owned),
+                // No release list resolves a range or a tag here.
+                version: one_version(package),
                 resume: None,
                 release: package.release.map(str::to_owned),
                 import: None,
@@ -1200,7 +1209,10 @@ async fn confirm(
         Confirmed {
             ecosystem: package.ecosystem,
             name: source_name(artifact),
-            version: artifact.version.clone(),
+            version: artifact
+                .version
+                .clone()
+                .filter(|version| !ecosystem::names_branch(package.ecosystem, version)),
             resume: None,
             release: package.release.map(str::to_owned),
             import: go_import(artifact),
@@ -1278,7 +1290,7 @@ fn resolve_query(
         "packageName": name,
     });
     if let Some(version) = version {
-        resolve["version"] = json!(version);
+        resolve["version"] = json!(lookup_text(kind, version));
     }
     let resolve =
         octocode_runtime_base::contracts::validate_query(ToolId::ArtifactSearch.as_str(), resolve)
@@ -1486,20 +1498,18 @@ fn facts_count(results: &[SourceResult]) -> usize {
     answer::Facts::of(results).count
 }
 
-/// A requested version that is a range (`^4.17.0`, `>=1, <2`, `4.x`) resolves
-/// to one version, its newest match: the rest of the range was not checked,
-/// and the answer says only that version's verdict.
-fn range_warning(requested: Option<&str>, resolved: Option<&str>) -> Option<String> {
-    let (requested, resolved) = (requested?, resolved?);
-    let ranged = requested != resolved
-        && (requested.contains(['^', '~', '<', '>', '*', '|', ',', ' '])
-            || requested
-                .split('.')
-                .any(|part| part.eq_ignore_ascii_case("x")));
-    ranged.then(|| {
-        format!(
-            "version {requested} is a range: only {resolved}, its newest match, was checked; lower versions in the range were not. Name one exact version to check it."
-        )
+/// The registry that resolved `package`'s version; `None` where none reads it.
+fn registry_kind(package: &Package<'_>) -> Option<octocode_contract_types::ArtifactType> {
+    ecosystem::registry(package.ecosystem).ok().flatten()
+}
+
+/// The one version the request names ([`ecosystem::one_version`]), for a name
+/// or a version no registry confirmed. `None` also for a text the registry's
+/// order does not read: OSV answers such a "version" with every advisory it
+/// cannot compare, which is no verdict.
+fn one_version(package: &Package<'_>) -> Option<String> {
+    ecosystem::one_version(package.ecosystem, package.version?).filter(|version| {
+        registry_kind(package).is_none_or(|kind| (order_of(kind).cmp)(version, version).is_some())
     })
 }
 
@@ -1535,15 +1545,14 @@ async fn ask_unlisted(
     net: &Net<'_>,
 ) -> (Confirmed, Vec<SourceResult>) {
     let finished = |results: &[SourceResult]| results.iter().all(|result| result.resume.is_none());
-    let requested = package
-        .version
-        .filter(|_| notes.absent.is_some() && confirmed.version.is_none());
+    let requested =
+        one_version(package).filter(|_| notes.absent.is_some() && confirmed.version.is_none());
     let known = results.iter().any(|result| !result.advisories.is_empty());
     let Some(requested) = requested.filter(|_| finished(&results) && known) else {
         return (confirmed, results);
     };
     let asked = Confirmed {
-        version: Some(requested.to_owned()),
+        version: Some(requested),
         ..confirmed.clone()
     };
     match ask_all(&Target::Package(asked.clone()), net).await {
@@ -1594,7 +1603,12 @@ fn respond(
     facts.upgrade_to = upgrade.to.as_deref();
     facts.upgrade_note = upgrade.note.as_deref();
     facts.version_evaluated = version.is_some();
-    facts.all_versions = notes.unconfirmed && version.is_none();
+    facts.branch = version.is_none()
+        && notes.absent.is_none()
+        && package
+            .version
+            .is_some_and(|version| ecosystem::names_branch(package.ecosystem, version));
+    facts.all_versions = (notes.unconfirmed || facts.branch) && version.is_none();
     facts.release_named = notes.release_named;
     facts.release_unmatched =
         confirmed.release.is_some() && facts.count == 0 && !notes.release_named;
@@ -1607,12 +1621,24 @@ fn respond(
     if version.is_none()
         && let Some(requested) = package.version
     {
-        facts.unregistered = Some((requested, listing_version(results, requested)));
+        let named = one_version(package).unwrap_or_else(|| requested.to_owned());
+        facts.unregistered = Some((requested, listing_version(results, &named)));
         facts.unregistered_clear = notes.unlisted_clear;
     }
     facts.unregistered_name = notes
         .unregistered_name
         .map(crate::artifact::query::artifact_type::as_str);
+    facts.range = package
+        .version
+        .map(str::trim)
+        .filter(|_| version.is_some() && !notes.unlisted)
+        .filter(|requested| {
+            registry_kind(package)
+                .is_some_and(|kind| matches!(spec_of(kind, requested), VersionSpec::Range(_)))
+        });
+    facts.unresolved = package
+        .version
+        .filter(|_| version.is_none() && (notes.unconfirmed || facts.branch));
     let (mut data, answer) = answer::lead(&target, &facts);
     data["packageName"] = json!(name);
     match version {
@@ -1620,7 +1646,8 @@ fn respond(
         // is the registry's, and this field says so.
         Some(_) if notes.unlisted => data["versionListed"] = json!(false),
         Some(version) => data["version"] = json!(version),
-        None if notes.unconfirmed => {}
+        // Said in the answer: the text asked names no one version.
+        None if facts.all_versions => {}
         None => data["versionEvaluated"] = json!(false),
     }
     if notes.unconfirmed {
@@ -1682,7 +1709,12 @@ fn respond(
     paging::push_warnings(&mut data, notes.prerelease_warning);
     // Stated once per call however many rows it holds for.
     paging::push_warnings(&mut data, answer::unconfirmed_warning(&facts));
-    paging::push_warnings(&mut data, range_warning(package.version, version));
+    paging::push_warnings(
+        &mut data,
+        package.version.zip(version).and_then(|(requested, read)| {
+            ecosystem::reading_of(package.ecosystem, requested, read)
+        }),
+    );
     // A distribution matches versions per release: with none given, OSV's
     // answer counts what every release lists for the version.
     if confirmed.release.is_none()
@@ -1754,7 +1786,7 @@ fn respond(
         }
     }
     if let Some(resume) = results.iter().find_map(|result| result.resume.as_ref()) {
-        let mut next = package_row(package, name, version);
+        let mut next = package_row(package, name, version.or(facts.unresolved));
         summary::carry(package.view, &mut next);
         next.insert("resume".into(), json!(resume.token));
         octocode_runtime_base::response::collection::insert_row_walk(

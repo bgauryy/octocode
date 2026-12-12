@@ -155,7 +155,7 @@ fn more_cases(dir: &str) -> Vec<Case> {
             ),
         ),
         (
-            ToolId::AstSearch,
+            ToolId::StructureSearch,
             json!({"queries":[{"path":format!("{dir}/follow.rs"),"operation":"symbols"}]}),
             one(json_fixture(
                 r#"{
@@ -193,12 +193,12 @@ fn more_cases(dir: &str) -> Vec<Case> {
             )),
         ),
         (
-            ToolId::AstSearch,
+            ToolId::StructureSearch,
             json!({"queries":[{"path":format!("{dir}/follow.rs"),"operation":"syntaxTree"}]}),
             one(
                 json!({"nodes":[{"node":"0 source_file 1:1-133:1"},{"node":"1 use_declaration 1:1-1:18 ^0"},
                 {"node":"2 argument:scoped_identifier 1:5-1:17 ^1"}],
-                "next":next("astSearch","cursor2.tree-nodes")}),
+                "next":next("structureSearch","cursor2.tree-nodes")}),
             ),
         ),
         (

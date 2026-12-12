@@ -50,6 +50,10 @@ pub enum ErrorKind {
 /// The message of clangd's `invalid AST` error (see [`RpcError::is_invalid_ast`]).
 const INVALID_AST_MESSAGE: &str = "invalid AST";
 
+/// What gopls's answer for a file no package holds starts with, before the
+/// file's URI.
+const NO_PACKAGE_PREFIX: &str = "no package metadata for file ";
+
 /// A JSON-RPC `ResponseError` (`{code, message, data?}`) returned by a peer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RpcError {
@@ -92,6 +96,16 @@ impl RpcError {
     /// replies `-32001` (UnknownErrorCode) with this exact message.
     pub fn is_invalid_ast(&self) -> bool {
         self.code == ErrorCode::UnknownErrorCode && self.message == INVALID_AST_MESSAGE
+    }
+
+    /// `true` for gopls's answer when no package of its loaded workspace
+    /// holds the document: its build constraints exclude it under the
+    /// server's build flags, or it lies outside every module. gopls answers
+    /// only after loading the file's metadata, so asking again repeats it.
+    /// LSP has no code for it: gopls replies code 0 with this message and
+    /// the file's URI.
+    pub fn is_outside_every_package(&self) -> bool {
+        self.code == ErrorCode::Other(0) && self.message.starts_with(NO_PACKAGE_PREFIX)
     }
 
     /// `true` when the request may be re-sent as-is: ContentModified always;

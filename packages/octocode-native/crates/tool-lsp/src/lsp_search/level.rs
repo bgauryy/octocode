@@ -157,8 +157,13 @@ fn clean_analysis(context: &Value) -> bool {
 }
 
 /// How to install the server a failed row's receipt names, as a warning;
-/// `None` when the catalog knows no hint or `error` already states it.
+/// `None` when the catalog knows no hint, `error` already states it, or
+/// `error` is the failure of a server that was launched (an installed server
+/// that fails says what to run in its own words).
 pub(super) fn install_hint(receipt: Option<&Value>, error: &str) -> Option<String> {
+    if octocode_lsp::config::failure_after_launch(error) {
+        return None;
+    }
     let command = receipt?.get("command").and_then(Value::as_str)?;
     let name = std::path::Path::new(command)
         .file_name()

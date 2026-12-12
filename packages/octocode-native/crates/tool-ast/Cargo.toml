@@ -6,7 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Octocode astSearch"
+description = "Octocode structureSearch code shape: match, syntaxTree, symbols"
 autobins = false
 autotests = false
 autoexamples = false
@@ -31,7 +31,7 @@ memchr = { workspace = true }
 regex = { workspace = true }
 foldhash = { workspace = true }
 rustc-hash = { workspace = true }
-# `.gitignore` matching for astSearch file walks (already in the tree via the engine).
+# `.gitignore` matching for structureSearch code-shape file walks (already in the tree via the engine).
 ignore = { workspace = true }
 octocode-engine = { path = "../engine" }
 octocode-syntax = { path = "../syntax" }

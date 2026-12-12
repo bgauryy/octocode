@@ -1,7 +1,7 @@
-use octocode_contract_types::AstSearchQuery;
-use octocode_contract_types::AstSearchQueryMatch0;
-use octocode_contract_types::AstSearchQueryMatchView;
-use octocode_contract_types::AstSearchSort;
+use octocode_contract_types::AstMatchSort;
+use octocode_contract_types::{
+    StructureSearchQuery, StructureSearchQueryMatch, StructureSearchQueryMatchPaths,
+};
 use octocode_engine::num::saturating_u32;
 use octocode_tools_shared::variant_field::non_empty;
 use serde_json::Value;
@@ -22,14 +22,14 @@ pub(super) enum Move {
 /// A `match` query in its content or summary view.
 #[derive(Clone, Copy, Debug)]
 pub enum MatchQuery<'a> {
-    Content(&'a AstSearchQueryMatch0),
-    Summary(&'a AstSearchQueryMatchView),
+    Content(&'a StructureSearchQueryMatch),
+    Summary(&'a StructureSearchQueryMatchPaths),
 }
 
 /// A `match` query the runtime owns, in either form.
 pub(super) enum OwnedMatch {
-    Content(AstSearchQueryMatch0),
-    Summary(AstSearchQueryMatchView),
+    Content(StructureSearchQueryMatch),
+    Summary(StructureSearchQueryMatchPaths),
 }
 
 impl OwnedMatch {
@@ -107,15 +107,15 @@ fn collect_patterns(rule: &Value, at: &str, found: &mut Vec<RulePattern>) {
 macro_rules! either_form {
     ($query:expr, $field:ident => $value:expr) => {
         octocode_tools_shared::variant_field::variant_field!($query, newtype [
-            MatchQuery::Content => AstSearchQueryMatch0,
-            MatchQuery::Summary => AstSearchQueryMatchView,
+            MatchQuery::Content => StructureSearchQueryMatch,
+            MatchQuery::Summary => StructureSearchQueryMatchPaths,
         ] $field => $value)
     };
 }
 
 /// The wire rule as the JSON object the engine decodes. The typed rule holds
 /// only serializable data, so it always converts.
-fn to_rule_value(rule: &octocode_contract_types::AstSearchRule) -> Value {
+fn to_rule_value(rule: &octocode_contract_types::AstRule) -> Value {
     serde_json::to_value(rule).unwrap_or(Value::Null)
 }
 
@@ -154,6 +154,10 @@ impl<'a> MatchQuery<'a> {
     pub fn include(self) -> Option<Vec<String>> {
         either_form!(self, include => non_empty(include))
     }
+    /// The `extensions` a searched file has one of.
+    pub(super) fn extensions(self) -> super::super::extension_filter::ExtensionFilter {
+        either_form!(self, extensions => super::super::extension_filter::ExtensionFilter::of(extensions))
+    }
     pub fn exclude(self) -> Option<Vec<String>> {
         either_form!(self, exclude => non_empty(exclude))
     }
@@ -174,8 +178,8 @@ impl<'a> MatchQuery<'a> {
         // The typed sort always holds its order: the key's own when omitted.
         either_form!(self, sort => Some(
             match sort {
-                AstSearchSort::Ascending(named) => named.order,
-                AstSearchSort::Descending(measure) => measure.order,
+                AstMatchSort::Ascending(named) => named.order,
+                AstMatchSort::Descending(measure) => measure.order,
             } == octocode_contract_types::SortOrder::Desc
         ))
     }
@@ -209,8 +213,8 @@ impl<'a> MatchQuery<'a> {
     pub fn sort(self) -> Option<&'static str> {
         // Each form holds one key: names ascend, the match count descends.
         either_form!(self, sort => Some(match sort {
-            AstSearchSort::Ascending(_) => "path",
-            AstSearchSort::Descending(_) => "matchCount",
+            AstMatchSort::Ascending(_) => "path",
+            AstMatchSort::Descending(_) => "matchCount",
         }))
     }
     pub fn result_view(self) -> Option<String> {
@@ -236,17 +240,17 @@ impl<'a> MatchQuery<'a> {
         either_form!(self, snapshot => snapshot.as_ref().map(ToString::to_string))
     }
     /// The query as a continuation copies it.
-    pub(super) fn query(self) -> AstSearchQuery {
+    pub(super) fn query(self) -> StructureSearchQuery {
         match self {
-            Self::Content(query) => AstSearchQuery::Match0(query.clone()),
-            Self::Summary(query) => AstSearchQuery::MatchView(query.clone()),
+            Self::Content(query) => StructureSearchQuery::Match(query.clone()),
+            Self::Summary(query) => StructureSearchQuery::MatchPaths(query.clone()),
         }
     }
 
     /// This query moved to `to`, bound to the `snapshot` its pages share, or
     /// for a scan window to what the windows before it listed; `None` when
     /// `snapshot` is no valid token.
-    pub(super) fn moved(self, to: Move, snapshot: &str) -> Option<AstSearchQuery> {
+    pub(super) fn moved(self, to: Move, snapshot: &str) -> Option<StructureSearchQuery> {
         let snapshot = Some(snapshot.parse().ok()?);
         // A page after the walk's first fills the budget: `limit` sized
         // page 1 only.
@@ -271,8 +275,8 @@ impl<'a> MatchQuery<'a> {
             }};
         }
         match self {
-            Self::Content(query) => moved!(query, AstSearchQuery::Match0),
-            Self::Summary(query) => moved!(query, AstSearchQuery::MatchView),
+            Self::Content(query) => moved!(query, StructureSearchQuery::Match),
+            Self::Summary(query) => moved!(query, StructureSearchQuery::MatchPaths),
         }
     }
 

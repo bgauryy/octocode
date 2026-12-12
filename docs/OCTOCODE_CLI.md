@@ -21,12 +21,13 @@ GitHub code search and private repositories need a GitHub sign-in: `npx -y @octo
 | See a tool's operations and an example | `octocode-mcp schema localFetch --view variants` |
 | Show every query field, or narrow to one operation | `octocode-mcp schema localFetch` or `octocode-mcp schema ghStructure --select operation=tree` |
 | Read what output fields mean | `octocode-mcp schema localSearch --view output` |
+| Search local files with one ripgrep command | `octocode-mcp localSearch 'rg -c -F NewRegistry pkg/'`: the command is the one query row; `--all-pages` walks every page |
 | Run a saved request, or read one from stdin | `octocode-mcp localFetch --input request.json` or `octocode-mcp localFetch --input -` |
 | Judge piped command output with `clasify` | `<cmd> 2>&1 \| octocode-mcp clasify --content - '<json>'`. [Details](OCTOCODE_CLASIFY.md#from-a-pipe-cli) |
 | Connect an MCP client | `octocode-mcp install --ide <id> --enable-local true`, or `--preset full\|local\|github` for a whole tool set. [Install options](OCTOCODE_MCP.md#install-options) · [Tool presets](CONFIGURATION.md#tool-presets) |
 | Start the MCP server by hand | `octocode-mcp mcp` (an MCP client runs `octocode-mcp` bare) |
 
-The CLI lists 14 tools by default, including clone and security tools. A classification key adds `clasify`. Each call takes a JSON envelope with `queries`, or an issued `cursor` alone. `octocode-mcp <tool> --help` shows examples for every form of that tool. [Tool reference](OCTOCODE_TOOLS.md) · [Availability and opt-ins](CONFIGURATION.md#tool-availability-cli-and-mcp)
+The CLI lists 13 tools by default, including clone and security tools. A classification key adds `clasify`. Each call takes a JSON envelope with `queries`, or an issued `cursor` alone; `localSearch` also takes its ripgrep command as the whole argument. `octocode-mcp <tool> --help` shows examples for every form of that tool. [Tool reference](OCTOCODE_TOOLS.md) · [Availability and opt-ins](CONFIGURATION.md#tool-availability-cli-and-mcp)
 
 ## Output
 

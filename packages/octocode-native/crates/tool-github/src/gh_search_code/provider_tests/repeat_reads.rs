@@ -625,3 +625,226 @@ async fn a_hundred_file_page_reads_its_bodies_in_parallel() {
         arrived.len()
     );
 }
+
+/// A repo-scoped path that the default branch's head lists as a file is
+/// read in one GraphQL request at the commit `HEAD` resolved to, as a page
+/// of hits is: the folder listing that typed it at `HEAD` is the only tree
+/// asked, and no REST tree or contents read at the commit follows (by REST
+/// that commit's folder tree and the file's contents are two more requests).
+#[tokio::test]
+async fn a_file_path_is_read_in_one_graphql_request_with_no_code_search() {
+    static FILES: &[(&str, &str)] = &[("src/app.rs", "fn alpha() {}\nfn beta() {}\n")];
+    let server = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/search/code"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+    crate::test_support::backed::mount_ref(&server, "HEAD").await;
+    // A REST read stays answerable, so a regression shows as a request count.
+    crate::test_support::backed::mount_read(&server, FILES[0].0, FILES[0].1).await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(graphql_files(FILES))
+        .mount(&server)
+        .await;
+    let provider = keeping_provider(&server);
+    let query: GhSearchCodeQuery = serde_json::from_value(
+        json!({"owner": "a", "repo": "b", "keywords": ["alpha"], "path": "src/app.rs"}),
+    )
+    .expect("query");
+    let data = execute(
+        &provider,
+        &query,
+        &default_context(),
+        &Passthrough,
+        &octocode_runtime_base::policy::discovery::is_sensitive_repository_file,
+    )
+    .await
+    .expect("search")
+    .data;
+    assert_eq!(
+        crate::test_support::backed::listing(&data["files"][0]),
+        json!([octocode_runtime_base::response::numbered::fixture_rows(
+            "1\tfn alpha() {}"
+        )]),
+        "{data}"
+    );
+    let asked = server.received_requests().await.expect("recorded");
+    let count = |matches: &dyn Fn(&str) -> bool| {
+        asked
+            .iter()
+            .filter(|request| matches(request.url.path()))
+            .count()
+    };
+    let at_commit = format!("/git/trees/{SHA}");
+    assert_eq!(
+        (
+            count(&|route| route == "/api/graphql"),
+            count(&|route| route.contains("/git/trees/HEAD")),
+            count(&|route| route.contains("/contents/") || route.contains(at_commit.as_str())),
+            asked.len(),
+        ),
+        (1, 1, 0, 3),
+        "{asked:?}"
+    );
+}
+
+/// How GitHub's GraphQL answers the one file of [`file_path_search`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Graphql {
+    Blob,
+    Binary,
+    Refused,
+    Down,
+}
+
+/// Searches the file `src/app.rs` holding `body` (or a link to it, when
+/// `linked`) for `alpha`: the reply, and how many requests went to GraphQL,
+/// to trees at `HEAD`, and to trees and contents at the commit.
+async fn file_path_search(
+    body: &str,
+    linked: bool,
+    graphql: Graphql,
+) -> (
+    octocode_runtime_base::response::result::ToolData,
+    [usize; 3],
+) {
+    use octocode_test_support::mock_http::GitRepository;
+    let server = MockServer::builder().start().await;
+    crate::test_support::backed::mount_ref(&server, "HEAD").await;
+    let repository = if linked {
+        GitRepository::new()
+            .file("src/target.rs", body)
+            .link("src/app.rs", "target.rs")
+    } else {
+        GitRepository::new().file("src/app.rs", body)
+    };
+    repository.mount(&server, "a", "b", SHA).await;
+    let (mode, size) = if linked {
+        ("120000", "target.rs".len())
+    } else {
+        ("100644", body.len())
+    };
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/git/trees/HEAD:src"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "sha": SHA, "truncated": false,
+            "tree": [{"path": "app.rs", "mode": mode, "type": "blob", "sha": oid(body), "size": size}],
+        })))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    crate::test_support::backed::empty_code_search(&server, false).await;
+    octocode_test_support::mock_http::mount_json(
+        &server,
+        "/api/v3/repos/a/b",
+        200,
+        json!({"default_branch": "main", "full_name": "a/b"}),
+    )
+    .await;
+    let blob = oid(body);
+    let cut = body.len() > octocode_github::BLOB_TEXT_BYTES;
+    let text = (graphql != Graphql::Binary)
+        .then(|| body[..body.len().min(octocode_github::BLOB_TEXT_BYTES)].to_owned());
+    let size = body.len();
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(move |_: &wiremock::Request| {
+            let file = json!({"oid": blob, "byteSize": size, "isBinary": graphql == Graphql::Binary,
+                "isTruncated": cut, "text": text});
+            let folder = json!({"entries": [{"name": "app.rs", "mode": 0o100_644, "type": "blob", "oid": blob}]});
+            match graphql {
+                Graphql::Down => ResponseTemplate::new(502),
+                Graphql::Refused => ResponseTemplate::new(200).set_body_json(json!({
+                    "data": {"r0": {"f0": null, "d0": folder}},
+                    "errors": [{"type": "FORBIDDEN", "message": "denied", "path": ["r0", "f0"]}],
+                })),
+                Graphql::Blob | Graphql::Binary => ResponseTemplate::new(200)
+                    .set_body_json(json!({"data": {"r0": {"f0": file, "d0": folder}}})),
+            }
+        })
+        .mount(&server)
+        .await;
+    let query: GhSearchCodeQuery = serde_json::from_value(
+        json!({"owner": "a", "repo": "b", "keywords": ["alpha"], "path": "src/app.rs"}),
+    )
+    .expect("query");
+    let out = execute(
+        &keeping_provider(&server),
+        &query,
+        &default_context(),
+        &Passthrough,
+        &octocode_runtime_base::policy::discovery::is_sensitive_repository_file,
+    )
+    .await
+    .expect("search");
+    let asked = server.received_requests().await.expect("recorded");
+    let count = |matches: &dyn Fn(&str) -> bool| {
+        asked
+            .iter()
+            .filter(|request| matches(request.url.path()))
+            .count()
+    };
+    let at_head = |route: &str| route.contains("/git/trees/HEAD");
+    let sent = [
+        count(&|route| route == "/api/graphql"),
+        count(&at_head),
+        count(&|route| {
+            !at_head(route) && (route.contains("/git/trees/") || route.contains("/contents/"))
+        }),
+    ];
+    (out, sent)
+}
+
+/// The size a file's folder states decides how the file is read: GraphQL
+/// serves no more than [`octocode_github::BLOB_TEXT_BYTES`] of a blob, so a
+/// larger one is asked of REST alone, and one past the read bound is named
+/// too large from those same reads.
+#[tokio::test]
+async fn a_file_graphql_would_cut_is_read_by_rest_alone() {
+    let of = |size: usize| {
+        let hit = "fn alpha() {}\n";
+        format!("{hit}{}", "x".repeat(size - hit.len()))
+    };
+    let limit = octocode_github::BLOB_TEXT_BYTES;
+    let bound = crate::gh_search_code::lines::read_bound(&default_context())
+        .budget
+        .max_body_bytes;
+    assert!(limit < bound, "a file can be past one and within the other");
+    for (size, sent, scanned) in [
+        (limit, [1, 1, 0], true),
+        (limit + 1, [0, 1, 2], true),
+        (bound + 1, [0, 1, 2], false),
+    ] {
+        let (out, asked) = file_path_search(&of(size), false, Graphql::Blob).await;
+        let data = &out.data;
+        assert_eq!(asked, sent, "{size}");
+        assert_eq!(data["files"][0]["path"] == "src/app.rs", scanned, "{size}");
+        assert_eq!(
+            data["partialReasons"].to_string().contains("fileTooLarge"),
+            !scanned,
+            "{size}"
+        );
+    }
+}
+
+/// GraphQL only ever saves requests: where it vouches for no text (a binary
+/// file, a link, a refusal, an outage), the reply is the one REST gives.
+#[tokio::test]
+async fn a_file_graphql_does_not_serve_gets_the_reply_rest_gives() {
+    let text = "fn alpha() {}\n";
+    let (served, _) = file_path_search(text, false, Graphql::Blob).await;
+    for graphql in [Graphql::Refused, Graphql::Down] {
+        let (out, _) = file_path_search(text, false, graphql).await;
+        assert_eq!(out.data, served.data, "{graphql:?}");
+    }
+    let binary = "alpha\0\u{1}\n";
+    let (by_rest, _) = file_path_search(binary, false, Graphql::Down).await;
+    let (out, _) = file_path_search(binary, false, Graphql::Binary).await;
+    assert_eq!(out.data, by_rest.data);
+    let (by_rest, _) = file_path_search(text, true, Graphql::Down).await;
+    let (out, _) = file_path_search(text, true, Graphql::Blob).await;
+    assert_eq!(out.data, by_rest.data);
+}

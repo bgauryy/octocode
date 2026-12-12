@@ -179,7 +179,7 @@ fn under_a_rule_language_only_files_of_unknown_type_warn() {
     root.write("ts/a.ts", "run(1);\n");
     let mixed = run(
         &root.0,
-        json!({"operation":"match","path":root.0,"rule":{"pattern":"$A"},"view":"files"}),
+        json!({"operation":"match","path":root.0,"rule":{"pattern":"$A"},"view":"paths"}),
     )
     .expect("several grammars");
     assert!(mixed.get("inferredLanguage").is_none(), "{mixed}");
@@ -195,7 +195,7 @@ fn under_a_rule_language_only_files_of_unknown_type_warn() {
     // no source of either grammar qualify the empty answer.
     let none = run(
         &root.0,
-        json!({"operation":"match","path":root.0,"rule":{"pattern":"zzqneverzz($A)"},"view":"files"}),
+        json!({"operation":"match","path":root.0,"rule":{"pattern":"zzqneverzz($A)"},"view":"paths"}),
     )
     .expect("several grammars");
     assert_eq!(none["status"], "empty", "{none}");
@@ -223,7 +223,7 @@ fn a_pattern_that_compiles_nowhere_errors_and_one_that_compiles_everywhere_is_si
     assert_eq!(error.code, ErrorCode::InvalidPattern, "{error:?}");
     let out = run(
         &root.0,
-        json!({"operation":"match","path":root.0,"rule":{"pattern":"$A"},"view":"files"}),
+        json!({"operation":"match","path":root.0,"rule":{"pattern":"$A"},"view":"paths"}),
     )
     .expect("every grammar compiles it");
     assert!(out.get("warnings").is_none(), "{out}");
@@ -319,7 +319,7 @@ fn a_scans_partial_reason_is_stated_on_every_page() {
         );
     }
     let mut pending = Some(
-        json!({"operation":"match","path":root.0.join("lib"),"parser":"cpp","rule":{"pattern":"JSON_ASSERT($$$A)"},"view":"files"}),
+        json!({"operation":"match","path":root.0.join("lib"),"parser":"cpp","rule":{"pattern":"JSON_ASSERT($$$A)"},"view":"paths"}),
     );
     let mut pages = Vec::new();
     while let Some(call) = pending.take() {
@@ -392,10 +392,11 @@ fn a_single_file_match_discloses_its_recovered_parse() {
         GARBLED_CPP.lines().nth(at as usize - 1).is_some(),
         "{warning}"
     );
-    let lead =
-        &octocode_runtime_base::test_support::checks::related_call(&out, "astSearch", |call| {
-            call["queries"][0]["operation"] == "syntaxTree" && call["queries"][0]["line"] == at
-        })["input"]["queries"][0];
+    let lead = &octocode_runtime_base::test_support::checks::related_call(
+        &out,
+        "structureSearch",
+        |call| call["queries"][0]["operation"] == "syntaxTree" && call["queries"][0]["line"] == at,
+    )["input"]["queries"][0];
     assert_eq!(lead["line"], at, "{out}");
     assert!(
         lead["path"]

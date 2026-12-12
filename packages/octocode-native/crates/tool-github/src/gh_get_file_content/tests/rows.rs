@@ -92,7 +92,7 @@ async fn a_block_read_row_carries_path_commit_gutter_and_blocks() {
     assert_eq!(data["commitSha"], sha, "{data}");
     assert_eq!(
         data["blocks"],
-        json_fixture(r#"[{"symbolName": "main", "line": 7, "endLine": 10}]"#),
+        json_fixture(r#"[{"symbolName": "main", "kind": "function", "line": 7, "endLine": 10}]"#),
         "{data}"
     );
     let mut staged = serde_json::json!({"results":[{"index":0,"data":data.take()}]});

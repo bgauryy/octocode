@@ -32,7 +32,7 @@ pub(super) fn placeholder(field: &str, value: &Value) -> Option<Value> {
 
 /// The schemas that describe the value at `path` (object keys, list
 /// indexes) under `schema`: one per form of the schema that declares it.
-pub(super) fn schemas_at<'a>(
+pub(crate) fn schemas_at<'a>(
     schema: &'a Value,
     defs: &'a Value,
     path: &[String],
@@ -148,7 +148,7 @@ fn selects_against(shape: &Value, defs: &Value, value: &Value) -> bool {
 /// or the first `enum` member stands for the value; an object holds each
 /// property it declares; text is the placeholder of `name`
 /// ([`placeholder`]) and a date is the epoch.
-pub(super) fn sample(schema: &Value, defs: &Value, name: &str) -> Option<Value> {
+pub(crate) fn sample(schema: &Value, defs: &Value, name: &str) -> Option<Value> {
     sample_within(schema, defs, name, 0)
 }
 
@@ -392,6 +392,23 @@ pub(super) fn sampled(
             }
         }
     }
+    // A form that takes a value sent in a list comes before one shown by its
+    // own literal (`view: ["symbols", …]` is never shown as `content`).
+    let kept = |candidate: &Value| {
+        faults
+            .iter()
+            .map(|fault| crate::json_pointer::of(&fault[1..]))
+            .filter(|at| {
+                let items = own.pointer(at).and_then(Value::as_array);
+                items.is_some_and(|items| {
+                    candidate
+                        .pointer(at)
+                        .is_some_and(|shown| items.contains(shown))
+                })
+            })
+            .count()
+    };
+    candidates.sort_by_key(|candidate| std::cmp::Reverse(kept(candidate)));
     candidates
 }
 
@@ -416,12 +433,14 @@ fn shown_faults(
             let sent = own.pointer(&crate::json_pointer::of(&fault[1..]));
             schemas_of_own(schema, defs, fault, own, row_holder)
                 .into_iter()
-                .flat_map(|schema| {
+                .flat_map(|own_schema| {
+                    let (root, schema) = (schema, own_schema);
                     // The value sent, in the type its field takes (the fix
                     // its error names: `"5"`, not `5`), before a sample.
                     let primary = sent
                         .and_then(|sent| {
-                            super::repair::repaired_value(schema, defs, sent)
+                            super::repair::first_fitting_item(root, schema, sent)
+                                .or_else(|| super::repair::repaired_value(schema, defs, sent))
                                 .or_else(|| number_within_range(schema, defs, sent))
                                 .or_else(|| text_within_pattern(schema, defs, sent))
                                 .or_else(|| nearest_member(schema, defs, sent))
@@ -504,16 +523,23 @@ fn drop_repeated_entries(value: &mut Value, shown: &[&[String]]) {
     }
 }
 
-/// The member of the enum `schema` declares that `sent` is nearest to by
-/// edit distance, in any case (the first of equals): the valid value a
-/// refused text most likely meant, so a field at fault keeps a valid value
+/// The member of the enum `schema` declares that the refusal of `sent` names
+/// ([`super::literals::meant`]), else the one it is nearest to by edit
+/// distance, in any case (the first of equals): the valid value a refused
+/// text most likely meant, so a field at fault keeps a valid value
 /// in the example rather than none (`merged` for `open`/`closed` shows
 /// `closed`). `None` for a schema without text members or a value that is
 /// not text.
 fn nearest_member(schema: &Value, defs: &Value, sent: &Value) -> Option<Value> {
-    let sent = sent.as_str()?.to_lowercase();
-    resolve_ref(schema, defs)["enum"]
-        .as_array()?
+    let sent = sent.as_str()?;
+    let shape = resolve_ref(schema, defs);
+    let members = shape["enum"].as_array()?;
+    let named = super::literals::meant(sent, members, shape.get("x-replacedValues"));
+    if let Some(named) = named.into_iter().next() {
+        return Some(Value::String(named));
+    }
+    let sent = sent.to_lowercase();
+    members
         .iter()
         .filter_map(Value::as_str)
         .min_by_key(|member| super::levenshtein(&member.to_lowercase(), &sent))
@@ -555,6 +581,43 @@ fn text_within_pattern(schema: &Value, defs: &Value, sent: &Value) -> Option<Val
         .then(|| Value::String(kept.to_owned()))
 }
 
+/// Letters and digits alone, in lower case.
+fn fold(text: &str) -> String {
+    text.chars()
+        .filter(|character| character.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// The flags an object of `schema` declares, each with what it says is true:
+/// the boolean properties named `is…` (`isMerged`, `merged`).
+fn flags<'a>(schema: &'a Value, defs: &'a Value) -> impl Iterator<Item = (&'a str, String)> {
+    let holder = resolve_ref(schema, defs);
+    property_order(holder, defs)
+        .into_iter()
+        .filter_map(move |name| {
+            let flag = fold(name).strip_prefix("is")?.to_owned();
+            child_schemas(holder, defs, name)
+                .into_iter()
+                .any(|child| resolve_ref(child, defs)["type"] == "boolean")
+                .then_some((name, flag))
+        })
+}
+
+/// The flag of an object, declared by one of `holders`, that `text` names
+/// whole (`merged` for `isMerged`), in any case.
+pub(crate) fn flag_named<'a>(
+    holders: &[&'a Value],
+    defs: &'a Value,
+    text: &str,
+) -> Option<&'a str> {
+    let text = fold(text);
+    holders
+        .iter()
+        .find_map(|holder| flags(holder, defs).find(|(_, flag)| *flag == text))
+        .map(|(name, _)| name)
+}
+
 /// `own` with each fault that is a text outside an enum naming a boolean
 /// sibling of its object (`state: "merged"` beside `isMerged`) replaced by
 /// that sibling set true and the refused key removed; the faults left. The
@@ -567,12 +630,6 @@ fn settle_named_siblings<'a>(
     faults: &[&'a [String]],
     row_holder: Option<&Value>,
 ) -> (Value, Vec<&'a [String]>) {
-    let fold = |text: &str| {
-        text.chars()
-            .filter(|character| character.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect::<String>()
-    };
     let mut settled = own.clone();
     let mut left = Vec::new();
     for fault in faults {
@@ -594,18 +651,12 @@ fn settle_named_siblings<'a>(
             schemas_of_own(schema, defs, parent, own, row_holder)
                 .into_iter()
                 .find_map(|holder| {
-                    let holder = resolve_ref(holder, defs);
-                    property_order(holder, defs).into_iter().find(|name| {
-                        let folded = fold(name);
-                        let Some(rest) = folded.strip_prefix("is") else {
-                            return false;
-                        };
-                        name != leaf
-                            && (rest.starts_with(&sent) || sent.starts_with(rest))
-                            && child_schemas(holder, defs, name)
-                                .into_iter()
-                                .any(|child| resolve_ref(child, defs)["type"] == "boolean")
-                    })
+                    flags(holder, defs)
+                        .find(|(name, flag)| {
+                            *name != leaf.as_str()
+                                && (flag.starts_with(&sent) || sent.starts_with(flag))
+                        })
+                        .map(|(name, _)| name)
                 })
                 .map(str::to_owned)
         })();

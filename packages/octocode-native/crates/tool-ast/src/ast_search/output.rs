@@ -1,4 +1,4 @@
-//! astSearch's answers to the shared response stages.
+//! structureSearch's answers to the shared response stages.
 
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::response::output::ToolOutput;

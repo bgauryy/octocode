@@ -289,20 +289,34 @@ pub(super) fn read_sample(mut file: fs::File) -> std::io::Result<(fs::File, Vec<
     Ok((file, bytes))
 }
 
-/// A source over the in-memory guard: its streamed line window, ranked
-/// when the read has goals.
+/// A source over the in-memory guard: its streamed line window. A literal
+/// read that selects no line is read again as the regexes its entries hold,
+/// where `fallback` allows it, and kept when that selects lines.
 pub(super) fn fetch_streamed(
     q: &LocalFetchQuery,
     file: &ValidatedRead,
     source: &fs::File,
     meta: &fs::Metadata,
-    share: Option<usize>,
+    (share, fallback): (Option<usize>, &RegexFallback),
     security: &impl ContentScan,
     cancel: &impl CancellationCheck,
 ) -> LocalFetchResult {
     let path = &file.canonical;
-    let mut result =
-        crate::large_source::fetch_window(q, path, source, meta, share, security, cancel);
+    let read = |q: &LocalFetchQuery| {
+        crate::large_source::fetch_window(q, path, source, meta, share, security, cancel)
+    };
+    let mut result = read(q);
+    if matches!(fallback, RegexFallback::Allowed)
+        && result.error.is_none()
+        && result.selected_match_count == Some(0)
+        && let Some(reading) = StreamReading::of(q)
+    {
+        let mut read = read(&reading.query);
+        if read.error.is_none() && read.selected_match_count.is_some_and(|count| count > 0) {
+            reading.disclose(q, &mut read);
+            result = read;
+        }
+    }
     if let Err(error) = name_read_file(&mut result, q, file) {
         return LocalFetchResult::error(
             local_fetch_query::path(q).to_owned(),

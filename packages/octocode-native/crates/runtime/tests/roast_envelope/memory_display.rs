@@ -51,7 +51,7 @@ async fn served_whole(extra: &[(&str, String)]) {
         &runtime,
         json_fixture(
             r#"{
-                "queries": [{"path": "src", "matchString": ["needle"], "limit": 80}],
+                "queries": [{"rgCommand": "rg -i needle src"}],
                 "responseChars": 1500
             }"#,
         ),

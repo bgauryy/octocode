@@ -1,4 +1,4 @@
-//! Tool errors of astSearch: path-policy refusals, I/O failures and engine
+//! Tool errors of structureSearch: path-policy refusals, I/O failures and engine
 //! errors, each under its declared code.
 
 use octocode_contract_types::ErrorCode;

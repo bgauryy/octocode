@@ -12,8 +12,7 @@ tool must also pass on a built binary are code in [`scripts/e2e/`](../scripts/e2
 | `localSearch` | Text and regex queries independently; match continuations, exclusions, zero-result diagnostics. |
 | `localFetch` | Path-only, full, range, match and each view; matched anchors, transformed windows, fallback mode, redaction, source lines. |
 | `clasify` | Noul, Choice, Score over values and unread resources; body-free answers, coverage, focus scopes, provider failures, cache reuse on exact reads. |
-| `structureSearch` | `view:"paths"` and `"details"` with name and metadata filters; listing and tree pagination, snapshots, depth bounds, exclusions. |
-| `astSearch` | `match`, `syntaxTree`, `symbols`; structural `rule` composition, parser selection, captures, nodes, parser and scan limits. |
+| `structureSearch` | `tree`, `files`: `view:"paths"` and `"details"` with name and metadata filters; listing and tree pagination, snapshots, depth bounds, exclusions. `match`, `syntaxTree`, `symbols`: structural `rule` composition, parser selection, captures, nodes, parser and scan limits; each form refuses the other forms' fields. |
 | `lspSearch` | Document, workspace, anchored, hierarchy operations; no server vs unsupported capability vs failed anchor vs valid empty; provenance; snapshots. |
 | `graphBuild` | Scope, `refresh`, storage, graph CLI availability and absence from MCP even with beta enabled, one query per batch; freshness, durable extraction resume, source invalidation, bounded spill, failed-build preservation, corrupt checkpoint rejection. |
 | `graphQuery` | Every operation, selector, witness and resolution option; pinned continuation union per collection; integrity errors, stale snapshots, grammar coverage, unresolved sites. |

@@ -516,7 +516,11 @@ fn grouped_by_rule(
         if let Ok(shared) = shared.to_string_lossy().into_owned().try_into() {
             group.path = shared;
         }
-        group.count = Some(group.count.unwrap_or(1) + entry.count.unwrap_or(1));
+        // Each entry counts its `count` paths, or one when it states none.
+        let counted =
+            |count: Option<std::num::NonZeroU64>| count.map_or(1, std::num::NonZeroU64::get);
+        group.count =
+            std::num::NonZeroU64::new(counted(group.count).saturating_add(counted(entry.count)));
     }
     paths.entries = grouped;
     paths

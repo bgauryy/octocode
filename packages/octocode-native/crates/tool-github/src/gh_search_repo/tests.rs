@@ -1,124 +1,246 @@
-//! Repository rows, empty pages and their broadening, and the missing-owner hint.
+//! Repository rows, empty pages and their wider searches, and a capped search's split.
 use super::*;
 use octocode_test_support::json_fixture;
 
-/// A missing owner is not told to broaden its keywords: the error names
-/// the login, and no search change repairs it.
+/// The wider searches an empty `query` leads to, as its page lists them.
+fn widened(query: &GhSearchRepoQuery, counts: &[Option<usize>]) -> serde_json::Value {
+    let widening = leads::widening(leads::wider_searches(query), counts);
+    let output = repository_output(
+        json_fixture(r#"{"repositories": []}"#),
+        widening.as_ref(),
+        true,
+        (false, None),
+    );
+    assert_eq!(output.status, Some("empty"));
+    octocode_runtime_base::test_support::checks::assert_leads_valid(&output.data);
+    output.data
+}
 
+fn related_queries(data: &serde_json::Value) -> Vec<serde_json::Value> {
+    octocode_runtime_base::test_support::checks::related_call(data, "ghSearchRepo", |_| true)["input"]
+        ["queries"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// An empty search leads to the wider ones that match something, archived
+/// repositories and forks first, each by its count; one GitHub counts at zero is no
+/// lead, and with none left the hint says the route ends.
 #[test]
-fn zero_repositories_are_empty_and_only_a_complete_search_broadens() {
+fn an_empty_search_leads_only_to_wider_searches_that_match() {
     let query: GhSearchRepoQuery = serde_json::from_value(json_fixture(
         r#"{
-            "keywords": ["x"],
+            "keywords": ["x", "zebra"],
             "operation": "search",
-            "filters": {"language": "rust"}
+            "filters": {"language": "rust", "stars": {"min": 10}}
         }"#,
     ))
     .expect("query");
-    let complete = repository_output(
-        json_fixture(r#"{"repositories": []}"#),
-        &query,
-        true,
-        false,
-        (false, None),
+    let labels = [
+        "with archived repositories and forks",
+        "without filters.language",
+        "without filters.stars",
+        "without `zebra`",
+        "without `x`",
+    ];
+    let uncounted = widened(&query, &[]);
+    assert_eq!(related_queries(&uncounted).len(), labels.len());
+    let hint = uncounted["hints"][0].as_str().expect("hint");
+    let mut from = 0;
+    for label in labels {
+        let at = hint[from..].find(label).expect(label);
+        from += at + label.len();
+    }
+    let counted = widened(&query, &[Some(1), Some(0), Some(0), Some(240), Some(0)]);
+    let queries = related_queries(&counted);
+    assert_eq!(queries.len(), 2, "{counted}");
+    assert_eq!(queries[0]["filters"]["archive"], "include", "{counted}");
+    assert_eq!(queries[0]["filters"]["fork"], "include", "{counted}");
+    assert_eq!(queries[1]["keywords"], json!(["x"]), "{counted}");
+    let hint = counted["hints"][0].as_str().expect("hint");
+    assert!(
+        hint.contains(
+            "with archived repositories and forks (1 match), without `zebra` (240 matches)"
+        ),
+        "{hint}"
     );
-    assert_eq!(complete.status, Some("empty"));
-    let rows = &octocode_runtime_base::test_support::checks::related_call(
-        &complete.data,
-        "ghSearchRepo",
-        |_| true,
-    )["input"]["queries"];
-    // The search keeps its subject: no variant drops the lone keyword to
-    // list every repository of a language, which answers nothing asked.
-    assert_eq!(rows.as_array().map(Vec::len), Some(1), "{}", complete.data);
-    assert_eq!(rows[0]["keywords"], json_fixture(r#"["x"]"#));
-    assert!(rows[0].get("filters").is_none());
-    octocode_runtime_base::test_support::checks::assert_leads_valid(&complete.data);
+    let none = widened(&query, &[Some(0); 5]);
+    assert!(none.get("related").is_none(), "{none}");
+    let hint = none["hints"][0].as_str().expect("hint");
+    assert!(
+        labels.iter().all(|label| hint.contains(label)) && hint.contains("try other words"),
+        "{hint}"
+    );
+}
 
-    // GitHub's incomplete page: empty (exit 1), no broadening; its retry
-    // is added with the partial marking.
+/// A search that keeps nothing of what was asked (every Rust repository) or
+/// that GitHub would be sent in the same words is no wider search.
+#[test]
+fn a_wider_search_keeps_its_subject_and_asks_something_new() {
+    let terms = |query: serde_json::Value| {
+        let query: GhSearchRepoQuery = serde_json::from_value(query).expect("query");
+        let sent = query::repositories(&query);
+        let wider = leads::wider_searches(&query);
+        assert!(wider.iter().all(|search| search.terms != sent), "{sent}");
+        wider
+            .into_iter()
+            .map(|search| search.label)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        terms(json!({"operation": "search", "keywords": ["x"],
+            "filters": {"language": "rust"}})),
+        [
+            "with archived repositories and forks",
+            "without filters.language"
+        ]
+    );
+    // `archive: "exclude"` is the default: dropping it changes nothing.
+    assert_eq!(
+        terms(json!({"operation": "search", "keywords": ["x"],
+            "filters": {"archive": "exclude"}})),
+        ["with archived repositories and forks"]
+    );
+    assert_eq!(
+        terms(json!({"operation": "search", "keywords": ["x y"],
+            "filters": {"archive": "include"}})),
+        ["with forks", "`x y` as separate words"]
+    );
+    // Dropping a filter that includes repositories would hide them again.
+    assert_eq!(
+        terms(json!({"operation": "search", "keywords": ["x y"],
+            "filters": {"archive": "include", "fork": "include"}})),
+        ["`x y` as separate words"]
+    );
+    // Archived repositories alone widen to all of them, never to the rest.
+    assert_eq!(
+        terms(json!({"operation": "search", "keywords": ["x"],
+            "filters": {"archive": "only", "fork": "only"}})),
+        ["with active repositories and repositories that are no fork"]
+    );
+    // Operators are no words to set apart.
+    assert_eq!(
+        terms(json!({"operation": "search", "keywords": ["x OR y"],
+            "filters": {"archive": "include", "fork": "include", "language": "rust"}})),
+        ["without filters.language"]
+    );
+    assert_eq!(
+        terms(json!({"operation": "search", "owner": "o", "keywords": ["x"]})),
+        ["with archived repositories", "without `x`"]
+    );
+}
+
+/// GitHub's incomplete page and a capped one have rows still: neither asks
+/// wider.
+#[test]
+fn only_a_complete_empty_search_asks_wider() {
     let incomplete = repository_output(
         json_fixture(r#"{"repositories": []}"#),
-        &query,
-        true,
+        None,
         true,
         (false, None),
     );
     assert_eq!(incomplete.status, Some("empty"));
     assert!(incomplete.data.get("next").is_none());
-    // A capped result has rows beyond the cap: not empty.
+    assert!(incomplete.data.get("related").is_none());
     let capped = repository_output(
         json_fixture(r#"{"repositories": []}"#),
-        &query,
+        None,
         true,
-        false,
         (true, None),
     );
     assert_eq!(capped.status, None);
     assert!(capped.data.get("next").is_none());
 }
 
-/// A capped search's split without counts falls back to the middle of its
-/// creation range: two parts adjacent at whole seconds that keep the
-/// search's own bounds; a listing has none.
-#[tokio::test]
-async fn a_split_without_counts_cuts_the_range_in_two() {
-    use serde_json::Value;
-    let now = octocode_runtime_base::civil_date::unix_secs();
-    let bound = |row: &Value, key: &str| {
-        row["filters"]["createdAt"][key].as_str().map(|text| {
-            octocode_runtime_base::civil_date::parse_rfc3339(text)
-                .expect("a date-time")
-                .0
-        })
+fn created_bound(part: &serde_json::Value, key: &str) -> Option<i64> {
+    part["filters"]["createdAt"][key]
+        .as_str()
+        .and_then(octocode_runtime_base::civil_date::parse_rfc3339)
+        .map(|(secs, _)| secs)
+}
+
+/// A capped search splits into one call's parts, adjacent at whole seconds
+/// inside its own creation range and weighted to GitHub's growth: over
+/// GitHub's whole life the newest part is the shortest, inside a week all
+/// are about as long. A range of one second, and a listing, have none.
+#[test]
+fn a_capped_search_splits_along_githubs_growth() {
+    let now = 1_800_000_000;
+    let split = |query: serde_json::Value| {
+        let query: GhSearchRepoQuery = serde_json::from_value(query).expect("query");
+        leads::split_by_creation(&query, now)
     };
-    let query: GhSearchRepoQuery = serde_json::from_value(json!({
-        "operation": "search", "keywords": ["http client"],
-        "filters": {"createdAt": {"from": "2020-01-01T00:00:00Z"}}
-    }))
-    .expect("query");
-    let call = leads::split_by_count(&query, 5_000, now, |terms: Vec<String>| async move {
-        vec![None; terms.len()]
-    })
-    .await
-    .expect("a split");
-    let rows = call["input"]["queries"].as_array().expect("rows").clone();
-    assert_eq!(rows.len(), 2, "{call}");
-    assert_eq!(bound(&rows[0], "from"), Some(1_577_836_800), "{call}");
-    assert_eq!(
-        bound(&rows[1], "from"),
-        bound(&rows[0], "to").map(|to| to + 1),
-        "{call}"
-    );
+    let week = now - 7 * 86_400;
+    for (created, low, high) in [
+        (json!({}), None, None),
+        (
+            json!({"from": "2020-01-01T00:00:00Z"}),
+            Some(1_577_836_800),
+            None,
+        ),
+        (
+            json!({"from": octocode_runtime_base::civil_date::iso8601_secs(week),
+                "to": octocode_runtime_base::civil_date::iso8601_secs(now)}),
+            Some(week),
+            Some(now),
+        ),
+    ] {
+        let call = split(json!({"operation": "search", "keywords": ["http client"],
+            "filters": {"language": "Rust", "createdAt": created}}))
+        .expect("a split");
+        let parts = call["input"]["queries"].as_array().expect("parts").clone();
+        assert_eq!(
+            parts.len(),
+            octocode_runtime_base::response::result::rows_per_call(ToolId::GhSearchRepo),
+            "{call}"
+        );
+        assert_eq!(created_bound(&parts[0], "from"), low, "{call}");
+        assert_eq!(created_bound(&parts[parts.len() - 1], "to"), high, "{call}");
+        for pair in parts.windows(2) {
+            assert_eq!(
+                created_bound(&pair[1], "from"),
+                created_bound(&pair[0], "to").map(|to| to + 1),
+                "{call}"
+            );
+            assert_eq!(pair[1]["keywords"], json!(["http client"]), "{call}");
+        }
+        let inner = parts[1..parts.len() - 1]
+            .iter()
+            .filter_map(|part| Some(created_bound(part, "to")? - created_bound(part, "from")?))
+            .collect::<Vec<_>>();
+        assert!(
+            inner.windows(2).all(|pair| pair[1] <= pair[0] + 1),
+            "{inner:?}"
+        );
+        if low == Some(week) {
+            assert!(inner[0] - inner[inner.len() - 1] < 3_600, "{inner:?}");
+        }
+    }
     assert!(
-        rows[1]["filters"]["createdAt"].get("to").is_none(),
-        "{call}"
-    );
-    let listing: GhSearchRepoQuery =
-        serde_json::from_value(json!({"operation": "list", "owner": "o"})).expect("listing");
-    assert!(
-        leads::split_by_count(&listing, 5_000, now, |terms: Vec<String>| async move {
-            vec![None; terms.len()]
-        })
-        .await
+        split(
+            json!({"operation": "search", "keywords": ["x"], "filters": {"createdAt":
+            {"from": "2020-01-01T00:00:00Z", "to": "2020-01-01T00:00:00Z"}}})
+        )
         .is_none()
     );
+    assert!(split(json!({"operation": "list", "owner": "o"})).is_none());
     // The split rides a capped page as its own next call, and the cap
     // warning names it.
     let capped = repository_output(
         json!({"repositories": [{"repo": "o/r"}], "warnings": [
             "GitHub matched 5000 repository results; the first 1000 are reachable."
         ]}),
-        &query,
+        None,
         false,
-        false,
-        (true, Some(call)),
+        (
+            true,
+            split(json!({"operation": "search", "keywords": ["x"]})),
+        ),
     );
-    assert_eq!(
-        capped.data["next"]["split"]["input"]["queries"]
-            .as_array()
-            .map(Vec::len),
-        Some(2),
+    assert!(
+        capped.data["next"]["split"]["input"]["queries"].is_array(),
         "{}",
         capped.data
     );
@@ -132,109 +254,31 @@ async fn a_split_without_counts_cuts_the_range_in_two() {
     );
 }
 
-/// Past one batch of windows (5,077 matches, 5 searches of 1,000 each) the
-/// split cuts whole windows by count: at most 2,000 matches a part, so each
-/// part splits once more into parts that fit, and the parts hold every match
-/// once.
-#[tokio::test]
-async fn a_split_past_one_batch_cuts_whole_windows() {
-    let now: i64 = 1_800_000_000;
-    let created = (0..5_077_i64).map(|n| now - 1 - n * 60).collect::<Vec<_>>();
-    let counted = |terms: Vec<String>| {
-        let created = created.clone();
-        async move {
-            terms
-                .iter()
-                .map(|term| {
-                    let to = term
-                        .split("created:<=")
-                        .nth(1)
-                        .and_then(|rest| rest.split_whitespace().next())
-                        .and_then(octocode_runtime_base::civil_date::parse_rfc3339)?
-                        .0;
-                    Some(created.iter().filter(|at| **at <= to).count())
-                })
-                .collect::<Vec<_>>()
-        }
-    };
-    let query: GhSearchRepoQuery =
-        serde_json::from_value(json!({"operation": "search", "keywords": ["mcp"]})).expect("query");
-    let call = leads::split_by_count(&query, created.len(), now, counted)
-        .await
-        .expect("a split");
-    let parts = call["input"]["queries"].as_array().expect("parts").clone();
-    assert!((3..=5).contains(&parts.len()), "{call}");
-    let bound = |part: &serde_json::Value, key: &str| {
-        part["filters"]["createdAt"][key]
-            .as_str()
-            .and_then(octocode_runtime_base::civil_date::parse_rfc3339)
-            .map(|(secs, _)| secs)
-    };
-    let mut held = 0;
-    for part in &parts {
-        let (from, to) = (bound(part, "from"), bound(part, "to"));
-        let count = created
-            .iter()
-            .filter(|at| from.is_none_or(|from| **at >= from) && to.is_none_or(|to| **at <= to))
-            .count();
-        assert!(count <= 2_000, "{count}: {part}");
-        held += count;
-    }
-    assert_eq!(held, created.len());
-}
-
 /// An empty search inside one repository with a lone keyword broadens
-/// to that repository's own row; each filter drops by its wire name.
+/// to that repository's own row; each narrowing drops by its wire name.
 #[test]
 fn a_lone_keyword_in_one_repository_broadens_to_its_row() {
     let query: GhSearchRepoQuery = serde_json::from_value(json_fixture(
-        r#"{
-            "owner": "o",
-            "repo": "r",
-            "keywords": ["x"],
-            "operation": "search"
-        }"#,
+        r#"{"owner": "o", "repo": "r", "keywords": ["x"], "operation": "search"}"#,
     ))
     .expect("query");
-    let empty = repository_output(
-        json_fixture(r#"{"repositories": []}"#),
-        &query,
-        true,
-        false,
-        (false, None),
-    );
-    let row = &octocode_runtime_base::test_support::checks::related_call(
-        &empty.data,
-        "ghSearchRepo",
-        |_| true,
-    )["input"]["queries"][0];
+    let empty = widened(&query, &[Some(0), Some(1)]);
+    let row = &related_queries(&empty)[0];
     assert_eq!(row["owner"], "o");
     assert_eq!(row["repo"], "r");
     assert!(row.get("keywords").is_none());
-    octocode_runtime_base::test_support::checks::assert_leads_valid(&empty.data);
     let matched: GhSearchRepoQuery = serde_json::from_value(json_fixture(
-        r#"{
-            "keywords": ["x"],
-            "matchIn": ["name"],
-            "operation": "search"
-        }"#,
+        r#"{"keywords": ["x"], "matchIn": ["name"], "operation": "search"}"#,
     ))
     .expect("query");
-    let empty = repository_output(
-        json_fixture(r#"{"repositories": []}"#),
-        &matched,
-        true,
-        false,
-        (false, None),
-    );
-    let row = &octocode_runtime_base::test_support::checks::related_call(
-        &empty.data,
-        "ghSearchRepo",
-        |_| true,
-    )["input"]["queries"][0];
+    let empty = widened(&matched, &[Some(0), Some(3)]);
+    let row = &related_queries(&empty)[0];
     assert_eq!(row["keywords"], json_fixture(r#"["x"]"#));
     assert!(row.get("matchIn").is_none());
-    octocode_runtime_base::test_support::checks::assert_leads_valid(&empty.data);
+    assert!(
+        empty["hints"].to_string().contains("without matchIn"),
+        "{empty}"
+    );
 }
 
 /// Every topic GitHub returns is kept, one spelling the repository's own
@@ -480,15 +524,15 @@ fn an_owner_listing_excludes_archived_unless_its_filter_includes_them() {
         let query: GhSearchRepoQuery = serde_json::from_value(query).expect("query");
         access::archive(&query)
     };
-    assert_eq!(archive(None), GitHubArchive::Exclude);
-    assert_eq!(archive(Some(json!({}))), GitHubArchive::Exclude);
+    assert_eq!(archive(None), KeptRepositories::Exclude);
+    assert_eq!(archive(Some(json!({}))), KeptRepositories::Exclude);
     assert_eq!(
         archive(Some(json_fixture(r#"{"archive": "include"}"#))),
-        GitHubArchive::Include
+        KeptRepositories::Include
     );
     assert_eq!(
         archive(Some(json_fixture(r#"{"archive": "only"}"#))),
-        GitHubArchive::Only
+        KeptRepositories::Only
     );
 }
 
@@ -513,14 +557,45 @@ fn a_qualifier_keyword_is_refused_naming_its_filter() {
         message.contains("`owner`") && !message.contains("list"),
         "{message}"
     );
-    super::leads::reject_qualifier_keywords(&["parser", "std::fs"]).expect("plain keywords run");
+    super::leads::reject_qualifier_keywords(&["parser", "std::fs", r#""stars:>1""#, "topic:"])
+        .expect("plain keywords run");
+    // Inside a longer keyword the qualifier alone is named, its value whole.
+    for (keyword, field) in [
+        ("http client language:rust", "`filters.language` to `rust`"),
+        (r#"lisp language:"Common Lisp" repl"#, "to `Common Lisp`"),
+        ("language: rust", "`filters.language` to `rust`"),
+        (
+            "repo:vercel/next.js",
+            "`owner` to `vercel` and `repo` to `next.js`",
+        ),
+        ("is:sponsorable", "`filters.isSponsorable`"),
+        ("editor fork:true", "`filters.fork` to `include`"),
+        ("fork:only", "`filters.fork` to `only`"),
+    ] {
+        let refused = super::leads::reject_qualifier_keywords(&[keyword]).expect_err("refused");
+        assert!(
+            refused.message.contains(field),
+            "{keyword}: {}",
+            refused.message
+        );
+    }
+    // One it would exclude is never offered as a filter that keeps it.
+    for keyword in ["http -language:rust", "NOT language:rust"] {
+        let refused = super::leads::reject_qualifier_keywords(&[keyword]).expect_err("refused");
+        assert!(!refused.message.contains("set `"), "{}", refused.message);
+        assert!(
+            refused.message.contains("no filter leaves a value out"),
+            "{}",
+            refused.message
+        );
+    }
 }
 
-/// A split counts up to the end of the search window a call falls in: never
-/// before the call, at most one window after it, and the same moment for
-/// every call in that window, so their counts are the same searches.
+/// A split weighs creation up to the end of the search window a call falls
+/// in: never before the call, at most one window after it, and the same
+/// moment for every call in that window, so their parts are the same.
 #[test]
-fn a_split_counts_up_to_the_end_of_its_search_window() {
+fn a_split_weighs_up_to_the_end_of_its_search_window() {
     let window = i64::try_from(octocode_github::SEARCH_REUSE_WINDOW.as_secs()).expect("secs");
     let start = 1_767_225_600 - 1_767_225_600 % window;
     for now in [start, start + 1, start + window - 1, start + window] {
@@ -534,4 +609,34 @@ fn a_split_counts_up_to_the_end_of_its_search_window() {
         super::leads::split_moment(start + window - 1),
         "one moment for one window"
     );
+}
+
+/// A search that only names a repository is that repository's read: a batch
+/// shares it with `get`. Anything narrower, or an owner alone, is not.
+#[test]
+fn a_search_that_only_names_a_repository_shares_its_read() {
+    let named = Some(("o".to_owned(), "r".to_owned()));
+    for (query, read) in [
+        (
+            json!({"operation": "get", "owner": "o", "repo": "r"}),
+            named.clone(),
+        ),
+        (
+            json!({"operation": "search", "owner": "o", "repo": "r"}),
+            named,
+        ),
+        (
+            json!({"operation": "search", "owner": "o", "repo": "r", "keywords": ["x"]}),
+            None,
+        ),
+        (
+            json!({"operation": "search", "owner": "o", "repo": "r",
+            "filters": {"archive": "only"}}),
+            None,
+        ),
+        (json!({"operation": "search", "owner": "o"}), None),
+        (json!({"operation": "list", "owner": "o"}), None),
+    ] {
+        assert_eq!(super::warm_repository(&query), read, "{query}");
+    }
 }

@@ -195,7 +195,11 @@ fn a_file_changed_after_its_first_page_is_stale_not_served() {
 
 #[test]
 fn a_file_written_just_now_is_proved_again_on_every_page() {
-    let file = temp(&lines(b'c'));
+    let text = lines(b'c');
+    // What is written after this call settles by the longest window, however
+    // long a loaded machine takes to start the first pass.
+    octocode_engine::stamp::settle_written_so_far();
+    let file = temp(&text);
     let (_, next) = pages(&file);
     let before = source_bytes_read();
     fetch(&file, &next, Some(2_000));

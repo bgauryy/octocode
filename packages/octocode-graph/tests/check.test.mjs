@@ -138,7 +138,7 @@ function graph(dir) {
 const page = (rows) => out({ graph: { id: row.graph }, rows });
 const inTarget = (file) => !row.target || row.target.includes(file);
 if (a[0] === 'schema') print({ querySchema: { properties: { target: { anyOf: [{ type: 'string' }, { type: 'array', maxItems: 100 }] } } } });
-else if (a[0] === 'structureSearch') { const files = list(root); out({ files: [{ dir: root, files }], summary: { files: files.length } }); }
+else if (a[0] === 'structureSearch') { const files = list(root); out({ files: [{ [root + '/']: files }], summary: { files: files.length } }); }
 else if (a[0] === 'graphBuild') {
   const h = hashes(row.path), id = 'snap-' + createHash('sha1').update(row.path + JSON.stringify(h)).digest('hex').slice(0, 12);
   appendFileSync(stateFile, (relative(root, row.path) || '.') + '\n');

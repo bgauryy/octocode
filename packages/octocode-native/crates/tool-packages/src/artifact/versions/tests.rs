@@ -33,7 +33,9 @@ fn npm_ranges_follow_npm_semantics() {
     assert_eq!(resolve("~3.22").as_deref(), Some("3.22.0"));
     assert_eq!(resolve(">=3.22.0 <4").as_deref(), Some("3.25.76"));
     assert_eq!(resolve(">= 3.22.0 < 4").as_deref(), Some("3.25.76"));
-    assert_eq!(resolve("3.x").as_deref(), Some("3.25.76"));
+    for wildcard in ["3.x", "3.X", "3.*", "3.x.x", "3.*.*"] {
+        assert_eq!(resolve(wildcard).as_deref(), Some("3.25.76"), "{wildcard}");
+    }
     assert_eq!(
         resolve("3.22").as_deref(),
         Some("3.22.0"),
@@ -54,6 +56,13 @@ fn cargo_ranges() {
         cargo_resolve("^1.0.100", ["1.0.99", "1.0.100", "1.0.228", "2.0.0"]).as_deref(),
         Some("1.0.228")
     );
+    for wildcard in ["1.0.*", "1.0.x", "1.*", "1.x.x"] {
+        assert_eq!(
+            cargo_resolve(wildcard, ["1.0.99", "1.0.228", "2.0.0"]).as_deref(),
+            Some("1.0.228"),
+            "{wildcard}"
+        );
+    }
 }
 
 /// What a repair call of `limit` rows reads of `versions` near `requested`.

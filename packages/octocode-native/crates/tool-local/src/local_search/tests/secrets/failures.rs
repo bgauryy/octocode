@@ -228,7 +228,7 @@ fn many_text_cut_files_are_a_count_by_extension() {
         .expect("fixture");
     }
     let request = ls_query(
-        serde_json::json!({"path": root.path(), "matchString": ["alpha"], "regexEngine": "literal", "view": "files", "defaultExcludes": false, "sort": {"by": "path", "order": "asc"}}),
+        serde_json::json!({"path": root.path(), "matchString": ["alpha"], "regexEngine": "literal", "view": "files", "includeIgnored": true, "sort": {"by": "path", "order": "asc"}}),
         None,
     );
     let (policy, security) = policy_for(root.path());

@@ -418,7 +418,7 @@ async fn class_callers_narrow_to_the_member_holding_the_call_site() {
     };
     let policy = octocode_runtime_base::test_support::workspace_policy(&root);
     let mut sources = super::super::source::SourceCache::new(&policy);
-    let mut facts = super::super::walk::ClassFacts::default();
+    let mut facts = super::super::walk::FileFacts::default();
     let site = json_fixture(
         r#"{
             "start": {"line": 3, "character": 4},

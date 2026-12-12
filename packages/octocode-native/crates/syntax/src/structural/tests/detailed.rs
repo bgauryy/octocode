@@ -81,7 +81,6 @@ fn detailed_file_search_explains_prefilter_and_unsupported_files() {
         max_files: Some(10),
         skip_files: None,
         max_file_bytes: None,
-        judge: None,
         global_ignore: Default::default(),
         kept: None,
     })
@@ -263,7 +262,7 @@ fn every_demand_counts_the_same_matches_and_a_priced_file_rebuilds_them() {
             Some("$A"),
             None,
             digest,
-            (octocode_security::MAX_CONTENT_SIZE as u64, None),
+            octocode_security::MAX_CONTENT_SIZE as u64,
             &|| false,
         )
         .expect("rebuild");
@@ -296,7 +295,7 @@ fn every_demand_counts_the_same_matches_and_a_priced_file_rebuilds_them() {
                 Some("$A"),
                 None,
                 changed.source_sha256.as_deref().expect("digest"),
-                (octocode_security::MAX_CONTENT_SIZE as u64, None),
+                octocode_security::MAX_CONTENT_SIZE as u64,
                 &|| false,
             )
             .expect("rebuild"),

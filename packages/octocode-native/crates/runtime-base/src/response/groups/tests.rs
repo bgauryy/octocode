@@ -117,6 +117,41 @@ fn rows_are_grouped_only_where_that_is_shorter_and_read_back_whole() {
     );
 }
 
+/// A directory with one row states it as its own path: a one-entry group
+/// (`{"a/b/":["x.rs (1)"]}`) is longer than the row it groups, so it stays a
+/// flat row beside the groups, and every row still reads back whole.
+#[test]
+fn a_directory_with_one_row_stays_a_flat_row() {
+    let rows = [
+        json!({"path": "src/deep/dir/f0.rs", "matchCount": 1}),
+        json!({"path": "src/deep/dir/f1.rs", "matchCount": 2}),
+        json!({"path": "src/deep/dir/f2.rs", "matchCount": 3}),
+        json!({"path": "lib/only/one.rs", "matchCount": 4}),
+        json!({"path": "src/deep/dir/f3.rs", "matchCount": 5}),
+    ];
+    for order in [Order::Merged, Order::Runs] {
+        let grouped = group_rows(&rows, order).expect("shorter grouped");
+        let singles = grouped
+            .iter()
+            .filter(|item| {
+                item.get("dir").is_some()
+                    && item["files"]
+                        .as_array()
+                        .is_some_and(|files| files.len() == 1)
+            })
+            .count();
+        assert_eq!(singles, 0, "{order:?}: {grouped:?}");
+        assert!(grouped.contains(&rows[3]), "{order:?}: {grouped:?}");
+        let mut back = rows_of(&grouped);
+        let mut want = rows.to_vec();
+        if order == Order::Merged {
+            back.sort_by_key(|row| row["matchCount"].as_u64());
+            want.sort_by_key(|row| row["matchCount"].as_u64());
+        }
+        assert_eq!(back, want, "{order:?}");
+    }
+}
+
 /// A root entry names itself; an absolute path keeps its leading `/`.
 #[test]
 fn a_path_splits_into_its_directory_and_name_and_back() {

@@ -375,39 +375,54 @@ fn settled_workspace_fingerprint_shares_covered_set_and_invalidates_on_edit() {
     assert_ne!(third.digest, first.digest, "stamp change invalidates memo");
 }
 
-/// The redaction gate stands before the store: a secret in a symbol's detail
-/// (a constant's initializer) or in the server's cap advice never reaches the
-/// saved entry a later process reads back; the rest of the answer is kept as
-/// the server gave it.
+/// An answer the output gate would change stays off the disk: a secret in
+/// a symbol's detail (a constant's initializer) or in the server's cap advice
+/// never reaches the saved entry a later process reads back, and the answer
+/// is not kept at all, so a hit never differs from the live answer. The same
+/// answer without the secret is kept as the server gave it.
 #[test]
-fn a_secret_in_a_symbols_detail_never_reaches_the_saved_entry() {
+fn an_answer_holding_a_secret_is_never_saved() {
     let dir = Fixture::new();
     let root = dir.0.canonicalize().expect("root");
     let config = server(&root);
     let key = outline(&config, "export const TOKEN = 1;\n");
     let secret = format!("ghp_{}", "a1B2".repeat(9));
     let range = json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 24}});
-    let saved = Saved {
-        answer: json!([{
+    let answer = |detail: String| {
+        json!([{
             "name": "TOKEN",
             "kind": 14,
-            "detail": format!("\"{secret}\""),
+            "detail": detail,
             "range": range,
             "selectionRange": range,
-        }]),
-        capped_at: Some((128, format!("narrow symbolName {secret}"))),
+        }])
     };
     let store_dir = octocode_runtime_base::cache::Directory::LspSymbols.path(&root.join("home"));
-    assert!(SavedSymbols::new(Some(store_dir.clone())).save(&key, saved));
+    for saved in [
+        Saved {
+            answer: answer(format!("\"{secret}\"")),
+            capped_at: None,
+        },
+        Saved {
+            answer: answer("1".into()),
+            capped_at: Some((128, format!("narrow symbolName {secret}"))),
+        },
+    ] {
+        assert!(!SavedSymbols::new(Some(store_dir.clone())).save(&key, saved));
+        assert!(
+            SavedSymbols::new(Some(store_dir.clone()))
+                .load(&key)
+                .is_none(),
+            "nothing is kept"
+        );
+    }
+    let clean = Saved {
+        answer: answer("1".into()),
+        capped_at: Some((128, "narrow symbolName".into())),
+    };
+    assert!(SavedSymbols::new(Some(store_dir.clone())).save(&key, clean.clone()));
     let kept = SavedSymbols::new(Some(store_dir))
         .load(&key)
         .expect("the answer is kept");
-    let text = serde_json::to_string(&kept).expect("json");
-    assert!(!text.contains(&secret), "{text}");
-    assert!(
-        octocode_runtime_base::security::placeholders_in(&kept.answer) >= 1,
-        "{text}"
-    );
-    assert_eq!(kept.answer[0]["name"], "TOKEN");
-    assert_eq!(kept.answer[0]["range"], range);
+    assert_eq!(kept, clean);
 }

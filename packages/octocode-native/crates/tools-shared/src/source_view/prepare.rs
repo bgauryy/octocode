@@ -448,10 +448,18 @@ pub(super) fn prepare_source<'a>(
         security
             .sanitize(longest, source_path)
             .map_err(scan_refused)?;
+        let total = line_count(&prepared.keyed);
         return Err(Box::new(extraction_error(
             q,
             error,
-            line_count(&prepared.keyed),
+            (
+                total,
+                super::pagination::tail_page_lines(
+                    prepared.keyed.as_bytes(),
+                    total,
+                    super::pagination::line_page_bytes(facts.window),
+                ),
+            ),
         )));
     }
     // Redact before anything selects, reduces or cuts: match probes cannot
@@ -513,12 +521,13 @@ fn one_line_recovery(q: &LocalFetchQuery, keyed: &str, result: &mut LocalFetchRe
     }
 }
 
-/// A failed selection retains its typed error. Ranges past the file end
-/// offer a related read of the last window.
+/// A failed selection retains its typed error. Ranges past the end of the
+/// file's `total_lines` lines offer a related read of its last window, at
+/// most `page_lines` long ([`local_fetch_query::last_window_span`]).
 pub fn extraction_error(
     q: &LocalFetchQuery,
     error: ExtractionError,
-    total_lines: usize,
+    (total_lines, page_lines): (usize, usize),
 ) -> LocalFetchResult {
     let mut result = LocalFetchResult::error(
         local_fetch_query::path(q).to_owned(),
@@ -527,7 +536,9 @@ pub fn extraction_error(
     );
     let repair = match error.code {
         ErrorCode::InvalidInput => {
-            if let Some((start, end)) = local_fetch_query::last_window_span(q, total_lines) {
+            if let Some((start, end)) =
+                local_fetch_query::last_window_span(q, total_lines, page_lines)
+            {
                 let mut query = q.clone();
                 if let Err(error) = local_fetch_query::set_line_span(&mut query, start, end) {
                     return LocalFetchResult::error(

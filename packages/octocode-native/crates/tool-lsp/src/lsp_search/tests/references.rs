@@ -144,18 +144,17 @@ async fn default_references_preserve_full_location_geometry_and_content() {
         .expect("full evidence contract");
 }
 
-/// The files view is grouped by directory only as a judged row is served
-/// (`render::served_forms`, whose proof only `server_text::judge` gives), and
-/// only where shorter; rows that list matches per file keep their paths.
+/// The files view is grouped by directory as a finished row is served
+/// (`render::served_forms`), only where shorter; rows that list matches per
+/// file keep their paths.
 #[test]
-fn a_judged_files_view_is_served_grouped_by_directory_where_shorter() {
-    let judged = super::super::server_text::judged_for_tests();
+fn a_files_view_is_served_grouped_by_directory_where_shorter() {
     let mut row = serde_json::json!({"files": [
         {"path": "/repo/packages/mcp-host/src/octocode/mcp.service.ts", "matchedLines": [16, 180]},
         {"path": "/repo/packages/mcp-host/src/octocode/routes.ts", "matchedLines": [3]},
         {"path": "/repo/packages/mcp-host/src/octocode/server.ts", "matchedLines": [9, 12]}
     ]});
-    super::super::render::served_forms(&mut row, &judged);
+    super::super::render::served_forms(&mut row);
     assert_eq!(
         row["files"][0]["dir"], "/repo/packages/mcp-host/src/octocode",
         "{row}"
@@ -174,6 +173,6 @@ fn a_judged_files_view_is_served_grouped_by_directory_where_shorter() {
         {"path": "/repo/a/y.ts", "matches": [{"symbolName": "g", "line": 2}]}
     ]});
     let mut kept = callers.clone();
-    super::super::render::served_forms(&mut kept, &judged);
+    super::super::render::served_forms(&mut kept);
     assert_eq!(kept, callers);
 }

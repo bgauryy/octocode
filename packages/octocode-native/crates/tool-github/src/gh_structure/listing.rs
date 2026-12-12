@@ -435,23 +435,6 @@ pub(super) fn real_counts(traversal: &Traversal) -> std::collections::HashMap<St
     counts
 }
 
-/// Folders `page` lists without opening (none of their entries on it) whose
-/// count no read covered: GitHub truncated or did not answer their whole
-/// tree, so what they hold is unknown, not none.
-pub(super) fn uncounted_folders(page: &[TreeEntry], counts: &FolderCounts) -> usize {
-    let opened = page
-        .iter()
-        .flat_map(|entry| folders_above(&entry.path))
-        .collect::<HashSet<_>>();
-    page.iter()
-        .filter(|entry| {
-            entry.kind == EntryKind::Dir
-                && !counts.contains_key(&entry.path)
-                && !opened.contains(entry.path.as_str())
-        })
-        .count()
-}
-
 /// The folders above a repository path, deepest last: `a/b/c` → `a`, `a/b`.
 fn folders_above(path: &str) -> impl Iterator<Item = &str> {
     path.match_indices('/')

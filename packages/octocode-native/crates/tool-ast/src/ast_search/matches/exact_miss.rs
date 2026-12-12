@@ -9,7 +9,7 @@ use super::rows::push_diagnostic;
 use super::scan::{Keeps, scan_directory_keeping, scan_file};
 use super::scope::{resolve_scope, scope_extension};
 use super::types::{Scan, Scope};
-use octocode_contract_types::AstSearchQueryMatch0;
+use octocode_contract_types::StructureSearchQueryMatch;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::policy::path::PathPolicy;
@@ -24,7 +24,7 @@ pub(super) struct ExactMiss {
     kind: String,
     count: usize,
     files: usize,
-    query: AstSearchQueryMatch0,
+    query: StructureSearchQueryMatch,
     /// The syntax tree of the first counted node, where the pattern's shape
     /// is compared with the source.
     tree: Option<Value>,
@@ -34,14 +34,14 @@ pub(super) struct ExactMiss {
     /// What the census narrowed the kind's nodes to, and the rule listing
     /// every node of the kind (offered, never run here); `None` when the
     /// census counted every node of the kind.
-    narrowed: Option<(Narrowing, AstSearchQueryMatch0)>,
+    narrowed: Option<(Narrowing, StructureSearchQueryMatch)>,
     /// The `symbols` row that lists what the scope declares, for a full
     /// census without a wrapper that counted no node of the kind.
     symbols: Option<Value>,
     /// The wrapper the pattern spells around the declaration, whose nodes
     /// alone the census counted, and the rule listing the kind's nodes in
     /// any parent (offered on a zero count, never run here).
-    wrapper: Option<(String, AstSearchQueryMatch0)>,
+    wrapper: Option<(String, StructureSearchQueryMatch)>,
     /// What the census scan did not read, when it did not read every file:
     /// its count is then a floor and its zero proves no absence.
     cut: Option<String>,
@@ -125,7 +125,7 @@ pub(super) fn exact_miss(
         .and_then(|file| {
             let path = row_file(scope, &json!({"path": file.path}))?;
             let bytes = scope.parse_source(&path).ok()??;
-            let source = super::super::source::matched_text(&path, &bytes)
+            let source = super::super::source::parse_text(&path, &bytes)
                 .ok()?
                 .into_owned();
             // A directory scan keeps only row prices: the file is matched
@@ -286,9 +286,11 @@ pub(super) fn with_rule(
     q: MatchQuery<'_>,
     scope: &Scope,
     rule: Value,
-) -> Option<AstSearchQueryMatch0> {
-    let mut query =
-        octocode_runtime_base::response::result::fresh_query_row(ToolId::AstSearch, &q.to_value());
+) -> Option<StructureSearchQueryMatch> {
+    let mut query = octocode_runtime_base::response::result::fresh_query_row(
+        ToolId::StructureSearch,
+        &q.to_value(),
+    );
     let fields = query.as_object_mut()?;
     fields.insert("rule".into(), rule);
     fields.shift_remove("view");
@@ -312,7 +314,7 @@ pub(super) fn asked_view(q: MatchQuery<'_>) -> Option<Value> {
 
 /// `query`, a [`with_rule`] listing, as the row a lead runs: in `view`, the
 /// summary the call asked for ([`asked_view`]), when there is one.
-pub(super) fn lead_row(query: &AstSearchQueryMatch0, view: Option<&Value>) -> Option<Value> {
+pub(super) fn lead_row(query: &StructureSearchQueryMatch, view: Option<&Value>) -> Option<Value> {
     let mut row = serde_json::to_value(query).ok()?;
     if let Some(view) = view {
         row["view"] = view.clone();
@@ -322,12 +324,14 @@ pub(super) fn lead_row(query: &AstSearchQueryMatch0, view: Option<&Value>) -> Op
 
 /// [`lead_row`] as a related call.
 pub(super) fn lead_call(
-    query: AstSearchQueryMatch0,
+    query: StructureSearchQueryMatch,
     view: Option<&Value>,
 ) -> octocode_runtime_base::response::result::Continuation {
     use octocode_runtime_base::response::result::Continuation;
     match view.and_then(|view| lead_row(&query, Some(view))) {
-        Some(row) => Continuation::related_input(ToolId::AstSearch, json!({"queries": [row]})),
+        Some(row) => {
+            Continuation::related_input(ToolId::StructureSearch, json!({"queries": [row]}))
+        }
         None => Continuation::related_query(query),
     }
 }
@@ -335,7 +339,7 @@ pub(super) fn lead_call(
 /// The census scan of an [`ExactMiss`]: one [`rule_scan`], cut after
 /// `census_window` files in tests.
 fn census_scan(
-    query: &AstSearchQueryMatch0,
+    query: &StructureSearchQueryMatch,
     paths: &PathPolicy,
     cancel: &dyn CancellationCheck,
 ) -> Option<Scan> {
@@ -374,7 +378,7 @@ thread_local! {
 
 /// One scan of a rule `query` over its scope.
 pub(super) fn rule_scan(
-    query: &AstSearchQueryMatch0,
+    query: &StructureSearchQueryMatch,
     paths: &PathPolicy,
     cancel: &dyn CancellationCheck,
     keeps: Keeps,
@@ -404,8 +408,10 @@ fn symbols_row(q: MatchQuery<'_>) -> Value {
 }
 
 /// The fields of a match that a `symbols` row walks the same scope by.
-const SYMBOLS_WALK: [&str; 8] = [
+const SYMBOLS_WALK: [&str; 10] = [
     "path",
+    "include",
+    "extensions",
     "exclude",
     "defaultExcludes",
     "includeIgnored",
@@ -581,11 +587,11 @@ impl ExactMiss {
 /// names exactly these, so a recovery never promises a lead that is absent.
 struct Leads {
     /// The census rule, when it counted nodes.
-    counted: Option<AstSearchQueryMatch0>,
+    counted: Option<StructureSearchQueryMatch>,
     /// The rule listing every node of the kind, in the pattern's wrapper.
-    every: Option<AstSearchQueryMatch0>,
+    every: Option<StructureSearchQueryMatch>,
     /// The rule listing the kind's nodes in any parent (a wrapped pattern).
-    any_parent: Option<AstSearchQueryMatch0>,
+    any_parent: Option<StructureSearchQueryMatch>,
     /// The `symbols` row listing what the scope declares.
     symbols: Option<Value>,
     /// The summary `view` the rule leads keep ([`asked_view`]).
@@ -641,7 +647,7 @@ impl Leads {
             .flatten()
             .map(move |query| lead_call(query, view.as_ref()).build())
             .chain(self.symbols.map(|symbols| {
-                Continuation::related_input(ToolId::AstSearch, json!({"queries": [symbols]}))
+                Continuation::related_input(ToolId::StructureSearch, json!({"queries": [symbols]}))
                     .build()
             }))
     }

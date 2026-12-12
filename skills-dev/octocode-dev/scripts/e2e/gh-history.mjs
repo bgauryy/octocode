@@ -1,8 +1,8 @@
 // GitHub history tier, the history lane's operations: Actions runs (listing, a run read and a failed job's log walked
 // to its start), code-scanning and Dependabot alerts (rows, or a refusal that never reads as "no alerts"), and the diff
 // (pickaxe) search through a history clone. Each answer is checked against `gh api` at pinned targets.
-import { spawnSync } from 'node:child_process';
-import { data, errorOf } from './harness.mjs';
+import { tapedCommand } from '../providers/tape.mjs';
+import { data, errorOf, warningsOf } from './harness.mjs';
 import { ghApi, rowHead } from './github.mjs';
 
 const OWNER = 'BurntSushi';
@@ -21,10 +21,7 @@ const repo = extra => ({ owner: OWNER, repo: REPO, ...extra });
 
 /** `gh api -i <endpoint>`: status, headers and parsed body, whatever the status. */
 function ghApiWithStatus(endpoint) {
-  const ran = spawnSync('gh', ['api', '-i', endpoint], {
-    encoding: 'utf8',
-    maxBuffer: 2 ** 28,
-  });
+  const ran = tapedCommand('gh', ['api', '-i', endpoint]);
   const [head, ...rest] = ran.stdout.split(/\r?\n\r?\n/);
   const status = Number(head.match(/^HTTP\/\S+\s+(\d+)/)?.[1] ?? 0);
   let body;
@@ -38,11 +35,10 @@ function ghApiWithStatus(endpoint) {
 
 /** A job's whole log text, as GitHub serves it. */
 function jobLog(jobId) {
-  const ran = spawnSync(
-    'gh',
-    ['api', `repos/${OWNER}/${REPO}/actions/jobs/${jobId}/logs`],
-    { encoding: 'utf8', maxBuffer: 2 ** 28 }
-  );
+  const ran = tapedCommand('gh', [
+    'api',
+    `repos/${OWNER}/${REPO}/actions/jobs/${jobId}/logs`,
+  ]);
   if (ran.status !== 0)
     throw new Error(`gh api job ${jobId} logs: ${ran.stderr.slice(0, 300)}`);
   return ran.stdout;
@@ -181,6 +177,54 @@ export const ghHistoryCases = [
         misnamed.slice(0, 3)
       );
       run.walkCli('ghSearchHistory', input, { label: 'failed runs' });
+      // `ref` is the branch or the commit a run ran on, whole or shortened: GitHub takes each as another parameter.
+      const { head_sha: sha, head_branch: branch } = truth.workflow_runs[0];
+      for (const [ref, asked] of [
+        [branch, `branch=${encodeURIComponent(branch)}`],
+        [sha, `head_sha=${sha}`],
+        [sha.slice(0, 9), `head_sha=${sha}`],
+      ]) {
+        const ran = ghApi(
+          `repos/${OWNER}/${REPO}/actions/runs?status=failure&${asked}&per_page=5`
+        ).workflow_runs.map(row => row.id);
+        const reply = await run.call('ghSearchHistory', {
+          queries: [
+            repo({
+              operation: 'workflowRun',
+              ref,
+              filters: { status: 'failure' },
+              limit: 5,
+            }),
+          ],
+        });
+        const got = workflowRunsOf([reply]).map(row => row.runId);
+        run.check(
+          `ref ${ref} lists the failed runs GitHub lists for it`,
+          ran.length > 0 && text(got) === text(ran),
+          { got, want: ran }
+        );
+      }
+      // Four hex characters name a branch or a tag, never whichever commit starts so; a filter of another operation refuses the call.
+      const short = await run.call('ghSearchHistory', {
+        queries: [repo({ operation: 'workflowRun', ref: sha.slice(0, 4) })],
+      });
+      run.check(
+        'a ref of four hex characters is not read as a commit',
+        workflowRunsOf([short]).length === 0 &&
+          warningsOf(short).some(line => /branch or tag/.test(line)),
+        data(short)
+      );
+      const unfiltered = await run.call('ghSearchHistory', {
+        queries: [
+          repo({ operation: 'workflowRun', filters: { state: 'open' } }),
+        ],
+      });
+      run.check(
+        'a filter of another operation is refused, naming one that takes it',
+        /state/.test(errorOf(unfiltered) ?? '') &&
+          /pullRequest/.test(errorOf(unfiltered) ?? ''),
+        data(unfiltered)
+      );
       const missing = await run.call('ghSearchHistory', {
         queries: [repo({ operation: 'workflowRun', workflow: 'no-such.yml' })],
       });

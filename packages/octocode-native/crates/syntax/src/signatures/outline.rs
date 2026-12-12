@@ -1,5 +1,5 @@
 //! The symbols outline of one file: the declarations document every outline
-//! reads (astSearch symbols, localFetch symbols) rendered as source rows, or
+//! reads (structureSearch symbols, localFetch symbols) rendered as source rows, or
 //! the typed reason a reader falls back to another view.
 use super::languages;
 use octocode_engine::graph::{GraphFactDeclaration, GraphFactsDocument};

@@ -696,3 +696,66 @@ async fn a_package_rows_scorecard_and_githubs_database_are_read_beside_osv() {
     assert_eq!(github.global_asked().len(), 1, "asked once");
     assert!(data["scorecard"]["score"].is_number(), "{data}");
 }
+
+/// Scorecard documents every check on one page, its `checks.md` at the
+/// scoring version, each at `#<its name, lowercased>`: the block states that
+/// page once and a check only a page of its own, so each check's
+/// documentation reads back exactly. A check naming no page keeps the block
+/// from naming one.
+#[test]
+fn the_checks_documentation_page_is_stated_once() {
+    let page = "https://github.com/ossf/scorecard/blob/d1fab88f54636ff366076edfc5c239f97b3c8e66/docs/checks.md";
+    let mut source = published()["scorecard"].clone();
+    for check in source["checks"].as_array_mut().expect("checks") {
+        let name = check["name"].as_str().expect("name").to_lowercase();
+        check["documentation"]["url"] = json!(format!("{page}#{name}"));
+    }
+    // The first check is documented on a page of its own whose anchor is its
+    // name: the page most checks share is still the one stated.
+    let first = source["checks"][0]["name"]
+        .as_str()
+        .expect("name")
+        .to_lowercase();
+    source["checks"][0]["documentation"]["url"] =
+        json!(format!("https://docs.example/own#{first}"));
+    let card = block(&source);
+    assert_eq!(card["docs"], json!(page), "{card}");
+    let read_back = |card: &Value, name: &str| {
+        card["checks"][name]["docs"].as_str().map_or_else(
+            || {
+                format!(
+                    "{}#{}",
+                    card["docs"].as_str().unwrap_or_default(),
+                    name.to_lowercase()
+                )
+            },
+            str::to_owned,
+        )
+    };
+    let checks = source["checks"].as_array().expect("checks");
+    for given in checks {
+        let name = given["name"].as_str().expect("name");
+        assert_eq!(
+            read_back(&card, name),
+            given["documentation"]["url"].as_str().expect("url")
+        );
+    }
+    let stated = card["checks"]
+        .as_object()
+        .expect("checks")
+        .values()
+        .filter(|check| check.get("docs").is_some())
+        .count();
+    assert_eq!(
+        stated, 1,
+        "only the check documented elsewhere names a page: {card}"
+    );
+    let mut undocumented = source.clone();
+    undocumented["checks"][1]["documentation"] = json!({"shortDescription": "s"});
+    let card = block(&undocumented);
+    assert!(card.get("docs").is_none(), "{card}");
+    assert_eq!(
+        read_back(&card, checks[2]["name"].as_str().expect("name")),
+        checks[2]["documentation"]["url"].as_str().expect("url")
+    );
+}

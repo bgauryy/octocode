@@ -66,38 +66,50 @@ fn paths_of(schema: &Value) -> BTreeSet<String> {
     out
 }
 
-/// The published fields that are an object with no listed keys: the listing
-/// states their grammar in the field note instead of a schema.
+/// The paths whose published value may be an object that lists no keys and
+/// refuses none, which in JSON Schema takes any key: a recursive grammar its
+/// field note states, or a caller's own JSON. Found wherever a value can sit:
+/// a field, a union branch, an array row or a map's value.
 fn open_objects(schema: &Value) -> Vec<String> {
     fn walk(root: &Value, schema: &Value, at: &str, depth: usize, out: &mut Vec<String>) {
         if depth > DEPTH {
             return;
         }
-        let resolved = crate::contracts::resolve_ref(schema, &root["$defs"]);
-        for (name, field) in resolved["properties"].as_object().into_iter().flatten() {
+        let schema = crate::contracts::resolve_ref(schema, &root["$defs"]);
+        let unions = ["anyOf", "oneOf", "allOf"];
+        let object = match &schema["type"] {
+            Value::Array(types) => types.iter().any(|kind| kind == "object"),
+            kind => kind == "object",
+        };
+        let keyless = ["properties", "additionalProperties"]
+            .iter()
+            .chain(&unions)
+            .all(|keyword| schema.get(keyword).is_none());
+        if object && keyless {
+            out.push(at.to_owned());
+            return;
+        }
+        for keyword in unions {
+            for branch in schema[keyword].as_array().into_iter().flatten() {
+                walk(root, branch, at, depth, out);
+            }
+        }
+        for (name, field) in schema["properties"].as_object().into_iter().flatten() {
             let path = if at.is_empty() {
                 name.clone()
             } else {
                 format!("{at}.{name}")
             };
-            let field = crate::contracts::resolve_ref(field, &root["$defs"]);
-            let keyless = [
-                "properties",
-                "additionalProperties",
-                "anyOf",
-                "oneOf",
-                "allOf",
-            ]
-            .iter()
-            .all(|keyword| field.get(keyword).is_none());
-            if field["type"] == "object" && keyless {
-                out.push(path);
-            } else {
-                walk(root, field, &path, depth + 1, out);
-            }
+            walk(root, field, &path, depth + 1, out);
         }
-        if let Some(items) = resolved.get("items").filter(|items| items.is_object()) {
+        if let Some(items) = schema.get("items").filter(|items| items.is_object()) {
             walk(root, items, &format!("{at}[]"), depth, out);
+        }
+        if let Some(values) = schema
+            .get("additionalProperties")
+            .filter(|values| values.is_object())
+        {
+            walk(root, values, &format!("{at}.*"), depth + 1, out);
         }
     }
     let mut out = Vec::new();
@@ -131,7 +143,17 @@ fn every_tool_publishes_exactly_the_keys_native_admits() {
     let mut failures = Vec::new();
     for tool in ToolId::ALL {
         let name = tool.as_str();
-        let admitted = paths_of(&tool_contract(tool).expect("contract")["inputSchema"]);
+        let mut admitted = paths_of(&tool_contract(tool).expect("contract")["inputSchema"]);
+        // A tool that takes its query as one text admits each row as that
+        // text and the fields beside it: the checked query it decodes to is
+        // native's, never sent.
+        if let Some(field) = crate::contracts::text_query::field(tool) {
+            admitted.retain(|path| !path.starts_with("queries[]."));
+            admitted.insert(format!("queries[].{field}"));
+            for beside in crate::contracts::text_query::beside(tool) {
+                admitted.insert(format!("queries[].{beside}"));
+            }
+        }
         let presented = presentation_tool(name);
         let full = &presented.get("selection").unwrap_or(presented)["mcp"]["inputSchema"];
         let plain = &presented["mcp"]["inputSchema"];

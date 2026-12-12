@@ -63,7 +63,6 @@ pub use continuations::ContinuationAnswers;
 mod roles;
 pub mod scope;
 mod server_coverage;
-mod server_text;
 mod session;
 pub mod source;
 mod symbol_cache;
@@ -164,8 +163,9 @@ pub struct LspExecutionConfig {
     pub fetched_code_roots: Vec<std::path::PathBuf>,
     /// See [`LspDiscoveryOptions::light_load_roots`].
     pub light_load_roots: Vec<std::path::PathBuf>,
-    /// The scanner that redacts the sources a response windows: the runtime's
-    /// one content policy.
+    /// The runtime's one content policy: the view localFetch serves of a
+    /// file, which a declaration's byte window resumes in
+    /// ([`locations::byte_window`]).
     pub security: octocode_runtime_base::security::ContentSecurity,
     pub prewarm_state: std::sync::Arc<std::sync::Mutex<prewarm::WarmState>>,
     /// Outlines and workspace symbols servers gave for unchanged code, kept
@@ -287,8 +287,10 @@ impl From<LspFailure> for Exit {
     }
 }
 
-#[cfg(test)]
-pub(crate) async fn execute(
+/// Execute one `lspSearch` row. Its rows carry the sources and the server's
+/// text as written: the runtime serves them unjudged
+/// ([`octocode_runtime_base::security::JudgedLeaves::as_written`]).
+pub async fn execute(
     query: LspSearchQuery,
     cancel: &dyn CancellationCheck,
     pool: &LspClientPool,
@@ -297,60 +299,31 @@ pub(crate) async fn execute(
     response_window: Option<usize>,
     answers: &ContinuationAnswers,
 ) -> Result<Value, LspFailure> {
-    execute_judged(
-        query,
-        cancel,
-        pool,
-        paths,
-        (execution_config, std::sync::Arc::default()),
-        response_window,
-        answers,
-    )
-    .await
-}
-
-/// `execute` whose rows show their sources as `judged` judges them whole:
-/// the texts shown are its leaves, for the output gate.
-pub async fn execute_judged(
-    query: LspSearchQuery,
-    cancel: &dyn CancellationCheck,
-    pool: &LspClientPool,
-    paths: &PathPolicy,
-    (execution_config, judged): (
-        &LspExecutionConfig,
-        std::sync::Arc<octocode_runtime_base::security::JudgedFiles>,
-    ),
-    response_window: Option<usize>,
-    answers: &ContinuationAnswers,
-) -> Result<Value, LspFailure> {
     // A background build of spelling entries yields while a request runs.
     let _in_flight = scope::in_flight();
     let (query, scope, opened) = answers.open(query)?;
     let work = octocode_lsp::client::RESPONSE_SCOPE.scope(
         std::cell::RefCell::new(scope),
-        scope::with_judged_files(
-            judged,
-            observation::with_observation(scope::with_canonical_memo(async {
-                let mut row = execute_page(
-                    query,
-                    cancel,
-                    pool,
-                    paths,
-                    execution_config,
-                    response_window,
-                )
-                .await?;
-                let selected =
-                    octocode_lsp::client::RESPONSE_SCOPE.with(|scope| scope.borrow().clone());
-                answers.retain(
-                    &mut row,
-                    &selected,
-                    opened.as_ref(),
-                    octocode_runtime_base::execution::cancel::deadline_of(cancel),
-                )?;
-                Ok(row)
-            })),
-        ),
+        observation::with_observation(scope::with_canonical_memo(async {
+            let mut row = execute_page(
+                query,
+                cancel,
+                pool,
+                paths,
+                execution_config,
+                response_window,
+            )
+            .await?;
+            let selected =
+                octocode_lsp::client::RESPONSE_SCOPE.with(|scope| scope.borrow().clone());
+            answers.retain(
+                &mut row,
+                &selected,
+                opened.as_ref(),
+                octocode_runtime_base::execution::cancel::deadline_of(cancel),
+            )?;
+            Ok(row)
+        })),
     );
     Box::pin(work).await
 }

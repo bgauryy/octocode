@@ -188,8 +188,12 @@ fn stored_bytes(dir: &std::path::Path) -> String {
     text
 }
 
+/// A later page renders from the server's answers as written, as the
+/// first page did: the store holds no credential (the gated bytes), the
+/// server's own bytes of what the gate rewrote stay in this process, and a
+/// store read after a restart restarts the request.
 #[test]
-fn retained_answers_hold_no_credential_and_replay_what_the_output_gate_shows() {
+fn retained_answers_hold_no_credential_and_replay_the_answer_as_written() {
     let dir = tempfile::tempdir().expect("directory");
     let store = ContinuationAnswers::new(
         CacheConfig::derived(),
@@ -200,27 +204,26 @@ fn retained_answers_hold_no_credential_and_replay_what_the_output_gate_shows() {
     let mut first = row();
     store
         .retain(&mut first, &answered(hover.clone()), None, soon())
-        .expect("text evidence is retained sealed");
+        .expect("text evidence is retained");
     assert!(
         !stored_bytes(dir.path()).contains(TOKEN),
         "no credential reaches the store"
     );
-    let restored = ContinuationAnswers::new(
+    let replayed = raw(&store.open(next(&first)).expect("continuation").1);
+    assert_eq!(
+        replayed,
+        json!({ "provider-request": hover }),
+        "a later page renders from the answer as written"
+    );
+    let restarted = ContinuationAnswers::new(
         CacheConfig::derived(),
         Some(dir.path().into()),
         "policy".into(),
     );
-    let replayed = raw(&restored.open(next(&first)).expect("continuation").1);
-    let shown = ContentSecurity::new()
-        .seal_output(raw(&answered(hover)), false, || {
-            Ok::<_, std::convert::Infallible>(())
-        })
-        .unwrap_or_else(|never| match never {})
-        .into_value();
-    assert!(!shown.to_string().contains(TOKEN), "the gate redacts it");
-    assert_eq!(
-        replayed, shown,
-        "a later page renders from what the output gate shows"
+    let expired = restarted.open(next(&first)).map(|_| ());
+    assert!(
+        matches!(&expired, Err(failure) if failure.code == ErrorCode::ResponseSnapshotExpired),
+        "{expired:?}"
     );
 }
 

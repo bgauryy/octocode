@@ -1,5 +1,6 @@
 // GitHub tier, OpenSSF Scorecard: securityCheck's `scorecard` against deps.dev's own JSON for the same project
 // (GET https://api.deps.dev/v3/projects/{projectKey}), fetched in the case, so a rescan moves both sides together.
+import { tapedFetch } from '../providers/tape.mjs';
 import { data } from './harness.mjs';
 
 const SCORED = { owner: 'BurntSushi', repo: 'ripgrep' };
@@ -16,7 +17,7 @@ const text = value => JSON.stringify(value);
 /** deps.dev's answer for github.com/<owner>/<repo>: its HTTP status and, on 200, the project. */
 export async function depsDevProject({ owner, repo }) {
   const key = encodeURIComponent(`github.com/${owner}/${repo}`);
-  const response = await fetch(`${DEPS_DEV}${key}`);
+  const response = await tapedFetch(`${DEPS_DEV}${key}`);
   return {
     status: response.status,
     project: response.status === 200 ? await response.json() : undefined,
@@ -31,14 +32,20 @@ const depsDevEntry = row =>
  * A row's `scorecard` block as `{score, scoredAt, commit, version, leftOut, checks}`, `checks` a list of `{name,
  * score[, reason, details, docs]}` in the order stated: the block's `checks` map (`name → score`, or `name → {score,
  * reason, details, docs}`) or an older build's list; `commitSha` (older: `commit`) as `commit`. A check states only
- * the fields the row states.
+ * the fields the row states; a details check without its own `docs` is documented at the block's `docs` page (`page`,
+ * which a split row's first part states) plus `#` and its name in lower case.
  */
-function scorecardOf(block) {
+function scorecardOf(block, page = block?.docs) {
   if (!block || typeof block !== 'object') return { checks: [] };
   const stated = (name, value) =>
     typeof value === 'number'
       ? { name, score: value }
-      : { name, ...(value ?? {}) };
+      : {
+          name,
+          ...(value ?? {}),
+          ...(value?.docs === undefined &&
+            page && { docs: `${page}#${name.toLowerCase()}` }),
+        };
   const checks = Array.isArray(block.checks)
     ? block.checks.map(check => ({ ...check }))
     : Object.entries(block.checks ?? {}).map(([name, value]) =>
@@ -73,8 +80,8 @@ export const scorecardCases = [
         return;
       }
       // The details row can outgrow one page: it comes in `rowPart`s, each later one read with the reply's
-      // `next`. Part 1 states the Scorecard's facts; every part adds its checks in order. A later part restates
-      // `score` and empties `scoredAt` only so it validates alone: its facts are part 1's.
+      // `next`. Part 1 states the Scorecard's facts and its checks' documentation page; every part adds its
+      // checks in order. A later part restates `score` and `scoredAt` only so it reads alone: its facts are part 1's.
       const parts = await run.pages(
         'securityCheck',
         repository(SCORED, { view: 'details' }),
@@ -94,7 +101,10 @@ export const scorecardCases = [
       );
       const got = {
         ...scorecardOf(details.scorecard),
-        checks: parts.flatMap(part => scorecardOf(data(part).scorecard).checks),
+        checks: parts.flatMap(
+          part =>
+            scorecardOf(data(part).scorecard, details.scorecard?.docs).checks
+        ),
       };
       run.check(
         'overall score equals deps.dev',

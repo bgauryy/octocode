@@ -142,7 +142,7 @@ fn fresh_reply(
         octocode_runtime_base::id::ToolId::StructureSearch,
         asked,
     );
-    let query: octocode_contract_types::StructureSearchQuery =
+    let query: octocode_tools_shared::structure_rows::ListingRow =
         serde_json::from_value(row.clone()).expect("typed row");
     let mut data = super::super::execute_structure(
         &query,

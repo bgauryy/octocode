@@ -25,6 +25,12 @@
 //! minimum gives it a *weak gate*, exact bytes the runtime looks for before
 //! it runs that pattern's regex. A pattern with no such text stays an
 //! always-candidate.
+//!
+//! The gates are searched in a text as it is written. Where a pattern reads an
+//! escaped line break or tab as the blank ([`SecretPattern::reads_escapes`]), its
+//! gate's literals hold none ([`without_line_blanks`]).
+//!
+//! [`SecretPattern::reads_escapes`]: patterns::SecretPattern::reads_escapes
 
 use regex_syntax::hir::literal::{ExtractKind, Extractor};
 use regex_syntax::hir::{
@@ -276,6 +282,24 @@ fn strength(set: &[Vec<u8>]) -> (usize, std::cmp::Reverse<usize>) {
     )
 }
 
+/// `literals` with each that holds a line break or a tab cut to its longest
+/// part without one, `None` when a part is too short for a gate: a string writes
+/// these blanks as escapes, which the pattern reads as the blanks and the prescan
+/// as written. A text that holds a literal holds each of its parts.
+fn without_line_blanks(literals: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    for literal in literals {
+        let part = literal
+            .split(|byte| matches!(byte, b'\t' | b'\r' | b'\n'))
+            .max_by_key(|part| part.len())
+            .filter(|part| part.len() >= STRONG.min_len)?;
+        if !out.iter().any(|kept| kept == part) {
+            out.push(part.to_vec());
+        }
+    }
+    Some(out)
+}
+
 /// `bytes` as a Rust byte-string literal.
 fn byte_string(bytes: &[u8]) -> String {
     let mut out = String::from("b\"");
@@ -309,9 +333,16 @@ fn main() -> Result<(), Box<dyn Error>> {
             .parse(pattern.regex)
             .map_err(|error| format!("secret pattern {}: {error}", pattern.name))?;
         longest = longest.max(hir.properties().maximum_len().unwrap_or(0));
-        match gate_literals(pattern.regex)
+        let gate = gate_literals(pattern.regex)
             .map_err(|error| format!("secret pattern {}: {error}", pattern.name))?
-        {
+            .and_then(|literals| {
+                if pattern.reads_escapes() {
+                    Some(literals)
+                } else {
+                    without_line_blanks(&literals)
+                }
+            });
+        match gate {
             Some(literals) => {
                 for literal in literals {
                     let _ = writeln!(gates, "    ({}, {index}),", byte_string(&literal));

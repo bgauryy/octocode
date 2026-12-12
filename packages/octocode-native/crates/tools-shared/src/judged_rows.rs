@@ -1,17 +1,14 @@
 //! The judged source behind a row that names its file: read once a request,
 //! through the read policy, and judged whole ([`octocode_runtime_base::security::JudgedText`]).
-//! Every tool that shows text of a local source cuts it from here by
-//! position, so a search hit, an AST node, an LSP snippet and a read of the
-//! same lines show the same redaction. What the pass made of a text is kept
-//! by the text's digest ([`judged`]), so a text is scanned once while its
-//! pass is kept, whichever row, page, request or tool asks next.
+//! localSearch and localFetch cut what they show of a local source from
+//! here by position, so a search hit and a read of the same lines show the
+//! same redaction (structureSearch code shape and lspSearch serve a source
+//! as written and take nothing from here). What the pass made of a text is
+//! kept by the text's digest ([`judged`]), so a text is scanned once while
+//! its pass is kept, whichever row, page, request or tool asks next.
 use crate::page_memo::PageMemo;
-use foldhash::HashMap;
-use octocode_runtime_base::policy::path::PathPolicy;
 use octocode_runtime_base::security::{ContentSecurity, JudgedText, WholePass};
 use octocode_security::Edits;
-use serde_json::Value;
-use std::cell::RefCell;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -155,9 +152,9 @@ pub fn keep_whole_source(
     }
 }
 
-/// Known line count for a settled workspace file already read into
-/// [`WHOLE_SOURCES`] or [`STAMPED_JUDGED_SOURCES`], avoiding redundant file
-/// opens when `structureSearch` ranks or renders line counts.
+/// Known line count for a settled workspace file a search already read
+/// whole ([`WHOLE_SOURCES`]), avoiding redundant file opens when
+/// `structureSearch` ranks or renders line counts.
 #[must_use]
 pub fn known_settled_lines(
     canonical_path: &Path,
@@ -167,34 +164,16 @@ pub fn known_settled_lines(
         return None;
     }
     let key = canonical_path.to_str()?;
-    if let Some(Some(lines)) = STAMPED_WHOLE_LINES.get(key, "", |&(cached_stamp, lines)| {
-        (cached_stamp == stamp).then_some(lines)
-    }) {
-        return Some(lines);
-    }
-    STAMPED_JUDGED_SOURCES
-        .get(key, "", |entry| {
-            (entry.stamp == stamp && entry.digest.is_none())
-                .then(|| octocode_engine::text::LineCount::of(entry.raw.raw().as_bytes()))
+    STAMPED_WHOLE_LINES
+        .get(key, "", |&(cached_stamp, lines)| {
+            (cached_stamp == stamp).then_some(lines)
         })
         .flatten()
 }
 
 /// [`judged`] of a text whose digest is not known yet.
 pub fn judged_text(raw: &str, path: &Path, security: &ContentSecurity) -> JudgedText {
-    judged_text_stamped(raw, path, None, security)
-}
-
-/// [`judged_text`] with an optional settled [`octocode_engine::stamp::SourceStamp`]
-/// so unchanged workspace files skip SHA-256 hashing and regex rescanning across
-/// `localSearch`, `astSearch`, `lspSearch`, and `localFetch`.
-pub fn judged_text_stamped(
-    raw: &str,
-    path: &Path,
-    settled: Option<octocode_engine::stamp::SourceStamp>,
-    security: &ContentSecurity,
-) -> JudgedText {
-    let found = stamped_pass(raw, path, settled, security, None);
+    let found = stamped_pass(raw, path, None, security, None);
     JudgedText::judged_as(
         raw,
         path,
@@ -213,28 +192,9 @@ struct StampedPass {
     pass: Pass,
 }
 
-#[derive(Clone)]
-struct StampedJudgedSource {
-    stamp: octocode_engine::stamp::SourceStamp,
-    raw_len: usize,
-    digest: Option<[u8; 32]>,
-    limits: octocode_runtime_base::security::SourceLimits,
-    raw: Arc<JudgedText>,
-    shown: Arc<JudgedText>,
-}
-
 /// Settled-stamp shortcut over [`PASSES`] so repeated local tool calls on
 /// unchanged workspace files skip SHA-256 hashing and hex key formatting.
 static STAMPED_PASSES: PageMemo<StampedPass> = PageMemo::reusable();
-
-/// Settled-stamp shortcut over decoded [`JudgedText`] so AST / LSP row judging
-/// reuses sources already read and judged during the same call or across calls
-/// without re-opening unchanged files.
-static STAMPED_JUDGED_SOURCES: PageMemo<StampedJudgedSource> = PageMemo::reusable();
-
-fn inodeless_digest(stamp: octocode_engine::stamp::SourceStamp, raw: &[u8]) -> Option<[u8; 32]> {
-    (stamp.inode == 0).then(|| octocode_engine::digest::sha256_digest(raw))
-}
 
 /// The digest of `raw`: the one `read` holds when `raw` is decoded in place
 /// from it, else hashed now.
@@ -293,52 +253,6 @@ fn stamped_pass(
     found
 }
 
-/// [`judged_text`] backed by [`STAMPED_JUDGED_SOURCES`] and [`STAMPED_PASSES`]
-/// when `path` is a settled workspace file, avoiding redundant SHA-256 hashing
-/// and secret rescanning across tools.
-pub fn judged_text_cached_at(
-    raw: &str,
-    path: &Path,
-    security: &ContentSecurity,
-) -> Arc<JudgedText> {
-    let limits = security.limits();
-    let settled = std::fs::symlink_metadata(path).ok().and_then(|meta| {
-        octocode_engine::stamp::SourceStamp::settled(&meta, octocode_engine::stamp::settle_clock())
-    });
-    let required_digest = settled.and_then(|stamp| inodeless_digest(stamp, raw.as_bytes()));
-    if let Some(stamp) = settled
-        && let Some(key) = path.to_str()
-        && let Some(Some(hit)) = STAMPED_JUDGED_SOURCES.get(key, "", |entry| {
-            (entry.stamp == stamp
-                && entry.raw_len == raw.len()
-                && entry.digest == required_digest
-                && entry.limits == limits)
-                .then(|| Arc::clone(&entry.raw))
-        })
-    {
-        return hit;
-    }
-    let computed = Arc::new(judged_text_stamped(raw, path, settled, security));
-    if let Some(stamp) = settled {
-        let shown = Arc::new(computed.as_shown());
-        let weight = raw.len().saturating_mul(4).saturating_add(256);
-        STAMPED_JUDGED_SOURCES.put(
-            path.to_string_lossy().into_owned(),
-            String::new(),
-            weight,
-            StampedJudgedSource {
-                stamp,
-                raw_len: raw.len(),
-                digest: required_digest,
-                limits,
-                raw: Arc::clone(&computed),
-                shown,
-            },
-        );
-    }
-    computed
-}
-
 /// [`judged_text`] when its pass replaced any of `raw`; `None` when it
 /// replaced nothing, so no judgment (which owns a copy of `raw`) is made
 /// for a caller that serves such a text as it is.
@@ -362,223 +276,6 @@ pub fn redacted_text_stamped(
         path,
         Some((&kept.clean, &kept.edits)),
     ))
-}
-
-/// The sources a row's files name, each read and judged once.
-pub struct RowSources<'a> {
-    paths: &'a PathPolicy,
-    security: &'a ContentSecurity,
-    read: RefCell<HashMap<String, Option<Arc<JudgedText>>>>,
-    /// Placeholders this request's cuts put in its rows.
-    redacted: std::cell::Cell<usize>,
-    /// The rows' positions count the text a read shows of each source, and
-    /// their texts are cut from it ([`JudgedText::as_shown`]).
-    shown: bool,
-}
-
-impl<'a> RowSources<'a> {
-    pub fn new(paths: &'a PathPolicy, security: &'a ContentSecurity) -> Self {
-        Self {
-            paths,
-            security,
-            read: RefCell::default(),
-            redacted: std::cell::Cell::new(0),
-            shown: false,
-        }
-    }
-
-    /// [`Self::new`] for rows whose positions and texts count the text a
-    /// read shows of their source (astSearch matches that text): each source
-    /// is judged as that text, its placeholders shown as themselves.
-    pub fn as_shown(paths: &'a PathPolicy, security: &'a ContentSecurity) -> Self {
-        Self {
-            shown: true,
-            ..Self::new(paths, security)
-        }
-    }
-
-    /// The judged source of the file a row names as `shown`. `None` when the
-    /// read policy refuses it, it cannot be read, or it is larger than a
-    /// source judged whole: its rows are then left to the output gate.
-    pub fn source(&self, shown: &str) -> Option<Arc<JudgedText>> {
-        if let Some(known) = self.read.borrow().get(shown) {
-            return known.clone();
-        }
-        let judged = self.paths.validate_read(shown).ok().and_then(|validated| {
-            let limits = self.security.limits();
-            let path = &validated.canonical;
-            let settled = std::fs::symlink_metadata(path).ok().and_then(|meta| {
-                (meta.len() <= limits.whole_source_bytes()).then(|| {
-                    octocode_engine::stamp::SourceStamp::settled(
-                        &meta,
-                        octocode_engine::stamp::settle_clock(),
-                    )
-                })?
-            });
-            if let Some(stamp) = settled
-                && stamp.inode != 0
-                && let Some(key) = path.to_str()
-                && let Some(Some(cached)) = STAMPED_JUDGED_SOURCES.get(key, "", |entry| {
-                    (entry.stamp == stamp && entry.digest.is_none() && entry.limits == limits).then(
-                        || {
-                            if self.shown {
-                                Arc::clone(&entry.shown)
-                            } else {
-                                Arc::clone(&entry.raw)
-                            }
-                        },
-                    )
-                })
-            {
-                self.security.note_judged_whole(path);
-                return Some(cached);
-            }
-            let bytes = crate::source::read_bounded(path, limits.whole_source).ok()?;
-            let text = octocode_engine::text::decode(&bytes).text;
-            let required_digest =
-                settled.and_then(|stamp| inodeless_digest(stamp, text.as_bytes()));
-            if let Some(stamp) = settled
-                && stamp.inode == 0
-                && let Some(key) = path.to_str()
-                && let Some(Some(cached)) = STAMPED_JUDGED_SOURCES.get(key, "", |entry| {
-                    (entry.stamp == stamp
-                        && entry.raw_len == text.len()
-                        && entry.digest == required_digest
-                        && entry.limits == limits)
-                        .then(|| {
-                            if self.shown {
-                                Arc::clone(&entry.shown)
-                            } else {
-                                Arc::clone(&entry.raw)
-                            }
-                        })
-                })
-            {
-                self.security.note_judged_whole(path);
-                return Some(cached);
-            }
-            let raw_judged = if settled.is_some() {
-                let judged_arc = Arc::new(judged_text_stamped(&text, path, settled, self.security));
-                self.security.note_judged_whole(path);
-                judged_arc
-            } else {
-                self.security.judge_source(&text, path, |digest| {
-                    judged(&text, digest, path, self.security)
-                })
-            };
-            let shown_judged = Arc::new(raw_judged.as_shown());
-            if let Some(stamp) = settled {
-                let weight = text.len().saturating_mul(4).saturating_add(256);
-                STAMPED_JUDGED_SOURCES.put(
-                    path.to_string_lossy().into_owned(),
-                    String::new(),
-                    weight,
-                    StampedJudgedSource {
-                        stamp,
-                        raw_len: text.len(),
-                        digest: required_digest,
-                        limits,
-                        raw: Arc::clone(&raw_judged),
-                        shown: Arc::clone(&shown_judged),
-                    },
-                );
-            }
-            Some(if self.shown { shown_judged } else { raw_judged })
-        });
-        self.read
-            .borrow_mut()
-            .insert(shown.to_owned(), judged.clone());
-        judged
-    }
-
-    /// Replace the string at `leaf` by what `source` shows of it, a fragment
-    /// that starts on the 1-based `line` at the 0-based `column` (see
-    /// [`JudgedText::fragment`]), and record it as shown. `suffix` is text
-    /// the runtime wrote after the fragment (a clip marker).
-    pub fn judge_leaf(
-        &self,
-        leaf: &mut Value,
-        source: &JudgedText,
-        (line, column): (usize, Option<usize>),
-        suffix: &str,
-    ) {
-        let Some(text) = leaf.as_str() else {
-            return;
-        };
-        let body = text.strip_suffix(suffix).unwrap_or(text);
-        let (shown, judged) = source.fragment(line, column, body);
-        if !judged {
-            return;
-        }
-        let changed = shown != body;
-        let shown = if suffix.is_empty() || body.len() == text.len() {
-            shown.into_owned()
-        } else {
-            format!("{shown}{suffix}")
-        };
-        self.put(leaf, source, shown, changed);
-    }
-
-    /// Replace the name at `leaf` (a declaration's, a symbol's) by what
-    /// `source` shows of it. A name is an identifier: at `at`, its 1-based
-    /// line and 0-based column, it is the source's own bytes there, hidden
-    /// only where the pass replaced bytes of the name itself
-    /// ([`JudgedText::cut`]), whatever the rest of its line holds. A name
-    /// that is not the source's text at that place, or states none (a
-    /// display name, a name another row declares), is a fact with no place:
-    /// each value the pass replaced shows in it as its placeholder
-    /// ([`JudgedText::scrubbed`]), and a name that holds none is left to the
-    /// output gate.
-    pub fn judge_name(&self, leaf: &mut Value, source: &JudgedText, at: Option<(usize, usize)>) {
-        let Some(text) = leaf.as_str() else {
-            return;
-        };
-        let placed = at.and_then(|(line, column)| source.place(line, Some(column), text));
-        let shown = match placed {
-            Some(at) => source.cut(at).into_owned(),
-            None => match source.scrubbed(text) {
-                Some(scrubbed) => scrubbed,
-                None => return,
-            },
-        };
-        let changed = shown != text;
-        self.put(leaf, source, shown, changed);
-    }
-
-    /// Put `shown`, what `source` shows of the text at `leaf`, there, and
-    /// record it as shown.
-    pub fn put(&self, leaf: &mut Value, source: &JudgedText, shown: String, changed: bool) {
-        if changed {
-            let before = leaf
-                .as_str()
-                .map_or(0, octocode_runtime_base::security::placeholders);
-            self.redacted.set(
-                self.redacted.get()
-                    + octocode_runtime_base::security::placeholders(&shown).saturating_sub(before),
-            );
-        } else if self.shown && source.is_redacted() {
-            // The shown text's placeholders stand in the leaf already.
-            self.redacted
-                .set(self.redacted.get() + octocode_runtime_base::security::placeholders(&shown));
-        }
-        self.security.show(source.path(), &shown);
-        if changed {
-            *leaf = Value::String(shown);
-        }
-    }
-
-    /// Marks `data` redacted, when a cut of this request replaced any of its
-    /// text ([`octocode_runtime_base::security::mark_redacted`]).
-    pub fn warn(&self, data: &mut Value) {
-        if self.redacted.take() > 0 {
-            octocode_runtime_base::security::mark_redacted(data);
-        }
-    }
-}
-
-/// A 1-based JSON number as a line, or a 1-based column as a 0-based one.
-pub fn number(value: &Value) -> Option<usize> {
-    value.as_u64().and_then(|n| usize::try_from(n).ok())
 }
 
 #[cfg(test)]

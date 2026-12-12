@@ -57,10 +57,89 @@ impl VersionSpec {
     }
 }
 
+/// What `requested` names in `ecosystem`, as its lookup reads it: one version
+/// in the ecosystem's own spelling, where there is one. An ecosystem that
+/// takes exact versions only refuses a range and reads `latest` as the newest
+/// release.
+pub(crate) fn spec_of(ecosystem: ArtifactType, requested: &str) -> VersionSpec {
+    match ecosystem {
+        ArtifactType::Npm => VersionSpec::parse_npm(requested),
+        ArtifactType::Crates => VersionSpec::parse(requested),
+        ArtifactType::Pypi => super::pypi::version_spec(requested),
+        ArtifactType::Maven
+        | ArtifactType::Nuget
+        | ArtifactType::Go
+        | ArtifactType::Packagist
+        | ArtifactType::Rubygems => {
+            let named = unpinned(requested);
+            let branch = ecosystem == ArtifactType::Packagist && super::packagist::is_branch(named);
+            if is_range(named) && !branch {
+                VersionSpec::Range(requested.trim().to_owned())
+            } else if named == "latest" {
+                VersionSpec::Tag(named.to_owned())
+            } else {
+                VersionSpec::Exact(match (ecosystem, VersionSpec::parse(named)) {
+                    (ArtifactType::Go, VersionSpec::Exact(version)) => format!("v{version}"),
+                    // A tag is published with its `v` or without it.
+                    (ArtifactType::Go | ArtifactType::Packagist, _) => named.to_owned(),
+                    _ => bare(named).to_owned(),
+                })
+            }
+        }
+    }
+}
+
+/// `requested` as `ecosystem`'s lookup takes it. One that takes exact versions
+/// only has no operators, so an `=` there can only pin the version after it.
+pub(crate) fn lookup_text(ecosystem: ArtifactType, requested: &str) -> &str {
+    match ecosystem {
+        ArtifactType::Npm | ArtifactType::Crates | ArtifactType::Pypi => requested,
+        ArtifactType::Maven
+        | ArtifactType::Nuget
+        | ArtifactType::Go
+        | ArtifactType::Packagist
+        | ArtifactType::Rubygems => unpinned(requested),
+    }
+}
+
+/// The warning for one `requested` version that was looked up as `read`, when
+/// `ecosystem` does not write it so; `None` when it was read as written.
+pub(crate) fn reading_of(ecosystem: ArtifactType, requested: &str, read: &str) -> Option<String> {
+    let own: &[&str] = match ecosystem {
+        ArtifactType::Pypi => return super::pypi::version_reading(requested),
+        ArtifactType::Npm => &["", "=", "v", "=v"],
+        ArtifactType::Crates => &["", "="],
+        ArtifactType::Go | ArtifactType::Packagist => &["", "v"],
+        ArtifactType::Maven | ArtifactType::Nuget | ArtifactType::Rubygems => &[""],
+    };
+    matches!(spec_of(ecosystem, requested), VersionSpec::Exact(_))
+        .then(|| read_as(requested, read, own))
+        .flatten()
+}
+
+/// The warning that `requested` was read as `read`: what stands before its
+/// number is none of `own`, the ecosystem's own prefixes, or the number itself
+/// differs. Build metadata is no part of the number.
+pub(crate) fn read_as(requested: &str, read: &str, own: &[&str]) -> Option<String> {
+    let requested = requested.trim();
+    let number = |version: &str| {
+        let version = bare(version);
+        version.split('+').next().unwrap_or(version).to_owned()
+    };
+    let prefix = requested
+        .strip_suffix(bare(requested))
+        .unwrap_or_default()
+        .trim_end();
+    let as_written =
+        requested == read || (own.contains(&prefix) && number(requested) == number(read));
+    (!as_written).then(|| format!("version {requested} read as {read}."))
+}
+
 /// Whether `spec` is written as a version range (npm, Cargo, PEP 440,
 /// Maven or NuGet syntax): an operator, a bracketed interval, a list, a
-/// wildcard component or spaces. Exact versions of every ecosystem
-/// (`31.1-jre`, `2.0.0.Final`, `v0.0.0-2021…-abc`) hold none of these.
+/// wildcard component, `..` or spaces. Exact versions of every ecosystem
+/// (`31.1-jre`, `2.0.0.Final`, `v0.0.0-2021…-abc`) hold none of these; a
+/// Composer branch (`7.1.x-dev`) is told apart before this.
 pub(crate) fn is_range(spec: &str) -> bool {
     let spec = spec.trim();
     spec.contains(|c: char| {
@@ -69,7 +148,8 @@ pub(crate) fn is_range(spec: &str) -> bool {
                 c,
                 '[' | ']' | '(' | ')' | ',' | '<' | '>' | '^' | '~' | '*' | '|'
             )
-    }) || spec.split(['.', '-']).any(|part| matches!(part, "x" | "X"))
+    }) || spec.contains("..")
+        || spec.split(['.', '-']).any(|part| matches!(part, "x" | "X"))
 }
 
 /// npm range syntax mapped onto `semver` requirements, one per `||`
@@ -329,7 +409,7 @@ pub(crate) fn version_not_found(
 ) -> ArtifactError {
     ArtifactError {
         nearest: nearest(
-            ranked_as(requested),
+            bare(requested),
             versions.iter().map(String::as_str),
             &order_of(ecosystem),
         ),
@@ -356,11 +436,17 @@ pub(crate) fn discouraged_last(
 
 /// A requested version as the registries write theirs: no surrounding space,
 /// no leading `=` (an exact pin), and no `v` before a digit.
-fn ranked_as(requested: &str) -> &str {
-    let bare = requested.trim().trim_start_matches('=').trim_start();
-    bare.strip_prefix('v')
+pub(crate) fn bare(requested: &str) -> &str {
+    let named = unpinned(requested);
+    named
+        .strip_prefix(['v', 'V'])
         .filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
-        .unwrap_or(bare)
+        .unwrap_or(named)
+}
+
+/// `requested` without the `=` that pins it.
+pub(crate) fn unpinned(requested: &str) -> &str {
+    requested.trim().trim_start_matches('=').trim_start()
 }
 
 /// The versions a repair call reads of `error`'s nearest ones: the first

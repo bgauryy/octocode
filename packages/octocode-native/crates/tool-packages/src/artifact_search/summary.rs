@@ -92,3 +92,35 @@ pub(super) fn drop_echoes(
         fields.shift_remove("version");
     }
 }
+
+/// Each search summary row as one line, as ghSearchRepo and securityCheck
+/// spell theirs: `"<name>@<version>[ <field>=<value>...][: <description>]"`
+/// (`<name>` alone when the registry states no version). A reader splits the
+/// name and version at the last `@` past the first character, so a scoped
+/// npm name keeps its own; a name holding an `@` there with no version, or
+/// a row holding a value no single token spells, stays the object.
+pub(super) fn as_lines(rows: &mut Value) {
+    for row in rows.as_array_mut().into_iter().flatten() {
+        if let Some(line) = search_line(row) {
+            *row = Value::String(line);
+        }
+    }
+}
+
+fn search_line(row: &Value) -> Option<String> {
+    let fields = row.as_object()?;
+    let name = fields.get("packageName")?.as_str()?;
+    let id = match fields.get("version") {
+        None if !name.chars().skip(1).any(|letter| letter == '@') => name.to_owned(),
+        Some(Value::String(version)) if !version.is_empty() && !version.contains('@') => {
+            format!("{name}@{version}")
+        }
+        _ => return None,
+    };
+    octocode_runtime_base::response::token_line::token_line(
+        &id,
+        fields,
+        &["packageName", "version"],
+        "description",
+    )
+}

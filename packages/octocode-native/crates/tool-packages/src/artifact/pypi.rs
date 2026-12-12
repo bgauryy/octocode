@@ -4,7 +4,7 @@ use super::http::{JSON, RegistryClient, View};
 use super::util::{
     github_slug, object_for, parse_url, release_time, repository_url, required, safe_url, string,
 };
-use super::versions::VersionSpec;
+use super::versions::{VersionSpec, is_range};
 use super::view::Shape;
 use super::{Advisory, ArtifactError, ArtifactItem, ArtifactProviderPage};
 use crate::artifact::query::artifact_search_query;
@@ -270,22 +270,74 @@ const DOCUMENT_VIEW: View = View {
     decode: |body| super::view::decode(DOCUMENT, body),
 };
 
-/// The release a PEP 440 `==`/`===` pin names (no wildcard, one clause):
-/// such a pin selects a yanked release too (PEP 592), so it is an exact
-/// lookup, not a specifier pip resolves.
-fn pypi_pin(specifier: &str) -> Option<&str> {
-    let specifier = specifier.trim();
-    let pinned = specifier
+/// What a PyPI `version` asks for. A bare release or an `==`/`===` pin is one
+/// version (npm's and Cargo's `=` read as that pin), and selects a yanked release too (PEP 592); everything else is a
+/// PEP 440 specifier, a release ending in a wildcard read as one
+/// ([`wildcard_clause`]), and [`Specifiers::parse`] refuses what is none.
+pub(super) fn version_spec(version: &str) -> VersionSpec {
+    let version = version.trim();
+    let pinned = version
         .strip_prefix("===")
-        .or_else(|| specifier.strip_prefix("=="))?
-        .trim();
-    (!pinned.is_empty() && !pinned.contains(['<', '>', '=', '!', '~', ',', '*', ' ']))
-        .then_some(pinned)
+        .or_else(|| version.strip_prefix("=="))
+        .or_else(|| version.strip_prefix('='))
+        .map(str::trim);
+    let named = pinned.unwrap_or(version);
+    if version == "latest" {
+        VersionSpec::Tag(version.to_owned())
+    } else if !named.is_empty()
+        && !is_range(named)
+        && !named.contains(['=', '!'])
+        && (pinned.is_some() || !matches!(VersionSpec::parse(named), VersionSpec::Tag(_)))
+    {
+        VersionSpec::Exact(super::versions::bare(named).to_owned())
+    } else {
+        VersionSpec::Range(wildcard_clause(version).unwrap_or_else(|| version.to_owned()))
+    }
 }
 
-/// The PyPI release document for `version` (none: the latest release; a
-/// bare number is exact; operators make a PEP 440 specifier), or `None`
-/// when the project or the resolved release is unknown.
+/// The `==` clause a release ending in a wildcard means, for the two ways it
+/// is written outside PEP 440: `2.31.*` lacks only the operator, and in npm's
+/// `2.31.x` and `2.x.x` an `x` stands for each number left open, which no
+/// PEP 440 version holds. `None` for anything else, which is read as written:
+/// a second `.*` is no PEP 440, and a wildcard before a number, after a
+/// pre-release or under an ordering operator names no one set of releases.
+fn wildcard_clause(version: &str) -> Option<String> {
+    let written = version.strip_prefix("==").unwrap_or(version).trim();
+    let open = |text| str::strip_suffix(text, ".x").or_else(|| text.strip_suffix(".X"));
+    let release = match written.strip_suffix(".*") {
+        Some(release) => release,
+        None => {
+            let mut release = open(written)?;
+            while let Some(shorter) = open(release) {
+                release = shorter;
+            }
+            release
+        }
+    };
+    pep440::Version::parse(release)?
+        .is_bare_release()
+        .then(|| format!("=={release}.*"))
+}
+
+/// How `version` was read where that is not how it was written: the clause a
+/// wildcard release means ([`wildcard_clause`]), or the release a single `=`
+/// pins. `None` for a form PEP 440 defines.
+pub(super) fn version_reading(version: &str) -> Option<String> {
+    if version.trim().starts_with('=')
+        && !version.trim().starts_with("==")
+        && let VersionSpec::Exact(read) = version_spec(version)
+    {
+        return Some(format!("version {} read as {read}.", version.trim()));
+    }
+    let clause = wildcard_clause(version.trim())?;
+    Specifiers::parse(version)
+        .is_err()
+        .then(|| format!("version {} read as {clause}.", version.trim()))
+}
+
+/// The PyPI release document for `version` ([`version_spec`]; none: the
+/// latest release), or `None` when the project or the resolved release is
+/// unknown.
 async fn pypi_release_json(
     package_name: &str,
     version: Option<&str>,
@@ -297,18 +349,8 @@ async fn pypi_release_json(
             super::util::encode_component(package_name)
         ))
     };
-    // A bare release number or an `==`/`===` pin is exact; other operators
-    // make a PEP 440 specifier.
-    let requested = version.filter(|value| *value != "latest");
-    let exact = requested.and_then(|value| {
-        pypi_pin(value).or_else(|| {
-            (!value.contains(['<', '>', '=', '!', '~', ',', '*'])
-                && !matches!(VersionSpec::parse(value), VersionSpec::Tag(_)))
-            .then_some(value)
-        })
-    });
-    let response = match (requested, exact) {
-        (None, _) => {
+    let response = match version.map(|asked| (asked, version_spec(asked))) {
+        None | Some((_, VersionSpec::Tag(_))) => {
             client
                 .json_view(
                     ArtifactType::Pypi,
@@ -321,11 +363,11 @@ async fn pypi_release_json(
                 )
                 .await?
         }
-        (Some(asked), Some(version)) => {
+        Some((asked, VersionSpec::Exact(version))) => {
             let found = client
                 .json_view(
                     ArtifactType::Pypi,
-                    project(&format!("{}/", super::util::encode_component(version)))?,
+                    project(&format!("{}/", super::util::encode_component(&version)))?,
                     true,
                     None,
                     None,
@@ -350,9 +392,9 @@ async fn pypi_release_json(
             }
             found
         }
-        (Some(specifier), None) => {
+        Some((specifier, VersionSpec::Range(clauses))) => {
             // A malformed specifier is the caller's to fix; it costs no request.
-            let specifiers = Specifiers::parse(specifier).map_err(|clause| {
+            let specifiers = Specifiers::parse(&clauses).map_err(|clause| {
                 ArtifactError::new(
                     ErrorCode::InvalidInput,
                     format!(

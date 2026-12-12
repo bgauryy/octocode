@@ -129,31 +129,33 @@ fn runtime(workspace: &Workspace) -> ToolRuntime {
     workspace.runtime(&[])
 }
 
-/// The one-file query each tool takes for `path`.
-fn file_query(tool: &str, path: &std::path::Path) -> Value {
-    match tool {
+/// The one-file query each tool's form takes for `path`: structureSearch
+/// once as a listing and once as an outline, its two engines.
+fn file_query(form: &str, path: &std::path::Path) -> Value {
+    match form {
         "localFetch" => json!({"path": path}),
-        "localSearch" => json!({"path": path, "matchString": ["needle"], "includeHidden": true}),
-        "structureSearch" => json!({"operation": "files", "path": path}),
-        "astSearch" => {
-            json!({"operation": "symbols", "path": path})
+        "localSearch" => {
+            json!({"rgCommand": format!("rg -i --hidden needle '{}'", path.display())})
         }
+        "structureSearch files" => json!({"operation": "files", "path": path}),
+        "structureSearch symbols" => json!({"operation": "symbols", "path": path}),
         "lspSearch" => json!({"operation": "documentSymbols", "path": path}),
         other => panic!("{other}"),
     }
 }
 
-const TOOLS: [&str; 5] = [
+const FORMS: [&str; 5] = [
     "localFetch",
     "localSearch",
-    "structureSearch",
-    "astSearch",
+    "structureSearch files",
+    "structureSearch symbols",
     "lspSearch",
 ];
 
 /// The denial message when `tool` refuses `path` by the path policy.
-async fn denial(runtime: &ToolRuntime, tool: &str, path: &std::path::Path) -> Option<String> {
-    let outcome = call(runtime, tool, file_query(tool, path))
+async fn denial(runtime: &ToolRuntime, form: &str, path: &std::path::Path) -> Option<String> {
+    let tool = form.split(' ').next().unwrap_or(form);
+    let outcome = call(runtime, tool, file_query(form, path))
         .await
         .unwrap_or_else(|error| panic!("{tool} {path:?}: {error:?}"));
     let data = row_data(&outcome);
@@ -173,7 +175,7 @@ async fn every_local_tool_decides_by_filename_not_directory_name() {
     let runtime = runtime(&workspace);
     for (relative, _, expect) in TABLE {
         let path = workspace.workspace.join(relative);
-        for tool in TOOLS {
+        for tool in FORMS {
             let denied = denial(&runtime, tool, &path).await;
             match expect {
                 Expect::Visible => {
@@ -234,7 +236,7 @@ async fn walks_keep_source_folders_and_disclose_only_credential_files() {
     let searched = call(
         &runtime,
         "localSearch",
-        json!({"path": root, "matchString": ["needle"], "includeHidden": true}),
+        json!({"rgCommand": format!("rg -i --hidden needle '{}'", root.display())}),
     )
     .await
     .expect("localSearch");
@@ -270,11 +272,11 @@ async fn walks_keep_source_folders_and_disclose_only_credential_files() {
 
     let matched = call(
         &runtime,
-        "astSearch",
+        "structureSearch",
         json!({"operation": "match", "path": root, "includeHidden": true, "parser": "typescript", "rule": {"pattern": "function needle() {}"}}),
     )
     .await
-    .expect("astSearch");
+    .expect("structureSearch");
     let text = matched.structured_content.to_string();
     for (relative, _, expect) in TABLE {
         if matches!(expect, Expect::Visible) && relative.ends_with(".ts") {
@@ -294,14 +296,14 @@ async fn credential_directories_are_valid_walk_roots_for_every_discovery_tool() 
         for (tool, query) in [
             (
                 "localSearch",
-                json!({"path": path, "matchString": ["needle"], "includeHidden": true}),
+                json!({"rgCommand": format!("rg -i --hidden needle '{}'", path.display())}),
             ),
             (
                 "structureSearch",
                 json!({"path": path, "operation": "files", "includeHidden": true}),
             ),
             (
-                "astSearch",
+                "structureSearch",
                 json!({"path": path, "operation": "symbols", "includeHidden": true}),
             ),
         ] {
@@ -338,7 +340,7 @@ async fn secret_content_is_redacted_in_any_directory() {
     let searched = call(
         &runtime,
         "localSearch",
-        json!({"path": workspace.workspace, "matchString": ["awsAccessKeyId"]}),
+        json!({"rgCommand": format!("rg -i awsAccessKeyId '{}'", workspace.workspace.display())}),
     )
     .await
     .expect("localSearch");
@@ -361,7 +363,7 @@ async fn a_directory_beside_a_withheld_file_is_disclosed_as_its_holder() {
     let searched = call(
         &runtime,
         "localSearch",
-        json!({"path": workspace.workspace, "matchString": ["needle"], "includeHidden": true}),
+        json!({"rgCommand": format!("rg -i --hidden needle '{}'", workspace.workspace.display())}),
     )
     .await
     .expect("localSearch");
@@ -378,7 +380,8 @@ async fn a_directory_beside_a_withheld_file_is_disclosed_as_its_holder() {
     assert_eq!(held.len(), 1, "{text}");
     assert_eq!(held[0]["path"], "conf", "{text}");
     assert_eq!(held[0]["reason"], "credential file", "{text}");
-    assert!(held[0].get("count").is_none(), "{text}");
+    // The holder states how many it withholds, one included.
+    assert_eq!(held[0]["count"], 1, "{text}");
     runtime.close().await;
 }
 
@@ -396,7 +399,7 @@ async fn a_directory_holding_several_withheld_files_is_one_counted_entry() {
     let searched = call(
         &runtime,
         "localSearch",
-        json!({"path": workspace.workspace, "matchString": ["needle"], "includeHidden": true}),
+        json!({"rgCommand": format!("rg -i --hidden needle '{}'", workspace.workspace.display())}),
     )
     .await
     .expect("localSearch");

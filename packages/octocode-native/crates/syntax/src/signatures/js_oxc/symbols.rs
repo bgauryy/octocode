@@ -2,19 +2,73 @@
 //! namespaces, modules, type aliases and variables.
 
 use oxc_ast::ast::{
-    BindingPattern, Class, ClassElement, Expression, MethodDefinitionKind, ObjectPropertyKind,
+    AccessorPropertyType, BindingPattern, Class, ClassElement, Expression, Function,
+    MethodDefinitionKind, MethodDefinitionType, ObjectPropertyKind, PropertyDefinitionType,
     PropertyKind, TSEnumDeclaration, TSEnumMemberName, TSExternalModuleDeclaration,
-    TSGlobalDeclaration, TSInterfaceDeclaration, TSNamespaceDeclaration,
+    TSGlobalDeclaration, TSInterfaceDeclaration, TSMethodSignatureKind, TSNamespaceDeclaration,
     TSNamespaceDeclarationBody, TSSignature, TSTypeAliasDeclaration, VariableDeclaration,
     VariableDeclarationKind,
 };
-use oxc_span::Span;
+use oxc_span::{GetSpan, Span};
+
+use crate::signatures::js_oxc_calls::{dotted_expression_name, ts_type_name};
 
 use crate::signatures::js_oxc_shared::{SpanPositions, property_key_name};
 
 use super::walk::{collect_statement, function_value_children, nested_in_function, push_opt};
-use super::{DocumentSymbol, TYPE_ALIAS_KIND};
+use super::{Base, DocumentSymbol, TYPE_ALIAS_KIND};
+use octocode_engine::graph::GraphModifier::{Abstract, Async, Generator, Getter, Setter, Static};
 use octocode_engine::symbol_kind;
+
+/// The types a class header names. A computed base (`extends mixin(A)`) is
+/// no type name: its call is a `calls` fact.
+fn class_bases(class: &Class, li: &SpanPositions) -> Vec<Base> {
+    let extended = class.heritage.iter().filter_map(|heritage| {
+        let to = dotted_expression_name(&heritage.expression)?;
+        Some(base("extends", to, heritage.expression.span(), li))
+    });
+    let implemented = class.implements.iter().filter_map(|implemented| {
+        let to = ts_type_name(&implemented.expression)?;
+        Some(base("implements", to, implemented.span, li))
+    });
+    extended.chain(implemented).collect()
+}
+
+fn base(relation: &'static str, to: String, span: Span, li: &SpanPositions) -> Base {
+    Base {
+        relation,
+        to,
+        line: li.position(span.start).line + 1,
+    }
+}
+
+impl DocumentSymbol {
+    /// This symbol with the modifiers and base types `class` writes.
+    pub(super) fn of_class(mut self, class: &Class, li: &SpanPositions) -> Self {
+        self.bases = class_bases(class, li);
+        self.with_modifiers(&[(class.r#abstract, Abstract)])
+    }
+
+    /// This symbol with the modifiers `function` writes.
+    pub(super) fn of_function(self, function: &Function) -> Self {
+        self.with_modifiers(&[(function.r#async, Async), (function.generator, Generator)])
+    }
+
+    /// This symbol with what the value it holds writes: a function's
+    /// signature and modifiers, a class's modifiers and bases.
+    pub(super) fn of_value(self, value: &Expression, li: &SpanPositions) -> Self {
+        match bound_value(value) {
+            Expression::ArrowFunctionExpression(f) => self
+                .with_signature(li.signature(f.params.span, f.return_type.as_deref()))
+                .with_modifiers(&[(f.r#async, Async)]),
+            Expression::FunctionExpression(f) => self
+                .with_signature(li.signature(f.params.span, f.return_type.as_deref()))
+                .of_function(f),
+            Expression::ClassExpression(class) => self.of_class(class, li),
+            _ => self,
+        }
+    }
+}
 
 pub(super) fn class_symbol(class: &Class, li: &SpanPositions) -> Option<DocumentSymbol> {
     let id = class.id.as_ref()?;
@@ -26,14 +80,17 @@ pub(super) fn class_symbol(class: &Class, li: &SpanPositions) -> Option<Document
         .iter()
         .map(|decorator| decorator.span.start)
         .fold(class.span.start, u32::min);
-    Some(container(
-        id.name.as_str(),
-        symbol_kind::CLASS,
-        Span::new(start, class.span.end),
-        id.span,
-        children,
-        li,
-    ))
+    Some(
+        container(
+            id.name.as_str(),
+            symbol_kind::CLASS,
+            Span::new(start, class.span.end),
+            id.span,
+            children,
+            li,
+        )
+        .of_class(class, li),
+    )
 }
 
 /// The methods, fields and accessors a class body declares.
@@ -58,7 +115,17 @@ pub(super) fn class_members(class: &Class, li: &SpanPositions) -> Vec<DocumentSy
                         )
                         .with_signature(
                             li.signature(m.value.params.span, m.value.return_type.as_deref()),
-                        ),
+                        )
+                        .of_function(&m.value)
+                        .with_modifiers(&[
+                            (m.r#static, Static),
+                            (
+                                m.r#type == MethodDefinitionType::TSAbstractMethodDefinition,
+                                Abstract,
+                            ),
+                            (m.kind == MethodDefinitionKind::Get, Getter),
+                            (m.kind == MethodDefinitionKind::Set, Setter),
+                        ]),
                     );
                 }
             }
@@ -77,18 +144,31 @@ pub(super) fn class_members(class: &Class, li: &SpanPositions) -> Vec<DocumentSy
                         ) => symbol_kind::METHOD,
                         _ => symbol_kind::PROPERTY,
                     };
-                    let member = container(&name, member_kind, p.span, name_span, nested, li);
-                    children.push(
-                        match p.value.as_ref().and_then(|v| function_signature(v, li)) {
-                            Some(signature) => member.with_signature(signature),
-                            None => member,
-                        },
-                    );
+                    let member = container(&name, member_kind, p.span, name_span, nested, li)
+                        .with_modifiers(&[
+                            (p.r#static, Static),
+                            (
+                                p.r#type == PropertyDefinitionType::TSAbstractPropertyDefinition,
+                                Abstract,
+                            ),
+                        ]);
+                    children.push(match &p.value {
+                        Some(value) => member.of_value(value, li),
+                        None => member,
+                    });
                 }
             }
             ClassElement::AccessorProperty(a) => {
                 if let Some((name, name_span)) = property_key_name(&a.key) {
-                    children.push(leaf(&name, symbol_kind::PROPERTY, a.span, name_span, li));
+                    children.push(
+                        leaf(&name, symbol_kind::PROPERTY, a.span, name_span, li).with_modifiers(&[
+                            (a.r#static, Static),
+                            (
+                                a.r#type == AccessorPropertyType::TSAbstractAccessorProperty,
+                                Abstract,
+                            ),
+                        ]),
+                    );
                 }
             }
             _ => {}
@@ -113,21 +193,34 @@ pub(super) fn interface_symbol(
                 if let Some((name, name_span)) = property_key_name(&m.key) {
                     children.push(
                         leaf(&name, symbol_kind::METHOD, m.span, name_span, li)
-                            .with_signature(li.signature(m.params.span, m.return_type.as_deref())),
+                            .with_signature(li.signature(m.params.span, m.return_type.as_deref()))
+                            .with_modifiers(&[
+                                (m.kind == TSMethodSignatureKind::Get, Getter),
+                                (m.kind == TSMethodSignatureKind::Set, Setter),
+                            ]),
                     );
                 }
             }
             _ => {}
         }
     }
-    Some(container(
+    let mut symbol = container(
         iface.id.name.as_str(),
         symbol_kind::INTERFACE,
         iface.span,
         iface.id.span,
         children,
         li,
-    ))
+    );
+    symbol.bases = iface
+        .extends
+        .iter()
+        .filter_map(|heritage| {
+            let to = ts_type_name(&heritage.type_name)?;
+            Some(base("extends", to, heritage.span, li))
+        })
+        .collect();
+    Some(symbol)
 }
 
 pub(super) fn enum_symbol(decl: &TSEnumDeclaration, li: &SpanPositions) -> Option<DocumentSymbol> {
@@ -263,23 +356,6 @@ fn push_pattern_leaves(
     }
 }
 
-/// The signature a function value writes (`(a: A): R => ..`,
-/// `function (a) {}`), through the wrappers [`bound_value`] reads through.
-fn function_signature(
-    value: &Expression,
-    li: &SpanPositions,
-) -> Option<(Option<String>, Option<String>)> {
-    match bound_value(value) {
-        Expression::ArrowFunctionExpression(f) => {
-            Some(li.signature(f.params.span, f.return_type.as_deref()))
-        }
-        Expression::FunctionExpression(f) => {
-            Some(li.signature(f.params.span, f.return_type.as_deref()))
-        }
-        _ => None,
-    }
-}
-
 /// The value a binding holds, through parentheses and type-only wrappers
 /// (`as`, `satisfies`, `!`, `<T>x`), which change no runtime value.
 fn bound_value<'a>(expression: &'a Expression<'a>) -> &'a Expression<'a> {
@@ -328,16 +404,10 @@ pub(super) fn collect_variable(
                     nested,
                     li,
                 );
-                out.push(
-                    match declarator
-                        .init
-                        .as_ref()
-                        .and_then(|v| function_signature(v, li))
-                    {
-                        Some(signature) => symbol.with_signature(signature),
-                        None => symbol,
-                    },
-                );
+                out.push(match &declarator.init {
+                    Some(value) => symbol.of_value(value, li),
+                    None => symbol,
+                });
             }
             // Destructuring binds several names; emit each as its own symbol
             // instead of dropping the whole declarator.
@@ -372,14 +442,17 @@ fn object_methods(init: &Expression, li: &SpanPositions) -> Option<Vec<DocumentS
             continue;
         };
         if let Some((name, name_span)) = property_key_name(&property.key) {
-            members.push(container(
-                &name,
-                symbol_kind::METHOD,
-                property.span,
-                name_span,
-                nested,
-                li,
-            ));
+            members.push(
+                container(
+                    &name,
+                    symbol_kind::METHOD,
+                    property.span,
+                    name_span,
+                    nested,
+                    li,
+                )
+                .of_value(&property.value, li),
+            );
         }
     }
     Some(members)
@@ -413,5 +486,7 @@ pub(super) fn container(
         children,
         params: None,
         returns: None,
+        modifiers: Vec::new(),
+        bases: Vec::new(),
     }
 }

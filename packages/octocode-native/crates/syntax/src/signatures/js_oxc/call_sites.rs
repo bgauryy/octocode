@@ -17,7 +17,7 @@ use octocode_engine::graph::{GraphPosition, GraphRange};
 use octocode_engine::symbol_kind;
 
 use super::DocumentSymbol;
-use super::walk::{collect_member_functions, collect_program};
+use super::walk::{collect_callback_calls, collect_member_functions, collect_program};
 
 /// The callable of the outline that holds a site: LSP `DocumentSymbol`
 /// fields, 0-based UTF-16 positions.
@@ -46,8 +46,8 @@ pub struct ReferenceSite {
     /// thing. `None` for a property name, a shorthand property (it names a
     /// binding and a property at once), a global, or an undecided site.
     pub binding: Option<u32>,
-    /// The innermost method, constructor or function holding the site;
-    /// `None` at module top level.
+    /// The innermost method, constructor, function or labelled callback
+    /// (`it('adds', () => ..)`) holding the site; `None` at module top level.
     pub caller: Option<EnclosingCallable>,
 }
 
@@ -82,6 +82,7 @@ fn classify(
         let mut outline = Vec::new();
         collect_program(&parser_ret.program, &positions, &mut outline);
         collect_member_functions(&parser_ret.program.body, &positions, &mut outline);
+        collect_callback_calls(&parser_ret.program.body, &positions, &mut outline);
         let semantic = SemanticBuilder::new()
             .with_build_nodes(true)
             .build(&parser_ret.program)

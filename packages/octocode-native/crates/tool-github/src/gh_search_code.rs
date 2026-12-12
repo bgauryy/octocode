@@ -15,6 +15,7 @@ mod query;
 mod ranking;
 mod repo_commits;
 mod search_page;
+mod spelled;
 
 use crate::gh_shared::{
     GhFailure, Rerun, SearchWindow, add_next, field_names, pick_rows, rerun_renamed,
@@ -35,6 +36,7 @@ use page_facts::{
     add_reads, disclose_completeness, disclose_coverage, disclose_incomplete, disclose_reads,
     pagination, skeleton, walked,
 };
+use query::Ask;
 use search_page::search_page;
 
 /// Whether the path policy withholds a repository file under the current
@@ -111,7 +113,8 @@ pub async fn run(
         Some(context)
             if error.reason == Some(octocode_github::ProviderErrorReason::SearchWindowExceeded) =>
         {
-            let window_last = SearchWindow::PageEnd.last_page(per_search(query, limit(query)));
+            let window_last =
+                SearchWindow::PageEnd.last_page(per_search(query, limit(query), Ask::First));
             let first = search_page(provider, query, 1, limit(query), context, withholds, None)
                 .await
                 .ok();
@@ -208,7 +211,7 @@ fn with_file_read(
         .next()
         .and_then(|name| name.rfind('.'))
         .is_some_and(|at| at > 0);
-    let terms = row["keywords"].as_array().filter(|terms| !terms.is_empty());
+    let terms = Some(query::wanted(query)).filter(|terms| !terms.is_empty());
     let (true, Some(terms)) = (names_file, terms) else {
         return failure;
     };
@@ -245,15 +248,13 @@ fn limit(query: &GhSearchCodeQuery) -> usize {
     saturating_usize(query.limit.get())
 }
 
-/// Files each merged search lists per page: GitHub ANDs repeated
-/// `extension:` qualifiers and has no OR, so each of `k` extension ×
-/// `matchString` searches ([`query::scopes`]) is its own search of
-/// `floor(per / k)` files on the same page number, and the merged page
-/// holds at most `per`. A search lists at least one file, so more searches
+/// Files each merged search lists per page: each of the `k` searches a page
+/// asks ([`query::scopes`]) lists `floor(per / k)` files on the same page
+/// number, and the merged page holds at most `per`. A search lists at least one file, so more searches
 /// than `per` merge into more than `per` files: the page then shows `per`
 /// of them a part ([`execute_within`]).
-fn per_search(query: &GhSearchCodeQuery, per: usize) -> usize {
-    (per / query::scopes(query).len().max(1)).max(1)
+fn per_search(query: &GhSearchCodeQuery, per: usize, ask: Ask) -> usize {
+    (per / query::scopes(query, ask).len().max(1)).max(1)
 }
 
 /// [`execute_within`] with no response window: every row of the page.
@@ -268,8 +269,48 @@ pub async fn execute(
     execute_within(provider, query, context, security, withholds, None).await
 }
 
-/// One search page, or the part of it `window` holds ([`run`]).
+/// One search page, or the part of it `window` holds ([`run`]). Keywords
+/// that spell operators are searched as the text they are, then, when no
+/// file holds it, as what they spell ([`spelled`]).
 async fn execute_within(
+    provider: &GitHubProvider,
+    query: &GhSearchCodeQuery,
+    context: &RequestContext,
+    security: &(impl ContentScan + Sync),
+    withholds: Withholds<'_>,
+    window: Option<usize>,
+) -> Result<ToolData, ProviderError> {
+    let one = |query: GhSearchCodeQuery| async move {
+        one_search(provider, &query, context, security, withholds, window).await
+    };
+    let Some(spelled) = spelled::read(query) else {
+        return one(query.clone()).await;
+    };
+    let as_text = if spelled.alone {
+        None
+    } else {
+        let page = one(query.clone()).await?;
+        if page.status != Some("empty") {
+            return Ok(page);
+        }
+        Some(page)
+    };
+    match (one(spelled.query).await, as_text) {
+        (Ok(mut page), _) => {
+            octocode_runtime_base::response::paging::push_warnings(
+                &mut page.data,
+                [spelled.warning],
+            );
+            Ok(page)
+        }
+        // The text was searched and is nowhere: that page leads to the rest.
+        (Err(_), Some(page)) => Ok(page),
+        (Err(error), None) => Err(error),
+    }
+}
+
+/// [`execute_within`] for keywords read as they stand.
+async fn one_search(
     provider: &GitHubProvider,
     query: &GhSearchCodeQuery,
     context: &RequestContext,
@@ -299,7 +340,7 @@ async fn execute_within(
     let withholds: Withholds<'_> = &judge;
     let current = saturating_usize(query.page.get());
     let per = limit(query);
-    SearchWindow::PageEnd.reject(current, per_search(query, per))?;
+    SearchWindow::PageEnd.reject(current, per_search(query, per, Ask::First))?;
     // A ref search's lines are read at the ref's commit. It resolves before
     // the index search is sent: a ref that names no branch, tag or commit
     // fails the row with no code search spent or waited for. The
@@ -333,7 +374,7 @@ async fn execute_within(
         })
     {
         let rerun = |renamed: GhSearchCodeQuery| async move {
-            Box::pin(execute_within(
+            Box::pin(one_search(
                 provider, &renamed, context, security, withholds, window,
             ))
             .await
@@ -497,7 +538,7 @@ async fn execute_within(
     }
     // A page read from the file its path names used no index.
     if data.read.is_none() {
-        disclose_coverage(&mut output, provider.transport.endpoint());
+        disclose_coverage(&mut output, provider.transport.endpoint(), data.asked_twice);
     }
     octocode_runtime_base::response::result::finish_calls(&mut output.data);
     Ok(output)

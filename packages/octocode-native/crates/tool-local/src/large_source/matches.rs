@@ -106,7 +106,7 @@ pub(super) fn fetch_matches<S: ContentScan>(
                 judged_kept = kept;
                 found
             }
-            Err(error) => return prepare::extraction_error(q, error, 0),
+            Err(error) => return prepare::extraction_error(q, error, (0, 0)),
         },
     };
     // Before any answer: a changed file with no hit past the cursor would

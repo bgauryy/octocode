@@ -32,16 +32,6 @@ fn hoist_provider_limit(out: &mut Value, row: &str) {
     out["providerLimit"] = limit;
 }
 
-/// Page blocks state where the page stands; the cursor rides the `next`
-/// continuation it was read into, never the block.
-fn strip_cursors(pages: &mut Map<String, Value>) {
-    for page in pages.values_mut().filter_map(Value::as_object_mut) {
-        for cursor in [Cursor::Page, Cursor::Offset] {
-            page.remove(cursor.field());
-        }
-    }
-}
-
 /// The text axis whose windows a list's next page waits for: the patches
 /// of a file page, the comment bodies of a comment or review-comment page,
 /// the review bodies of a review page.
@@ -122,7 +112,6 @@ pub(super) fn promote_pr_continuations(out: &mut Value, q: &HistoryItemRequest) 
             );
         }
     }
-    strip_cursors(pages);
     if unreached {
         state_unreached(out);
     }
@@ -195,13 +184,6 @@ pub(super) fn promote_issue_continuations(
         return;
     };
     let comments = Sections::of([Section::Comments]);
-    // A comment-body hop keeps the body section its first window read: the
-    // hop does not show the body again, but sizes its page like that window.
-    let comment_bodies = if q.sections().has(Section::Body) {
-        comments.with(Section::Body)
-    } else {
-        comments
-    };
     // Cut comment bodies continue first: the window that finishes them
     // offers the next comment page.
     let waiting = waiting_lists(pages);
@@ -212,7 +194,7 @@ pub(super) fn promote_issue_continuations(
         }
         let (axis, sections) = match Axis::parse(key) {
             Some(Axis::Body) => (Axis::Body, Sections::of([Section::Body])),
-            Some(Axis::CommentBody) => (Axis::CommentBody, comment_bodies),
+            Some(Axis::CommentBody) => (Axis::CommentBody, comments),
             Some(Axis::Comments) => (Axis::Comments, comments),
             _ => {
                 unreached = true;
@@ -234,6 +216,10 @@ pub(super) fn promote_issue_continuations(
             }
             // A page restarts every body window: the default offset.
             remove_key(&mut nq, Cursor::Offset.query_key());
+        } else if axis == Axis::CommentBody
+            && let Some((page, count)) = remainder.comment_hop()
+        {
+            (nq["page"], nq["pageSize"]) = (json!(page), json!(count));
         }
         if let Some(call) = continuation(nq) {
             octocode_runtime_base::response::collection::insert_walk(
@@ -244,7 +230,6 @@ pub(super) fn promote_issue_continuations(
             );
         }
     }
-    strip_cursors(pages);
     if unreached {
         state_unreached(out);
     }

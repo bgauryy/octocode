@@ -248,6 +248,7 @@ pub(super) fn scan_fields(q: MatchQuery<'_>, scope: &Scope) -> serde_json::Value
         q.rule(),
         q.scope(),
         q.include(),
+        q.extensions().names(),
         q.exclude(),
         q.include_hidden(),
         q.include_ignored(),

@@ -44,19 +44,19 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "sumoLogicAccessId",
-        regex: r###"(?i)\b['"]?(?:sumo)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>su[a-zA-Z0-9]{12})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:sumo)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>su[a-zA-Z0-9]{12})['"]?\b"###,
     },
     SecretPattern {
         name: "splunkApiToken",
-        regex: r###"(?i)\b['"]?(?:splunk)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:splunk)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})['"]?\b"###,
     },
     SecretPattern {
         name: "logdnaApiKey",
-        regex: r###"(?i)\b['"]?(?:logdna|mezmo)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-f0-9]{32})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:logdna|mezmo)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-f0-9]{32})['"]?\b"###,
     },
     SecretPattern {
         name: "logglyToken",
-        regex: r###"(?i)\b['"]?(?:loggly)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:loggly)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})['"]?\b"###,
     },
     SecretPattern {
         name: "stripeSecretKey",
@@ -106,31 +106,31 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "coinbaseAccessToken",
-        regex: r###"(?i)\b['"]?(?:coinbase)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-z0-9_-]{64})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:coinbase)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-z0-9_-]{64})['"]?\b"###,
     },
     SecretPattern {
         name: "krakenAccessToken",
-        regex: r###"(?i)\b['"]?(?:kraken)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-z0-9/=_+-]{80,90})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:kraken)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-z0-9/=_+-]{80,90})['"]?\b"###,
     },
     SecretPattern {
         name: "kucoinAccessToken",
-        regex: r###"(?i)\b['"]?(?:kucoin)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-f0-9]{24})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:kucoin)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-f0-9]{24})['"]?\b"###,
     },
     SecretPattern {
         name: "kucoinSecretKey",
-        regex: r###"(?i)\b['"]?(?:kucoin)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:kucoin)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})['"]?\b"###,
     },
     SecretPattern {
         name: "bittrexAccessKey",
-        regex: r###"(?i)\b['"]?(?:bittrex)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[a-z0-9]{32})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:bittrex)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[a-z0-9]{32})['"]?\b"###,
     },
     SecretPattern {
         name: "binanceApiKey",
-        regex: r###"(?i)\b['"]?(?:binance)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[A-Za-z0-9]{64})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:binance)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[A-Za-z0-9]{64})['"]?\b"###,
     },
     SecretPattern {
         name: "bybitApiKey",
-        regex: r###"(?i)\b['"]?(?:bybit)(?:[\s\w.-]{0,20})['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>[A-Za-z0-9]{18,24})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:bybit)(?:[\s\w.-]{0,20})(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>[A-Za-z0-9]{18,24})['"]?\b"###,
     },
     SecretPattern {
         name: "gocardlessApiToken",
@@ -142,10 +142,10 @@ pub(super) const PATTERNS: &[SecretPattern] = &[
     },
     SecretPattern {
         name: "lemonSqueezyApiKey",
-        regex: r###"(?i)\b['"]?(?:LEMONSQUEEZY|LEMON_SQUEEZY|lemonsqueezy)_?(?:API|api)?_?(?:KEY|key)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>eyJ[a-zA-Z0-9_-]{100,})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:LEMONSQUEEZY|LEMON_SQUEEZY|lemonsqueezy)_?(?:API|api)?_?(?:KEY|key)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>eyJ[a-zA-Z0-9_-]{100,})['"]?\b"###,
     },
     SecretPattern {
         name: "paddleApiKey",
-        regex: r###"(?i)\b['"]?(?:PADDLE|paddle)_?(?:API|api)?_?(?:KEY|key)['"]?\s*(?::|=>|=)\s*['"]?(?P<secret>pdl_(?:live|sdbx)_[a-zA-Z0-9]{40,})['"]?\b"###,
+        regex: r###"(?i)\b['"]?(?:PADDLE|paddle)_?(?:API|api)?_?(?:KEY|key)(?:\\*["'`])?\s*(?::|=>|=)\s*(?:\\*["'`])?(?P<secret>pdl_(?:live|sdbx)_[a-zA-Z0-9]{40,})['"]?\b"###,
     },
 ];

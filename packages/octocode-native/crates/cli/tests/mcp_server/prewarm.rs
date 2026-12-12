@@ -77,13 +77,8 @@ fn marker_server(
 }
 
 /// One localSearch over `root`, answered as its evidence JSON.
-fn search(
-    server: &mut Server,
-    root: &std::path::Path,
-    query: serde_json::Value,
-) -> serde_json::Value {
-    let mut query = query;
-    query["path"] = json!(root.to_string_lossy());
+fn search(server: &mut Server, root: &std::path::Path, pattern: &str) -> serde_json::Value {
+    let query = json!({"rgCommand": format!("rg -i {pattern} '{}'", root.display())});
     let found = server.request(
         "tools/call",
         json!({"name": "localSearch", "arguments": {"queries": [query]}}),
@@ -145,11 +140,7 @@ fn lsp_search(server: &mut Server, root: &std::path::Path) {
 #[test]
 fn a_search_hit_starts_its_files_language_server_once_the_session_used_lsp_search() {
     let (mut server, markers, root, _workspace) = marker_server("targeted", 0);
-    let evidence = search(
-        &mut server,
-        &root,
-        json_fixture(r#"{"matchString": ["target"]}"#),
-    );
+    let evidence = search(&mut server, &root, "target");
     assert_eq!(
         evidence["results"][0]["data"]["files"][0]["path"], "a.ts",
         "{evidence}"
@@ -160,11 +151,7 @@ fn a_search_hit_starts_its_files_language_server_once_the_session_used_lsp_searc
         "a search-only session starts no server"
     );
     lsp_search(&mut server, &root);
-    let evidence = search(
-        &mut server,
-        &root,
-        json_fixture(r#"{"matchString": ["target"]}"#),
-    );
+    let evidence = search(&mut server, &root, "target");
     assert_eq!(
         evidence["results"][0]["data"]["files"][0]["path"], "a.ts",
         "{evidence}"
@@ -174,11 +161,7 @@ fn a_search_hit_starts_its_files_language_server_once_the_session_used_lsp_searc
         !started_within(&markers.py, Duration::from_secs(3)),
         "no row names a Python file, so its server stays down"
     );
-    let evidence = search(
-        &mut server,
-        &root,
-        json_fixture(r#"{"matchString": ["other"]}"#),
-    );
+    let evidence = search(&mut server, &root, "other");
     assert_eq!(
         evidence["results"][0]["data"]["files"][0]["path"], "b.py",
         "{evidence}"
@@ -191,11 +174,7 @@ fn a_search_hit_starts_its_files_language_server_once_the_session_used_lsp_searc
 #[test]
 fn prewarm_off_starts_no_language_server_for_a_search_hit() {
     let (mut server, markers, root, _workspace) = marker_server("off", 0);
-    let evidence = search(
-        &mut server,
-        &root,
-        json_fixture(r#"{"matchString": ["target"]}"#),
-    );
+    let evidence = search(&mut server, &root, "target");
     assert_eq!(
         evidence["results"][0]["data"]["files"][0]["path"], "a.ts",
         "{evidence}"

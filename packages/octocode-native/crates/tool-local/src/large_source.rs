@@ -106,6 +106,21 @@ struct Streamed {
     origin: ByteOrigin,
     /// The source holds a NUL byte: binary, whatever its head showed.
     binary: bool,
+    /// Where the window's lines sit in the file as a read serves it.
+    file: FileBytes,
+}
+
+/// Where a window's requested lines sit in the file as a read serves it
+/// (each private-key line as its placeholder line, each redaction as the
+/// text it shows), and the file's lines a read may page in bytes.
+#[derive(Clone)]
+struct FileBytes {
+    /// The served byte the requested lines start at; `None` when the window
+    /// holds none of them or the pass's record cannot place them.
+    at: Option<usize>,
+    /// The served file's size; `None` when the pass's record cannot place it.
+    total: Option<usize>,
+    wide: std::sync::Arc<proven::WideLines>,
 }
 
 /// A repair for a request a streamed window cannot serve.

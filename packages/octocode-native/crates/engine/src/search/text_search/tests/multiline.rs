@@ -7,7 +7,7 @@ fn multiline_views_count_physical_hit_lines_once() {
     for syntax in [PatternSyntax::Regex, PatternSyntax::Pcre2] {
         for output in [
             SearchOutput::Lines,
-            SearchOutput::Spans(SpanValues::Every),
+            SearchOutput::Spans,
             SearchOutput::CountLines,
             SearchOutput::CountMatches,
             SearchOutput::FilesWithMatch,
@@ -35,7 +35,7 @@ fn multiline_spans_point_to_each_match_in_source() {
             let mut options = opts(t.path(), r"a\r?\né b|c");
             options.syntax = syntax;
             options.multiline = Some(true);
-            options.output = SearchOutput::Spans(SpanValues::Every);
+            options.output = SearchOutput::Spans;
             let result = search(options).expect("multiline spans");
             let matches = &result.files[0].matches;
             let coordinates: Vec<_> = matches
@@ -65,7 +65,7 @@ fn multiline_span_preserves_a_matched_terminal_newline() {
         let mut options = opts(t.path(), "a\\nb\\n");
         options.syntax = syntax;
         options.multiline = Some(true);
-        options.output = SearchOutput::Spans(SpanValues::Every);
+        options.output = SearchOutput::Spans;
         let result = search(options).expect("match including final newline");
         assert_eq!(result.files[0].matches[0].value, "a\nb\n");
         assert_eq!(result.stats.matched_lines, Some(2));

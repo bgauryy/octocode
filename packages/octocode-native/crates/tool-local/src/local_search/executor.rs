@@ -1,6 +1,7 @@
 mod projection;
-mod relevance;
 mod scanned;
+#[cfg(test)]
+pub(crate) use scanned::plain_entry_budget;
 mod settle;
 
 use super::cursor::cursor;
@@ -21,12 +22,6 @@ use octocode_runtime_base::response::result::ToolError;
 use octocode_runtime_base::security::ContentSecurity;
 use projection::annotate_rows;
 pub(super) use projection::order_files;
-pub(crate) use relevance::WordCounts;
-#[cfg(test)]
-pub(super) use relevance::{
-    forget_counts_under, fresh_counts_on_this_thread, hashed_candidates_on_this_thread,
-    saved_counts_written,
-};
 #[cfg(test)]
 pub(super) use scanned::scan;
 #[cfg(test)]
@@ -77,17 +72,6 @@ pub fn execute_local_search_with_index(
     outlines: Option<Arc<super::SavedOutlines>>,
 ) -> Result<LocalSearchResult, ToolError> {
     cancel.check().map_err(ToolError::cancelled)?;
-    if local_search_query::view(query) == local_search_query::View::Relevance {
-        return relevance::execute(
-            build,
-            query,
-            paths,
-            security,
-            cancel,
-            response_window,
-            (index_store, outlines),
-        );
-    }
     let (resumed, query) = super::window::resumed(query)?;
     let query = &*query;
     check_each_term(query)?;
@@ -126,84 +110,6 @@ pub fn execute_local_search_with_index(
         local_search_query::as_written(next, query, joined);
     }
     Ok(row)
-}
-
-/// `query`'s scope counted in the engine's count mode from candidate
-/// `from` on (in walk order; the ones before are walked, never searched):
-/// over the files the walk would read, each matched as a read of it serves
-/// it, with no row kept, hashed, ranked, recorded or shaped. `None` when
-/// the count failed or missed content.
-fn count_scope(
-    query: &LocalSearchQuery,
-    (paths, limits): (&PathPolicy, octocode_runtime_base::security::SourceLimits),
-    cancel: &impl CancellationCheck,
-    (index_store, from): (
-        Option<Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>>,
-        u32,
-    ),
-) -> Option<octocode_engine::types::TextSearchStats> {
-    use octocode_runtime_base::policy::prune::DefaultsFlag;
-    let stopped = || cancel.check().is_err();
-    let validated = scanned::search_root(query, paths).ok()?;
-    let root = validated.canonical;
-    let keep = octocode_tools_shared::test_code::Keep::of(local_search_query::test_code(query));
-    let verdicts =
-        keep.map(|_| Arc::new(octocode_tools_shared::test_code::TestCodeIndex::new(paths)));
-    let mut options = scanned::search_options(query, &root);
-    options.global_ignore = paths.global_ignore();
-    options.index_store = index_store;
-    options.test_code = keep
-        .zip(verdicts.clone())
-        .map(|(keep, index)| octocode_tools_shared::test_code::text_scope(keep, index));
-    options.judge = Some(scanned::judge(limits));
-    options.row_window = None;
-    let mut options = options.probe(octocode_engine::types::SearchOutput::CountMatches);
-    // The walk's own order, so `from` names the candidates the page passed.
-    options.sort = octocode_engine::types::SearchSort::Traversal;
-    let defaults = local_search_query::default_excludes(query).defaults();
-    let include = local_search_query::include(query);
-    if root.is_dir() {
-        options.walk_snapshot = octocode_tools_shared::workspace_walk::current_snapshot(
-            &root,
-            paths,
-            options.ignore,
-            defaults,
-            include,
-        );
-    }
-    let walk = Arc::new(
-        octocode_runtime_base::policy::discovery::WalkAdmission::search(
-            paths.clone(),
-            root,
-            defaults,
-            include,
-        ),
-    );
-    let stats = if from == 0 {
-        octocode_engine::search::text_search::search_cancellable(options, walk, &stopped)
-            .ok()?
-            .stats
-    } else {
-        let stream = octocode_engine::search::text_search::Stream {
-            bind: String::new(),
-            from,
-            pin: None,
-            anchor: octocode_engine::search::text_search::Anchor::START,
-            enough: Box::new(|_| false),
-            prepare: None,
-        };
-        match octocode_engine::search::text_search::search_stream(options, walk, &stopped, stream)
-            .ok()?
-        {
-            octocode_engine::search::text_search::Streaming::Streamed(streamed) => {
-                streamed.result.stats
-            }
-            octocode_engine::search::text_search::Streaming::Stale => return None,
-        }
-    };
-    let unread = verdicts.is_some_and(|verdicts| !verdicts.unread().is_empty());
-    (!stopped() && !unread && !stats.capped.unwrap_or(false) && stats.error_count.unwrap_or(0) == 0)
-        .then_some(stats)
 }
 
 /// A bad term of a list fails naming that term: the list runs as one joined
@@ -337,15 +243,14 @@ pub(super) fn page_of(
             .workspace_relative(&absolute)
             .unwrap_or_else(|| absolute.to_string_lossy().into_owned());
     }
-    super::leads::add_window_reads(&mut result);
-    result.warnings.extend(shaped.notes);
+    super::leads::add_window_reads(&mut result, local_search_query::context(query));
     result.source_snapshot = Some(scan.identity);
     Ok(result)
 }
 
 /// A search whose whole target is one file the scan skipped as binary from
 /// its leading bytes searched nothing: an empty row there would read as
-/// absence, so it is refused as astSearch and localFetch refuse it. A file
+/// absence, so it is refused as structureSearch and localFetch refuse it. A file
 /// cut at a later NUL (`binaryQuit`) was searched up to it and stays a row.
 fn refuse_binary_target(
     root: &std::path::Path,
@@ -375,8 +280,6 @@ pub(super) struct Shaped {
     pub(super) redaction: Redaction,
     /// Outlines parsed from the verified reads (see [`verify_shown`]).
     pub(super) outlines: Outlines,
-    /// Scan-wide facts the row states (a `keyPath` scope's shared lines).
-    pub(super) notes: Vec<String>,
     /// Where a streamed page's walk goes on; `None` when it ended.
     pub(super) walk: Option<WalkCut>,
 }
@@ -413,14 +316,6 @@ pub(super) fn shape_page(
     let cancelled = || scope.cancel.check().is_err();
     let (mut redacted, withheld, redaction) = redact_scan(scope, parsed, stored_redaction)?;
     let offset = page_offset(query);
-    // What a keyPath scope cannot separate is said once, on the first page.
-    let notes = local_search_query::key_path(query)
-        .filter(|_| offset == 0 && stream.is_none_or(|facts| facts.listed == 0))
-        .and_then(|key_path| {
-            super::key_scope::shared_note(key_path, (paths, output_root), &parsed.files)
-        })
-        .into_iter()
-        .collect::<Vec<_>>();
     let whole = super::layout::list_view(local_search_query::view(query));
     // A whole scan is encoded before the page reorders and fills it;
     // deflated only if the page's cursor keeps it (see
@@ -537,7 +432,6 @@ pub(super) fn shape_page(
         redacted,
         redaction,
         outlines,
-        notes,
         walk,
     })
 }
@@ -694,7 +588,6 @@ fn shape_stored_page(
         redacted,
         redaction: Redaction::default(),
         outlines,
-        notes: Vec::new(),
         walk: None,
     })
 }

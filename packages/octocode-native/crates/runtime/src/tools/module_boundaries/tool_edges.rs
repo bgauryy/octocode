@@ -53,6 +53,10 @@ const SHARED_LAYERS: &[Layer] = &[
         ),
         ("line_spans", "line-span arithmetic"),
         (
+            "structure_rows",
+            "structureSearch's one split of a row into its two engines: listing (tree, files) and code shape",
+        ),
+        (
             "same_line",
             "which rows state their column: a line and text repeated within the whole result",
         ),
@@ -73,7 +77,10 @@ const SHARED_LAYERS: &[Layer] = &[
     ],
     &[
         // Reads empty_walk's walk and globs.
-        ("ast_rule", "AST rule parsing shared by the ast tools"),
+        (
+            "ast_rule",
+            "AST rule parsing shared by structureSearch code-shape rows and the graph",
+        ),
         // Reads source's bounded reads for the configuration beside the sources.
         (
             "import_resolution",

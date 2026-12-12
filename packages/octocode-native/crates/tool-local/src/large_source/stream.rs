@@ -4,25 +4,32 @@
 use super::Streamed;
 use super::error::ReadError;
 use super::held::{Want, WindowLines};
-use super::proven::{Pass, Proof};
+use super::proven::{Pass, Proof, Proven};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_tools_shared::source_view::ByteOrigin;
 use std::io::Read;
 #[cfg(test)]
 use std::path::Path;
 
-/// The windows `lines` held once a stream ends, with the source's totals.
+/// The windows `lines` held once a stream ends, with the source's totals
+/// and where each sits in the file as `proven` serves it.
 pub(super) fn streamed(
     lines: WindowLines,
-    digest: &str,
+    proven: &Proven,
     total_lines: usize,
     binary: bool,
 ) -> Vec<Streamed> {
+    let total = proven.served_len();
     lines
         .held
         .into_iter()
         .map(|held| Streamed {
-            digest: digest.to_owned(),
+            digest: proven.digest.clone(),
+            file: super::FileBytes {
+                at: held.source_start().and_then(|raw| proven.served_at(raw)),
+                total,
+                wide: proven.wide.clone(),
+            },
             total_lines,
             first: held.start.map_or(held.first, |start| start.line),
             last: held.held_last.min(total_lines),
@@ -90,10 +97,10 @@ pub(super) fn stream_pass(
     let mut pass: Pass = proof.finish()?;
     // A binary source is refused: nothing of it is shown.
     let windows = if binary {
-        streamed(pass.lines, &pass.proven.digest, pass.total_lines, binary)
+        streamed(pass.lines, &pass.proven, pass.total_lines, binary)
     } else if held {
         pass.seal_windows(source)?;
-        streamed(pass.lines, &pass.proven.digest, pass.total_lines, binary)
+        streamed(pass.lines, &pass.proven, pass.total_lines, binary)
     } else {
         pass.proven
             .windows(source, wants, pass.total_lines, cancel)?

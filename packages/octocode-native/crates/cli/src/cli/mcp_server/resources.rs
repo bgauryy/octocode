@@ -9,6 +9,8 @@ use rmcp::model::{Resource, ResourceContents, ResourceTemplate};
 use std::sync::LazyLock;
 
 const MARKDOWN: &str = "text/markdown";
+/// A contract view: lean-protocols signatures and field meanings, as text.
+const TEXT: &str = "text/plain";
 
 struct Reference {
     uri: &'static str,
@@ -98,11 +100,12 @@ mod tests;
 
 /// One tool's output view (`schema <tool> --view output`) as a resource.
 const OUTPUT_VIEW: &str = "octocode://contract/output/";
+/// One operation's input row (`schema <tool> --select operation=X`): its signature.
 const INPUT_VIEW: &str = "octocode://contract/input/";
 
 /// Tools with shorter discovery notes serve their full operation views on demand.
 fn has_operation_view(tool: &str) -> bool {
-    tool == "astSearch"
+    tool == "structureSearch"
 }
 
 pub(super) fn templates<'a>(tools: impl Iterator<Item = &'a str>) -> Vec<ResourceTemplate> {
@@ -113,7 +116,7 @@ pub(super) fn templates<'a>(tools: impl Iterator<Item = &'a str>) -> Vec<Resourc
                 format!("{INPUT_VIEW}{tool}/{{operation}}"),
                 format!("{tool} operation schema"),
             )
-            .with_mime_type("application/json")
+            .with_mime_type(TEXT)
         })
         .collect()
 }
@@ -133,7 +136,7 @@ pub(super) fn list<'a>(tools: impl Iterator<Item = &'a str>) -> Vec<Resource> {
             .with_description(format!(
                 "What {tool}'s output fields and coverage reasons mean."
             ))
-            .with_mime_type("application/json")
+            .with_mime_type(TEXT)
     });
     references.chain(output_views).collect()
 }
@@ -145,21 +148,16 @@ pub(super) fn read(uri: &str, enabled: impl Fn(&str) -> bool) -> Option<Resource
         if !has_operation_view(tool) || !enabled(tool) || operation.contains(',') {
             return None;
         }
-        let catalog = octocode_runtime_base::contracts::cli_presentation().ok()?;
-        let entry = super::super::schema::tool_entry(catalog, tool)?;
-        let selected = entry["selections"].get(format!("operation={operation}"))?;
-        return Some(
-            ResourceContents::text(selected.to_string(), uri).with_mime_type("application/json"),
-        );
+        let text = super::super::schema::text::operation(tool, operation)?;
+        return Some(ResourceContents::text(text, uri).with_mime_type(TEXT));
     }
     if let Some(tool) = uri.strip_prefix(OUTPUT_VIEW) {
         if !enabled(tool) {
             return None;
         }
         let view = super::super::schema::output_of(tool)?;
-        return Some(
-            ResourceContents::text(view.to_string(), uri).with_mime_type("application/json"),
-        );
+        let text = super::super::schema::text::output(&view);
+        return Some(ResourceContents::text(text, uri).with_mime_type(TEXT));
     }
     let reference = REFERENCES.iter().find(|reference| reference.uri == uri)?;
     Some(ResourceContents::text((reference.text)(), reference.uri).with_mime_type(MARKDOWN))

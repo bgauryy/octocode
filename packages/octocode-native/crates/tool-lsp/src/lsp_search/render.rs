@@ -110,14 +110,21 @@ pub(super) fn document_symbol_rows(page: &[Value], all: &[Value]) -> Vec<Value> 
     octocode_runtime_base::response::symbol_outline::declaration_rows(&objects)
 }
 
-/// The forms a judged row is served in: a references files view grouped by
-/// directory where shorter (TC4, [`group_file_summaries`]). A form that packs
-/// fields the judgment reads one by one (each `path`) is built only once it
-/// ran: `judged` is its proof. Outline strings (Q5) are not formed here: the
-/// output gate reads a server-written name line by line, and inside a
-/// `"<line>:<kind> <name>"` string a secret keyed at a line start is no
-/// longer found (`process_tests::server_text`).
-pub(super) fn served_forms(row: &mut Value, _judged: &super::server_text::Judged) {
+/// A declaration's name as its outline row states it beside its kind: a
+/// server label that already leads with the kind word (rust-analyzer labels
+/// an impl block `impl Greeter`) states that word once, as the syntax tools'
+/// outline does (`impl Greeter`, kind `impl`, name `Greeter`).
+pub(super) fn outline_name<'a>(name: &'a str, kind: &str) -> &'a str {
+    name.strip_prefix(kind)
+        .and_then(|rest| rest.strip_prefix(' '))
+        .filter(|rest| !rest.trim().is_empty())
+        .unwrap_or(name)
+}
+
+/// The forms a finished row is served in: a references files view grouped
+/// by directory where shorter (TC4, [`group_file_summaries`]) and workspace
+/// symbols filed under their files. Outline strings (Q5) are not formed here.
+pub(super) fn served_forms(row: &mut Value) {
     group_file_summaries(row);
     file_workspace_symbols(row);
 }
@@ -307,7 +314,7 @@ fn declares_type_alias(line: &str, name: &str) -> bool {
 /// The name a node's `kind` carries in a public row: a server's numeric
 /// `SymbolKind` by its LSP name, a data member (`field`) as `property`; a
 /// syntax rung's kind by [`wire_kind`]. Every rung names a declaration as
-/// localSearch and astSearch do (astSearch `symbolKinds` takes the name).
+/// localSearch and structureSearch do (structureSearch `symbolKinds` takes the name).
 pub(super) fn symbol_kind_name(kind: Option<&Value>) -> String {
     if let Some(kind) = kind.and_then(Value::as_str) {
         return wire_kind(kind).to_owned();

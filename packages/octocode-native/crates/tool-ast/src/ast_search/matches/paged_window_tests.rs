@@ -63,9 +63,10 @@ fn a_content_page_reads_only_the_files_its_page_needs() {
 fn page_one_of_a_large_scope_reads_only_the_files_its_page_needs() {
     let files = 800;
     let root = hits(files, 3);
+    let watch = octocode_engine::text::read_watch::Watch::under(&root.0);
     // The automatic page window of a reply.
     let out = run_window(&root.0, query(&root, None), 8_000).expect("page 1");
-    let read = crate::ast_search::source::files_read_under(&root.0);
+    let read = watch.files();
     assert!(
         read * 4 < files,
         "{read} of {files} files read for page 1: {out}"
@@ -74,15 +75,16 @@ fn page_one_of_a_large_scope_reads_only_the_files_its_page_needs() {
     assert_eq!(out["pagination"]["countScope"], "loaded", "{out}");
     let scanned = out["filesScanned"].as_u64().expect("files scanned so far");
     assert!(scanned > 0 && scanned * 4 < files as u64, "{out}");
-    let count =
-        octocode_runtime_base::test_support::checks::related_call(&out, "astSearch", |input| {
-            input["queries"][0]["view"] == "countMatches"
-        });
+    let count = octocode_runtime_base::test_support::checks::related_call(
+        &out,
+        "structureSearch",
+        |input| input["queries"][0]["view"] == "countMatches",
+    );
     let counted = run(&root.0, count["input"]["queries"][0].clone()).expect("count");
     assert_eq!(counted["matchCount"], files * 3, "{counted}");
     // The reply as served keeps both facts beside its evidence rows.
     let served = octocode_runtime_base::test_support::published(
-        octocode_runtime_base::id::ToolId::AstSearch,
+        octocode_runtime_base::id::ToolId::StructureSearch,
         &out,
     );
     let data = &served["results"][0]["data"];
@@ -246,44 +248,69 @@ fn a_file_a_window_ended_inside_stays_pinned_for_the_next_window() {
 }
 
 /// Every page within a window fills the response window as published (its
-/// rows, the declarations they name, the census on page 1); only the page a
-/// window's end cuts, and the walk's last, may be short.
+/// rows, the declarations they name, the census on page 1): one more row,
+/// with its file's header when it opens a file, would not fit. Only the
+/// page a window's end cuts, and the walk's last, may be short.
 #[test]
 fn budget_filled_pages_stay_full_across_windows_with_a_census() {
     let root = hits(60, 4);
     root.write("notes.toml", "key = 1\n");
     root.write("app.py", "def f():\n    pass\n");
     root.write(".hidden/skipped.rs", "fn g() { hit(0); }\n");
-    let mut shown = Vec::new();
+    let window = 3000;
+    let budget = super::content_budget_of(&root.0, window, &query(&root, None));
+    let published = |page: &Value| {
+        let public = octocode_runtime_base::test_support::published(
+            octocode_runtime_base::id::ToolId::StructureSearch,
+            page,
+        );
+        let mut data = public["results"][0]["data"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        octocode_runtime_base::response::hoist::apply_on(
+            octocode_runtime_base::id::ToolId::StructureSearch,
+            &mut data,
+        );
+        data.get("files").cloned().unwrap_or(Value::Null)
+    };
+    let size = |value: &Value| octocode_engine::json_size::utf16_units(value).expect("size") + 1;
+    // The most one more row adds: a file opened with its header, its
+    // declaration and that row.
+    let mut unit = 0;
+    let mut in_window = Vec::new();
     let mut seen = Vec::new();
     let mut next = query(&root, None);
     loop {
-        let page = run_window(&root.0, next, 3000).expect("page");
-        let rows = ast_rows(std::slice::from_ref(&page));
-        seen.extend(rows.clone());
+        let page = run_window(&root.0, next, window).expect("page");
+        seen.extend(ast_rows(std::slice::from_ref(&page)));
+        let files = published(&page);
+        for file in files.as_array().into_iter().flatten() {
+            let mut opened = file.clone();
+            opened["matches"] =
+                Value::Array(file["matches"].as_array().expect("rows")[..1].to_vec());
+            unit = unit.max(size(&opened));
+        }
         let Some(call) = page["next"]["nextPage"]["input"]["queries"].get(0) else {
-            shown.push(rows.len());
             break;
         };
         // A page the window's end cut short (the declarations its rows name
         // cost more than the scan priced) is followed by the next window's.
         if call.get("rowOffset").is_some() {
-            shown.push(rows.len());
+            in_window.push(size(&files) - 1);
         }
         next = call.clone();
     }
-    assert!(shown.len() >= 4, "{shown:?}");
+    assert!(in_window.len() >= 2, "{in_window:?}");
     let distinct = seen.iter().collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(seen.len(), 60 * 4, "{shown:?}");
+    assert_eq!(seen.len(), 60 * 4, "{in_window:?}");
     assert_eq!(distinct.len(), seen.len(), "each match once");
-    let (_, rest) = shown.split_last().expect("pages");
-    let (_, middle) = rest.split_first().expect("pages");
-    let full = middle[0];
-    assert!(
-        middle.iter().all(|rows| rows.abs_diff(full) <= 1),
-        "a page between the first and last is full: {shown:?}"
-    );
-    assert!(shown[0] <= full + 1, "{shown:?}");
+    for filled in &in_window {
+        assert!(
+            *filled <= budget && budget - filled < unit,
+            "a page within a window is full: {filled} of {budget} chars, one more row adds up to {unit}: {in_window:?}"
+        );
+    }
 }
 
 /// A page follows the caller's size: a larger window lists more rows on

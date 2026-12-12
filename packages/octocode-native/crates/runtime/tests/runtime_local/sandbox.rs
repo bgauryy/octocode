@@ -70,7 +70,7 @@ async fn local_tools_share_the_path_outside_allowed_roots_code() {
         ("localFetch", json!({"path": outside})),
         (
             "localSearch",
-            json!({"path": outside, "matchString":["denied"]}),
+            json!({"rgCommand": format!("rg -i denied '{}'", outside.display())}),
         ),
     ] {
         let outcome = call(&runtime, tool, query).await.expect("typed denial");
@@ -108,9 +108,10 @@ async fn policy_withheld_files_are_disclosed_never_advised_as_retry_or_spelling(
     let scope = root
         .strip_prefix(&workspace.workspace)
         .expect("workspace scope");
-    let notice = json!({"cause":"withheld","path":scope,"reason":"credential file"});
+    // It states how many it withholds there, one included.
+    let notice = json!({"cause":"withheld","count":1,"path":scope,"reason":"credential file"});
     // A listing names what it skipped from its `path` (here the scope itself).
-    let listed_notice = json!({"cause":"withheld","path":".","reason":"credential file"});
+    let listed_notice = json!({"cause":"withheld","count":1,"path":".","reason":"credential file"});
     let disclosed = |outcome: &octocode_runtime_base::response::outcome::ToolOutcome| {
         row_data(outcome)["skippedPaths"]["entries"]
             .as_array()
@@ -124,7 +125,7 @@ async fn policy_withheld_files_are_disclosed_never_advised_as_retry_or_spelling(
     let searched = call(
         &runtime,
         "localSearch",
-        json!({"path":root,"matchString":["ISecretStorageService"]}),
+        json!({"rgCommand": format!("rg -i ISecretStorageService '{}'", root.display())}),
     )
     .await
     .expect("search");

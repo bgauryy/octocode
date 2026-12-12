@@ -97,7 +97,7 @@ fn get_or_create() {}
     );
     let broaden = &octocode_runtime_base::test_support::checks::related_call(
         &exact,
-        "astSearch",
+        "structureSearch",
         |_| true,
     )["input"]["queries"][0];
     assert_eq!(
@@ -158,9 +158,11 @@ fn kinds_that_leave_out_an_exact_name_say_so_instead_of_matching_substrings() {
             warnings.contains("matcher_options_decide_the_match_count"),
             "{out}"
         );
-        let broaden =
-            &octocode_runtime_base::test_support::checks::related_call(&out, "astSearch", |_| true)
-                ["input"]["queries"][0];
+        let broaden = &octocode_runtime_base::test_support::checks::related_call(
+            &out,
+            "structureSearch",
+            |_| true,
+        )["input"]["queries"][0];
         assert_eq!(
             broaden["symbolKinds"],
             json_fixture(r#"["function", "method"]"#),
@@ -181,9 +183,11 @@ fn kinds_that_leave_out_an_exact_name_say_so_instead_of_matching_substrings() {
         );
         // The second suppressed-name lead follows the kinds lead.
         assert_eq!(
-            octocode_runtime_base::test_support::checks::related_call(&out, "astSearch", |input| {
-                input["queries"][0]["symbolFilter"]["mode"] == "substring"
-            })["input"]["queries"][0]["symbolFilter"]["terms"],
+            octocode_runtime_base::test_support::checks::related_call(
+                &out,
+                "structureSearch",
+                |input| { input["queries"][0]["symbolFilter"]["mode"] == "substring" }
+            )["input"]["queries"][0]["symbolFilter"]["terms"],
             json_fixture(r#"["decide"]"#),
             "{out}"
         );
@@ -243,11 +247,10 @@ fn an_outline_offers_no_read_of_lines_its_rows_already_give() {
         "pub fn first() {\n    one();\n}\n\npub fn second() {}\n",
     )
     .expect("source");
-    let (paths, security) = simple_policy(&root.0);
+    let (paths, _) = simple_policy(&root.0);
     let outline = execute_row(
         json!({"operation":"symbols","path":file}),
         &paths,
-        &security,
         &NeverCancel,
     )
     .expect("symbols");
@@ -257,7 +260,6 @@ fn an_outline_offers_no_read_of_lines_its_rows_already_give() {
     let listing = execute_row(
         json!({"operation":"symbols","path":root.0}),
         &paths,
-        &security,
         &NeverCancel,
     )
     .expect("symbols");

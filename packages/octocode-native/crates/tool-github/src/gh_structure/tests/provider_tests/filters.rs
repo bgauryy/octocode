@@ -209,7 +209,7 @@ async fn a_folder_the_page_does_not_open_states_its_real_count() {
 /// Counts cost no request (rated 2026-12-04: cold listings 4x slower once
 /// every listing read its recursive tree for them). A cold one-level listing
 /// sends one plain tree read, as before counts existed, and states its
-/// folders without a count, saying once that counts are stated where known;
+/// folders without a count (the description says a count is of a folder read);
 /// a deeper listing sends its one recursive read; a listing of a commit
 /// whose recursive tree is held sends nothing and counts its folders.
 #[tokio::test]
@@ -237,10 +237,9 @@ async fn counts_are_stated_only_where_no_request_reads_them() {
             .any(|entry| entry.ends_with(')') && entry.contains("/ (")),
         "no count without a read of it: {cold}"
     );
-    assert_eq!(
-        cold["warnings"].as_array().map(Vec::len),
-        Some(1),
-        "the page says once that counts are stated where known: {cold}"
+    assert!(
+        cold.get("warnings").is_none(),
+        "the entries say it themselves: {cold}"
     );
     let deep = listing_with(&provider, json!({"maxDepth": 2})).await;
     assert_eq!(trees().await, (1, 1), "one recursive read: {deep}");

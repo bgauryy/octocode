@@ -33,16 +33,16 @@ fn held_memo_is_evicted_when_an_external_ignore_dependency_appears() {
     for dependency in [".ignore", ".git", ".jj"] {
         let root = Fixture::new();
         let scope = sources(&root.0);
-        let (paths, security) = simple_policy(&root.0);
+        let (paths, _) = simple_policy(&root.0);
         settle();
-        let first = run_row(&query(&scope, false), &paths, &security);
+        let first = run_row(&query(&scope, false), &paths);
         assert_eq!(first["matchCount"], 4, "{first}");
         let snapshot = octocode_runtime_base::test_support::pinned_snapshot(&first)
             .as_str()
             .expect("snapshot");
         assert!(SCANS.holds(snapshot), "exercise a held no-repository memo");
         let next = first["next"]["nextPage"]["input"]["queries"][0].clone();
-        assert_eq!(run_row(&next, &paths, &security)["matchCount"], 4);
+        assert_eq!(run_row(&next, &paths)["matchCount"], 4);
         assert!(
             SCANS.holds(snapshot),
             "unchanged continuation really reuses"
@@ -53,7 +53,7 @@ fn held_memo_is_evicted_when_an_external_ignore_dependency_appears() {
             std::fs::create_dir(root.0.join(dependency)).expect("repository marker");
             std::fs::write(root.0.join(".gitignore"), "scope/hidden/\n").expect("parent gitignore");
         }
-        let changed = run_row(&next, &paths, &security);
+        let changed = run_row(&next, &paths);
         assert_eq!(
             changed["errorCode"], "staleSnapshot",
             "{dependency}: {changed}"
@@ -62,10 +62,7 @@ fn held_memo_is_evicted_when_an_external_ignore_dependency_appears() {
             !SCANS.holds(snapshot),
             "ineligible old scan must be evicted"
         );
-        assert_eq!(
-            run_row(&query(&scope, false), &paths, &security)["matchCount"],
-            3
-        );
+        assert_eq!(run_row(&query(&scope, false), &paths)["matchCount"], 3);
     }
 }
 
@@ -117,35 +114,32 @@ fn repository_rules_keep_the_memo_and_an_edit_drops_it() {
             "scope/hidden/\n"
         };
         std::fs::write(&rules, ignored).expect("ignore rule");
-        let (paths, security) = simple_policy(&root.0);
-        fixtures.push((kind, root, scope, rules, paths, security));
+        let (paths, _) = simple_policy(&root.0);
+        fixtures.push((kind, root, scope, rules, paths));
     }
     settle();
-    for (kind, _root, scope, rules, paths, security) in fixtures {
-        let first = run_row(&query(&scope, false), &paths, &security);
+    for (kind, _root, scope, rules, paths) in fixtures {
+        let first = run_row(&query(&scope, false), &paths);
         assert_eq!(first["matchCount"], 3, "{kind}: {first}");
         let snapshot = octocode_runtime_base::test_support::pinned_snapshot(&first)
             .as_str()
             .expect("snapshot");
         assert!(SCANS.holds(snapshot), "a repository scan is stored: {kind}");
         let next = first["next"]["nextPage"]["input"]["queries"][0].clone();
-        let unchanged = run_row(&next, &paths, &security);
+        let unchanged = run_row(&next, &paths);
         assert_eq!(unchanged["matchCount"], 3, "{kind}: {unchanged}");
         assert!(SCANS.holds(snapshot), "the continuation reuses it: {kind}");
         SCANS.evict(snapshot);
         assert_eq!(
             unchanged,
-            run_row(&next, &paths, &security),
+            run_row(&next, &paths),
             "stored and fresh pages are identical: {kind}"
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(&rules, "").expect("remove ignore rule");
-        let changed = run_row(&next, &paths, &security);
+        let changed = run_row(&next, &paths);
         assert_eq!(changed["errorCode"], "staleSnapshot", "{kind}: {changed}");
-        assert_eq!(
-            run_row(&query(&scope, false), &paths, &security)["matchCount"],
-            4
-        );
+        assert_eq!(run_row(&query(&scope, false), &paths)["matchCount"], 4);
     }
 }
 
@@ -156,9 +150,9 @@ fn include_ignored_keeps_settled_repository_memo_reuse() {
     std::fs::create_dir(root.0.join(".git")).expect("git marker");
     let rules = root.0.join(".gitignore");
     std::fs::write(&rules, "scope/hidden/\n").expect("parent ignore");
-    let (paths, security) = simple_policy(&root.0);
+    let (paths, _) = simple_policy(&root.0);
     settle();
-    let first = run_row(&query(&scope, true), &paths, &security);
+    let first = run_row(&query(&scope, true), &paths);
     assert_eq!(first["matchCount"], 4, "{first}");
     let snapshot = octocode_runtime_base::test_support::pinned_snapshot(&first)
         .as_str()
@@ -168,9 +162,9 @@ fn include_ignored_keeps_settled_repository_memo_reuse() {
         "ignored rules cannot affect this selection"
     );
     let next = first["next"]["nextPage"]["input"]["queries"][0].clone();
-    let unchanged = run_row(&next, &paths, &security);
+    let unchanged = run_row(&next, &paths);
     std::fs::write(&rules, "").expect("change ignored dependency");
-    assert_eq!(unchanged, run_row(&next, &paths, &security));
+    assert_eq!(unchanged, run_row(&next, &paths));
     assert!(
         SCANS.holds(snapshot),
         "unrelated ancestor metadata must not evict"
@@ -187,9 +181,9 @@ fn ignore_symlinks_never_reuse_unobserved_rules() {
         std::fs::write(&rules, "hidden/\n").expect("external ignore rule");
         std::os::unix::fs::symlink(&rules, scope.join(".ignore")).expect("ignore symlink");
         // The source scope is allowed; the symlink target is outside it.
-        let (paths, security) = simple_policy(&scope);
+        let (paths, _) = simple_policy(&scope);
         settle();
-        let first = run_row(&query(&scope, include_ignored), &paths, &security);
+        let first = run_row(&query(&scope, include_ignored), &paths);
         assert_eq!(
             first["matchCount"],
             if include_ignored { 4 } else { 3 },
@@ -200,10 +194,10 @@ fn ignore_symlinks_never_reuse_unobserved_rules() {
             .expect("snapshot");
         let held_before = SCANS.holds(snapshot);
         let next = first["next"]["nextPage"]["input"]["queries"][0].clone();
-        let unchanged = run_row(&next, &paths, &security);
+        let unchanged = run_row(&next, &paths);
         assert_eq!(unchanged["matchCount"], first["matchCount"]);
         std::fs::write(&rules, "").expect("edit unobserved ignore target");
-        let changed = run_row(&next, &paths, &security);
+        let changed = run_row(&next, &paths);
         if include_ignored {
             assert!(
                 held_before,
@@ -222,10 +216,7 @@ fn ignore_symlinks_never_reuse_unobserved_rules() {
                 "unobservable ignore rules deliberately disable caching"
             );
             assert!(!SCANS.holds(snapshot));
-            assert_eq!(
-                run_row(&query(&scope, false), &paths, &security)["matchCount"],
-                4
-            );
+            assert_eq!(run_row(&query(&scope, false), &paths)["matchCount"], 4);
         }
     }
 }
@@ -237,9 +228,9 @@ fn broken_ignore_symlinks_do_not_pin_absent_external_rules() {
     let scope = sources(&root.0);
     let rules = root.0.join("future-rules");
     std::os::unix::fs::symlink(&rules, scope.join(".ignore")).expect("broken ignore link");
-    let (paths, security) = simple_policy(&scope);
+    let (paths, _) = simple_policy(&scope);
     settle();
-    let first = run_row(&query(&scope, false), &paths, &security);
+    let first = run_row(&query(&scope, false), &paths);
     assert_eq!(first["matchCount"], 4, "{first}");
     let snapshot = octocode_runtime_base::test_support::pinned_snapshot(&first)
         .as_str()
@@ -249,14 +240,11 @@ fn broken_ignore_symlinks_do_not_pin_absent_external_rules() {
         "an unobservable rule is not cacheable"
     );
     let next = first["next"]["nextPage"]["input"]["queries"][0].clone();
-    assert_eq!(run_row(&next, &paths, &security)["matchCount"], 4);
+    assert_eq!(run_row(&next, &paths)["matchCount"], 4);
     std::fs::write(&rules, "hidden/\n").expect("create external rules");
-    let changed = run_row(&next, &paths, &security);
+    let changed = run_row(&next, &paths);
     assert_eq!(changed["errorCode"], "staleSnapshot", "{changed}");
-    assert_eq!(
-        run_row(&query(&scope, false), &paths, &security)["matchCount"],
-        3
-    );
+    assert_eq!(run_row(&query(&scope, false), &paths)["matchCount"], 3);
 }
 
 #[test]
@@ -267,24 +255,24 @@ fn grammar_filters_and_include_globs_do_not_override_file_ignore_rules() {
             let scope = sources(&root.0);
             std::fs::create_dir(root.0.join(".git")).expect("repository marker");
             std::fs::write(scope.join(name), "hidden/b.ts\n").expect("file ignore rule");
-            let (paths, security) = simple_policy(&root.0);
+            let (paths, _) = simple_policy(&root.0);
             let mut row = query(&scope, false);
             if let Some(language) = language {
                 row["parser"] = json!(language);
             }
-            let filtered = run_row(&row, &paths, &security);
+            let filtered = run_row(&row, &paths);
             assert_eq!(filtered["matchCount"], 3, "{name}/{language:?}: {filtered}");
             row["includeIgnored"] = json!(true);
-            assert_eq!(run_row(&row, &paths, &security)["matchCount"], 4);
+            assert_eq!(run_row(&row, &paths)["matchCount"], 4);
             row["includeIgnored"] = json!(false);
             row["include"] = json_fixture(r#"["**/*.ts"]"#);
             assert_eq!(
-                run_row(&row, &paths, &security)["matchCount"],
+                run_row(&row, &paths)["matchCount"],
                 3,
                 "an include glob only narrows: the ignored file it selects stays out"
             );
             row["includeIgnored"] = json!(true);
-            assert_eq!(run_row(&row, &paths, &security)["matchCount"], 4);
+            assert_eq!(run_row(&row, &paths)["matchCount"], 4);
         }
     }
 }
@@ -292,14 +280,12 @@ fn grammar_filters_and_include_globs_do_not_override_file_ignore_rules() {
 fn run_row(
     row: &serde_json::Value,
     paths: &octocode_runtime_base::policy::path::PathPolicy,
-    security: &octocode_runtime_base::security::ContentSecurity,
 ) -> serde_json::Value {
     let query = serde_json::from_value(row.clone()).expect("canonical match");
     super::super::execute_ast(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         &query,
         paths,
-        security,
         &octocode_runtime_base::execution::cancel::NeverCancel,
         None,
     )

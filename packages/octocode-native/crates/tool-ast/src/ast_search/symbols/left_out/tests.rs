@@ -3,7 +3,7 @@ use octocode_test_support::json_fixture;
 
 #[test]
 fn fresh_symbol_filter_leads_drop_all_saved_progress_and_keep_scope() {
-    let query: AstSearchQuerySymbols = serde_json::from_value(json_fixture(
+    let query: StructureSearchQuerySymbols = serde_json::from_value(json_fixture(
         r#"{
                 "operation": "symbols",
                 "path": "src",
@@ -25,10 +25,10 @@ fn fresh_symbol_filter_leads_drop_all_saved_progress_and_keep_scope() {
     let leads = [Suppressed::lead(&query), kinds.lead(&query)];
     for lead in &leads {
         assert_eq!(lead["kind"], "related");
-        octocode_runtime_base::contracts::validate("astSearch", lead["input"].clone())
+        octocode_runtime_base::contracts::validate("structureSearch", lead["input"].clone())
             .expect("authored fresh request");
         let row = &lead["input"]["queries"][0];
-        for field in octocode_runtime_base::contracts::state_fields(ToolId::AstSearch) {
+        for field in octocode_runtime_base::contracts::state_fields(ToolId::StructureSearch) {
             assert!(row.get(field).is_none(), "{field}: {lead}");
         }
         assert_eq!(row["path"], "src");
@@ -89,13 +89,13 @@ fn declared_fields(tool: ToolId) -> std::collections::BTreeSet<String> {
 }
 
 /// A notice names the fields the call can change by the names the tool
-/// takes: astSearch has no `symbolName` or `kinds` (2026-12-05 truth audit:
+/// takes: structureSearch has no `symbolName` or `kinds` (2026-12-05 truth audit:
 /// the exact-name notice named `symbolName`). Every camelCase or dotted
-/// field path a notice names is a field of astSearch, and each notice names
+/// field path a notice names is a field of structureSearch, and each notice names
 /// the field the call changes.
 #[test]
-fn symbol_notices_name_only_fields_astsearch_takes() {
-    let query: AstSearchQuerySymbols = serde_json::from_value(json_fixture(
+fn symbol_notices_name_only_fields_structuresearch_takes() {
+    let query: StructureSearchQuerySymbols = serde_json::from_value(json_fixture(
         r#"{"operation": "symbols", "symbolFilter": {"terms": ["prune"], "mode": "exact"},
             "symbolKinds": ["function"]}"#,
     ))
@@ -110,7 +110,7 @@ fn symbol_notices_name_only_fields_astsearch_takes() {
         count: 1,
         kinds: vec!["method".into()],
     };
-    let own = declared_fields(ToolId::AstSearch);
+    let own = declared_fields(ToolId::StructureSearch);
     for notice in [suppressed.notice(), kinds.notice(&query)] {
         // A field path reads as one: camelCase or dotted; a plain word is
         // prose (the field each notice must name is asserted below).
@@ -128,7 +128,7 @@ fn symbol_notices_name_only_fields_astsearch_takes() {
         for field in &fields {
             assert!(
                 own.contains(*field),
-                "{field} is no astSearch field: {notice}"
+                "{field} is no structureSearch field: {notice}"
             );
         }
     }

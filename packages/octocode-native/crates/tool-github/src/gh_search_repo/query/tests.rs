@@ -38,6 +38,31 @@ fn typed_repository_filters_preserve_units_bounds_and_or_locations() {
     }
     assert!(!q.contains("archived:false"));
 }
+/// GitHub leaves forks out unless asked: a search asks for them by `fork`,
+/// and by default when it names an owner.
+#[test]
+fn forks_are_asked_for_by_the_filter_or_the_owner() {
+    for (owner, fork, expected) in [
+        (None, None, None),
+        (None, Some("exclude"), None),
+        (None, Some("include"), Some("fork:true")),
+        (None, Some("only"), Some("fork:only")),
+        (Some("o"), None, Some("fork:true")),
+        (Some("o"), Some("exclude"), None),
+        (Some("o"), Some("only"), Some("fork:only")),
+    ] {
+        let mut row = json!({"operation": "search", "keywords": ["client"]});
+        if let Some(owner) = owner {
+            row["owner"] = json!(owner);
+        }
+        if let Some(fork) = fork {
+            row["filters"] = json!({"fork": fork});
+        }
+        let q = repositories(&parse(row.clone()));
+        let sent = q.split_whitespace().find(|part| part.starts_with("fork:"));
+        assert_eq!(sent, expected, "{row}: {q}");
+    }
+}
 #[test]
 fn archive_default_and_inclusion_are_distinct() {
     for (archive, expected) in [

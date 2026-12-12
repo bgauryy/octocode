@@ -271,7 +271,7 @@ fn an_unjudged_record_never_replaces_a_judged_entry_of_the_same_version() {
 }
 
 /// A filter of served text speaks for that text alone: an anchor search
-/// over raw bytes (`astSearch`) never takes it as proof that a word the raw
+/// over raw bytes (`structureSearch`) never takes it as proof that a word the raw
 /// bytes hold is absent, even when the entry carries the raw bytes' digest.
 #[test]
 fn a_served_filter_never_proves_a_word_of_the_raw_bytes_absent() {

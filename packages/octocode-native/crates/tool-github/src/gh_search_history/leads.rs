@@ -50,6 +50,25 @@ fn same_query(q: &GhSearchHistoryQuery) -> Value {
     query_row(q, &["page"])
 }
 
+/// The searches that ask what keywords one search cannot combine ask, as one
+/// batch call.
+pub(super) fn one_search_per_combination(
+    q: &GhSearchHistoryQuery,
+    searches: Vec<Vec<String>>,
+) -> Option<Value> {
+    let rows = searches
+        .into_iter()
+        .map(|keywords| {
+            let mut row = same_query(q);
+            row["keywords"] = json!(keywords);
+            row
+        })
+        .collect::<Vec<_>>();
+    (!rows.is_empty()).then(|| {
+        Continuation::related_input(ToolId::GhSearchHistory, json!({ "queries": rows })).build()
+    })
+}
+
 /// The search again without its person qualifiers: the way on when GitHub
 /// cannot find a login they name (`None` when the query names none, or
 /// when nothing would scope the search without them: no owner, repository,
@@ -122,7 +141,7 @@ pub(super) fn next_page(q: &GhSearchHistoryQuery, page: usize) -> Option<Continu
 pub(super) const DROP_ONE_FILTER: &str = "No match with these filters; a search without one answers only if its wider scope still fits the question.";
 
 /// The hint of an empty search by `keywords` that no qualifier hint names a
-/// fix for: GitHub ANDs the terms.
+/// fix for: entries are ANDed.
 pub(super) const TERMS_ANDED: &str =
     "No match for these terms (ANDed; a spaced entry is one phrase): try fewer or other words.";
 

@@ -24,11 +24,9 @@ use octocode_runtime_base::response::paging::PartialReason;
 use serde_json::Value;
 use std::sync::Arc;
 
-/// A kept row and the files its server text is about beyond the ones it
-/// names ([`super::server_text::is_about`]), which its judgment reads again.
+/// A kept row.
 struct Kept {
     row: Value,
-    about: Box<[String]>,
 }
 
 /// Kept rows against the one process budget, by key and read policy.
@@ -119,15 +117,12 @@ impl AnswerKey {
         ))
     }
 
-    /// The kept row of this request, its judged files noted again.
+    /// The kept row of this request.
     pub(super) fn kept(&self, client: &NativeLspClient) -> Option<Value> {
         let key = self.with_state(client)?;
         let kept = ANSWERS.get(&key, &self.policy, Arc::clone)?;
         #[cfg(test)]
         HITS.with(|hits| hits.set(hits.get() + 1));
-        for file in &kept.about {
-            super::server_text::is_about(file.clone());
-        }
         Some(kept.row.clone())
     }
 
@@ -149,20 +144,12 @@ impl AnswerKey {
         let Some(key) = self.with_state(client) else {
             return;
         };
-        let about = super::server_text::noted();
-        store_kept(&ANSWERS, key, self.policy, row, about);
+        store_kept(&ANSWERS, key, self.policy, row);
     }
 }
 
-fn kept_bytes(row: &Value, about: &[String]) -> usize {
-    std::mem::size_of::<Kept>()
-        .saturating_add(octocode_engine::json_size::heap_bytes(row))
-        .saturating_add(
-            about
-                .iter()
-                .map(|s| std::mem::size_of::<String>().saturating_add(s.capacity()))
-                .sum::<usize>(),
-        )
+fn kept_bytes(row: &Value) -> usize {
+    std::mem::size_of::<Kept>().saturating_add(octocode_engine::json_size::heap_bytes(row))
 }
 
 fn store_kept(
@@ -170,19 +157,9 @@ fn store_kept(
     key: String,
     policy: String,
     row: &Value,
-    about: Vec<String>,
 ) {
-    let about = about.into_boxed_slice();
-    let bytes = kept_bytes(row, &about);
-    memo.put(
-        key,
-        policy,
-        bytes,
-        Arc::new(Kept {
-            row: row.clone(),
-            about,
-        }),
-    );
+    let bytes = kept_bytes(row);
+    memo.put(key, policy, bytes, Arc::new(Kept { row: row.clone() }));
 }
 
 /// Whether `row` may serve an identical repeat: a settled, single-page

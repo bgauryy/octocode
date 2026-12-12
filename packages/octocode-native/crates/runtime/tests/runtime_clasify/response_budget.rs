@@ -97,7 +97,7 @@ async fn a_file_of_many_hit_answers_wider_than_response_chars_says_oversized() {
     let runtime = clasify_runtime(&workspace, &server, &[]);
     let budget = 500;
     let row = json!({"operation":"evaluate","view":"details",
-        "source":{"tool":"localSearch","query":{"path":"dense.txt","matchString":["needle"]}},
+        "source":{"tool":"localSearch","query":{"rgCommand":"rg -i needle dense.txt"}},
         "questions":{"keep":noul("The line is marked to keep.")}});
     let mut page = runtime
         .run(

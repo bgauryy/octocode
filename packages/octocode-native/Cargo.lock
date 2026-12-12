@@ -2099,7 +2099,6 @@ dependencies = [
 name = "octocode-engine"
 version = "20.4.0"
 dependencies = [
- "aho-corasick",
  "crc32fast",
  "criterion",
  "foldhash",

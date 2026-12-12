@@ -129,14 +129,17 @@ pub(super) fn collect_member_functions(
         let Some((symbol_kind, value)) = assigned_definition(&assignment.right) else {
             continue;
         };
-        out.push(container(
-            target.property.name.as_str(),
-            symbol_kind,
-            statement.span,
-            target.property.span,
-            function_value_children(value, li).unwrap_or_default(),
-            li,
-        ));
+        out.push(
+            container(
+                target.property.name.as_str(),
+                symbol_kind,
+                statement.span,
+                target.property.span,
+                function_value_children(value, li).unwrap_or_default(),
+                li,
+            )
+            .of_value(value, li),
+        );
     }
 }
 
@@ -255,14 +258,17 @@ pub(super) fn push_defined_exports(
             Expression::ClassExpression(class) => class_members(class, li),
             value => function_value_children(value, li).unwrap_or_default(),
         };
-        out.push(container(
-            &definition.name,
-            symbol_kind,
-            definition.span,
-            definition.name_span,
-            children,
-            li,
-        ));
+        out.push(
+            container(
+                &definition.name,
+                symbol_kind,
+                definition.span,
+                definition.name_span,
+                children,
+                li,
+            )
+            .of_value(value, li),
+        );
         names.push((definition.name, public));
     }
     out.sort_by_key(|symbol| (symbol.range.start.line, symbol.range.start.character));
@@ -355,7 +361,8 @@ fn function_symbol(f: &Function, li: &SpanPositions) -> Option<DocumentSymbol> {
             nested_in_function(f, li),
             li,
         )
-        .with_signature(li.signature(f.params.span, f.return_type.as_deref())),
+        .with_signature(li.signature(f.params.span, f.return_type.as_deref()))
+        .of_function(f),
     )
 }
 
@@ -402,14 +409,17 @@ impl<'a> VisitJs<'a> for NestedDeclarations<'_, '_> {
             && let Some(init) = &it.init
             && let Some(children) = function_value_children(init, self.li)
         {
-            self.out.push(container(
-                id.name.as_str(),
-                symbol_kind::FUNCTION,
-                it.span,
-                id.span,
-                children,
-                self.li,
-            ));
+            self.out.push(
+                container(
+                    id.name.as_str(),
+                    symbol_kind::FUNCTION,
+                    it.span,
+                    id.span,
+                    children,
+                    self.li,
+                )
+                .of_value(init, self.li),
+            );
             return;
         }
         walk_js::walk_variable_declarator(self, it);

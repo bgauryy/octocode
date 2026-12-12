@@ -122,16 +122,16 @@ fn no_labelled_rule_hides_a_version_or_specifier() {
     let mut read = 0;
     for idx in labelled() {
         let regex = pattern_regex(idx);
-        let (groups, templates) = (secret_groups(regex), template_groups(regex));
+        let groups = Groups::of(regex);
         for label in labels(PATTERNS[idx].name) {
             for value in VERSION_FORMS {
                 for line in assignments(label, value) {
                     let mut matched = false;
                     for captures in regex.captures_iter(&line) {
                         matched = true;
-                        let secret = secret_of(&captures, &groups, &templates);
+                        let found = groups.read(&line, &captures, ValueForm::Config);
                         assert_eq!(
-                            secret.and_then(|secret| line.get(secret.range())),
+                            found.and_then(|found| line.get(found.secret()?)),
                             None,
                             "{}: {line}",
                             PATTERNS[idx].name
@@ -299,29 +299,25 @@ fn compile(source: &str) -> Regex {
         .expect("labelled rule")
 }
 
-/// The secrets the labelled rule `regex` finds in `text` read as `form`: the
-/// detector's own reading of a match ([`secret_of`]; a bare value only in a
-/// config file).
+/// The secrets the labelled rule `regex` finds in `text` read as `form`, by the
+/// detector's own steps ([`scan::secrets`]).
 fn secrets_by(regex: &Regex, text: &str, form: ValueForm) -> Vec<Range<usize>> {
-    let (groups, templates) = (secret_groups(regex), template_groups(regex));
-    let bare = if form == ValueForm::Code {
-        bare_groups(regex)
-    } else {
-        Vec::new()
-    };
-    regex
-        .captures_iter(text)
-        .filter(|captures| {
-            !bare
-                .iter()
-                .any(|&group| captures.get_group(group).is_some())
-        })
-        .filter_map(|captures| secret_of(&captures, &groups, &templates))
-        .filter(|secret| {
-            !secret.is_empty() && !is_hidden(text.get(secret.range()).unwrap_or_default())
-        })
-        .map(|secret| secret.range())
-        .collect()
+    let groups = Groups::of(regex);
+    let mut captures = regex.create_captures();
+    let mut found = Vec::new();
+    scan::secrets(
+        text,
+        |from, anchored| {
+            regex.search_captures(&scan::input(text, from, anchored), &mut captures);
+            groups.read(text, &captures, form)
+        },
+        |secret| {
+            if !secret.is_empty() && !is_hidden(text.get(secret.clone()).unwrap_or_default()) {
+                found.push(secret);
+            }
+        },
+    );
+    found
 }
 
 /// Credentials the labelled rules hide in every form a test of this crate
@@ -353,16 +349,22 @@ const POSITIVES: &[&str] = &[
     "db.password:hunter2:x1",
 ];
 
-/// Where a labelled rule's coordinate branch opens and closes
-/// (`|"io.…token:artifact"`): the branch a label inside a dependency's
-/// coordinate takes.
+/// Where a labelled rule's coordinate branch opens (`|"io.…token:artifact"`),
+/// the branch a label inside a dependency's coordinate takes, and the two
+/// marks it closes after: its second form's group, then that form's end.
 const COORDINATE_OPEN: &str = r#"|(?:["'](?:[a-z0-9_-]+\.)+"#;
-const COORDINATE_CLOSE: &str = "(?P<template_coordinate>)";
+const COORDINATE_CLOSE: [&str; 2] = ["(?P<template_coordinate_bare>)", r"|\z))"];
+
+/// A branch that matches nothing, in place of a value's versions.
+const NO_VALUE: &str = r"[^\s\S]";
 
 /// `source` without its coordinate branch, or `None` when it has none.
 fn without_coordinate_branch(source: &str) -> Option<String> {
-    let close = source.find(COORDINATE_CLOSE)? + COORDINATE_CLOSE.len();
-    let open = source[..close].rfind(COORDINATE_OPEN)?;
+    let open = source.rfind(COORDINATE_OPEN)?;
+    let mut close = open;
+    for mark in COORDINATE_CLOSE {
+        close += source[close..].find(mark)? + mark.len();
+    }
     Some(format!("{}{}", &source[..open], &source[close..]))
 }
 
@@ -385,10 +387,11 @@ fn released_by_declared_forms(
                     return false;
                 };
                 match name {
-                    Some("template_coordinate") => true,
-                    Some("template" | "template_query") => {
-                        declared.is_match(text.get(found.range()).unwrap_or_default())
-                    }
+                    Some("template_coordinate" | "template_coordinate_bare") => true,
+                    Some(
+                        "template_dq" | "template_sq" | "template_bare" | "template_query"
+                        | "template_doubled",
+                    ) => declared.is_match(text.get(found.range()).unwrap_or_default()),
                     _ => false,
                 }
             })
@@ -437,7 +440,10 @@ fn labelled_spans_differ_only_on_versions_and_specifiers() {
         );
         let before = without_coordinate_branch(after)
             .unwrap_or_else(|| panic!("{}: no coordinate branch", PATTERNS[idx].name));
-        let before = compile(&before.replace(&alternative, ""));
+        let before = before
+            .replace(&alternative, "")
+            .replace(VERSION_OR_SPECIFIER, NO_VALUE);
+        let before = compile(&before);
         let after = compile(after);
         for text in &texts {
             for form in [ValueForm::Code, ValueForm::Config] {

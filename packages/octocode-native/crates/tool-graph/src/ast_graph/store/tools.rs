@@ -142,7 +142,7 @@ fn scope(
         return Err(GraphOutput::error(
             ErrorCode::OutsideAllowedRoots,
             format!(
-                "path must be a directory inside the current workspace ({}): graph snapshots live in the workspace. Start Octocode inside that directory, or use astSearch and localSearch at it.{OUTSIDE_WORKSPACE}",
+                "path must be a directory inside the current workspace ({}): graph snapshots live in the workspace. Start Octocode inside that directory, or use structureSearch and localSearch at it.{OUTSIDE_WORKSPACE}",
                 workspace.display()
             ),
         ));

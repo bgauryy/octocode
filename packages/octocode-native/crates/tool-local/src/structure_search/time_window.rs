@@ -70,7 +70,7 @@ const FIELDS: [&str; 2] = ["modifiedAt", "accessedAt"];
 /// each field that held a duration, with the absolute bounds it applies.
 /// `None` for the window when no bound was a duration. A window whose `to`
 /// falls before its `from` once resolved is refused, as an inverted date
-/// range is.
+/// range is, and so is a bound no calendar holds (`2026-02-30T00:00:00Z`).
 pub(super) fn resolve_query(
     query: &octocode_contract_types::StructureSearchQueryFiles,
     now: i64,
@@ -95,6 +95,13 @@ pub(super) fn resolve_query(
         for bound in ["from", "to"] {
             if let Some(value) = range.get(bound).and_then(serde_json::Value::as_str) {
                 let (absolute, was_duration) = resolved(value, now);
+                // The contract's pattern takes any digits: a bound that names
+                // no instant would filter nothing, and read as a filter.
+                if octocode_runtime_base::civil_date::parse_rfc3339(&absolute).is_none() {
+                    return Err(invalid(format!(
+                        "{field}.{bound}: \"{value}\" is no date on the calendar."
+                    )));
+                }
                 relative |= was_duration;
                 range.insert(bound.to_owned(), absolute.into());
             }

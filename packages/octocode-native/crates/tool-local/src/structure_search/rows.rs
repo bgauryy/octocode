@@ -450,7 +450,7 @@ fn flat_entry(prefix: &str, dir: &str, entry: &str) -> String {
 /// `dir + "/" + name` is a path a local tool takes. `flat` ([`lists_flat`],
 /// holding the listed path as rows name it): each entry alone, in rank
 /// order, its name the entry's own row path, the form localSearch and
-/// astSearch rows take. [`super::fit`] prices the form the response names
+/// structureSearch rows take. [`super::fit`] prices the form the response names
 /// ([`super::publish::named_rows`]).
 pub(super) fn listed(rows: &[(String, String)], prefix: &str, flat: Option<&str>) -> Vec<Value> {
     use octocode_runtime_base::response::groups::{Entry, Order, groups};

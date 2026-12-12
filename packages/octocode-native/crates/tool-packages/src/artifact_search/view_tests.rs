@@ -167,6 +167,7 @@ fn a_named_registry_is_stated_in_the_summary() {
 fn a_search_summary_is_the_name_the_version_the_description_and_the_downloads() {
     let search = |view: &str| json!({"operation": "search", "ecosystem": "npm", "keywords": ["vite"], "view": view});
     let summary = rows(search("summary"));
+    // Its deprecation message holds a space: no line spells the row.
     assert_eq!(
         summary["artifacts"][0],
         json_fixture(
@@ -239,4 +240,111 @@ fn a_resolve_summary_keeps_a_name_the_registry_spells_otherwise() {
     let summary = rows(json!({"operation": "resolve", "ecosystem": "pypi",
         "packageName": "Vite", "version": "5.4.1", "view": "summary"}));
     assert_eq!(summary["artifacts"][0]["packageName"], "vite", "{summary}");
+}
+
+/// A search summary row as a reader reads its line back: the name and the
+/// version split at the last `@` past the first character (a scoped npm name
+/// keeps its own), each `<field>=<value>` token, the description after the
+/// first `": "`. An object row reads as itself.
+fn read_back(row: &Value) -> Value {
+    let Some(line) = row.as_str() else {
+        return row.clone();
+    };
+    let (head, description) = match line.split_once(": ") {
+        Some((head, text)) => (head, Some(text)),
+        None => (line, None),
+    };
+    let mut words = head.split(' ');
+    let id = words.next().unwrap_or_default();
+    let mut fields = serde_json::Map::new();
+    let first = id.chars().next().map_or(0, char::len_utf8);
+    match id[first..].rfind('@').map(|at| at + first) {
+        Some(at) => {
+            fields.insert("packageName".into(), json!(&id[..at]));
+            fields.insert("version".into(), json!(&id[at + 1..]));
+        }
+        None => {
+            fields.insert("packageName".into(), json!(id));
+        }
+    }
+    if let Some(text) = description {
+        fields.insert("description".into(), json!(text));
+    }
+    for word in words {
+        let (key, text) = word.split_once('=').expect("a field token");
+        let value = text
+            .parse::<u64>()
+            .map_or_else(|_| json!(text), |count| json!(count));
+        fields.insert(key.into(), value);
+    }
+    Value::Object(fields)
+}
+
+/// Every search summary row a line can spell is one line,
+/// `"<name>@<version>[ <field>=<value>...][: <description>]"`, as
+/// ghSearchRepo and securityCheck spell theirs; a row holding a value with a
+/// space (a deprecation message) stays the object. Each reads back as the
+/// row the summary states.
+#[test]
+fn a_search_summary_row_is_one_line() {
+    let query = typed(
+        &json!({"operation": "search", "ecosystem": "npm", "keywords": ["vite"], "view": "summary"}),
+    );
+    let item = |name: &str, version: Option<&str>, deprecated: Option<&str>| {
+        let mut item = ArtifactItem::new(ArtifactType::Npm, name.into(), String::new());
+        item.version = version.map(str::to_owned);
+        item.description = Some("Next: generation tooling".into());
+        item.downloads_monthly = Some(7);
+        item.deprecated = deprecated.map(str::to_owned);
+        item
+    };
+    let mut page = page();
+    page.artifacts = vec![
+        item("vite", Some("5.4.1"), None),
+        item("@vitejs/plugin-react", Some("4.3.1"), None),
+        item("@scope/unversioned", None, None),
+        item("old", Some("1.0.0"), Some("use new")),
+        // Read back, "π@foo" would name the package "π" at version "foo".
+        item("π@foo", None, None),
+    ];
+    let data = respond(&query, page).expect("rows");
+    let rows = data["artifacts"].as_array().expect("artifacts");
+    assert_eq!(
+        rows[0],
+        json!("vite@5.4.1 downloadsMonthly=7: Next: generation tooling"),
+        "{data}"
+    );
+    assert_eq!(
+        read_back(&rows[1]),
+        json!({"packageName": "@vitejs/plugin-react", "version": "4.3.1",
+            "description": "Next: generation tooling", "downloadsMonthly": 7})
+    );
+    assert_eq!(
+        read_back(&rows[2]),
+        json!({"packageName": "@scope/unversioned",
+            "description": "Next: generation tooling", "downloadsMonthly": 7})
+    );
+    assert_eq!(rows[3]["deprecated"], "use new", "{data}");
+    assert_eq!(rows[4]["packageName"], "π@foo", "{data}");
+    assert!(rows[..3].iter().all(Value::is_string), "{data}");
+}
+
+/// A tag that verified the release is named only when it is not the version
+/// itself: `v5.4.1` is stated, a tag spelled `5.4.1` is the version the row
+/// (or, when the row leaves it out, the request) states.
+#[test]
+fn a_release_tag_spelled_as_the_version_is_not_restated() {
+    let query = typed(&json!({"operation": "resolve", "ecosystem": "npm",
+        "packageName": "vite", "version": "5.4.1"}));
+    for (tag, stated) in [("5.4.1", false), ("v5.4.1", true)] {
+        let mut page = page();
+        let row = &mut page.artifacts[0];
+        row.source_attested = false;
+        row.source_tag = true;
+        row.release_tag = Some(tag.into());
+        let data = respond(&query, page).expect("rows");
+        let row = &data["artifacts"][0];
+        assert_eq!(row["verification"], "tag", "{data}");
+        assert_eq!(row.get("releaseTag").is_some(), stated, "{tag}: {data}");
+    }
 }

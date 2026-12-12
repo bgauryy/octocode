@@ -4,7 +4,7 @@
 //! repository's `info/exclude` and the global excludes file, and compiles
 //! each into a glob set: the same files, compiled again by every walk of the
 //! same tree (structureSearch's folder counts walk each folder at its depth
-//! limit, and localSearch, astSearch and a default prune each build their own
+//! limit, and localSearch, structureSearch and a default prune each build their own
 //! rules). A file is compiled once per settled stamp: a later walk stats it,
 //! and reads and compiles it again only when the stamp moved.
 

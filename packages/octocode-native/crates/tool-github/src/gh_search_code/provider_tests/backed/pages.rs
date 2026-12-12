@@ -112,20 +112,17 @@ async fn capped_search_is_terminal_only_on_the_last_reachable_page() {
     assert!(last.data["next"].get("nextPage").is_none());
 }
 
-/// Several `extensions` are one call for the agent: one indexed search
-/// per extension (GitHub ANDs repeated qualifiers), merged into one page.
+/// Several `matchString` terms are one call for the agent: one indexed
+/// search per term (GitHub code search has no OR), merged into one page.
 /// The searches share `pageSize`, so the page does not grow with them: at
 /// the default 50, two searches of 30 files fill it with 25 of each.
 #[tokio::test]
-async fn several_extensions_share_one_page() {
+async fn several_terms_share_one_page() {
     let server = MockServer::builder().start().await;
-    for (extension, file) in [("ts", "a.ts"), ("js", "b.js")] {
+    for (term, file) in [("tsNeedle", "a.ts"), ("jsNeedle", "b.js")] {
         Mock::given(method("GET"))
             .and(path("/api/v3/search/code"))
-            .and(wiremock::matchers::query_param_contains(
-                "q",
-                format!("extension:{extension}"),
-            ))
+            .and(wiremock::matchers::query_param_contains("q", term))
             .respond_with(octocode_test_support::mock_http::SearchIndex(vec![
                 code_item(file),
             ]))
@@ -134,20 +131,17 @@ async fn several_extensions_share_one_page() {
             .await;
     }
     let wide = MockServer::builder().start().await;
-    for extension in ["ts", "js"] {
+    for term in ["tsNeedle", "jsNeedle"] {
         let items = (0..30)
             .map(|index| {
-                let name = format!("f{index}.{extension}");
+                let name = format!("f{index}.{term}");
                 json!({"name":name,"path":name,"sha":"1","html_url":"https://x",
                     "repository":{"full_name":"a/b","html_url":"https://x","url":"https://x"}})
             })
             .collect::<Vec<_>>();
         Mock::given(method("GET"))
             .and(path("/api/v3/search/code"))
-            .and(wiremock::matchers::query_param_contains(
-                "q",
-                format!("extension:{extension}"),
-            ))
+            .and(wiremock::matchers::query_param_contains("q", term))
             .respond_with(octocode_test_support::mock_http::SearchIndex(items))
             .expect(1)
             .mount(&wide)
@@ -160,15 +154,15 @@ async fn several_extensions_share_one_page() {
                 "owner": "a",
                 "keywords": ["needle"],
                 "matchIn": ["path"],
-                "extensions": ["ts", "js"]
+                "matchString": ["tsNeedle", "jsNeedle"]
             }"#,
         ),
     )
     .await
     .expect("search");
     let listed = full.data["files"].as_array().expect("files");
-    for extension in ["ts", "js"] {
-        let suffix = format!(".{extension}");
+    for term in ["tsNeedle", "jsNeedle"] {
+        let suffix = format!(".{term}");
         assert_eq!(
             listed
                 .iter()
@@ -185,13 +179,13 @@ async fn several_extensions_share_one_page() {
             r#"{
                 "owner": "a",
                 "keywords": ["needle"],
-                "extensions": ["ts", "js"]
+                "matchString": ["tsNeedle", "jsNeedle"]
             }"#,
         ),
     )
     .await
     .expect("search");
-    // Both extensions' rows carry the same fragment: listed once, with
+    // Both terms' rows carry the same fragment: listed once, with
     // the other path in `alsoAt`.
     let paths = out.data["files"]
         .as_array()

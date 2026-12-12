@@ -4,7 +4,7 @@
 //! each list item), a list of strings one `- ` item per line, numbers and
 //! flags inline. A list whose items all hold the same single field names it
 //! once (`<list>[].<field>:`); a list of flat rows prints as a [`table`].
-//! (An `astSearch` syntax tree's `nodes` are plain strings, one `- ` item
+//! (An `structureSearch` syntax tree's `nodes` are plain strings, one `- ` item
 //! each; asked with provenance they are `{node, sourceRange}` objects.) A
 //! field every object of a list holds with one single-word value is stated
 //! once after the list's key in `[ … ]` ([`once::item_constants`]). A
@@ -17,7 +17,7 @@
 //! prints; nothing is clipped.
 use super::follow::split_stated;
 use super::once;
-use super::table::{is_word, table};
+use super::table::{fact_table, is_word, table};
 use super::{Row, tail, words};
 use serde_json::{Map, Value};
 
@@ -167,7 +167,7 @@ pub(super) fn object(fields: &Map<String, Value>, indent: &str, out: &mut Vec<St
 fn entry(head: &str, value: &Value, indent: &str, out: &mut Vec<String>) {
     let inner = format!("{indent}  ");
     // Items that all hold the same single field name it once, in the head:
-    // `<list>[].<field>:`, then each item's value. (`astSearch` `nodes` are
+    // `<list>[].<field>:`, then each item's value. (`structureSearch` `nodes` are
     // plain strings, or `{node, sourceRange}` with provenance: neither is
     // such a list.)
     if let Value::Array(items) = value
@@ -189,7 +189,8 @@ fn entry(head: &str, value: &Value, indent: &str, out: &mut Vec<String>) {
     }
     if let Value::Array(items) = value
         && let Some(key) = head.strip_suffix(':')
-        && let Some(mut lines) = table(key.trim_start(), items, indent)
+        && let Some(mut lines) = fact_table(key.trim_start(), items, indent)
+            .or_else(|| table(key.trim_start(), items, indent))
     {
         return out.append(&mut lines);
     }

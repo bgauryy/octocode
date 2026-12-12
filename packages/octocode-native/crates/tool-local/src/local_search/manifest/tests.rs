@@ -39,7 +39,6 @@ fn one_match(path: &std::path::Path, line: u32, value: &str) -> TextSearchResult
                 match_len: 0,
                 value: value.into(),
                 value_digest: TextSearchMatch::digest_of(value),
-                count: None,
                 rank: None,
                 window_start: None,
             }],

@@ -11,7 +11,11 @@ use serde_json::json;
 
 mod beside_cursor;
 mod ignored;
+mod misplaced;
+mod narrowing;
+mod one_item;
 mod readings;
+mod repairs;
 mod strictness;
 
 /// Core's example row of each form of each tool's rows.
@@ -46,7 +50,8 @@ fn request(row: &Value) -> Value {
 
 /// The issues of the one row of `request`, and of its envelope.
 fn issues(tool: ToolId, request: &Value) -> Vec<ValidationIssue> {
-    let (_, batch) = validate_batch(tool.as_str(), request.clone(), false).expect("contract");
+    let (_, batch) =
+        validate_batch(tool.as_str(), request.clone(), Caller::Internal).expect("contract");
     batch
         .rows
         .into_iter()
@@ -150,12 +155,19 @@ fn history_item_bots_drops_without_discussion_and_stays_when_comments_apply() {
             "bots": false
         }]
     });
-    let (cleaned, notes) = normalized_readings("ghGetHistoryItem", summary);
+    let (cleaned, notes) = normalized_readings("ghGetHistoryItem", summary.clone());
     assert!(cleaned["queries"][0].get("bots").is_none(), "{cleaned}");
     assert!(
         notes.iter().any(|msg| msg.contains("bots dropped")),
         "{notes:?}"
     );
+    // One section sent as text is read before the filter is judged.
+    let mut discussed = summary;
+    discussed["queries"][0]["sections"] = json!("comments");
+    let (kept, _) = normalized_readings("ghGetHistoryItem", discussed);
+    assert_eq!(kept["queries"][0]["sections"], json!(["comments"]));
+    assert_eq!(kept["queries"][0]["bots"], false);
+    assert_eq!(refusal(ToolId::GhGetHistoryItem, &kept), None);
 
     let issue_match = json!({
         "queries": [{

@@ -88,7 +88,7 @@ pub(super) fn build_term_set(
 
 pub(super) fn resolve_mode(opts: &TextSearchOptions) -> Mode {
     match opts.output {
-        SearchOutput::Lines | SearchOutput::Spans(_) => Mode::Normal,
+        SearchOutput::Lines | SearchOutput::Spans => Mode::Normal,
         SearchOutput::FilesWithMatch => Mode::FilesOnly,
         SearchOutput::FilesWithoutMatch => Mode::FilesWithoutMatch,
         SearchOutput::CountLines => Mode::CountLines,
@@ -98,5 +98,5 @@ pub(super) fn resolve_mode(opts: &TextSearchOptions) -> Mode {
 
 /// Whether the search reports submatch spans (`-o`).
 pub(super) fn only_matching(opts: &TextSearchOptions) -> bool {
-    matches!(opts.output, SearchOutput::Spans(_))
+    opts.output == SearchOutput::Spans
 }

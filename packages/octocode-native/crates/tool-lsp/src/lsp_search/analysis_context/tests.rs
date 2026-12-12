@@ -103,44 +103,85 @@ fn successful_answers_retain_their_evidence_when_diagnostics_degrade_coverage() 
     assert_eq!(error, before);
 }
 
-/// Server-authored diagnostics are composed normally, then screened by the
-/// shared response boundary before any warning reaches the agent.
+/// A warning that quotes a language server's error is a message, judged by
+/// the output gate as an error row is, though the row it stands in serves
+/// its source as written (`JudgedLeaves::as_written`): the value the error
+/// quotes is redacted in the agent's reply, while a hit of the same file
+/// shows that line as written. A copy of the same rows that leaves this
+/// machine (an egress) shows the value nowhere.
 #[test]
-fn an_anchor_error_is_redacted_at_the_response_boundary() {
+fn a_quoted_anchor_error_is_redacted_where_its_source_line_is_served_as_written() {
+    use octocode_runtime_base::{id::ToolId, response::rows as reply_rows, security};
     let token = format!("ghp_{}", "a1B2".repeat(9));
-    let warning = |message: String| {
-        let mut row = json_fixture(r#"{"status": "empty", "path": "/repo/src/main.rs"}"#);
+    let line = format!("GITHUB_TOKEN = \"{token}\"");
+    // A reply of two rows of one file: the warned row, and one hit on the
+    // line its error quotes.
+    let reply = |message: &str, egress: bool| {
+        let mut warned = json_fixture(r#"{"status": "empty", "path": "/repo/src/main.rs"}"#);
         let items =
             json!([{"severity":"error", "message": message, "line": 20, "source": "rustc"}]);
-        annotate_diagnostics(&mut row, &query(), Some(&items), 20);
-        let sealed = octocode_runtime_base::response::rows::seal(
-            octocode_runtime_base::id::ToolId::LspSearch,
-            vec![octocode_runtime_base::response::rows::result_row(
-                0, row, None,
-            )],
-            &octocode_runtime_base::security::JudgedLeaves::default(),
-            &octocode_runtime_base::security::Admitted::default(),
-            &octocode_runtime_base::security::ContentSecurity::new(),
-            octocode_runtime_base::security::Pii::default(),
+        annotate_diagnostics(&mut warned, &query(), Some(&items), 20);
+        let hit = json!({"path": "/repo/src/main.rs", "matches": [{"line": 20, "value": line}]});
+        let mut judged = security::JudgedLeaves::default();
+        let mut rows = Vec::new();
+        for (index, mut row) in [warned, hit].into_iter().enumerate() {
+            let mut marks = security::JudgedLeaves::as_written();
+            if egress {
+                marks = marks.for_egress(&mut row, &[]);
+            }
+            judged.extend(marks.under(&format!("/results/{index}/data")));
+            rows.push(reply_rows::result_row(index, row, None));
+        }
+        reply_rows::seal(
+            ToolId::LspSearch,
+            rows,
+            &judged,
+            &security::Admitted::default(),
+            &security::ContentSecurity::new(),
+            security::Pii::default(),
             || Ok::<_, std::convert::Infallible>(()),
         )
-        .unwrap();
-        let row = &sealed["results"][0]["data"];
-        row["warnings"]
+        .unwrap()
+    };
+    let warning = |reply: &Value| {
+        reply["results"][0]["data"]["warnings"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
             .find(|warning| warning.contains("reports an error on line"))
             .map(str::to_owned)
-            .unwrap_or_else(|| panic!("no anchor warning: {row}"))
+            .unwrap_or_else(|| panic!("no anchor warning: {reply}"))
     };
-    let quoted = warning(format!("expected `;`, found `GITHUB_TOKEN = \"{token}\"`"));
+    let source = |reply: &Value| reply["results"][1]["data"]["matches"][0]["value"].clone();
+    let quoted = format!("expected `;`, found `{line}`");
+
+    // The agent's reply: the message is judged, the source is as written.
+    let served = reply(&quoted, false);
+    let message = warning(&served);
     assert!(
-        !quoted.contains(&token) && quoted.contains("[REDACTED-"),
-        "{quoted}"
+        !message.contains(&token) && message.contains("[REDACTED-"),
+        "{message}"
     );
-    let plain = warning("mismatched types".into());
+    assert_eq!(source(&served), json!(line), "the source line as written");
+
+    // The egress: neither the message nor the source shows the value.
+    let egress = reply(&quoted, true);
+    assert!(
+        warning(&egress).contains("[REDACTED-"),
+        "{}",
+        warning(&egress)
+    );
+    let sent = source(&egress);
+    assert!(
+        sent.as_str()
+            .is_some_and(|text| text.contains("[REDACTED-")),
+        "{sent}"
+    );
+    assert!(!egress.to_string().contains(&token), "an egress shows it");
+
+    // A message without a secret passes unchanged.
+    let plain = warning(&reply("mismatched types", false));
     assert!(
         plain.contains("line 20: mismatched types (rustc)."),
         "{plain}"

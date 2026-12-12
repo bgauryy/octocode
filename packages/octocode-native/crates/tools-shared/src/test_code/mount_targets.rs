@@ -138,16 +138,6 @@ pub(super) enum Placement {
     Unplaced,
 }
 
-impl Placement {
-    fn of(under_test: bool) -> Self {
-        if under_test {
-            Self::Test
-        } else {
-            Self::Production
-        }
-    }
-}
-
 /// One verdict's way up its parents.
 #[derive(Default)]
 struct MountWalk {
@@ -323,17 +313,29 @@ impl TestCodeIndex {
         if let Some(known) = verdicts.known(path) {
             return known;
         }
-        if let Some(under_test) = self.crate_target(path) {
-            return Placement::of(under_test);
-        }
+        // A plain build's root is production. A test target's root is test
+        // code unless a production mount also compiles it into the crate:
+        // a mount outranks where the file lies, as it does a name.
+        let test_root = match self.crate_target(path) {
+            Some(false) => return Placement::Production,
+            Some(true) => true,
+            None => false,
+        };
+        let unmounted = if test_root {
+            Placement::Test
+        } else {
+            Placement::Unplaced
+        };
         if walk.inside.iter().any(|inside| inside == path) {
-            walk.cut = true;
-            return Placement::Unplaced;
+            if !test_root {
+                walk.cut = true;
+            }
+            return unmounted;
         }
         let (Some(name), Some(dir), Some(own)) =
             (module_name(path), candidate_dir(path), path.parent())
         else {
-            return Placement::Unplaced;
+            return unmounted;
         };
         walk.inside.push(path.to_path_buf());
         let cut_before = std::mem::take(&mut walk.cut);
@@ -366,6 +368,9 @@ impl TestCodeIndex {
         }
         if verdict == Placement::Unplaced && !walk.by_name && !spelled {
             verdict = self.only_test_reaches((path, dir), &name, own, walk);
+        }
+        if test_root && verdict != Placement::Production {
+            verdict = Placement::Test;
         }
         walk.inside.pop();
         // A production mount stands whatever a cut parent might add; a test or

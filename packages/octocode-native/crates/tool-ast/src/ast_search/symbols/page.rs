@@ -1,58 +1,53 @@
 use super::super::RowPaths;
-use super::super::judged_rows::NamePlaces;
 use super::ast_search_query_symbols;
 use super::left_out::Suppressed;
 use super::rows::group_by_file;
 use super::select::SymbolSet;
-use octocode_contract_types::{AstSearchChannel, AstSearchQuerySymbols};
+use octocode_contract_types::{StructureSearchChannel, StructureSearchQuerySymbols};
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::{Continuation, insert_next};
 use octocode_runtime_base::response::symbol_outline::declaration_rows;
 use octocode_tools_shared::leads::skipped;
 use serde_json::{Value, json};
 
-/// One page of `set`, and where each of its rows was named, in the order
-/// the page lists them.
+/// One page of `set`.
 pub(crate) fn render_page(
-    q: &AstSearchQuerySymbols,
+    q: &StructureSearchQuerySymbols,
     set: &SymbolSet,
     row_paths: RowPaths<'_>,
     response_window: Option<usize>,
     cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
-) -> Result<(Value, NamePlaces), octocode_runtime_base::response::result::ToolError> {
+) -> Result<Value, octocode_runtime_base::response::result::ToolError> {
     // A page without a snapshot pins nothing: it pages the current outline,
     // as `match` and structureSearch do; only a snapshot that no longer
     // matches is stale.
     if ast_search_query_symbols::continues(q)
         && ast_search_query_symbols::snapshot(q).is_some_and(|given| given != set.snapshot)
     {
-        return Ok((
-            octocode_runtime_base::response::result::stale_snapshot(
-                octocode_runtime_base::response::result::restart_query(
-                    ToolId::AstSearch,
-                    &octocode_runtime_base::response::result::query_row(q, &[]),
-                ),
+        return Ok(octocode_runtime_base::response::result::stale_snapshot(
+            octocode_runtime_base::response::result::restart_query(
+                ToolId::StructureSearch,
+                &octocode_runtime_base::response::result::query_row(q, &[]),
             ),
-            NamePlaces::default(),
         ));
     }
     let (skipped, truncated) = (set.skipped, set.truncated);
     let first_page = !ast_search_query_symbols::continues(q);
-    let cut = SymbolPage::of(q, set, response_window);
     let unreadable = set.walk_errors.0 > 0;
     let unproven = octocode_tools_shared::test_code::unread_note(&set.test_code_unread);
     let incomplete = truncated || skipped > 0 || unreadable || unproven.is_some();
-    let rows = &set.declarations[cut.range.clone()];
-    let places = NamePlaces::of(
-        rows,
-        set.name_columns.get(cut.range.clone()).unwrap_or_default(),
-    );
     // Every scan cut continues ([`scan_window::expand_scan`]): a cut by the
     // scan time budget resumes after the files this window outlined
     // (`scanOffset`), so it is offered once the page that ends the window's
     // listing is reached ([`SymbolPage::ends_listing`]).
     let expand_scan = crate::ast_search::scan_window::expand_scan(truncated, set.scan_resume);
     let mut out = json!({"operation":"symbols","filesSkipped":skipped,"diagnostics":outline_diagnostics(set)});
+    if first_page
+        && let Some(unread) = unread_diagnostic(&set.unread_extensions)
+        && let Some(diagnostics) = out["diagnostics"].as_array_mut()
+    {
+        diagnostics.push(unread);
+    }
     octocode_runtime_base::response::paging::set_partial(&mut out, incomplete || set.recovered);
     // What the pass scanned and what its testCode scope left out are facts
     // of the whole pass, stated once, on page 1, as its `skippedPaths` are
@@ -128,6 +123,19 @@ pub(crate) fn render_page(
                 &ast_search_query_symbols::exclude(q).unwrap_or_default(),
             )),
     );
+    // The page's rows fill what the row's other fields, all stated by now
+    // but the cut's own, leave of the response window.
+    let budget = super::super::rows_budget(
+        response_window,
+        (
+            &octocode_runtime_base::response::result::query_row(q, &[]),
+            row_paths.policy(),
+        ),
+        octocode_engine::json_size::utf16_units(&out).unwrap_or(0),
+        q.include_provenance == Some(true),
+    );
+    let cut = SymbolPage::of(q, set, budget);
+    let rows = &set.declarations[cut.range.clone()];
     // A directory outline groups rows under their file, like `match` results,
     // so each path is written once instead of on every declaration; a file
     // outline names its file once. Rows are outline rows (see
@@ -180,13 +188,27 @@ pub(crate) fn render_page(
     // too (its reasons say what it missed); a scan its time cut reads on.
     if set.declarations.is_empty() && !truncated {
         out["status"] = json!("empty");
-        octocode_runtime_base::response::result::add_hints(
-            &mut out,
-            [empty_hint(q, set.files_scanned)],
-        );
+        // No file passed `extensions`, and nothing skipped could: the filter
+        // is why, not what the files declare. A filter no extractor reads is
+        // its diagnostic's to explain.
+        let only = ast_search_query_symbols::extensions(q);
+        if only.is_set()
+            && set.files_scanned == 0
+            && set.skipped_paths.is_none()
+            && !incomplete
+            && !only.all_in(&set.unread_extensions)
+        {
+            let query = octocode_runtime_base::response::result::query_row(q, &[]);
+            only.explain_miss(&mut out, &query, (0, false));
+        } else {
+            octocode_runtime_base::response::result::add_hints(
+                &mut out,
+                [empty_hint(q, set.files_scanned)],
+            );
+        }
     }
     super::super::evidence::attach_page(&mut out, &set.source_descriptors, cancel)?;
-    Ok((out, places))
+    Ok(out)
 }
 
 /// The top-level rows of one symbols page.
@@ -205,14 +227,13 @@ struct SymbolPage {
 }
 
 impl SymbolPage {
-    /// The top-level rows from `q`'s row offset that fill the response
-    /// budget, at most `limit` on page 1; each with its members, and with a
+    /// The top-level rows from `q`'s row offset that fill `budget`, at most
+    /// `limit` on page 1; each with its members, and with a
     /// depth bound the rows within it and the rows below it on pages of
     /// their own. A page past the end is empty.
-    fn of(q: &AstSearchQuerySymbols, set: &SymbolSet, response_window: Option<usize>) -> Self {
+    fn of(q: &StructureSearchQuerySymbols, set: &SymbolSet, budget: usize) -> Self {
         use octocode_runtime_base::response::pages::PageFacts;
         let declarations = &set.declarations;
-        let budget = octocode_runtime_base::response::page_windows::page_budget(response_window);
         let limit = q
             .limit
             .map_or(usize::MAX, |limit| {
@@ -279,6 +300,27 @@ impl SymbolPage {
     }
 }
 
+/// The diagnostic that names `extensions` no extractor outlines. A document
+/// (Markdown, JSON, YAML, TOML) has an outline in localFetch.
+fn unread_diagnostic(extensions: &std::collections::BTreeSet<String>) -> Option<Value> {
+    let documents = extensions.iter().any(|extension| {
+        octocode_runtime_base::content::DocumentFormat::of(&format!("file.{extension}")).is_some()
+    });
+    crate::ast_search::extension_filter::unread_diagnostic(
+        crate::ast_search::extension_filter::UNSUPPORTED_LANGUAGE,
+        (
+            "symbols has no declaration extractor for",
+            "files: none was outlined.",
+        ),
+        extensions,
+        if documents {
+            "Outline one document with localFetch view symbols, or search their text with localSearch."
+        } else {
+            "Search their text with localSearch, or map their names to a grammar with parserGlobs."
+        },
+    )
+}
+
 /// The outline's diagnostics plus what its scan cut: a truncated candidate
 /// scan, and files no page outlines.
 fn outline_diagnostics(set: &SymbolSet) -> Vec<Value> {
@@ -323,7 +365,7 @@ const TOO_LARGE_SKIP: &str = "graph.scan.fileTooLarge:";
 /// that ends the window's listing), and the outline's leads (references and
 /// text search on page 1).
 fn attach_symbol_leads(
-    q: &AstSearchQuerySymbols,
+    q: &StructureSearchQuerySymbols,
     set: &SymbolSet,
     out: &mut Value,
     next: Option<usize>,
@@ -333,19 +375,22 @@ fn attach_symbol_leads(
     // A later page fills the budget: `limit` sized page 1 only.
     if let Some(next) = next
         && let Some(lead) = octocode_runtime_base::response::collection::continued_page(
-            ToolId::AstSearch,
+            ToolId::StructureSearch,
             octocode_runtime_base::response::result::query_row(q, &["limit"]),
             "rowOffset",
             next,
             &[("snapshot", json!(set.snapshot))],
         )
     {
-        out["calls"] =
-            octocode_runtime_base::response::collection::walk_calls(ToolId::AstSearch, None, lead);
+        out["calls"] = octocode_runtime_base::response::collection::walk_calls(
+            ToolId::StructureSearch,
+            None,
+            lead,
+        );
     }
     if let Some(window) = expand_scan {
         if let Some(scan_offset) = std::num::NonZeroU64::new(u64::from(window.scan_offset)) {
-            let expand = AstSearchQuerySymbols {
+            let expand = StructureSearchQuerySymbols {
                 row_offset: None,
                 limit: None,
                 scan_offset: Some(scan_offset),
@@ -354,7 +399,7 @@ fn attach_symbol_leads(
             };
             insert_next(
                 &mut out["calls"],
-                AstSearchChannel::ExpandScan,
+                StructureSearchChannel::ExpandScan,
                 Continuation::continued_query(expand),
             );
         }
@@ -379,7 +424,7 @@ fn attach_symbol_leads(
 }
 
 /// What an empty outline searched: the name (when asked) and the file count.
-fn empty_hint(q: &AstSearchQuerySymbols, files_scanned: usize) -> String {
+fn empty_hint(q: &StructureSearchQuerySymbols, files_scanned: usize) -> String {
     let named = ast_search_query_symbols::name_filter(q)
         .map(|filter| {
             let names = filter

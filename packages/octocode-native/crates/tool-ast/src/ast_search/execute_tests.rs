@@ -7,7 +7,6 @@ mod sorting;
 use octocode_runtime_base::{
     execution::cancel::CancellationCheck,
     policy::path::{PathPolicy, PathPolicyConfig},
-    security::ContentSecurity,
 };
 use octocode_test_support::json_fixture;
 
@@ -22,43 +21,37 @@ impl CancellationCheck for Cancelled {
 fn execute_row(
     query: Value,
     paths: &PathPolicy,
-    security: &ContentSecurity,
     cancellation: &dyn CancellationCheck,
 ) -> Result<Value, ToolError> {
-    let query: AstSearchQuery = serde_json::from_value(query).expect("typed astSearch row");
+    let query: CodeShape = serde_json::from_value(query).expect("typed structureSearch row");
     execute_ast(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         &query,
         paths,
-        security,
         cancellation,
         None,
     )
 }
 
-fn context() -> (PathPolicy, ContentSecurity) {
-    (
-        PathPolicy::new(PathPolicyConfig::default()).expect("default path policy"),
-        ContentSecurity::new(),
-    )
+fn context() -> PathPolicy {
+    PathPolicy::new(PathPolicyConfig::default()).expect("default path policy")
 }
 
 #[test]
 fn input_shape_and_cancellation_are_rejected() {
-    let (paths, security) = context();
+    let paths = context();
     // Shape mismatches never reach the tool: the runtime's typed parse
     // rejects them (reported as `invalidInput`).
     for row in [
         json_fixture(r#"{"path": "."}"#),
         json_fixture(r#"{"operation": "symbols", "path": ".", "unknown": true}"#),
     ] {
-        assert!(serde_json::from_value::<AstSearchQuery>(row).is_err());
+        assert!(serde_json::from_value::<CodeShape>(row).is_err());
     }
 
     let cancelled = execute_row(
         json_fixture(r#"{"operation": "symbols", "path": "."}"#),
         &paths,
-        &security,
         &Cancelled,
     )
     .expect_err("cancelled before filesystem access");
@@ -70,28 +63,28 @@ fn syntax_tree_is_the_only_tree_surface() {
     let root = tempfile::tempdir().expect("fixture directory");
     let source = root.path().join("fixture.ts");
     std::fs::write(&source, "export const value = 1;\n").expect("fixture source");
-    let (paths, security) = octocode_runtime_base::test_support::simple_policy(root.path());
+    let (paths, _) = octocode_runtime_base::test_support::simple_policy(root.path());
 
     let syntax = execute_row(
         json!({"operation":"syntaxTree","path":source.to_string_lossy()}),
         &paths,
-        &security,
         &octocode_runtime_base::execution::cancel::NeverCancel,
     )
     .expect("syntax tree");
     assert_eq!(syntax["operation"], "syntaxTree");
     assert!(syntax.get("treeKind").is_none(), "{syntax}");
     // One compact row per node: id, kind (an anonymous token quoted),
-    // 1-based line:column span and `^parent`; byte spans only on request.
+    // 1-based line:column span (a node on one line states its line once)
+    // and `^parent`; byte spans only on request.
     let nodes = syntax["nodes"].as_array().expect("node rows");
     assert_eq!(nodes[0], "0 program 1:1-2:1", "{syntax}");
-    assert_eq!(nodes[1], "1 export_statement 1:1-1:24 ^0", "{syntax}");
+    assert_eq!(nodes[1], "1 export_statement 1:1-24 ^0", "{syntax}");
     // A node that fills a grammar field names it before its kind: the
     // name a rule's `has`/`inside` `field` matches.
     assert!(
         nodes.iter().any(|row| row
             .as_str()
-            .is_some_and(|row| row.contains(" name:identifier 1:14-1:19 "))),
+            .is_some_and(|row| row.contains(" name:identifier 1:14-19 "))),
         "{syntax}"
     );
     assert!(syntax.get("nextOffset").is_none(), "{syntax}");
@@ -101,7 +94,6 @@ fn syntax_tree_is_the_only_tree_surface() {
     let spans = execute_row(
         json!({"operation":"syntaxTree","path":source.to_string_lossy(),"includeProvenance":true}),
         &paths,
-        &security,
         &octocode_runtime_base::execution::cancel::NeverCancel,
     )
     .expect("tree with provenance");
@@ -110,12 +102,11 @@ fn syntax_tree_is_the_only_tree_surface() {
     let tokens = execute_row(
         json!({"operation":"syntaxTree","path":source.to_string_lossy(),"namedOnly":false,"includeProvenance":true}),
         &paths,
-        &security,
         &octocode_runtime_base::execution::cancel::NeverCancel,
     )
     .expect("token tree");
     assert_eq!(
-        tokens["nodes"][2]["node"], "2 \"export\" 1:1-1:7 ^1",
+        tokens["nodes"][2]["node"], "2 \"export\" 1:1-7 ^1",
         "{tokens}"
     );
     assert_eq!(
@@ -139,8 +130,8 @@ fn syntax_tree_is_the_only_tree_surface() {
         json!({"operation":"topology","analysis":"dependencies","path":root.path().to_string_lossy(),"file":"fixture.ts"}),
     ] {
         assert!(
-            serde_json::from_value::<AstSearchQuery>(retired).is_err(),
-            "retired astSearch surface must be rejected"
+            serde_json::from_value::<CodeShape>(retired).is_err(),
+            "retired structureSearch surface must be rejected"
         );
     }
 }
@@ -153,7 +144,6 @@ fn a_missing_relative_path_leads_to_its_parent_without_an_absolute_root() {
     let root = tempfile::tempdir().expect("root");
     std::fs::create_dir(root.path().join("src")).expect("src");
     let paths = octocode_runtime_base::test_support::workspace_policy(root.path());
-    let security = ContentSecurity::new();
     for row in [
         json_fixture(r#"{"operation": "symbols", "path": "src/nope.rs"}"#),
         json_fixture(r#"{"operation": "syntaxTree", "path": "src/nope.rs"}"#),
@@ -168,7 +158,6 @@ fn a_missing_relative_path_leads_to_its_parent_without_an_absolute_root() {
         let error = execute_row(
             row.clone(),
             &paths,
-            &security,
             &octocode_runtime_base::execution::cancel::NeverCancel,
         )
         .expect_err("missing path");
@@ -219,7 +208,6 @@ fn delivered_paths_resolve_to_the_same_source_inside_and_outside_workspace() {
             let out = execute_row(
                 row.clone(),
                 &paths,
-                &ContentSecurity::new(),
                 &octocode_runtime_base::execution::cancel::NeverCancel,
             )
             .expect("AST result");
@@ -244,7 +232,6 @@ fn delivered_paths_resolve_to_the_same_source_inside_and_outside_workspace() {
         let out = execute_row(
             json!({"operation":"symbols","path":source}),
             &paths,
-            &ContentSecurity::new(),
             &octocode_runtime_base::execution::cancel::NeverCancel,
         )
         .expect("terminal error row");

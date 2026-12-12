@@ -375,6 +375,137 @@ fn an_interpolation_default_is_the_value() {
     }
 }
 
+/// A shell's default without the colon (`${X-default}`) is the value as the one
+/// with it is. A variable's name that holds a `-` (no shell's, a template's)
+/// stays, as does a placeholder default or a short one.
+#[test]
+fn a_shell_default_without_the_colon_is_the_value() {
+    for (line, kept) in [
+        ("PASSWORD=${DB_PASS-hunter2xFake9}", "PASSWORD=${DB_PASS-["),
+        (
+            "PASSWORD=\"${DB_PASS-hunter2xFake9}\"",
+            "PASSWORD=\"${DB_PASS-[",
+        ),
+        (
+            "url=postgres://app:${DB_PASS-hunter2xFake9}@db/app",
+            "url=postgres://app:${DB_PASS-[",
+        ),
+    ] {
+        for out in [read(line), read_as_code(line)] {
+            assert!(!out.contains("hunter2xFake9"), "{line} -> {out}");
+            assert!(out.starts_with(kept), "{line} -> {out}");
+        }
+    }
+    for line in [
+        "password: ${DB_PASS-}",
+        "password: ${DB_PASS-changeme}",
+        "password: ${DB_PASS-$OTHER}",
+        "password: ${db-password}",
+        "password: ${my-app.db-password}",
+    ] {
+        untouched(line);
+    }
+}
+
+/// A variable that names a credential writes one as its default, whatever the
+/// interpolation is assigned to: the key beside it need not say so.
+#[test]
+fn the_default_of_a_variable_that_names_a_credential_is_the_value() {
+    for open in [
+        "${DB_PASSWORD:-",
+        "${DB_PASSWORD-",
+        "${DB_PASSWORD:",
+        "${db_password:-",
+        "${APP_PWD:=",
+        "${CLIENT_SECRET:-",
+        "${AWS_SECRET_KEY-",
+        "${SERVICE_API_KEY:-",
+        "${GH_ACCESS_TOKEN:-",
+    ] {
+        for line in [
+            format!("dsn={open}hunter2xFake9}}"),
+            format!("run --with \"{open}hunter2xFake9}}\" x"),
+        ] {
+            for out in [read(&line), read_as_code(&line)] {
+                assert!(!out.contains("hunter2xFake9"), "{line} -> {out}");
+                assert!(
+                    out.contains(&format!("{open}[REDACTED-")),
+                    "{line} -> {out}"
+                );
+            }
+        }
+        for kept in ["", "changeme", "/run/secrets/db", "$OTHER", "<secret>"] {
+            untouched(&format!("dsn={open}{kept}}}"));
+        }
+    }
+    for line in [
+        "dir=${PWD:-somewhere1}",
+        "dir=${PWD-somewhere1}",
+        "x=${db-password-file}",
+        "x=${PAGE_TOKEN:-Abc123Def456}",
+        "x=${DB_PASSWORD:?is not set}",
+        "x=${DB_PASSWORD_FILE:-relative.txt}",
+    ] {
+        untouched(line);
+    }
+    // A lookup's source: a config file's `secret:` reads as a key there.
+    untouched_in_code("x=${secret:projects9name}");
+}
+
+/// A query key that names a password, a secret or an API key behind any prefix
+/// holds one, as the same key does in an assignment; a paging or form token
+/// names none.
+#[test]
+fn a_prefixed_credential_key_in_a_query_hides_its_value() {
+    for key in [
+        "db_password",
+        "dbPassword",
+        "service_api_key",
+        "stripeApiKey",
+        "app_secret",
+        "oauth_client_secret",
+        "user_access_token",
+    ] {
+        let line = format!("GET /v1?a=1&{key}=hunter2xFake9&b=2 HTTP/1.1");
+        for out in [read(&line), read_as_code(&line)] {
+            assert!(!out.contains("hunter2xFake9"), "{line} -> {out}");
+            assert!(out.starts_with(&format!("GET /v1?a=1&{key}=[")), "{out}");
+            assert!(out.ends_with("&b=2 HTTP/1.1"), "{out}");
+        }
+        untouched(&format!("GET /v1?{key}=changeme HTTP/1.1"));
+    }
+}
+
+/// A `/` written raw in a URL's password ends no password when the host's `@`
+/// follows it; a path, a port or a later `@` is none.
+#[test]
+fn a_raw_slash_in_a_urls_password_is_part_of_it() {
+    for scheme in ["postgres", "postgresql", "mysql", "redis", "amqp", "https"] {
+        let line = format!("url={scheme}://app:hunter2/xFake9@db.internal/app");
+        for out in [read(&line), read_as_code(&line)] {
+            assert!(
+                !out.contains("hunter2") && !out.contains("xFake9"),
+                "{line} -> {out}"
+            );
+            assert!(out.starts_with(&format!("url={scheme}://app:[")), "{out}");
+            assert!(out.ends_with("@db.internal/app"), "{out}");
+        }
+    }
+    for line in [
+        "https://localhost:8080/@scope/pkg",
+        "https://registry.example.com:4873/@scope/pkg@1.2.3",
+        "http://host:3000/u@example.com",
+        "http://localhost:PORT/@vite/client",
+        "http://[::1]:3000/@vite/client",
+        "http://${HOST}:${PORT}/@vite/client",
+        "https://a.io:8443/x?to=b/c@d.io",
+        "https://a.io:443/x/y@z.io/w",
+        "ws://host:9000/path, mail me@example.com",
+    ] {
+        untouched(line);
+    }
+}
+
 #[test]
 fn a_one_word_sql_placeholder_is_no_password() {
     untouched("ALTER ROLE r PASSWORD 'x';");
@@ -414,4 +545,38 @@ fn known_secret_policy_token_labels_need_credential_context() {
     }
     let known = format!("const page_token = \"ghp_{}\";", "A".repeat(36));
     assert!(!secret_spans(&known).is_empty());
+}
+
+/// A key that names a token, granted a permission level (a GitHub workflow's
+/// `id-token: write`, which lets the job request an OIDC token), holds no
+/// token: the level reads as written, in a workflow and in its patch. A value
+/// under the same key that is no level is still hidden, a level's word at its
+/// start included. Fake values only.
+#[test]
+fn a_permission_level_under_a_token_key_is_no_value() {
+    for line in [
+        "id-token: write",
+        "    id-token: read",
+        "  ID-TOKEN: none",
+        "permissions: { contents: read, id-token: write }",
+        "{\"permissions\": {\"id-token\": \"write\"}}",
+        "      id-token: write # trusted publishing",
+        "50\t       id-token: write",
+        "+      id-token: write",
+    ] {
+        untouched(line);
+    }
+    let workflow = "49\t     permissions:\n50\t       id-token: write\n51\t     steps:\n";
+    assert_eq!(read(workflow), workflow);
+    for (line, secret) in [
+        (
+            "id-token: eyJhbGciOiJSUzI1NiJ9.fakePayload0003",
+            "eyJhbGciOiJSUzI1NiJ9.fakePayload0003",
+        ),
+        ("id-token: writeAbc123fake", "writeAbc123fake"),
+        ("access_token: readonly42fake", "readonly42fake"),
+        ("id-token: \"write2Fk9Zx9Lm\"", "write2Fk9Zx9Lm"),
+    ] {
+        value_replaced(line, secret);
+    }
 }

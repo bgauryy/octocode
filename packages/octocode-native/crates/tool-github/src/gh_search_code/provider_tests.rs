@@ -102,6 +102,7 @@ mod ref_commits;
 mod repeat_reads;
 mod requests;
 mod shared_rows;
+mod spelling;
 mod walk;
 mod window;
 mod withheld;

@@ -475,3 +475,83 @@ async fn issue_comment_pages_after_an_uneven_cut_still_fill_the_budget() {
     );
     runtime.close().await;
 }
+
+/// (pallets/flask#6123, its discussion as sizes) A body-and-comments read
+/// fits its comment pages by what the row publishes beside them, not by a
+/// fixed reserve: a 4.9 KB body and ten comments of 0.15–3.1 KB fill two
+/// default pages, not three, no page splits into parts, and the walk shows
+/// the body and every comment once, whole.
+#[tokio::test]
+async fn an_issue_discussion_fills_its_pages_by_published_size() {
+    const SIZES: [usize; 10] = [151, 233, 445, 412, 1011, 173, 164, 3062, 286, 776];
+    let server = MockServer::builder().start().await;
+    let issue_body = "A line of the issue's own report, as people write it.\n".repeat(90);
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/issues/7"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "number": 7, "title": "A discussed bug", "state": "closed", "body": issue_body,
+            "user": {"login": "alice"}, "labels": [], "comments": SIZES.len(),
+            "created_at": "2026-09-20T00:00:00Z", "closed_at": "2026-09-25T00:00:00Z",
+            "state_reason": "completed"
+        })))
+        .mount(&server)
+        .await;
+    let body = |n: usize| {
+        let head = format!("comment {n} ");
+        format!("{head}{}", "w".repeat(SIZES[n] - head.len()))
+    };
+    let comments = (0..SIZES.len())
+        .map(|n| {
+            json!({"id": n, "user": {"login": format!("person{n}")}, "body": body(n),
+                   "created_at": "2026-09-21T00:00:00Z", "updated_at": "2026-09-21T00:00:00Z"})
+        })
+        .collect::<Vec<_>>();
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/issues/7/comments"))
+        .respond_with(CommentList(comments, server.uri()))
+        .mount(&server)
+        .await;
+    let workspace = Workspace::new();
+    let runtime = workspace.runtime(&[("GITHUB_API_URL", format!("{}/api/v3", server.uri()))]);
+    let mut input = Some(
+        json!({"queries":[{"operation":"issue","owner":"a","repo":"b",
+        "number":7,"sections":["body","comments"]}]}),
+    );
+    let (mut ids, mut pages, mut joined_body) = (Vec::new(), 0, String::new());
+    while let Some(query) = input.take() {
+        pages += 1;
+        assert!(pages <= SIZES.len() + 1, "walk did not finish");
+        let output = runtime
+            .run("walk".into(), "ghGetHistoryItem".into(), query.clone())
+            .await
+            .unwrap_or_else(|error| panic!("{query}: {error:?}"))
+            .structured_content
+            .into_value();
+        assert!(output["results"][0].get("rowPart").is_none(), "{output}");
+        let issue = &output["results"][0]["data"]["issues"][0];
+        joined_body.push_str(issue["body"].as_str().unwrap_or_default());
+        for comment in issue["comments"].as_array().into_iter().flatten() {
+            let id = comment["id"]
+                .as_str()
+                .expect("id")
+                .parse::<usize>()
+                .expect("numeric id");
+            assert_eq!(comment["body"], body(id), "{output}");
+            ids.push(id);
+        }
+        input = output["next"]["input"]
+            .is_object()
+            .then(|| output["next"]["input"].clone());
+    }
+    assert_eq!(joined_body, issue_body);
+    assert_eq!(
+        ids,
+        (0..SIZES.len()).collect::<Vec<_>>(),
+        "each comment once, in order"
+    );
+    assert_eq!(
+        pages, 2,
+        "a 4.9 KB body and 6.7 KB of comments fill two pages"
+    );
+    runtime.close().await;
+}

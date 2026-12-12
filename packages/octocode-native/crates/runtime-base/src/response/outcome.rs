@@ -11,9 +11,11 @@ pub struct ToolOutcome {
     pub structured_content: Sanitized,
     pub failure: Option<ErrorClass>,
     pub all_failed: bool,
-    /// The saved request a `{"cursor":…}` call continued, as it ran; `None`
-    /// for a fresh call, whose input says it. A surface that describes the
-    /// call (the CLI's text output) reads it in place of the opaque cursor.
+    /// The saved request a `{"cursor":…}` call continued, as it ran, each
+    /// query at the `index` of the row it answers (an index no continued row
+    /// answers holds null); `None` for a fresh call, whose input says it. A
+    /// surface that describes the call (the CLI's text output) reads a row's
+    /// query at its `index`, in place of the opaque cursor.
     pub continued: Option<Value>,
 }
 
