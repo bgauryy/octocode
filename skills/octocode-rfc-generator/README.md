@@ -6,7 +6,7 @@ The agent works in steps:
 
 1. Frames the problem, users, current behavior, goals and constraints from the source.
 2. Compares viable alternatives and records what was rejected and what would reverse the choice.
-3. Plans features, tasks with dependencies, rollout and rollback.
+3. Shows critical user flows through the affected modules and layers, then plans acceptance checks, tasks, rollout and rollback.
 4. Runs `rfc-trace.mjs` to find features without tasks or checks, broken links, cycles and uncited sources.
 
 The agent follows [SKILL.md](SKILL.md). This page covers setup, configuration, what you get and where it is saved.
@@ -23,7 +23,7 @@ With no option to propose yet, use `octocode-brainstorming` (web evidence) or `o
 ## Install
 
 ```sh
-npx -y @octocodeai/octocode-mcp skill install octocode-rfc-generator --platform codex --project-dir .
+npx -y octocode-mcp skill install octocode-rfc-generator --platform codex --project-dir .
 ```
 
 - `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`.

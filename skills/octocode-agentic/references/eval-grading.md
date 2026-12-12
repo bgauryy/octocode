@@ -23,7 +23,7 @@ Load when choosing graders or metrics, grading tool use or trajectories, or usin
 - Authorization: prerequisite precedes the mutation, other steps may vary. Required actions: calls and semantic arguments. Prohibited actions: absent.
 - Deterministic protocol: that sequence, exact arguments only where required. Flexible research or problem solving: outcomes, evidence, constraints; accept alternative paths.
 - Strict, unordered, subset, or superset matchers only where their semantics fit; never a full trace to check one ordering.
-- Code-search evidence: lexical `localSearch`, structural `structureSearch` `match`, exact `localFetch`, semantic `lspSearch` differ.
+- Code-search evidence: lexical `localSearch`, structural `astSearch`, exact `localFetch`, semantic `lspSearch` differ.
 - Multi-turn: simulated user and stop policy are frozen harness; grade the sealed raw trace. Product-side online feedback is a separate condition.
 - Graph workflows: inspect node transitions, inter-stage evidence, approvals; a transition shows what ran, not that it worked.
 

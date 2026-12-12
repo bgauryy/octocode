@@ -19,7 +19,7 @@ node <skill-folder>/scripts/mcp-surface.mjs size <round>/before.json
 
 ## Remove duplication, retain decisions
 
-- Give each rule one [owner](tool-descriptions.md#layer-owners). Remove repeated routing, boilerplate and explanations already carried by constraints. Keep purpose that names cannot convey: a flag like `-w` in `rgCommand` may still need “Use for identifiers.”
+- Give each rule one [owner](tool-descriptions.md#layer-owners). Remove repeated routing, boilerplate and explanations already carried by constraints. Keep purpose that names cannot convey: `wholeWord` may still need “Use for identifiers.”
 - Let types, required fields, enums and branch constraints express structure. Field notes explain non-obvious values, units, omission/default behavior and ID scope; do not recite every allowed value. Keep distinctions such as acknowledgement versus completion, timeout versus failure, and record ID versus message ID when the runtime has them.
 - Schemas come from [one definition](tool-descriptions.md#unified-tool-contract), but shared source definitions do not guarantee smaller served schemas: adapters may inline them. Factor references or unions only when receiving hosts support them and measured exposure improves; preserve branch validation and execution-time checks.
 - Prefer clear language to cryptic aliases, abbreviated fields or a second schema hidden in prose. Preserve evidence and executable continuations; a context target never justifies truncation or weaker validation.

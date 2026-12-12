@@ -1,47 +1,25 @@
-Load when about to edit source: a proven fix, a requested design improvement, or an agent's slice. A slice is done only when behavior and repository state agree.
+Load before editing source for a requested design change, boundary refactor, or verified fix. For dead-code, duplicate, suppression, or dependency cleanup read [cleanup and debt](cleanup-and-debt.md).
 
-Read next: [removal and unification](change-removal.md) before deleting code or merging duplicated policy.
+# Change discipline and reversible refactors
 
-# Change discipline
+## Authorization and scope gates
 
-## Gates
+- Keep public-contract rewires, cross-package moves, schema/storage migrations, deletes, and renames within explicit user authorization; a review request authorizes findings, not unrequested edits. Ask only for the missing decision with options, trade-offs, and a recommendation.
+- Stop opportunistic cleanup at code the change caused or touched; regenerate derived files at their canonical owner, make reachable unimplemented paths fail explicitly, and never overwrite or discard concurrent work.
 
-- Keep public-contract rewires, cross-package moves, schema/storage migrations, deletes and renames within existing authorization. A review alone authorizes findings, not those effects. Resolve only the missing decision with options, trade-offs and a recommendation; silence is not approval.
-- Cleanup stops at what the change caused or touched ([verify the slice](#verify-the-slice)). Broader refactoring needs evidence, an acceptance check and authorization.
-- Update only required bookkeeping; regenerate derived files. Reachable unimplemented paths must fail explicitly. Coordinate overlapping edits; never stash, reset, overwrite or discard others' work.
+## Safe refactor moves (`finding -> move + proof`)
 
-## Refactor
+| Finding | Move | Required proof |
+|---|---|---|
+| Mixed responsibility | Extract cohesive capability behind existing call shape | Characterization tests before and after |
+| Wrong-way dependency | Core-owned port trait + outer adapter implementation | In-memory port test + negative import check |
+| Leaky transport/ORM/UI type | Translate to domain value/DTO at boundary | Serialization, validation, and compatibility tests |
+| Repeated business policy | Unify at one owner only when invariants and change pressure match | Shared edge-case tests; keep divergent rules separate |
+| Harmful runtime cycle | Invert or extract shared types downward (`to_rank <= from_rank`) | Startup, cycle, and integration checks |
+| Measured hot-path waste | Fix I/O batching, algorithm, or cache/lifetime owner | Same workload benchmark before vs after |
 
-- No refactor while a candidate's impact or acceptance check is undefined.
+## Reversible vertical slices and verification
 
-Safe moves (finding → move; guardrail):
-
-| Finding | Action / proof |
-|---|---|
-| Mixed responsibility | extract one cohesive capability behind the existing call shape; characterization tests. |
-| Wrong-way dependency | consumer-owned port, infrastructure in an adapter; contract test, negative dependency check. |
-| Leaky transport/storage/view type | boundary value or DTO at the edge; serialization, validation, compatibility tests. |
-| Hidden orchestration or effects | expose the use-case boundary and effect owner; success, error, retry, timeout, cancellation. |
-| Repeated policy | centralize only proven shared knowledge and change pressure; keep divergent edge cases. |
-| Over-wide interface | focused capabilities from real consumer groups; no capability loss. |
-| Measured repeated work | fix I/O, computation, or cache/lifetime ownership; same benchmark conditions and limits. |
-| Harmful runtime cycle (not type-only) | break the least stable edge (inversion, events, moved responsibility); initialization and integration checks. |
-
-- Boundaries: cut by capability, volatility, and ownership, not technical nouns; dependencies point toward stable policy; construction stays at few composition roots; transactions, retries, cancellation, failure, and observability each get an owner. Prefer duplicated simple syntax over abstracting unrelated concepts.
-- Migrate in reversible vertical slices: freeze behavior, create a seam, move one scenario, redirect callers, then run architecture and runtime checks. Repeat for the remaining scenarios. Remove old paths only after semantic and external-consumer checks; update architecture docs that are part of the contract.
-- A seam exposing an unproven assumption: back to [algorithm checks](checks-algorithms-resources.md#algorithms) or [analysis](analysis.md).
-
-## Verify the slice
-
-- For runtime checks, verify loaded artifact identity, record coverage and diagnose failures before another change. A selected `octocode-workflows` procedure, when installed, supplies detailed verification and recovery.
-- The first failing assertion fails for the intended reason.
-- Never stub the dependency the test claims to prove.
-- Run the narrowest checks, widen with affected scope, compare with the baseline.
-- Passing assertion text in a non-zero process is a failure.
-- Release acquired resources; preserve generated-code ownership.
-- Optimization: record the metric.
-- Remove dead imports and obsolete code the change created or exposed; fix affected formatting, stale comments, naming drift. Broader cleanup and bookkeeping: [gates](#gates).
-
-## Done
-
-Done when the owned interface behaves as intended on normal and relevant edge paths. Explain remaining failures or unverified scope with the evidence available. Record the result per [decision record](../output.md#decision-record).
+1. **Slice vertically:** Freeze behavior with characterization checks → introduce the seam → move one scenario → redirect callers → verify → repeat; delete the old path only after semantic (`lspSearch`) and external-consumer checks pass.
+2. **Verify honestly:** Ensure a new regression check fails for the intended reason before passing, never stub the boundary under test, treat non-zero exit codes as failures regardless of stdout text, and release all handles/timers/subprocesses.
+3. **Close out:** Record outcomes and any unrun checks in the [result form](../SKILL.md#result) or [decision record](../output.md#decision-record). If a seam exposes an unproven invariant, return to [analysis and checks](analysis-and-checks.md).
