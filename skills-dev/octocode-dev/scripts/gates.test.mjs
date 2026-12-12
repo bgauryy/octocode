@@ -11,8 +11,7 @@ import { ROOT } from './lib/workspaces.mjs';
 const DEV = fileURLToPath(new URL('./dev.mjs', import.meta.url));
 const gates = STAGES.flat();
 
-test('the build runs alone and first, and a failed build stops the rest', () => {
-  assert.equal(STAGES[0].length, 1);
+test('the build runs first, and a failed build stops the rest', () => {
   assert.equal(STAGES[0][0].name, 'build:dev');
   assert.equal(STAGES[0][0].stops, true);
   assert.deepEqual(
@@ -24,26 +23,26 @@ test('the build runs alone and first, and a failed build stops the rest', () => 
 const stageOf = name =>
   STAGES.findIndex(stage => stage.some(gate => gate.name === name));
 
-test('the core gates run in a stage of their own, after the Rust suite', () => {
+test('the core gates run beside the build alone, never beside the Rust suite', () => {
   const core = gates.filter(gate => gate.needs);
   assert.ok(core.length > 0);
-  for (const gate of core) {
-    assert.ok(stageOf(gate.name) > stageOf('test:rust'), gate.name);
-    assert.ok(
-      STAGES[stageOf(gate.name)].every(other => other.needs),
-      `${gate.name} shares its stage only with core gates`
-    );
-  }
+  assert.deepEqual(STAGES[0].slice(1), core);
 });
 
-test('the local e2e tier runs alone and last, on the host build of the first stage', () => {
+test('the Rust suite has the machine to itself', () => {
+  assert.equal(STAGES[stageOf('test:rust')].length, 1);
+});
+
+test('the local e2e tier runs beside the static check, on the host build of the first stage', () => {
   const e2e = gates.find(gate => gate.name === 'e2e local');
   assert.ok(e2e, 'the gate set runs the local e2e tier');
   // No --bin: the run reads the staged host binary that build:dev just made; no GitHub tier.
   assert.deepEqual(e2e.run, ['node', [DEV, 'e2e', '--tier', 'local']]);
-  assert.equal(stageOf(e2e.name), STAGES.length - 1);
-  assert.deepEqual(STAGES.at(-1), [e2e]);
   assert.ok(stageOf(e2e.name) > stageOf('build:dev'));
+  assert.deepEqual(
+    STAGES[stageOf(e2e.name)].map(gate => gate.name),
+    ['check', 'e2e local']
+  );
   // Its summary fact counts the failed and unverified checks of a finished run.
   const log =
     'FAIL localSearch · a · b\n     x\nUNVERIFIED clasify · c · d: no key\n\nledger: /x/ledger.json\n';

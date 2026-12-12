@@ -91,18 +91,22 @@ async fn a_disabled_reader_is_rejected_at_validation_before_any_work() {
     let runtime =
         octocode_native::runtime::ToolRuntime::with_limits(input, crate::support::FIXTURE_LIMITS)
             .expect("MCP runtime");
+    let input = json!({"queries":[{"operation":"evaluate","source":{"tool":"localFetch","query":{"path":"a.rs","ranges":[{"startLine":1,"endLine":2}]}},
+                "questions":{"q":noul("Anything?")}}]});
+    let refused = runtime
+        .run_mcp("reader-repair".into(), "clasify".into(), input.clone())
+        .await
+        .expect("MCP refusal");
+    let repair = crate::support::mcp_payload(&refused).to_string();
+    assert!(repair.contains("Supply the data as content"), "{repair}");
+    assert!(!repair.contains("Example:"), "{repair}");
     let error = runtime
-        .run(
-            "disabled-reader".into(),
-            "clasify".into(),
-            json!({"queries":[{"operation":"evaluate","source":{"tool":"localFetch","query":{"path":"a.rs","ranges":[{"startLine":1,"endLine":2}]}},
-                "questions":{"q":noul("Anything?")}}]}),
-        )
+        .run("disabled-reader".into(), "clasify".into(), input)
         .await
         .expect_err("rejected at validation");
     assert_eq!(error.code, ErrorCode::InvalidInput, "{error:?}");
     let issues = error.validation_issues.expect("field issues");
-    assert_eq!(issues[0].rule_id, "clasify.source-reader-available");
+    assert_eq!(issues[0].rule_id, "availability.clasify-source-reader");
     assert_eq!(issues[0].path, ["queries", "0", "source"]);
     assert!(
         issues[0].message.contains("localFetch"),

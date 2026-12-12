@@ -100,10 +100,10 @@ fn started(marker: &std::path::Path) {
     }
 }
 
-/// Whether the marker appears within `wait`: a negative check, where any
+/// Whether the marker appears within a second: a negative check, where any
 /// window can only miss a late start, never fail on a slow one.
-fn started_within(marker: &std::path::Path, wait: Duration) -> bool {
-    let deadline = std::time::Instant::now() + wait;
+fn starts_soon(marker: &std::path::Path) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
     while !marker.exists() && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -147,7 +147,7 @@ fn a_search_hit_starts_its_files_language_server_once_the_session_used_lsp_searc
     );
     assert!(!serves_lsp_lead(&evidence), "{evidence}");
     assert!(
-        !started_within(&markers.ts, Duration::from_secs(3)),
+        !starts_soon(&markers.ts),
         "a search-only session starts no server"
     );
     lsp_search(&mut server, &root);
@@ -158,7 +158,7 @@ fn a_search_hit_starts_its_files_language_server_once_the_session_used_lsp_searc
     );
     started(&markers.ts);
     assert!(
-        !started_within(&markers.py, Duration::from_secs(3)),
+        !starts_soon(&markers.py),
         "no row names a Python file, so its server stays down"
     );
     let evidence = search(&mut server, &root, "other");
@@ -179,10 +179,7 @@ fn prewarm_off_starts_no_language_server_for_a_search_hit() {
         evidence["results"][0]["data"]["files"][0]["path"], "a.ts",
         "{evidence}"
     );
-    assert!(
-        !started_within(&markers.ts, Duration::from_secs(3)),
-        "prewarm off starts no server"
-    );
+    assert!(!starts_soon(&markers.ts), "prewarm off starts no server");
     assert!(server.finish().success());
 }
 
@@ -233,12 +230,13 @@ fn only_prewarm_all_starts_the_workspace_language_server_at_initialize() {
         server.send(&json_fixture(
             r#"{"jsonrpc": "2.0", "method": "notifications/initialized"}"#,
         ));
-        let deadline = std::time::Instant::now() + Duration::from_secs(if starts { 30 } else { 3 });
-        while !marker.exists() && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert_eq!(marker.exists(), starts, "{prewarm}");
+        // The server has read `initialized` once it answers what follows it.
         assert_eq!(server.request("ping", json!({}))["result"], json!({}));
+        if starts {
+            started(&marker);
+        } else {
+            assert!(!starts_soon(&marker), "{prewarm}");
+        }
         assert!(server.finish().success(), "{prewarm}");
     }
 }

@@ -254,7 +254,7 @@ describe('simplifyJsonSchema (lean & strict modes)', () => {
     expect(sProps.strictObj?.additionalProperties).toBe(false);
   });
 
-  it('enforces OpenAI CFG-safe strict mode (additionalProperties: false, all required, optional widened to null, unions intact)', () => {
+  it('projects fixed objects in strict mode (additionalProperties: false, all required, optional widened to null, unions intact)', () => {
     const schema = z.object({
       req: z.string(),
       opt: z.int().optional(),

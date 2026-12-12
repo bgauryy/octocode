@@ -49,6 +49,31 @@ The last line of the transcript holds the answer, the cost, the tokens and the n
 Left out, the host picks one, and its choice changes: one v20 build answered one question with 3,776 thinking tokens on 10 December
 2026 and with 54 two days later.
 
+## Count tokens by class
+
+A total token count misleads: most of it is text read back from the prompt cache, which costs 1/40 of text written to
+it. Report four classes and their cost, never the total alone:
+
+```bash
+jq -s 'map(select(.type=="result").usage) | {
+  new: (map(.input_tokens) | add), written: (map(.cache_creation_input_tokens) | add),
+  read: (map(.cache_read_input_tokens) | add), output: (map(.output_tokens) | add)}
+  | . + {usd: ((.new*2 + .written*4 + .read*0.10 + .output*10) / 1e6)}' Q*.jsonl
+```
+
+Those are the rates the host bills for `claude-sonnet-5-5` per million tokens, with its one-hour cache; `usd` must equal
+the sum of `total_cost_usd`, or the rates are out of date.
+
+| Class | What it holds | What lowers it |
+|---|---|---|
+| Written | Each tool reply once, and the fixed part once an hour | Smaller replies |
+| Read | Everything sent before, again on each model call | Fewer calls |
+| Output | Calls, thinking and the answer | Fewer calls, shorter input fields |
+
+**The fixed part** (server instructions and tool schemas) is written once an hour and then only read. To size it, ask
+"Reply with the word ok." with the server and without it, and subtract the input. Questions run back to back share one
+write; an agent asked once an hour pays it every time, so state which of the two a cost describes.
+
 ## Judge
 
 Give a fresh agent the [judge brief](briefs/judge.md), one question and the answers as X, Y and Z in random order, with

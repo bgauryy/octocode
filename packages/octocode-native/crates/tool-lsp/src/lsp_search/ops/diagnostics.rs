@@ -4,10 +4,12 @@ use super::*;
 
 /// The published diagnostics the server holds for `path`. An empty answer
 /// (`empty`) waits for them while the server works, then
-/// [`ANCHOR_DIAGNOSTICS_WAIT_MS`] quiet: its absence needs the report. A
-/// listed answer whose document this request opened (`opened`) waits at most
-/// [`ANCHOR_DIAGNOSTICS_WAIT_MS`] in all, since its rows stand without the
-/// report; any other answer reads what the server already sent. A server
+/// [`ANCHOR_DIAGNOSTICS_WAIT_MS`] quiet: its absence needs the report. One
+/// from a server that reported its load over, and a listed answer whose
+/// document this request opened (`opened`), wait at most
+/// [`ANCHOR_DIAGNOSTICS_WAIT_MS`] in all: the answer stands without the
+/// report, and a loaded server's CPU is often other callers' work. Any other
+/// answer reads what the server already sent. A server
 /// that pulls is asked whenever no current push report exists. `None` when
 /// none arrive in time or the request fails; only cancellation is an error.
 pub(super) async fn anchor_diagnostics(
@@ -28,10 +30,10 @@ pub(super) async fn anchor_diagnostics(
     let report = if wait && pulls {
         pull.await?
     } else {
-        let pushed = if wait && !empty {
-            // A server still working (a project load) extends a quiet wait
-            // for as long as it works: this one ends at its window, with
-            // whatever report arrived by then.
+        let pushed = if wait && (!empty || client.reported_loaded()) {
+            // A busy server extends a quiet wait for as long as it works:
+            // this one ends at its window, with whatever report arrived by
+            // then.
             let waited = within_window(
                 cancel,
                 client.get_push_diagnostics(path.to_owned(), Some(ANCHOR_DIAGNOSTICS_WAIT_MS)),

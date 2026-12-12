@@ -190,7 +190,12 @@ impl Search {
 /// How a diff search counts `matchString` in one text: the engine every
 /// text matcher shares, case-sensitive (git's `-S` is).
 struct Counter {
-    query: LocalFetchQuery,
+    queries: Vec<(usize, Term)>,
+}
+
+enum Term {
+    Literal(String),
+    Regex(Box<LocalFetchQuery>),
 }
 
 impl Counter {
@@ -201,16 +206,31 @@ impl Counter {
                 false,
             )
         };
-        let query: LocalFetchQuery = serde_json::from_value(json!({
-            "path": "history.diff",
-            "matchString": q.match_string,
-            "caseMode": "sensitive",
-            "regexEngine": q.regex_engine,
-        }))
-        .map_err(|error| invalid(error.to_string()))?;
-        octocode_tools_shared::source_view::match_spans(&query, "")
-            .map_err(|error| invalid(format!("Invalid `matchString`: {}", error.detail)))?;
-        Ok(Self { query })
+        let mut queries = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (index, term) in q.match_string.iter().enumerate() {
+            if !seen.insert(term.as_str()) {
+                continue;
+            }
+            if matches!(
+                q.regex_engine,
+                None | Some(octocode_contract_types::RegexEngine::Literal)
+            ) {
+                queries.push((index, Term::Literal(term.as_str().to_owned())));
+                continue;
+            }
+            let query: LocalFetchQuery = serde_json::from_value(json!({
+                "path": "history.diff",
+                "matchString": [term],
+                "caseMode": "sensitive",
+                "regexEngine": q.regex_engine,
+            }))
+            .map_err(|error| invalid(error.to_string()))?;
+            octocode_tools_shared::source_view::match_spans(&query, "")
+                .map_err(|error| invalid(format!("Invalid `matchString`: {}", error.detail)))?;
+            queries.push((index, Term::Regex(Box::new(query))));
+        }
+        Ok(Self { queries })
     }
 
     /// The count of matches in one blob's bytes.
@@ -219,18 +239,33 @@ impl Counter {
             return Count::Binary;
         }
         let text = String::from_utf8_lossy(bytes);
-        match octocode_tools_shared::source_view::match_spans(&self.query, &text) {
-            Ok(found) if !found.truncated => Count::Text(found.spans.len()),
-            Ok(_) => Count::MatchLimit,
-            Err(_) => Count::Unread,
+        // One total would cancel a removal against an equally frequent
+        // replacement. Keep the original slots, skipping repeated terms.
+        let mut counts = Vec::with_capacity(self.queries.len());
+        for (index, query) in &self.queries {
+            let count = match query {
+                // The same non-overlapping matches as sensitive_ranges,
+                // without allocating a byte range for every occurrence.
+                Term::Literal(term) => text.matches(term.as_str()).count(),
+                Term::Regex(query) => {
+                    match octocode_tools_shared::source_view::match_spans(query, &text) {
+                        Ok(found) if !found.truncated => found.spans.len(),
+                        Ok(_) => return Count::MatchLimit,
+                        Err(_) => return Count::Unread,
+                    }
+                }
+            };
+            counts.resize(*index, 0);
+            counts.push(count);
         }
+        Count::Text(counts)
     }
 }
 
 /// What one blob's text says to a count.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 enum Count {
-    Text(usize),
+    Text(Vec<usize>),
     /// A NUL among its first bytes: git skips it.
     Binary,
     /// Larger than [`BLOB_LIMIT`].
@@ -453,17 +488,18 @@ impl Walk {
                     self.withheld += 1;
                     continue;
                 }
+                static EMPTY: Count = Count::Text(Vec::new());
                 let side = |oid: &str| {
                     if oid == ABSENT {
-                        Count::Text(0)
+                        &EMPTY
                     } else {
-                        counts.get(oid).copied().unwrap_or(Count::Unread)
+                        counts.get(oid).unwrap_or(&Count::Unread)
                     }
                 };
                 match (side(&change.old), side(&change.new)) {
                     (Count::Text(before), Count::Text(after)) => {
-                        if before != after {
-                            files.push(self.changed(&change.path, before, after));
+                        if let Some(delta) = self.changed(&change.path, before, after) {
+                            files.push(delta);
                         }
                     }
                     (Count::Binary, _) | (_, Count::Binary) => self.binary += 1,
@@ -488,20 +524,37 @@ impl Walk {
         }
     }
 
-    /// A file whose count went from `before` to `after`: `+n` added `n`
-    /// matches, `-n` removed them, then `=<path>` unless it is the searched
-    /// path.
-    fn changed(&self, path: &str, before: usize, after: usize) -> String {
-        let delta = if after > before {
-            format!("+{}", after - before)
-        } else {
-            format!("-{}", before - after)
-        };
-        if self.path.as_deref() == Some(path) {
-            delta
-        } else {
-            format!("{delta}={path}")
+    /// A single term keeps the original signed count. Multiple terms
+    /// prefix changed counts with their 1-based matchString position.
+    fn changed(&self, path: &str, before: &[usize], after: &[usize]) -> Option<String> {
+        if before == after {
+            return None;
         }
+        let terms = before.len().max(after.len());
+        let mut delta = String::new();
+        for i in 0..terms {
+            let old = before.get(i).copied().unwrap_or_default();
+            let new = after.get(i).copied().unwrap_or_default();
+            if old == new {
+                continue;
+            }
+            if !delta.is_empty() {
+                delta.push(',');
+            }
+            if terms > 1 {
+                delta.push_str(&format!("{}:", i + 1));
+            }
+            delta.push(if new > old { '+' } else { '-' });
+            delta.push_str(&new.abs_diff(old).to_string());
+        }
+        if delta.is_empty() {
+            return None;
+        }
+        if self.path.as_deref() != Some(path) {
+            delta.push('=');
+            delta.push_str(path);
+        }
+        Some(delta)
     }
 
     /// The page: its rows, what the walk read, what it could not search,

@@ -132,10 +132,7 @@ pub(super) fn error_text(source: &str, spans: &[[u32; 2]]) -> String {
 /// A declaration's shown name: a Rust trait impl reads `Trait for Type` (as
 /// rust-analyzer and the source spell it), so the type's impl blocks are
 /// told apart; every other declaration keeps its name.
-fn display_name<'a>(
-    d: &'a GraphFactDeclaration,
-    bases: &Bases<'_>,
-) -> std::borrow::Cow<'a, str> {
+fn display_name<'a>(d: &'a GraphFactDeclaration, bases: &Bases<'_>) -> std::borrow::Cow<'a, str> {
     match implemented(d, bases) {
         Some(implemented) => format!("{implemented} for {}", d.name).into(),
         None => d.name.as_str().into(),
@@ -154,8 +151,7 @@ fn implemented<'a>(d: &GraphFactDeclaration, bases: &Bases<'a>) -> Option<&'a st
 
 /// The types each declaration's header names, by declaration id, as
 /// `(relation, type)` in source order ([`BASES`] holds the relations).
-pub(super) type Bases<'a> =
-    HashMap<&'a str, Vec<(&'a str, &'a str)>, foldhash::fast::FixedState>;
+pub(super) type Bases<'a> = HashMap<&'a str, Vec<(&'a str, &'a str)>, foldhash::fast::FixedState>;
 
 /// [`Bases`] from the extractor's syntactic `(from, relation, to)` edges.
 pub(super) fn base_types<'a>(

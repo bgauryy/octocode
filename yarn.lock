@@ -421,12 +421,12 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@octocodeai/octocode-core@npm:21.8.0":
-  version: 21.8.0
-  resolution: "@octocodeai/octocode-core@npm:21.8.0"
+"@octocodeai/octocode-core@file:../octocode-mcp-host/packages/octocode-core::locator=octocode-monorepo%40workspace%3A.":
+  version: 21.9.0
+  resolution: "@octocodeai/octocode-core@file:../octocode-mcp-host/packages/octocode-core#../octocode-mcp-host/packages/octocode-core::hash=41cd49&locator=octocode-monorepo%40workspace%3A."
   dependencies:
     zod: "npm:^4.6.2"
-  checksum: 10c0/f3da19ac01f6558f002c238da0dbdee905c622879589da8e9a26c4de5c7c956104f7a3875499f633a5691040c32ca57951dc438e6bd2f0a58d4b988b46379cd4
+  checksum: 10c0/fbe24cc5a5ab707d45a2690cb94d000a0ead7d628aa483cc898837e3113e24b2eec2ac9cfe259d2dfd9001861c289b2a866095537f15abb01a158e3b0115a4bb
   languageName: node
   linkType: hard
 
@@ -456,6 +456,7 @@ __metadata:
     "@octocodeai/octocode-core": "npm:21.8.0"
     "@types/node": "npm:^24.19.2"
     "@vitest/coverage-v8": "npm:^5.1.2"
+    ajv: "npm:^8.20.0"
     esbuild: "npm:^0.28.2"
     typescript: "npm:^6.0.3"
     vite: "npm:^8.3.4"

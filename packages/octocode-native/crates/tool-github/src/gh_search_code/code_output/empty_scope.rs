@@ -270,3 +270,8 @@ pub(in crate::gh_search_code) fn empty_hints(
         .into_iter()
         .collect()
 }
+
+#[test]
+fn qualifier_repairs_name_public_fields() {
+    crate::qualifier_keywords::assert_declared("ghSearchCode", QUALIFIER_FIELDS);
+}

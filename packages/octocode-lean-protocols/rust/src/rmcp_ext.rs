@@ -1,5 +1,5 @@
-use crate::options::SimplifyOptions;
 use crate::simplify::simplify_json_schema;
+use crate::{SimplifyMode, SimplifyOptions, strip_strict_nulls};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CompleteRequestParams, CompleteResult,
     CustomNotification, CustomRequest, CustomResult, GetPromptRequestParams, GetPromptResponse,
@@ -51,8 +51,8 @@ pub fn lean_tool(mut tool: Tool, options: &LeanRmcpOptions) -> Tool {
 }
 
 /// Drop-in `rmcp::ServerHandler` wrapper that simplifies every tool's advertised JSON Schema on
-/// `tools/list` while delegating `tools/call` and all other MCP methods straight to `H`
-/// (preserving 100% of original Rust `serde` deserialization and runtime validation).
+/// `tools/list`. The inner handler still deserializes every call. Only strict
+/// mode removes synthetic nulls before delegation.
 ///
 /// ```ignore
 /// use octocode_lean_protocols::LeanServer;
@@ -86,9 +86,56 @@ impl<H> LeanServer<H> {
     }
 }
 
+fn has_null(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::Array(items) => items.iter().any(has_null),
+        Value::Object(fields) => fields.values().any(has_null),
+        _ => false,
+    }
+}
+
+impl<H: ServerHandler> LeanServer<H> {
+    // Routers often provide get_tool. For handlers implementing only list_tools,
+    // use the current caller's context. Never reuse a schema across sessions.
+    async fn original_tool(
+        &self,
+        name: &str,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<Option<Tool>, ErrorData> {
+        if let Some(tool) = self.inner.get_tool(name) {
+            return Ok(Some(tool));
+        }
+        let mut request = None;
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let page = self.inner.list_tools(request, context.clone()).await?;
+            if let Some(tool) = page.tools.into_iter().find(|t| t.name == name) {
+                return Ok(Some(tool));
+            }
+            let Some(cursor) = page.next_cursor else {
+                return Ok(None);
+            };
+            if !seen.insert(cursor.clone()) {
+                return Err(ErrorData::internal_error(
+                    "repeated tools/list cursor",
+                    None,
+                ));
+            }
+            request = Some(PaginatedRequestParams::default().with_cursor(Some(cursor)));
+        }
+    }
+}
+
 impl<H: ServerHandler> ServerHandler for LeanServer<H> {
     fn get_info(&self) -> ServerConfig {
         self.inner.get_info()
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        self.inner
+            .get_tool(name)
+            .map(|tool| lean_tool(tool, &self.options))
     }
 
     async fn list_tools(
@@ -107,9 +154,22 @@ impl<H: ServerHandler> ServerHandler for LeanServer<H> {
 
     async fn call_tool(
         &self,
-        request: CallToolRequestParams,
+        mut request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        if self.options.simplify.mode == SimplifyMode::Strict
+            && request
+                .arguments
+                .as_ref()
+                .is_some_and(|args| args.values().any(has_null))
+            && let Some(tool) = self.original_tool(&request.name, &context).await?
+            && let Some(args) = request.arguments.take()
+        {
+            let original = Value::Object((*tool.input_schema).clone());
+            if let Value::Object(cleaned) = strip_strict_nulls(&original, Value::Object(args)) {
+                request.arguments = Some(cleaned);
+            }
+        }
         self.inner.call_tool(request, context).await
     }
 

@@ -84,10 +84,11 @@ async fn a_file_of_200k_lines_lists_its_deep_hit_on_page_1() {
 /// once, in byte pages.
 #[tokio::test]
 async fn a_megabyte_line_is_listed_as_located_windows_and_read_from_its_first_hit() {
-    let half = 512 * 1024;
-    let mut line = "a".repeat(2 * half);
-    // Hits at these bytes: the first two share a window.
-    let hits = [half, half + MATCH_MARGIN, 2 * half - 10_000];
+    let mut line = "a".repeat(1 << 20);
+    // Hits at these bytes: the first two share a window. They sit deep in the
+    // line, and the read from the first one is a walk of several pages.
+    let first = line.len() - 96 * 1024;
+    let hits = [first, first + MATCH_MARGIN, line.len() - 10_000];
     for &at in &hits {
         line.replace_range(at..at + "needle".len(), "needle");
     }
@@ -210,6 +211,7 @@ async fn a_megabyte_line_is_listed_as_located_windows_and_read_from_its_first_hi
                 .expect("an executable page");
         query = serde_json::from_value(saved["queries"][0].clone()).expect("next page");
     }
+    assert!(walked.len() > 4 * window, "a walk of several pages");
     assert!(
         walked == format!("{}\n", &line[first_window..]),
         "the read is the line from its first window on, once ({} of {} bytes)",

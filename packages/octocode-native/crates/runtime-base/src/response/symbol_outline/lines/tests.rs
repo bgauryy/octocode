@@ -178,11 +178,11 @@ fn a_nameless_declaration_leaves_no_empty_name_slot() {
 fn modifiers_and_base_types_are_tags_that_read_back() {
     let rows = vec![
         json!({"symbolName": "Dog", "kind": "class", "line": 1, "endLine": 9, "exported": true,
-            "modifiers": ["abstract"], "extends": ["Animal"], "implements": ["Pet", "ns.Named"],
-            "members": [
-                {"symbolName": "load", "kind": "method", "line": 3, "modifiers": ["static", "async"]},
-                {"symbolName": "age", "kind": "method", "line": 4, "modifiers": ["getter"]},
-            ]}),
+        "modifiers": ["abstract"], "extends": ["Animal"], "implements": ["Pet", "ns.Named"],
+        "members": [
+            {"symbolName": "load", "kind": "method", "line": 3, "modifiers": ["static", "async"]},
+            {"symbolName": "age", "kind": "method", "line": 4, "modifiers": ["getter"]},
+        ]}),
         json!({"symbolName": "Server", "kind": "struct", "line": 12, "embeds": ["http.Server"]}),
         // A base no tag can state whole stays in `more`.
         json!({"symbolName": "Odd", "kind": "class", "line": 20, "extends": ["Mix(A, B)"]}),

@@ -1,3 +1,4 @@
+mod answers;
 #[cfg(test)]
 mod canonical_tests;
 #[cfg(test)]
@@ -21,6 +22,9 @@ mod switches;
 mod union;
 mod written_range;
 
+#[cfg(test)]
+pub(crate) use answers::checked_by;
+pub(crate) use answers::{Keeping, refused};
 pub use issues::levenshtein;
 use issues::{internal, issue, query_label, schema_issue, sibling_requirement};
 pub(crate) use messages::{FOREIGN_WORDS, named_repository};
@@ -118,17 +122,7 @@ fn validate_from(
     caller: Caller,
 ) -> Result<Value, ContractValidationError> {
     let (input, batch) = validate_batch(tool_name, input, caller)?;
-    let mut issues: Vec<_> = batch
-        .rows
-        .into_iter()
-        .flatten()
-        .chain(batch.envelope)
-        .collect();
-    if !issues.is_empty() {
-        issues.dedup();
-        return Err(ContractValidationError { issues });
-    }
-    Ok(input)
+    batch.verdict().map(|()| input)
 }
 
 /// One validation pass's issues: each row's own (paths `queries.<i>.…`, in
@@ -136,6 +130,27 @@ fn validate_from(
 pub(crate) struct BatchIssues {
     pub rows: Vec<Vec<ValidationIssue>>,
     pub envelope: Vec<ValidationIssue>,
+}
+
+impl BatchIssues {
+    /// Every row's issues, then the envelope's.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &ValidationIssue> {
+        self.rows.iter().flatten().chain(&self.envelope)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.iter().next().is_none()
+    }
+
+    /// The refusal these issues make, each repeated one stated once.
+    fn verdict(&self) -> Result<(), ContractValidationError> {
+        if self.is_empty() {
+            return Ok(());
+        }
+        let mut issues: Vec<_> = self.iter().cloned().collect();
+        issues.dedup();
+        Err(ContractValidationError { issues })
+    }
 }
 
 /// [`validate`] in one pass that keeps each row's issues apart, so a batch
@@ -146,6 +161,8 @@ pub(crate) fn validate_batch(
     mut input: Value,
     caller: Caller,
 ) -> Result<(Value, BatchIssues), ContractValidationError> {
+    #[cfg(test)]
+    answers::record_checked(tool_name, &input);
     let saved = caller == Caller::Saved;
     let (id, tool) = contract_tool(tool_name)?;
     let plan = RowPlan::of(id, tool);

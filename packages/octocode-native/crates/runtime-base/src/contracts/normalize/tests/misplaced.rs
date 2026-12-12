@@ -134,7 +134,7 @@ impl Form {
 
     pub(super) fn runs(&self, row: &Value) -> bool {
         let (input, _) = normalized_readings(self.tool.as_str(), request(row));
-        refusal(self.tool, &input).is_none()
+        runs(self.tool, &input)
     }
 
     /// The example with `object.member` set, in the first spelling that runs:
@@ -230,7 +230,7 @@ fn assert_read_as(tool: ToolId, sent: &Value, placed: &Value, reading: &str) -> 
 fn assert_left(tool: ToolId, sent: &Value, at: &str) {
     let (read, notes) = normalized_input(tool.as_str(), sent.clone());
     assert!(
-        refusal(tool, &read).is_some(),
+        !runs(tool, &read),
         "{tool:?} {sent} runs as {read}: {notes:?}"
     );
     assert!(
@@ -291,6 +291,13 @@ struct Twice<'a> {
 }
 
 impl Both {
+    /// Takes in what another tool's checks counted.
+    fn add(&mut self, other: Self) {
+        self.repeated += other.repeated;
+        self.refused.extend(other.refused);
+        self.kept.extend(other.kept);
+    }
+
     /// Each field that moves was sent twice, and what its other value did is
     /// shown by name: `refused` and `kept` hold fields known to be of each.
     fn covers<const R: usize, const K: usize>(
@@ -365,75 +372,93 @@ fn a_member_sent_beside_its_object_reads_as_sent_inside_it() {
     let (mut moved, mut ambiguous) = (BTreeSet::new(), BTreeSet::new());
     let (mut unused, mut unsampled) = (BTreeSet::new(), BTreeSet::new());
     let mut twice = Both::default();
-    for form in forms() {
-        for (object, (members, listed)) in &form.objects {
-            for member in members.keys() {
-                if form.fields.contains_key(member) {
-                    continue;
-                }
-                let at = format!("{} {object}.{member}", form.named());
-                if moved.contains(&at) || ambiguous.contains(&at) {
-                    continue;
-                }
-                let Some(placed) = form.with_member(object, member) else {
-                    unsampled.insert(at);
-                    continue;
-                };
-                let sent = lifted(&placed, object, member);
-                let beside = format!("/queries/0/{member}");
-                let takers = form
-                    .objects
-                    .values()
-                    .filter(|(members, _)| members.contains_key(member))
-                    .count();
-                if takers > 1 {
-                    assert_left(form.tool, &request(&sent), &beside);
-                    ambiguous.insert(at);
-                    continue;
-                }
-                let reading = format!("{member} as {}.{member}", named_in(object, *listed));
-                let used = assert_read_as(form.tool, &request(&sent), &request(&placed), &reading);
-                let in_place = |value: Value| {
-                    let mut placed = placed.clone();
-                    let inside = if *listed {
-                        &mut placed[*object][0]
-                    } else {
-                        &mut placed[*object]
-                    };
-                    inside[*member] = value;
-                    request(&placed)
-                };
-                twice.check(&Twice {
-                    tool: form.tool,
-                    field: object,
-                    placed: &in_place,
-                    both: &|value| request(&with(&placed, member, value)),
-                    value: &sent[*member],
-                    at: (&beside, member),
-                });
-                let ill_typed = request(&with(&sent, member, unfit()));
-                let mut placed_so = placed.clone();
-                let inside = if *listed {
-                    &mut placed_so[*object][0]
-                } else {
-                    &mut placed_so[*object]
-                };
-                inside[*member] = unfit();
-                if form.runs(&placed_so) {
-                    // The row takes no meaning from that object, whatever it
-                    // holds: it is dropped and said, in either place.
-                    let reading = format!("{object} dropped: ");
-                    assert_read_as(form.tool, &ill_typed, &request(&placed_so), &reading);
-                } else {
-                    assert_left(form.tool, &ill_typed, &beside);
-                }
-                if used {
-                    moved.insert(at);
-                } else {
-                    unused.insert(at);
+    let found = on_each_tool(
+        forms(),
+        |form| form.tool,
+        |forms| {
+            let (mut moved, mut ambiguous) = (BTreeSet::new(), BTreeSet::new());
+            let (mut unused, mut unsampled) = (BTreeSet::new(), BTreeSet::new());
+            let mut twice = Both::default();
+            for form in forms {
+                for (object, (members, listed)) in &form.objects {
+                    for member in members.keys() {
+                        if form.fields.contains_key(member) {
+                            continue;
+                        }
+                        let at = format!("{} {object}.{member}", form.named());
+                        if moved.contains(&at) || ambiguous.contains(&at) {
+                            continue;
+                        }
+                        let Some(placed) = form.with_member(object, member) else {
+                            unsampled.insert(at);
+                            continue;
+                        };
+                        let sent = lifted(&placed, object, member);
+                        let beside = format!("/queries/0/{member}");
+                        let takers = form
+                            .objects
+                            .values()
+                            .filter(|(members, _)| members.contains_key(member))
+                            .count();
+                        if takers > 1 {
+                            assert_left(form.tool, &request(&sent), &beside);
+                            ambiguous.insert(at);
+                            continue;
+                        }
+                        let reading = format!("{member} as {}.{member}", named_in(object, *listed));
+                        let used =
+                            assert_read_as(form.tool, &request(&sent), &request(&placed), &reading);
+                        let in_place = |value: Value| {
+                            let mut placed = placed.clone();
+                            let inside = if *listed {
+                                &mut placed[*object][0]
+                            } else {
+                                &mut placed[*object]
+                            };
+                            inside[*member] = value;
+                            request(&placed)
+                        };
+                        twice.check(&Twice {
+                            tool: form.tool,
+                            field: object,
+                            placed: &in_place,
+                            both: &|value| request(&with(&placed, member, value)),
+                            value: &sent[*member],
+                            at: (&beside, member),
+                        });
+                        let ill_typed = request(&with(&sent, member, unfit()));
+                        let mut placed_so = placed.clone();
+                        let inside = if *listed {
+                            &mut placed_so[*object][0]
+                        } else {
+                            &mut placed_so[*object]
+                        };
+                        inside[*member] = unfit();
+                        if form.runs(&placed_so) {
+                            // The row takes no meaning from that object, whatever it
+                            // holds: it is dropped and said, in either place.
+                            let reading = format!("{object} dropped: ");
+                            assert_read_as(form.tool, &ill_typed, &request(&placed_so), &reading);
+                        } else {
+                            assert_left(form.tool, &ill_typed, &beside);
+                        }
+                        if used {
+                            moved.insert(at);
+                        } else {
+                            unused.insert(at);
+                        }
+                    }
                 }
             }
-        }
+            (moved, ambiguous, unused, unsampled, twice)
+        },
+    );
+    for (tool_moved, tool_ambiguous, tool_unused, tool_unsampled, both) in found {
+        moved.extend(tool_moved);
+        ambiguous.extend(tool_ambiguous);
+        unused.extend(tool_unused);
+        unsampled.extend(tool_unsampled);
+        twice.add(both);
     }
     unsampled.retain(|at| !moved.contains(at) && !ambiguous.contains(at));
     unused.retain(|at| !moved.contains(at));
@@ -461,69 +486,87 @@ fn a_member_sent_beside_its_object_reads_as_sent_inside_it() {
 fn a_row_field_sent_inside_an_object_reads_as_sent_beside_it() {
     let mut moved = BTreeSet::new();
     let mut twice = Both::default();
-    for form in forms() {
-        for (field, schemas) in &form.fields {
-            if *field == "operation" {
-                continue;
-            }
-            let Some(value) = form
-                .row
-                .get(*field)
-                .cloned()
-                .or_else(|| form.value(schemas, field))
-            else {
-                continue;
-            };
-            let placed = with(&form.row, field, value.clone());
-            if !form.runs(&placed) {
-                continue;
-            }
-            for (object, (members, listed)) in &form.objects {
-                let also = members
-                    .values()
-                    .filter_map(|schemas| object_of(schemas, form.defs))
-                    .any(|(inner, _)| inner.contains_key(field));
-                let name = format!("{} {object}.{field}", form.named());
-                if object == field || members.contains_key(field) || also || moved.contains(&name) {
-                    continue;
-                }
-                let mut sent = placed.clone();
-                sent.as_object_mut().expect("a row").shift_remove(*field);
-                match &mut sent[*object] {
-                    Value::Null => {
-                        sent[*object] = json!({ *field: value });
-                        if *listed {
-                            sent[*object] = json!([sent[*object]]);
+    let found = on_each_tool(
+        forms(),
+        |form| form.tool,
+        |forms| {
+            let mut moved = BTreeSet::new();
+            let mut twice = Both::default();
+            for form in forms {
+                for (field, schemas) in &form.fields {
+                    if *field == "operation" {
+                        continue;
+                    }
+                    let Some(value) = form
+                        .row
+                        .get(*field)
+                        .cloned()
+                        .or_else(|| form.value(schemas, field))
+                    else {
+                        continue;
+                    };
+                    let placed = with(&form.row, field, value.clone());
+                    if !form.runs(&placed) {
+                        continue;
+                    }
+                    for (object, (members, listed)) in &form.objects {
+                        let also = members
+                            .values()
+                            .filter_map(|schemas| object_of(schemas, form.defs))
+                            .any(|(inner, _)| inner.contains_key(field));
+                        let name = format!("{} {object}.{field}", form.named());
+                        if object == field
+                            || members.contains_key(field)
+                            || also
+                            || moved.contains(&name)
+                        {
+                            continue;
+                        }
+                        let mut sent = placed.clone();
+                        sent.as_object_mut().expect("a row").shift_remove(*field);
+                        match &mut sent[*object] {
+                            Value::Null => {
+                                sent[*object] = json!({ *field: value });
+                                if *listed {
+                                    sent[*object] = json!([sent[*object]]);
+                                }
+                            }
+                            Value::Array(items) => items[0][*field] = value.clone(),
+                            inside => inside[*field] = value.clone(),
+                        }
+                        let inside = named_in(object, *listed);
+                        let at = if *listed {
+                            format!("/queries/0/{object}/0/{field}")
+                        } else {
+                            format!("/queries/0/{object}/{field}")
+                        };
+                        let reading = format!("{inside}.{field} as {field}");
+                        let used =
+                            assert_read_as(form.tool, &request(&sent), &request(&placed), &reading);
+                        twice.check(&Twice {
+                            tool: form.tool,
+                            field,
+                            placed: &|value| request(&with(&form.row, field, value)),
+                            both: &|value| {
+                                let mut both = request(&with(&sent, field, placed[*field].clone()));
+                                *both.pointer_mut(&at).expect("held") = value;
+                                both
+                            },
+                            value: &value,
+                            at: (&at, &format!("{inside}.{field}")),
+                        });
+                        if used {
+                            moved.insert(name);
                         }
                     }
-                    Value::Array(items) => items[0][*field] = value.clone(),
-                    inside => inside[*field] = value.clone(),
-                }
-                let inside = named_in(object, *listed);
-                let at = if *listed {
-                    format!("/queries/0/{object}/0/{field}")
-                } else {
-                    format!("/queries/0/{object}/{field}")
-                };
-                let reading = format!("{inside}.{field} as {field}");
-                let used = assert_read_as(form.tool, &request(&sent), &request(&placed), &reading);
-                twice.check(&Twice {
-                    tool: form.tool,
-                    field,
-                    placed: &|value| request(&with(&form.row, field, value)),
-                    both: &|value| {
-                        let mut both = request(&with(&sent, field, placed[*field].clone()));
-                        *both.pointer_mut(&at).expect("held") = value;
-                        both
-                    },
-                    value: &value,
-                    at: (&at, &format!("{inside}.{field}")),
-                });
-                if used {
-                    moved.insert(name);
                 }
             }
-        }
+            (moved, twice)
+        },
+    );
+    for (tool_moved, both) in found {
+        moved.extend(tool_moved);
+        twice.add(both);
     }
     assert!(
         moved
@@ -546,82 +589,97 @@ fn a_row_field_sent_inside_an_object_reads_as_sent_beside_it() {
 fn a_field_between_the_request_and_its_rows_reads_as_sent_in_its_place() {
     let mut tools = BTreeSet::new();
     let mut twice = Both::default();
-    for (tool, row) in examples().into_iter().filter(|(tool, _)| !bills(*tool)) {
-        let batches = refusal(tool, &json!({"queries": [row, row]})).is_none();
-        let rows = if batches { vec![&row; 3] } else { vec![&row] };
-        for (field, value) in row.as_object().expect("a row") {
-            twice.check(&Twice {
-                tool,
-                field,
-                placed: &|value| {
-                    let rows: Vec<Value> = rows
-                        .iter()
-                        .map(|row| with(row, field, value.clone()))
-                        .collect();
-                    json!({ "queries": rows })
-                },
-                both: &|value| with(&json!({ "queries": rows }), field, value),
-                value,
-                at: (&format!("/{field}"), field),
-            });
-            // Without its selector the row names no form.
-            if field == "operation" {
-                continue;
+    let mut rows = examples();
+    rows.retain(|(tool, _)| !bills(*tool));
+    let found = on_each_tool(
+        rows,
+        |(tool, _)| *tool,
+        |rows| {
+            let mut tools = BTreeSet::new();
+            let mut twice = Both::default();
+            for (tool, row) in rows {
+                let batches = runs(tool, &json!({"queries": [row, row]}));
+                let rows = if batches { vec![&row; 3] } else { vec![&row] };
+                for (field, value) in row.as_object().expect("a row") {
+                    twice.check(&Twice {
+                        tool,
+                        field,
+                        placed: &|value| {
+                            let rows: Vec<Value> = rows
+                                .iter()
+                                .map(|row| with(row, field, value.clone()))
+                                .collect();
+                            json!({ "queries": rows })
+                        },
+                        both: &|value| with(&json!({ "queries": rows }), field, value),
+                        value,
+                        at: (&format!("/{field}"), field),
+                    });
+                    // Without its selector the row names no form.
+                    if field == "operation" {
+                        continue;
+                    }
+                    let mut rest = row.clone();
+                    rest.as_object_mut().expect("a row").shift_remove(field);
+                    let mut sent = request(&rest);
+                    sent[field] = value.clone();
+                    let reading = format!("{field} as queries[0].{field}");
+                    assert_read_as(tool, &sent, &request(&row), &reading);
+                    tools.insert(format!("{tool:?}"));
+                    if !batches {
+                        continue;
+                    }
+                    sent["queries"] = json!([rest, row, rest]);
+                    let placed = json!({"queries": [row, row, row]});
+                    let reading = format!("{field} as queries[0,2].{field}");
+                    assert_read_as(tool, &sent, &placed, &reading);
+                }
+                let sized = |size: usize| with(&row, PAGE_SIZE, json!(size));
+                let mut placed = request(&row);
+                placed[PAGE_SIZE] = json!(2000);
+                let reading = format!("queries[0].{PAGE_SIZE} as {PAGE_SIZE}");
+                assert_read_as(tool, &request(&sized(2000)), &placed, &reading);
+                twice.check(&Twice {
+                    tool,
+                    field: PAGE_SIZE,
+                    placed: &|value| with(&request(&row), PAGE_SIZE, value),
+                    both: &|value| {
+                        with(
+                            &request(&with(&row, PAGE_SIZE, value)),
+                            PAGE_SIZE,
+                            json!(2000),
+                        )
+                    },
+                    value: &json!(2000),
+                    at: (
+                        &format!("/queries/0/{PAGE_SIZE}"),
+                        &format!("queries[0].{PAGE_SIZE}"),
+                    ),
+                });
+                if !batches {
+                    continue;
+                }
+                // One value is said of every row: the rows that state it agree.
+                placed["queries"] = json!([row, row, row]);
+                let agreed = json!({"queries": [sized(2000), row, sized(2000)]});
+                let reading = format!("queries[0,2].{PAGE_SIZE} as {PAGE_SIZE}");
+                assert_read_as(tool, &agreed, &placed, &reading);
+                let disagreed = json!({"queries": [sized(2000), sized(3000)]});
+                assert_left(tool, &disagreed, &format!("/queries/0/{PAGE_SIZE}"));
+                // Beside its own, the rows' are dropped, and only another one is said.
+                let mut both = disagreed;
+                both[PAGE_SIZE] = json!(2000);
+                let mut placed = json!({"queries": [row, row]});
+                placed[PAGE_SIZE] = json!(2000);
+                let reading = format!("read queries[1].{PAGE_SIZE} dropped: ");
+                assert_read_as(tool, &both, &placed, &reading);
             }
-            let mut rest = row.clone();
-            rest.as_object_mut().expect("a row").shift_remove(field);
-            let mut sent = request(&rest);
-            sent[field] = value.clone();
-            let reading = format!("{field} as queries[0].{field}");
-            assert_read_as(tool, &sent, &request(&row), &reading);
-            tools.insert(format!("{tool:?}"));
-            if !batches {
-                continue;
-            }
-            sent["queries"] = json!([rest, row, rest]);
-            let placed = json!({"queries": [row, row, row]});
-            let reading = format!("{field} as queries[0,2].{field}");
-            assert_read_as(tool, &sent, &placed, &reading);
-        }
-        let sized = |size: usize| with(&row, PAGE_SIZE, json!(size));
-        let mut placed = request(&row);
-        placed[PAGE_SIZE] = json!(2000);
-        let reading = format!("queries[0].{PAGE_SIZE} as {PAGE_SIZE}");
-        assert_read_as(tool, &request(&sized(2000)), &placed, &reading);
-        twice.check(&Twice {
-            tool,
-            field: PAGE_SIZE,
-            placed: &|value| with(&request(&row), PAGE_SIZE, value),
-            both: &|value| {
-                with(
-                    &request(&with(&row, PAGE_SIZE, value)),
-                    PAGE_SIZE,
-                    json!(2000),
-                )
-            },
-            value: &json!(2000),
-            at: (
-                &format!("/queries/0/{PAGE_SIZE}"),
-                &format!("queries[0].{PAGE_SIZE}"),
-            ),
-        });
-        if !batches {
-            continue;
-        }
-        // One value is said of every row: the rows that state it agree.
-        placed["queries"] = json!([row, row, row]);
-        let agreed = json!({"queries": [sized(2000), row, sized(2000)]});
-        let reading = format!("queries[0,2].{PAGE_SIZE} as {PAGE_SIZE}");
-        assert_read_as(tool, &agreed, &placed, &reading);
-        let disagreed = json!({"queries": [sized(2000), sized(3000)]});
-        assert_left(tool, &disagreed, &format!("/queries/0/{PAGE_SIZE}"));
-        // Beside its own, the rows' are dropped, and only another one is said.
-        let mut both = disagreed;
-        both[PAGE_SIZE] = json!(2000);
-        let mut placed = json!({"queries": [row, row]});
-        placed[PAGE_SIZE] = json!(2000);
-        let reading = format!("read queries[1].{PAGE_SIZE} dropped: ");
-        assert_read_as(tool, &both, &placed, &reading);
+            (tools, twice)
+        },
+    );
+    for (read, both) in found {
+        tools.extend(read);
+        twice.add(both);
     }
     assert_eq!(tools.len(), ToolId::ALL.len() - 1, "{tools:?}");
     twice.covers(
@@ -725,7 +783,7 @@ fn a_plain_date_is_read_as_the_day_it_names() {
             let (input, notes) = normalized_input(tool, sent.clone());
             assert_eq!((&input, notes), (&sent, Vec::new()), "{tool}");
             let tool = ToolId::from_name(tool).expect("tool");
-            assert!(refusal(tool, &input).is_some(), "{sent}");
+            assert!(!runs(tool, &input), "{sent}");
         }
     }
 }
@@ -836,7 +894,7 @@ fn a_field_repeated_around_a_list_of_several_is_read_once() {
         input["queries"][0]["ranges"].as_array().map(Vec::len),
         Some(2)
     );
-    assert!(refusal(ToolId::LocalFetch, &input).is_some(), "{input}");
+    assert!(!runs(ToolId::LocalFetch, &input), "{input}");
 }
 
 /// A cursor names the page to answer with: two that differ are two pages,
@@ -846,7 +904,7 @@ fn two_cursors_are_never_read_as_one() {
     let sent = json!({"cursor": "one", "queries": [{"cursor": "two", "path": "a.rs"}]});
     let (input, _) = normalized_input("localFetch", sent.clone());
     assert_eq!(input, sent);
-    assert!(refusal(ToolId::LocalFetch, &input).is_some());
+    assert!(!runs(ToolId::LocalFetch, &input));
 }
 
 /// Several items of a list are no one place, above or below.
@@ -948,7 +1006,7 @@ fn two_misplaced_fields_read_as_each_alone_does() {
         let tool = forms[0].tool;
         let read = |call: &Value| {
             let (input, _) = normalized_input(tool.as_str(), call.clone());
-            refusal(tool, &input).is_none().then_some(input)
+            runs(tool, &input).then_some(input)
         };
         let mut pairs = 0;
         for form in forms {

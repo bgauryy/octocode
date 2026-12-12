@@ -6,6 +6,7 @@ import path from 'node:path';
  * the proxy; `send_message` queues the proxy's answer "PONG: <inner text>" in the operator inbox. Modes:
  * schema 'body' (an old package), proxy 'error' (a vendor error before ready) or 'silent' (never ready), reply 'none' (the worker never answers).
  * inbox: items already pending for the operator; later: items that arrive during the first inbox-wait.
+ * inbox-wait returns at once with a delivery newer than `after`, else when its timeoutMs ends, as the package's does.
  * Returns a reader for the recorded state: calls ([command, session, payload]), joins, leaves, sent messages,
  * completions and the proxy pid.
  */
@@ -62,6 +63,9 @@ elif command in ('inbox', 'inbox-wait'):
     if command == 'inbox-wait':
         state['inbox'] += state['later']
         state['later'] = []
+        if not any(item['id'] > payload.get('after', 0) for item in state['inbox']):
+            save()
+            time.sleep(payload['timeoutMs'] / 1000)
     out({'items': [item for item in state['inbox'] if item['id'] not in state['completed']]})
 elif command == 'complete':
     state['completed'].append(payload['message'])

@@ -113,7 +113,7 @@ const TASKS = {
     ],
   ],
   'test:dev': [
-    'Focused Rust tests: the test:rust build, then only the test binaries asked for, side by side, in a build slot ([--crate tool-github]... [--lib] [--] [libtest filter, e.g. local_search::])',
+    'Focused Rust tests: only the named crates are built and run, side by side, in a build slot; every crate without --crate ([--crate tool-github]... [--lib] [--] [libtest filter, e.g. local_search::])',
     [
       [
         'node',
@@ -175,7 +175,7 @@ const TASKS = {
   ],
   // The whole release gate set as a dependency graph with one summary table (gates.mjs).
   gates: [
-    'Release gate set in one run: build:dev, then check, deny, shear, native script tests, dev script tests, docs:rust, contract check, config tests, docs:verify, skills:check and test:rust side by side (cargo queues on the build slots), then the sibling core tests and typecheck, then the local e2e tier on that build; one summary table, exit 1 on any failure',
+    'Release gate set in one run: build:dev beside the sibling core tests and typecheck, then deny, shear, native script tests, dev script tests, docs:rust, contract check, config tests, mcp tests, docs:verify and skills:check side by side, then check beside the local e2e tier on that build, then test:rust alone; one summary table, exit 1 on any failure',
     [script('gates.mjs')],
   ],
   'lint:rust': [
@@ -335,7 +335,9 @@ if (!TASKS[task]) {
 // Only these scripts answer --help themselves. Any other task would ignore the flag and do its work
 // (build, clean, regenerate), so it prints its own line instead. A flag after -- is the program's.
 const ANSWERS_HELP = ['e2e', 'walk', 'pin', 'lint:rust'];
-const ownArgs = extra.includes('--') ? extra.slice(0, extra.indexOf('--')) : extra;
+const ownArgs = extra.includes('--')
+  ? extra.slice(0, extra.indexOf('--'))
+  : extra;
 if (
   ownArgs.some(arg => arg === '--help' || arg === '-h') &&
   !ANSWERS_HELP.includes(task)

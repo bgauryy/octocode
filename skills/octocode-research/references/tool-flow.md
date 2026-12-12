@@ -18,7 +18,7 @@ The routes the server instructions serve, generated from core (`node skills/comm
 | package: artifactSearch → ghStructure at its release ref → ghGetFileContent | `artifactSearch`, `ghStructure`, `ghGetFileContent` |
 | securityCheck before using or recommending a package, GitHub Action, commit or repo | `securityCheck` |
 | project-wide structure → graphBuild (writes .octocode/graph) → graphQuery dependents, cycles, impact, issues | `graphBuild`, `graphQuery` |
-| many reads in another repo → ghStructure materialize:true → localSearch | `ghStructure`, `localSearch` |
+| many reads in another repo → ghStructure materialize:true → localSearch | `ghStructure`, `localSearch`, `localFetch` |
 | a whole repo → ghCloneRepo → localSearch | `ghCloneRepo`, `localSearch` |
 | keep hits by meaning, or judge unread files, logs, images, URLs → clasify source:{tool, query} → next.read | `clasify` |
 

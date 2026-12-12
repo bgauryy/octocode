@@ -9,29 +9,23 @@ use octocode_test_support::json_fixture;
 #[test]
 fn a_body_line_searched_by_its_text_never_comes_back() {
     for format in formats::formats() {
-        for secret in &format.secrets {
-            // A whole body line, and a short span of one.
-            let span = &secret[..secret.len().min(12)];
-            for (needle, view) in [
-                (secret.as_str(), "content"),
-                (secret.as_str(), "matchOnly"),
-                (span, "content"),
-                (span, "matchOnly"),
-            ] {
+        // Every whole body line, and a short span of each. A span equal to a
+        // search's one term leaves its value out, so each search has several.
+        let lines: Vec<&str> = format.secrets.iter().map(String::as_str).collect();
+        let spans: Vec<&str> = lines
+            .iter()
+            .map(|line| &line[..line.len().min(12)])
+            .collect();
+        assert!(lines.len() > 1, "{}", format.name);
+        for needles in [&lines, &spans] {
+            for view in ["content", "matchOnly"] {
                 let found = search_fixture(
                     &[("notes.txt", format.text.as_str())],
-                    ls_query(
-                        serde_json::json!({"matchString":[needle],"view":view}),
-                        None,
-                    ),
+                    ls_query(serde_json::json!({"matchString":needles,"view":view}), None),
                 );
                 let values = all_values(&found);
-                for hidden in &format.secrets {
-                    assert!(
-                        !values.contains(hidden.as_str()) && !values.contains(span),
-                        "{} {view}: {found}",
-                        format.name
-                    );
+                for hidden in lines.iter().chain(&spans) {
+                    assert!(!values.contains(*hidden), "{} {view}: {found}", format.name);
                 }
             }
         }

@@ -6,6 +6,7 @@
 //! context-selection variant (`selection`). This module only chooses among
 //! them with runtime truth: which tools are available, whether selection is
 //! on and which language servers resolve.
+mod readers;
 use super::super::schema::{instructions, with_lsp_servers};
 use serde_json::Value;
 
@@ -38,6 +39,7 @@ fn entry(
     let mut description = super::super::schema::without_unlisted_clauses(
         &mcp["description"],
         &mcp["gatedClauses"],
+        materialize_listed,
         |needs| listed.contains(&needs),
     );
     // Without an operation whose tool is not listed: a session is never
@@ -52,8 +54,10 @@ fn entry(
     {
         description = Value::String(with_lsp_servers(text, servers));
     }
+    if name == "clasify" {
+        readers::restrict(&mut input_schema, listed);
+    }
     if !materialize_listed && name == "ghStructure" {
-        super::super::schema::strip_materialize_mode(&mut description);
         super::super::schema::strip_materialize_mode(&mut input_schema);
     }
     let mut entry = serde_json::Map::new();
@@ -107,7 +111,7 @@ pub(super) fn build(presentation: &Value, catalog: &Value) -> Result<Listing, St
     }
     Ok(Listing {
         tools,
-        instructions: instructions(presentation, |name| names.contains(&name)),
+        instructions: instructions(presentation, catalog, |name| names.contains(&name)),
     })
 }
 

@@ -47,14 +47,12 @@ const LEGEND_ENTRIES: ReadonlyArray<{
   { notations: ['intersection'], text: () => 'A & B: meets both' },
   {
     notations: ['switch'],
-    text: () =>
-      '@switch(k) | "tag" => {...}: set k to the tag and put that variant\'s fields beside it',
+    text: () => '@switch(k) | "tag" => {...}: set k to the tag and put that variant\'s fields beside it',
   },
   { notations: ['declaration'], text: () => 'type Name = ...: shared shape' },
   {
     notations: ['rule', 'lineRule'],
-    text: (used) =>
-      `${commentForms(used, 'lineRule', 'rule', '@rule: ...')} cross-field rule`,
+    text: (used) => `${commentForms(used, 'lineRule', 'rule', '@rule: ...')} cross-field rule`,
   },
   {
     notations: ['description', 'lineDescription'],
@@ -99,9 +97,7 @@ const SINGLE_LINE_NOTATIONS: readonly SignatureNotation[] = [
  * one entry per notation, in legend order, so a reader learns only what it reads.
  * Without `notations`, the legend of every single-line notation: `SIGNATURE_LEGEND`.
  */
-export function signatureLegend(
-  notations: Iterable<SignatureNotation> = SINGLE_LINE_NOTATIONS,
-): string {
+export function signatureLegend(notations: Iterable<SignatureNotation> = SINGLE_LINE_NOTATIONS): string {
   const used = new Set(notations);
   return LEGEND_ENTRIES.filter((entry) => entry.notations.some((n) => used.has(n)))
     .map((entry) => entry.text(used))
@@ -129,7 +125,15 @@ function formatStringTags(node: JsonSchemaNode, used: Set<SignatureNotation>): s
 
 function formatNumberSuffix(node: JsonSchemaNode, used: Set<SignatureNotation>): string {
   const range = formatNumericBounds(node);
-  const step = typeof node.multipleOf === 'number' ? `%${node.multipleOf}` : null;
+  const divisors = new Set([node.multipleOf]);
+  if (Array.isArray(node.allOf))
+    for (const part of node.allOf) {
+      if (isPlainObject(part)) divisors.add(part.multipleOf);
+    }
+  const step = [...divisors]
+    .filter((n) => typeof n === 'number')
+    .map((n) => `%${n}`)
+    .join(',');
   if (range || step) used.add('range');
   if (range && step) {
     return `${range}(${step})`;
@@ -220,7 +224,14 @@ function mergedScalar(node: JsonSchemaNode, parts: readonly JsonSchemaNode[]): J
   const all = [node, ...parts];
   const type = all.find((part) => part.type !== undefined)?.type;
   const composed = ['properties', '$ref', 'anyOf', 'oneOf', 'additionalProperties', 'propertyNames'];
-  if (type === undefined || type === 'object') return undefined;
+  if (
+    type === undefined ||
+    type === 'object' ||
+    type === 'array' ||
+    all.some((part) => part.type !== undefined && part.type !== type) ||
+    parts.filter((part) => 'enum' in part || 'const' in part).length > 1
+  )
+    return undefined;
   if (all.some((part) => composed.some((key) => key in part))) return undefined;
   if (parts.some((part) => Array.isArray(part.allOf))) return undefined;
   const merged: JsonSchemaNode = Object.assign({}, ...[...parts].reverse(), node, { type });
@@ -418,9 +429,7 @@ function sharedShapes(root: JsonSchemaNode, defs: Record<string, JsonSchemaNode>
   };
   const recursive = new Set([...shapes.values()].filter(cyclic));
   const repeated = new Map(
-    [...uses].filter(
-      ([name, count]) => count >= 2 && !recursive.has(name) && !isPlainType(defs[name]!),
-    ),
+    [...uses].filter(([name, count]) => count >= 2 && !recursive.has(name) && !isPlainType(defs[name]!)),
   );
   return { repOf, shapeOf, recursive, repeated, fields };
 }
@@ -444,7 +453,11 @@ export function renderSignature(root: JsonSchemaNode, options: SignatureOptions 
   const restated = (node: JsonSchemaNode): boolean => {
     const shape = hoistedOf(node);
     const note = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
-    return shape !== undefined && note(node.description) !== '' && note(node.description) === note(defs[shape]!.description);
+    return (
+      shape !== undefined &&
+      note(node.description) !== '' &&
+      note(node.description) === note(defs[shape]!.description)
+    );
   };
 
   // A declared shape's name: its `$defs` key, or, where that is no identifier (`0`), what the
@@ -575,7 +588,10 @@ export function renderSignature(root: JsonSchemaNode, options: SignatureOptions 
     // 3. Enum literals
     if (Array.isArray(node.enum)) {
       if (node.enum.length > 1) used.add('choices');
-      return join(node.enum.map((v) => JSON.stringify(v)), ' | ');
+      return join(
+        node.enum.map((v) => JSON.stringify(v)),
+        ' | ',
+      );
     }
 
     // 4. allOf (object intersection vs primitive constraints): a declared shape by its name
@@ -588,8 +604,9 @@ export function renderSignature(root: JsonSchemaNode, options: SignatureOptions 
         return render(scalar, indent, seenRefs, true);
       }
       const named: string[] = [];
-      const mergedProps: Record<string, unknown> = {};
+      const mergedProps: Record<string, unknown> = Object.create(null);
       const mergedReq = new Set<string>();
+      let closed = node.additionalProperties === false;
       const rules: string[] = [];
       // The node's own fields hold beside its parts' fields.
       const { allOf: _parts, ...own } = node;
@@ -607,6 +624,7 @@ export function renderSignature(root: JsonSchemaNode, options: SignatureOptions 
           if (part !== own) named.push(operand(render(resolved, indent, seenRefs)));
           continue;
         }
+        closed ||= resolved.additionalProperties === false;
         if (part !== own) rules.push(...extractRules(resolved), ...keyCountRules(resolved));
         if (isPlainObject(resolved.properties)) {
           for (const [pk, pv] of Object.entries(resolved.properties)) {
@@ -631,9 +649,7 @@ export function renderSignature(root: JsonSchemaNode, options: SignatureOptions 
         rules: [...extractRules(node), ...rules],
         ...(node.minProperties !== undefined ? { minProperties: node.minProperties } : {}),
         ...(node.maxProperties !== undefined ? { maxProperties: node.maxProperties } : {}),
-        ...([node, ...parts].some((part) => part.additionalProperties === false)
-          ? { additionalProperties: false }
-          : {}),
+        ...(closed ? { additionalProperties: false } : {}),
       };
       if (named.length === 0) return renderObject(merged, indent, seenRefs);
       used.add('intersection');
@@ -655,7 +671,11 @@ export function renderSignature(root: JsonSchemaNode, options: SignatureOptions 
       const { oneOf, anyOf: _anyOf, ...own } = node;
       const rule = requiredRule(unionBranches, Array.isArray(oneOf));
       if (rule !== undefined)
-        return renderObject({ ...own, rules: [...extractRules(node), rule], rule: undefined }, indent, seenRefs);
+        return renderObject(
+          { ...own, rules: [...extractRules(node), rule], rule: undefined },
+          indent,
+          seenRefs,
+        );
       used.add('intersection');
       const union: JsonSchemaNode = Array.isArray(oneOf) ? { oneOf } : { anyOf: unionBranches };
       return join(
@@ -710,9 +730,7 @@ export function renderSignature(root: JsonSchemaNode, options: SignatureOptions 
       return 'null';
     }
 
-    const renderedParts = nonNullTypes.map((primary) =>
-      renderPrimaryType(primary, node, indent, seenRefs),
-    );
+    const renderedParts = nonNullTypes.map((primary) => renderPrimaryType(primary, node, indent, seenRefs));
     if (renderedParts.length > 1 || isNullable) used.add('choices');
     return join(isNullable ? [...renderedParts, 'null'] : renderedParts, ' | ');
   }
@@ -735,7 +753,11 @@ export function renderSignature(root: JsonSchemaNode, options: SignatureOptions 
       case 'array':
         // Draft-07 writes a tuple as a list of `items` and its rest as `additionalItems`.
         if (Array.isArray(node.items)) {
-          return renderTuple({ prefixItems: node.items, items: node.additionalItems }, indent, seenRefs);
+          return renderTuple(
+            { ...node, prefixItems: node.items, items: node.additionalItems },
+            indent,
+            seenRefs,
+          );
         }
         if (Array.isArray(node.prefixItems) || node.items === false) {
           return renderTuple(node, indent, seenRefs);
@@ -758,7 +780,10 @@ export function renderSignature(root: JsonSchemaNode, options: SignatureOptions 
   function renderTuple(node: JsonSchemaNode, indent: number, seenRefs: Set<string>): string {
     used.add('array');
     const prefix = Array.isArray(node.prefixItems) ? node.prefixItems : [];
-    const parts = prefix.map((item) => renderAny(item, indent, seenRefs));
+    const parts = prefix.map((item, i) => {
+      const rendered = renderAny(item, indent, seenRefs);
+      return typeof node.minItems === 'number' && i >= node.minItems ? `${operand(rendered)}?` : rendered;
+    });
     if (isPlainObject(node.items)) {
       const restType = render(node.items, indent, seenRefs);
       parts.push(`...${operand(restType)}[]`);
@@ -769,6 +794,17 @@ export function renderSignature(root: JsonSchemaNode, options: SignatureOptions 
   function renderObject(node: JsonSchemaNode, indent: number, seenRefs: Set<string>): string {
     const rules = includeRules ? [...extractRules(node), ...keyCountRules(node)] : [];
     if (rules.length > 0) used.add(multiline && isPlainObject(node.properties) ? 'lineRule' : 'rule');
+    const extraFields: string[] = [];
+    if (isPlainObject(node.patternProperties)) {
+      for (const [pattern, child] of Object.entries(node.patternProperties))
+        extraFields.push(`[key: /${pattern}/]: ${renderAny(child, indent + 1, seenRefs)}`);
+    }
+    if (extraFields.length > 0 || isPlainObject(node.properties)) {
+      if (isPlainObject(node.additionalProperties)) {
+        extraFields.push(`[other: str]: ${render(node.additionalProperties, indent + 1, seenRefs)}`);
+      }
+    }
+    if (extraFields.length && !isPlainObject(node.properties)) node = { ...node, properties: {} };
     if (!isPlainObject(node.properties) && node.additionalProperties === false && rules.length === 0)
       return '{}';
     if (!isPlainObject(node.properties)) {
@@ -785,14 +821,12 @@ export function renderSignature(root: JsonSchemaNode, options: SignatureOptions 
 
     const props = node.properties as Record<string, unknown>;
     const req = new Set<string>(
-      Array.isArray(node.required)
-        ? node.required.filter((x): x is string => typeof x === 'string')
-        : [],
+      Array.isArray(node.required) ? node.required.filter((x): x is string => typeof x === 'string') : [],
     );
     // A required key with no schema of its own takes any value.
     const untyped = [...req].filter((key) => !(key in props)).map((key) => [key, true] as const);
     const entries: Array<readonly [string, unknown]> = [...Object.entries(props), ...untyped];
-    if (entries.length === 0 && rules.length === 0) return '{}';
+    if (entries.length === 0 && !extraFields.length && rules.length === 0) return '{}';
 
     const strictTag = showStrict && node.additionalProperties === false ? ' /* strict */' : '';
     if (strictTag) used.add('strict');
@@ -804,6 +838,7 @@ export function renderSignature(root: JsonSchemaNode, options: SignatureOptions 
         const typeStr = renderAny(val, indent + 1, seenRefs);
         return `${key}${opt}: ${typeStr}${defaultOf(fieldNode)}${fieldNote(fieldNode)}`;
       });
+      fields.push(...extraFields);
       for (const r of rules) {
         fields.push(`/* @rule: ${r} */`);
       }
@@ -818,6 +853,7 @@ export function renderSignature(root: JsonSchemaNode, options: SignatureOptions 
       const typeStr = renderAny(val, indent + 1, seenRefs);
       return `${childPad}${key}${opt}: ${typeStr}${defaultOf(fieldNode)}${fieldNote(fieldNode)}`;
     });
+    lines.push(...extraFields.map((field) => childPad + field));
     for (const r of rules) {
       lines.push(`${childPad}// @rule: ${r}`);
     }
@@ -831,7 +867,7 @@ export function renderSignature(root: JsonSchemaNode, options: SignatureOptions 
   ): string {
     const branchParts = disc.branches.map(({ tag, schema }) => {
       const rawProps = isPlainObject(schema.properties) ? schema.properties : {};
-      const restProps: Record<string, unknown> = {};
+      const restProps: Record<string, unknown> = Object.create(null);
       for (const [k, v] of Object.entries(rawProps)) {
         if (k !== disc.discriminator) restProps[k] = v;
       }
@@ -855,8 +891,7 @@ export function renderSignature(root: JsonSchemaNode, options: SignatureOptions 
     // that does not require it.
     const keyOf = ({ schema }: (typeof disc.branches)[number]) => {
       const key = isPlainObject(schema.properties) ? schema.properties[disc.discriminator] : undefined;
-      const required =
-        Array.isArray(schema.required) && schema.required.includes(disc.discriminator);
+      const required = Array.isArray(schema.required) && schema.required.includes(disc.discriminator);
       return { node: isPlainObject(key) ? key : {}, required };
     };
     const defaulted = disc.branches.find(

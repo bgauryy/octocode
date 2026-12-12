@@ -180,56 +180,65 @@ fn object_declares(tool: ToolId, word: &str) -> bool {
 #[test]
 fn an_undeclared_field_is_refused_naming_a_declared_one() {
     use crate::contracts::validate::FOREIGN_WORDS;
-    let mut used: Vec<&str> = Vec::new();
-    for (tool, row) in examples() {
-        let foreign = FOREIGN_WORDS.iter().map(|(word, meant)| (*word, *meant));
-        for (word, meant) in foreign.chain([("zzNothingNear", &[][..])]) {
-            if crate::contracts::query_declares(tool, word) || object_declares(tool, word) {
-                continue;
-            }
-            // The word beside the row's fields, and in place of each field
-            // it may mean.
-            let mut sent = vec![with(&row, word, json!("x"))];
-            for field in meant.iter().filter(|field| row.get(**field).is_some()) {
-                let mut replaced = row.as_object().expect("a row").clone();
-                let value = replaced.remove(*field).expect("held");
-                replaced.insert(word.to_owned(), value);
-                sent.push(Value::Object(replaced));
-            }
-            for sent in sent.iter().map(request) {
-                assert_eq!(
-                    normalized_readings(tool.as_str(), sent.clone()),
-                    (sent.clone(), Vec::new()),
-                    "{tool:?} {word}"
-                );
-                let shown = refusal(tool, &sent).expect("refused");
-                let Some(line) = shown
-                    .lines()
-                    .find(|line| line.contains(&format!("'{word}'")))
-                else {
-                    panic!("{tool:?} {word} is not named: {shown}");
-                };
-                let Some((_, named)) = line.split_once("; use ") else {
-                    assert!(
-                        line.contains("Allowed fields: ") || line.contains(" is a field of "),
-                        "{tool:?} {word} names no declared field: {shown}"
-                    );
-                    continue;
-                };
-                let named: Vec<&str> = named.split('\'').skip(1).step_by(2).collect();
-                assert!(!named.is_empty(), "{shown}");
-                for name in &named {
-                    assert!(
-                        crate::contracts::query_declares(tool, name),
-                        "{tool:?} {word}: `{name}` is not declared: {shown}"
-                    );
+    let used = on_each_tool(
+        examples(),
+        |(tool, _)| *tool,
+        |rows| {
+            let mut used: Vec<&str> = Vec::new();
+            for (tool, row) in rows {
+                let foreign = FOREIGN_WORDS.iter().map(|(word, meant)| (*word, *meant));
+                for (word, meant) in foreign.chain([("zzNothingNear", &[][..])]) {
+                    if crate::contracts::query_declares(tool, word) || object_declares(tool, word) {
+                        continue;
+                    }
+                    // The word beside the row's fields, and in place of each field
+                    // it may mean.
+                    let mut sent = vec![with(&row, word, json!("x"))];
+                    for field in meant.iter().filter(|field| row.get(**field).is_some()) {
+                        let mut replaced = row.as_object().expect("a row").clone();
+                        let value = replaced.remove(*field).expect("held");
+                        replaced.insert(word.to_owned(), value);
+                        sent.push(Value::Object(replaced));
+                    }
+                    for sent in sent.iter().map(request) {
+                        assert_eq!(
+                            normalized_readings(tool.as_str(), sent.clone()),
+                            (sent.clone(), Vec::new()),
+                            "{tool:?} {word}"
+                        );
+                        let shown = refusal(tool, &sent).expect("refused");
+                        let Some(line) = shown
+                            .lines()
+                            .find(|line| line.contains(&format!("'{word}'")))
+                        else {
+                            panic!("{tool:?} {word} is not named: {shown}");
+                        };
+                        let Some((_, named)) = line.split_once("; use ") else {
+                            assert!(
+                                line.contains("Allowed fields: ")
+                                    || line.contains(" is a field of "),
+                                "{tool:?} {word} names no declared field: {shown}"
+                            );
+                            continue;
+                        };
+                        let named: Vec<&str> = named.split('\'').skip(1).step_by(2).collect();
+                        assert!(!named.is_empty(), "{shown}");
+                        for name in &named {
+                            assert!(
+                                crate::contracts::query_declares(tool, name),
+                                "{tool:?} {word}: `{name}` is not declared: {shown}"
+                            );
+                        }
+                        if meant.contains(&named[0]) && !used.contains(&word) {
+                            used.push(word);
+                        }
+                    }
                 }
-                if meant.contains(&named[0]) && !used.contains(&word) {
-                    used.push(word);
-                }
             }
-        }
-    }
+            used
+        },
+    )
+    .concat();
     for (word, _) in FOREIGN_WORDS {
         assert!(used.contains(word), "no tool is told what `{word}` means");
     }

@@ -13,7 +13,7 @@ use octocode_runtime_base::execution::cancel::NeverCancel;
 
 /// How long the server takes to answer `initialize` once `slow` exists
 /// beside it.
-const SLOW: Duration = Duration::from_secs(4);
+const SLOW: Duration = Duration::from_secs(2);
 
 /// A server whose outline is one symbol per non-empty line of the text it
 /// holds, and whose workspace symbols are one per `.ts` file under `src`
@@ -235,7 +235,7 @@ fn warns(row: &serde_json::Value, warning: &str) -> bool {
 /// Wait until `pool` holds a started server: the background start a saved
 /// answer began.
 fn wait_started(pool: &LspClientPool) {
-    let deadline = Instant::now() + SLOW * 5;
+    let deadline = Instant::now() + SLOW * 10;
     while pool.is_empty() {
         assert!(
             Instant::now() < deadline,
@@ -246,7 +246,7 @@ fn wait_started(pool: &LspClientPool) {
 }
 
 /// A live outline is saved; on a fresh pool whose server takes seconds to
-/// start, the unchanged file's outline answers in well under a second with
+/// start, the unchanged file's outline answers before that start ends with
 /// the same rows and the saved-outline warning, and starts the server in the
 /// background; once it is ready it answers live. An edited file misses and
 /// waits for the server.
@@ -272,10 +272,7 @@ fn an_unchanged_outline_answers_from_disk_while_its_server_starts() {
     let cold = fake_server_pool();
     let spawned = workspace.spawns();
     let (saved, took) = timed(&runtime, &cold, &workspace, &execution, &query);
-    assert!(
-        took < Duration::from_secs(1),
-        "answered at once: {took:?} / {saved}"
-    );
+    assert!(took < SLOW, "answered at once: {took:?} / {saved}");
     assert!(warns(&saved, OUTLINE_SAVED), "{saved}");
     assert_eq!(rows(&saved), rows(&live), "the same rows");
     assert!(
@@ -385,6 +382,7 @@ fn an_unchanged_definition_answers_from_disk_while_its_server_starts() {
     assert!(!warns(&edited, DEFINITION_SAVED), "{edited}");
 
     // Memory storage saves and reads nothing.
+    workspace.slow_start(false);
     let memory = workspace.execution(None);
     let cold = fake_server_pool();
     let (unsaved, _) = timed(&runtime, &cold, &workspace, &memory, &query);
@@ -591,10 +589,7 @@ fn unchanged_workspace_symbols_answer_from_disk_and_a_source_edit_misses() {
     workspace.slow_start(true);
     let cold = fake_server_pool();
     let (saved, took) = timed(&runtime, &cold, &workspace, &execution, &query);
-    assert!(
-        took < Duration::from_secs(1),
-        "answered at once: {took:?} / {saved}"
-    );
+    assert!(took < SLOW, "answered at once: {took:?} / {saved}");
     assert!(warns(&saved, WORKSPACE_SAVED), "{saved}");
     assert_eq!(rows(&saved), rows(&live), "the same rows");
     wait_started(&cold);

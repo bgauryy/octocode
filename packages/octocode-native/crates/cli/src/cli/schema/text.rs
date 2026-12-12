@@ -5,8 +5,8 @@
 //! schema: it prints what the presentation stores, after the same runtime
 //! choices the JSON views make (the gated row, materialize, enabled tools).
 use super::{
-    QueryRow, SchemaError, ToolPackage, package_catalog, presentation, query_row,
-    storage_is_persistent, strip_materialize_mode, tool_entry, tool_view, tools,
+    QueryRow, SchemaError, ToolPackage, materialize_enabled, package_catalog, presentation,
+    query_row, strip_materialize_mode, tool_entry, tool_view, tools,
 };
 use serde_json::Value;
 
@@ -23,7 +23,7 @@ fn signature(tool: &Value, row: &QueryRow<'_>, machine: &Value) -> Result<String
             exit: 5,
         });
     }
-    if tool["name"] == "ghStructure" && !storage_is_persistent(machine) {
+    if tool["name"] == "ghStructure" && !materialize_enabled(machine) {
         strip_materialize_mode(&mut signature);
     }
     Ok(signature.as_str().unwrap_or_default().to_owned())

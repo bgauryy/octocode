@@ -1,5 +1,6 @@
+import { preserveSchema } from './preserve.js';
 import type { JsonSchemaNode, SimplifyOptions } from './types.js';
-import { zodBuiltinPatterns, zodPatternFormats } from './zod4.js';
+import { zodBuiltinPatterns } from './zod4.js';
 
 const SAFE_INT_MIN = -Number.MAX_SAFE_INTEGER;
 const SAFE_INT_MAX = Number.MAX_SAFE_INTEGER;
@@ -8,11 +9,6 @@ const FLOAT64_MAX = Number.MAX_VALUE;
 
 export function isPlainObject(value: unknown): value is JsonSchemaNode {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-/** True if `format` is one Zod 4 writes its own regex for, so a top-level `pattern` beside it is Zod's. */
-export function hasZodPatternFormat(node: JsonSchemaNode): boolean {
-  return typeof node.format === 'string' && zodPatternFormats().has(node.format);
 }
 
 /**
@@ -34,7 +30,7 @@ export function classifyStringPatterns(node: JsonSchemaNode): { formats: string[
     else if (!regexes.includes(pattern)) regexes.push(pattern);
   };
   if (typeof node.format === 'string') addFormat(node.format);
-  if (typeof node.pattern === 'string' && !hasZodPatternFormat(node)) consider(node.pattern);
+  if (typeof node.pattern === 'string') consider(node.pattern);
   if (Array.isArray(node.allOf)) {
     for (const part of node.allOf) {
       if (isPlainObject(part) && typeof part.pattern === 'string') consider(part.pattern);
@@ -72,8 +68,8 @@ export function extractRules(node: JsonSchemaNode): string[] {
 
 export function resolveRefName(ref: string): string {
   if (ref === '#') return 'self';
-  const idx = ref.lastIndexOf('/');
-  return idx >= 0 ? ref.slice(idx + 1) : ref;
+  const name = /^#\/(?:\$defs|definitions)\/([^/]*)$/.exec(ref)?.[1];
+  return name === undefined ? ref : name.replaceAll('~1', '/').replaceAll('~0', '~');
 }
 
 /**
@@ -85,7 +81,7 @@ export function analyzeLocalDefs(root: JsonSchemaNode): {
   refCounts: Map<string, number>;
   cyclicDefs: Set<string>;
 } {
-  const defs: Record<string, JsonSchemaNode> = {};
+  const defs: Record<string, JsonSchemaNode> = Object.create(null);
   const rawDefs = isPlainObject(root.$defs)
     ? root.$defs
     : isPlainObject(root.definitions)
@@ -240,8 +236,7 @@ export function formatNumericBounds(node: JsonSchemaNode): string | null {
   const side = (inclusive: 'minimum' | 'maximum', exclusive: string, sign: 1 | -1) => {
     const closed = isZodDefaultBound(node, inclusive) ? undefined : node[inclusive];
     const open = node[exclusive];
-    const excludes =
-      typeof open === 'number' && (typeof closed !== 'number' || open * sign >= closed * sign);
+    const excludes = typeof open === 'number' && (typeof closed !== 'number' || open * sign >= closed * sign);
     if (excludes) return { value: open, open: true };
     return typeof closed === 'number' ? { value: closed, open: false } : null;
   };
@@ -337,6 +332,10 @@ const ALWAYS_STRIP_KEYS = new Set(['$schema', '$id', 'title', '$defs', 'definiti
 
 function widenToNullable(node: JsonSchemaNode): JsonSchemaNode {
   const copy = { ...node };
+  if (copy.const !== undefined && copy.const !== null) {
+    copy.enum = [copy.const, null];
+    delete copy.const;
+  }
   if (typeof copy.type === 'string') {
     if (copy.type !== 'null') {
       copy.type = [copy.type, 'null'];
@@ -368,10 +367,7 @@ function widenToNullable(node: JsonSchemaNode): JsonSchemaNode {
   return { anyOf: [copy, { type: 'null' }] };
 }
 
-function mergeCollidingFlatProperty(
-  existing: JsonSchemaNode,
-  incoming: JsonSchemaNode,
-): JsonSchemaNode {
+function mergeCollidingFlatProperty(existing: JsonSchemaNode, incoming: JsonSchemaNode): JsonSchemaNode {
   const toTypes = (n: JsonSchemaNode): string[] | null =>
     typeof n.type === 'string'
       ? [n.type]
@@ -423,17 +419,15 @@ function summarizeBranchFields(branch: JsonSchemaNode, discKey: string): string 
 
 /**
  * Simplifies a Draft-07 or Draft 2020-12 JSON Schema into a protocol-valid Lean JSON Schema
- * (or CFG-safe OpenAI Structured Outputs schema when `mode: 'strict'`).
+ * (or a closed, all-required projection for fixed objects in strict mode).
  *
  * Uses cost-aware `$ref` inlining: single-use or tiny non-cyclic `$defs` are inlined, while
  * multi-referenced shared `$defs` are simplified in place and retained in `$defs` so schemas
  * never expand on DAGs.
  */
-export function simplifyJsonSchema(
-  root: JsonSchemaNode,
-  options: SimplifyOptions = {},
-): JsonSchemaNode {
+export function simplifyJsonSchema(root: JsonSchemaNode, options: SimplifyOptions = {}): JsonSchemaNode {
   const mode = options.mode ?? 'lean';
+  if (mode === 'preserve') return preserveSchema(root);
   const isStrict = mode === 'strict';
   const preserveStrict = isStrict || (options.preserveStrict ?? false);
   const flattenDiscriminated = !isStrict && (options.flattenDiscriminatedUnions ?? false);
@@ -472,6 +466,7 @@ export function simplifyJsonSchema(
         Object.keys(siblings).length > 0 ? { ...out, ...walk(siblings, seenRefs) } : out;
       if (ref === '#') return besideRef({ $ref: '#' });
 
+      if (!ref.startsWith(`#/${defsKey}/`)) return besideRef({ $ref: ref });
       const refName = resolveRefName(ref);
       const target = defs[refName];
       if (!target) return besideRef({ $ref: ref }); // not defined here: keep it as is
@@ -481,113 +476,122 @@ export function simplifyJsonSchema(
       }
       if (hoistedDefs.has(refName)) {
         usedHoistedDefs.add(refName);
-        return besideRef({ $ref: `#/${defsKey}/${defRenameMap.get(refName) ?? refName}` });
+        return besideRef({ $ref: shortenDefNames ? `#/${defsKey}/${defRenameMap.get(refName)}` : ref });
       }
       const nextSeen = new Set(seenRefs);
       nextSeen.add(refName);
+      // Sibling assertions are conjunctive. A shallow merge would overwrite the target.
+      if (
+        Object.keys(siblings).some(
+          (key) => Object.hasOwn(target, key) && !['description', 'title', 'default'].includes(key),
+        )
+      ) {
+        return { allOf: [walk(target, nextSeen), walk(siblings, seenRefs)] };
+      }
       return walk({ ...target, ...siblings }, nextSeen);
     }
 
-    // 2. Smart allOf handling: primitive allOf vs object intersection allOf
-    if (Array.isArray(node.allOf)) {
-      const rawParts = node.allOf.filter(isPlainObject);
-      const isPrimitiveAllOf = typeof node.type === 'string' && node.type !== 'object';
-
-      // Primitive allOf (Zod 4 `.regex()` on a format or a second `.regex()`): when bounds fold,
-      // the general walk below reads the parts through collectBoundHints.
-      if (isPrimitiveAllOf && !foldBounds) {
-        const { formats, regexes } = classifyStringPatterns(node);
-        const stripped: JsonSchemaNode = { ...node };
-        delete stripped.allOf;
-        const base = walk(stripped, seenRefs);
-        if (base.format === undefined && formats.length > 0) base.format = formats[0];
-        const extras: JsonSchemaNode[] = regexes
-          .filter((regex) => regex !== base.pattern)
-          .map((regex) => ({ pattern: regex }));
-        for (const { pattern: _pattern, ...rest } of rawParts) {
-          if (Object.keys(rest).length > 0) extras.push(walk(rest, seenRefs));
-        }
-        const [only] = extras;
-        const onlyPattern =
-          extras.length === 1 && only && Object.keys(only).length === 1 ? only.pattern : undefined;
-        if (typeof onlyPattern === 'string' && base.pattern === undefined) {
-          base.pattern = onlyPattern;
-        } else if (extras.length > 0) {
-          base.allOf = extras;
-        }
-        return base;
+    // Only absorb pure constraint groups. Other intersections must keep every operand.
+    const primitiveHints =
+      Array.isArray(node.allOf) &&
+      typeof node.type === 'string' &&
+      node.type !== 'object' &&
+      node.allOf.every(
+        (part) => isPlainObject(part) && Object.keys(part).every((key) => FOLDED_BOUND_KEYS.has(key)),
+      );
+    if (Array.isArray(node.allOf) && primitiveHints && !foldBounds) {
+      const { formats, regexes } = classifyStringPatterns(node);
+      const { allOf: parts, ...rest } = node;
+      const base = walk(rest, seenRefs);
+      if (formats.length > 0) base.format = formats[0];
+      const extras: JsonSchemaNode[] = [
+        ...formats.slice(1).map((format) => ({ format })),
+        ...regexes.filter((regex) => regex !== base.pattern).map((pattern) => ({ pattern })),
+      ];
+      for (const { pattern: _pattern, ...other } of parts as JsonSchemaNode[]) {
+        if (Object.keys(other).length > 0) extras.push(walk(other, seenRefs));
       }
+      if (extras.length === 1 && typeof extras[0]?.pattern === 'string' && base.pattern === undefined) {
+        base.pattern = extras[0].pattern;
+      } else if (extras.length > 0) base.allOf = extras;
+      return base;
+    }
 
-      if (!isPrimitiveAllOf) {
-        // Object intersection allOf
-        const mergedProps: Record<string, JsonSchemaNode> = {};
-        const mergedRequired = new Set<string>();
-        const mergedRules: string[] = [...extractRules(node)];
-        let strictFlag = node.additionalProperties === false;
-
-        for (const part of rawParts) {
-          const walkedPart = walk(part, seenRefs);
-          if (isPlainObject(walkedPart.properties)) {
-            for (const [pk, pv] of Object.entries(walkedPart.properties)) {
-              if (isPlainObject(pv)) mergedProps[pk] = pv;
-            }
+    if (Array.isArray(node.allOf) && node.allOf.length > 0) {
+      const { allOf, ...outer } = node;
+      const required = new Set<string>();
+      const properties: JsonSchemaNode = Object.create(null);
+      const mergeable =
+        Object.keys(outer).every((k) =>
+          ['type', 'description', 'rule', 'rules', '$schema', '$defs', 'definitions', 'title'].includes(k),
+        ) &&
+        (outer.type === undefined || outer.type === 'object') &&
+        allOf.every((part) => {
+          if (
+            !isPlainObject(part) ||
+            part.type !== 'object' ||
+            !isPlainObject(part.properties) ||
+            Object.keys(part).some(
+              (k) => !['type', 'properties', 'required', 'additionalProperties'].includes(k),
+            ) ||
+            (part.additionalProperties !== undefined &&
+              part.additionalProperties !== true &&
+              (part.additionalProperties !== false || preserveStrict))
+          )
+            return false;
+          for (const [key, prop] of Object.entries(part.properties)) {
+            if (Object.hasOwn(properties, key)) return false;
+            properties[key] = prop;
           }
-          if (Array.isArray(walkedPart.required)) {
-            for (const reqKey of walkedPart.required) {
-              if (typeof reqKey === 'string') mergedRequired.add(reqKey);
-            }
-          }
-          if (walkedPart.additionalProperties === false) strictFlag = true;
-        }
-
-        const mergedObj: JsonSchemaNode = {
-          type: 'object',
-          properties: mergedProps,
-        };
-        if (mergedRequired.size > 0) {
-          mergedObj.required = [...mergedRequired];
-        }
-        if (preserveStrict && (isStrict || strictFlag)) {
-          mergedObj.additionalProperties = false;
-        }
-        const descParts: string[] = [];
-        if (typeof node.description === 'string' && node.description.trim()) {
-          descParts.push(node.description.trim());
-        }
-        for (const r of mergedRules) descParts.push(`rule:${r}`);
-        if (descParts.length > 0) {
-          mergedObj.description = descParts.join(' ');
-        }
-        return applyStrictObjectRules(mergedObj, isStrict);
-      }
+          if (Array.isArray(part.required)) for (const key of part.required) required.add(key);
+          return true;
+        });
+      if (mergeable)
+        return walk(
+          { ...outer, type: 'object', properties, ...(required.size ? { required: [...required] } : {}) },
+          seenRefs,
+        );
     }
 
     // 3. Collapse 2-branch nullable anyOf / oneOf
     const unionKey = Array.isArray(node.anyOf) ? 'anyOf' : Array.isArray(node.oneOf) ? 'oneOf' : null;
     if (unionKey) {
       const branches = node[unionKey] as unknown[];
-      if (branches.length === 2) {
-        const nullBranch = branches.find((b) => isPlainObject(b) && b.type === 'null');
-        const mainBranch = branches.find((b) => isPlainObject(b) && b.type !== 'null');
-        if (nullBranch && isPlainObject(mainBranch)) {
-          const cleaned = walk(mainBranch, seenRefs);
-          if (typeof cleaned.type === 'string') {
-            cleaned.type = [cleaned.type, 'null'];
-            if (Array.isArray(cleaned.enum) && !cleaned.enum.includes(null)) {
-              cleaned.enum = [...cleaned.enum, null];
-            }
-            const outerHints = foldBounds ? collectBoundHints(node) : [];
-            const baseDesc =
-              typeof node.description === 'string' && node.description.trim()
-                ? node.description.trim()
-                : typeof cleaned.description === 'string'
-                  ? cleaned.description
-                  : '';
-            if (outerHints.length > 0 || baseDesc) {
-              cleaned.description = joinDescriptionWithHints(baseDesc, outerHints);
-            }
-            return cleaned;
-          }
+      if (
+        branches.length === 2 &&
+        Object.keys(node).every((k) =>
+          [
+            unionKey,
+            '$schema',
+            '$defs',
+            'definitions',
+            'title',
+            'description',
+            'default',
+            'rule',
+            'rules',
+          ].includes(k),
+        )
+      ) {
+        const bareNull = branches.find(
+          (b) => isPlainObject(b) && b.type === 'null' && Object.keys(b).length === 1,
+        );
+        const main = branches.find((b) => isPlainObject(b) && b.type !== 'null');
+        if (
+          bareNull &&
+          isPlainObject(main) &&
+          typeof main.type === 'string' &&
+          !['allOf', 'anyOf', 'oneOf', 'not', '$ref', 'if'].some((k) => k in main)
+        ) {
+          const { [unionKey]: _union, ...annotations } = node;
+          const inner = widenToNullable(walk(main, seenRefs));
+          const outer = walk(annotations, seenRefs);
+          const descriptions = [outer.description, inner.description].filter(Boolean);
+          return {
+            ...inner,
+            ...outer,
+            ...(descriptions.length > 1 ? { description: descriptions.join(' — ') } : {}),
+          };
         }
       }
 
@@ -611,8 +615,9 @@ export function simplifyJsonSchema(
             if (isPlainObject(walkedBranch.properties)) {
               for (const [pk, pv] of Object.entries(walkedBranch.properties)) {
                 if (pk === discInfo.discriminator || !isPlainObject(pv)) continue;
-                flatProps[pk] =
-                  pk in flatProps ? mergeCollidingFlatProperty(flatProps[pk]!, pv) : pv;
+                flatProps[pk] = Object.hasOwn(flatProps, pk)
+                  ? mergeCollidingFlatProperty(flatProps[pk]!, pv)
+                  : pv;
               }
             }
           }
@@ -634,19 +639,22 @@ export function simplifyJsonSchema(
     }
 
     // 5. General node walk + bound folding + noise stripping
-    const hints = foldBounds ? collectBoundHints(node) : [];
-    const hasBuiltinFormat = hasZodPatternFormat(node);
-    const isPrimitiveAllOf =
-      Array.isArray(node.allOf) && typeof node.type === 'string' && node.type !== 'object';
+    const hints = foldBounds
+      ? collectBoundHints(!primitiveHints && node.allOf ? { ...node, allOf: undefined } : node)
+      : [];
+    const hasBuiltinFormat =
+      typeof node.pattern === 'string' &&
+      typeof node.format === 'string' &&
+      zodBuiltinPatterns().get(node.pattern) === node.format;
 
-    const out: JsonSchemaNode = {};
+    const out: JsonSchemaNode = Object.create(null);
 
     for (const [k, v] of Object.entries(node)) {
       if (ALWAYS_STRIP_KEYS.has(k)) continue;
       if (foldBounds && FOLDED_BOUND_KEYS.has(k)) continue;
       if ((k === 'minimum' || k === 'maximum') && isZodDefaultBound(node, k)) continue;
       if (hasBuiltinFormat && k === 'pattern') continue;
-      if (isPrimitiveAllOf && k === 'allOf') continue; // folded into description by collectBoundHints
+      if (primitiveHints && k === 'allOf') continue; // folded into description by collectBoundHints
 
       if (k === 'additionalProperties') {
         if (v === false) {
@@ -659,19 +667,32 @@ export function simplifyJsonSchema(
         continue;
       }
 
-      if (k === 'properties' && isPlainObject(v)) {
-        const nextProps: Record<string, JsonSchemaNode> = {};
+      if (['properties', 'patternProperties', 'dependentSchemas'].includes(k) && isPlainObject(v)) {
+        const nextProps: Record<string, JsonSchemaNode> = Object.create(null);
         for (const [pk, pv] of Object.entries(v)) {
           nextProps[pk] = isPlainObject(pv) ? walk(pv, seenRefs) : (pv as JsonSchemaNode);
         }
-        out.properties = nextProps;
-      } else if (k === 'items') {
+        out[k] = nextProps;
+      } else if (
+        [
+          'items',
+          'additionalItems',
+          'contains',
+          'not',
+          'if',
+          'then',
+          'else',
+          'unevaluatedProperties',
+          'unevaluatedItems',
+          'contentSchema',
+        ].includes(k)
+      ) {
         if (isPlainObject(v)) {
-          out.items = walk(v, seenRefs);
+          out[k] = walk(v, seenRefs);
         } else if (Array.isArray(v)) {
-          out.items = v.map((item) => (isPlainObject(item) ? walk(item, seenRefs) : item));
+          out[k] = v.map((item) => (isPlainObject(item) ? walk(item, seenRefs) : item));
         } else {
-          out.items = v;
+          out[k] = v;
         }
       } else if (k === 'prefixItems' && Array.isArray(v)) {
         out.prefixItems = v.map((item) => (isPlainObject(item) ? walk(item, seenRefs) : item));
@@ -682,7 +703,7 @@ export function simplifyJsonSchema(
         if (!(nameKeys.length === 1 && walkedNames.type === 'string')) {
           out.propertyNames = walkedNames;
         }
-      } else if ((k === 'anyOf' || k === 'oneOf') && Array.isArray(v)) {
+      } else if ((k === 'anyOf' || k === 'oneOf' || k === 'allOf') && Array.isArray(v)) {
         out[k] = v.map((item) => (isPlainObject(item) ? walk(item, seenRefs) : item));
       } else if (k === 'description') {
         continue;
@@ -703,7 +724,7 @@ export function simplifyJsonSchema(
 
   // Emit simplified retained $defs (iterating to fixed point in case a hoisted def references another)
   if (usedHoistedDefs.size > 0) {
-    const outDefs: Record<string, JsonSchemaNode> = {};
+    const outDefs: Record<string, JsonSchemaNode> = Object.create(null);
     const processed = new Set<string>();
     for (const name of usedHoistedDefs) {
       if (processed.has(name)) continue;
@@ -724,17 +745,21 @@ function applyStrictObjectRules(node: JsonSchemaNode, isStrict: boolean): JsonSc
 
   const props = node.properties as Record<string, JsonSchemaNode>;
   const reqSet = new Set<string>(
-    Array.isArray(node.required)
-      ? node.required.filter((x): x is string => typeof x === 'string')
-      : [],
+    Array.isArray(node.required) ? node.required.filter((x): x is string => typeof x === 'string') : [],
   );
 
-  const nextProps: Record<string, JsonSchemaNode> = {};
+  const nextProps: Record<string, JsonSchemaNode> = Object.create(null);
   const allKeys = Object.keys(props);
 
   for (const key of allKeys) {
     const prop = props[key]!;
-    nextProps[key] = reqSet.has(key) ? prop : widenToNullable(prop);
+    nextProps[key] = reqSet.has(key)
+      ? prop
+      : isPlainObject(prop)
+        ? widenToNullable(prop)
+        : prop
+          ? prop
+          : { type: 'null' };
   }
 
   return {
@@ -745,80 +770,97 @@ function applyStrictObjectRules(node: JsonSchemaNode, isStrict: boolean): JsonSc
   };
 }
 
-function schemaAdmitsNull(node: JsonSchemaNode, defs: Record<string, JsonSchemaNode>): boolean {
-  const resolved = resolveRefTarget(node, defs);
-  if (resolved.type === 'null') return true;
-  if (Array.isArray(resolved.type) && resolved.type.includes('null')) return true;
-  if (Array.isArray(resolved.enum) && resolved.enum.includes(null)) return true;
-  for (const key of ['anyOf', 'oneOf'] as const) {
-    const branches = resolved[key];
-    if (
-      Array.isArray(branches) &&
-      branches.some((b) => isPlainObject(b) && schemaAdmitsNull(b, defs))
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function resolveRefTarget(
-  node: JsonSchemaNode,
-  defs: Record<string, JsonSchemaNode>,
-  seen = new Set<string>(),
-): JsonSchemaNode {
-  if (typeof node.$ref === 'string') {
-    const refName = resolveRefName(node.$ref);
-    if (refName && !seen.has(refName) && isPlainObject(defs[refName])) {
-      seen.add(refName);
-      return resolveRefTarget(defs[refName], defs, seen);
-    }
-  }
-  return node;
-}
-
 /**
- * Normalizes a payload produced under OpenAI Structured Outputs (`mode: 'strict'`), where
- * every optional/defaulted property was widened to `T | null` and added to `required`.
- * Omits `null` on optional properties whose original Zod schema does not accept `null`,
- * so `.optional()` and `.default(...)` work seamlessly at runtime.
+ * Remove only optional null placeholders. Choose a union branch only when the
+ * wire type or tag identifies it uniquely. Never probe a Zod predicate here:
+ * a refinement, transform or default factory can have side effects.
  */
 export function stripStrictNulls(rawRoot: JsonSchemaNode, payload: unknown): unknown {
-  const defs: Record<string, JsonSchemaNode> = isPlainObject(rawRoot.$defs)
-    ? (rawRoot.$defs as Record<string, JsonSchemaNode>)
-    : isPlainObject(rawRoot.definitions)
-      ? (rawRoot.definitions as Record<string, JsonSchemaNode>)
-      : {};
+  const defs = isPlainObject(rawRoot.$defs) ? rawRoot.$defs : rawRoot.definitions;
 
-  function clean(schemaNode: JsonSchemaNode, value: unknown): unknown {
-    const node = resolveRefTarget(schemaNode, defs);
-    if (Array.isArray(value)) {
-      const itemSchema = isPlainObject(node.items) ? node.items : null;
-      return itemSchema ? value.map((item) => clean(itemSchema, item)) : value;
+  function resolve(node: JsonSchemaNode): JsonSchemaNode {
+    const seen = new Set<JsonSchemaNode>();
+    while (typeof node.$ref === 'string' && !seen.has(node)) {
+      seen.add(node);
+      const name = resolveRefName(node.$ref);
+      const target =
+        node.$ref === '#'
+          ? rawRoot
+          : isPlainObject(defs) && Object.hasOwn(defs, name)
+            ? defs[name]
+            : undefined;
+      if (!isPlainObject(target)) break;
+      node = target;
     }
-    if (!isPlainObject(value)) return value;
-
-    const props = isPlainObject(node.properties)
-      ? (node.properties as Record<string, JsonSchemaNode>)
-      : null;
-    if (!props) return value;
-
-    const reqSet = new Set<string>(
-      Array.isArray(node.required)
-        ? node.required.filter((x): x is string => typeof x === 'string')
-        : [],
-    );
-
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) {
-      const propSchema = props[k];
-      if (v === null && propSchema && !reqSet.has(k) && !schemaAdmitsNull(propSchema, defs)) {
-        continue;
-      }
-      out[k] = propSchema ? clean(propSchema, v) : v;
-    }
-    return out;
+    return node;
   }
 
+  function admitsNull(schema: JsonSchemaNode, seen = new Set<JsonSchemaNode>()): boolean {
+    const node = resolve(schema);
+    if (seen.has(node)) return true;
+    seen.add(node);
+    if (node.const !== undefined) return node.const === null;
+    if (Array.isArray(node.enum)) return node.enum.includes(null);
+    if (typeof node.type === 'string') return node.type === 'null';
+    if (Array.isArray(node.type)) return node.type.includes('null');
+    const branches = node.anyOf ?? node.oneOf;
+    if (Array.isArray(branches))
+      return branches.some((b) => isPlainObject(b) && admitsNull(b, new Set(seen)));
+    if (Array.isArray(node.allOf))
+      return node.allOf.every((b) => isPlainObject(b) && admitsNull(b, new Set(seen)));
+    // Unconstrained schemas (unknown, any, runtime-only checks) may accept null.
+    return !isPlainObject(node.not);
+  }
+
+  function clean(schema: JsonSchemaNode, value: unknown): unknown {
+    if (value === null || typeof value !== 'object') return value;
+    let node = resolve(schema);
+    const seen = new Set<JsonSchemaNode>();
+    while (Array.isArray(node.anyOf ?? node.oneOf)) {
+      if (seen.has(node)) return value;
+      seen.add(node);
+      const branches = (node.anyOf ?? node.oneOf) as unknown[];
+      const type = Array.isArray(value) ? 'array' : 'object';
+      const candidates = branches
+        .filter(isPlainObject)
+        .map(resolve)
+        .filter(
+          (b) => b.type === undefined || b.type === type || (Array.isArray(b.type) && b.type.includes(type)),
+        );
+      const disc = detectDiscriminatedUnion(candidates);
+      const selected =
+        disc && isPlainObject(value)
+          ? disc.branches.find((b) => b.tag === value[disc.discriminator])?.schema
+          : candidates.length === 1
+            ? candidates[0]
+            : undefined;
+      if (!selected) return value;
+      node = selected;
+    }
+    if (Array.isArray(value)) {
+      const prefix = Array.isArray(node.prefixItems)
+        ? node.prefixItems
+        : Array.isArray(node.items)
+          ? node.items
+          : [];
+      const rest = Array.isArray(node.items) ? node.additionalItems : node.items;
+      return value.map((item, i) => {
+        const child = prefix[i] ?? rest;
+        return isPlainObject(child) ? clean(child, item) : item;
+      });
+    }
+    const props = isPlainObject(node.properties) ? node.properties : {};
+    if (!node.properties && !isPlainObject(node.additionalProperties)) return value;
+    const required = new Set(Array.isArray(node.required) ? node.required : []);
+    const entries: [string, unknown][] = [];
+    for (const [key, item] of Object.entries(value)) {
+      const declared = Object.hasOwn(props, key);
+      const child = declared ? props[key] : node.additionalProperties;
+      if (declared && item === null && !required.has(key) && isPlainObject(child) && !admitsNull(child))
+        continue;
+      entries.push([key, isPlainObject(child) ? clean(child, item) : item]);
+    }
+    return Object.fromEntries(entries);
+  }
   return clean(rawRoot, payload);
 }

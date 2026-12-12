@@ -38,7 +38,7 @@ fn every_misuse_shape_gets_a_one_line_repair() {
         (
             "localSearch",
             json_fixture(r#"{"queries": [{"path": "src", "matchString": ["x"]}]}"#),
-            r#"queries.0: localSearch takes one field, rgCommand: its whole query as one command: send {"rgCommand":"rg -i x src"}."#,
+            r#"queries.0: localSearch takes its whole query as one command, rgCommand: send {"rgCommand":"rg -i x src"}."#,
         ),
         (
             "ghSearchCode",
@@ -70,7 +70,12 @@ fn every_misuse_shape_gets_a_one_line_repair() {
         (
             "localSearch",
             json_fixture(r#"{"queries": [{"rgCommand": "rg x", "serchText": "x"}]}"#),
-            "Unknown field 'serchText' in queries[0]. Allowed fields: rgCommand.",
+            "Unknown field 'serchText' in queries[0]. Allowed fields: rgCommand, minify.",
+        ),
+        (
+            "localSearch",
+            json_fixture(r#"{"queries": [{"rgCommand": "rg x", "minfy": true}]}"#),
+            "Unknown field 'minfy' in queries[0]; use 'minify'.",
         ),
         (
             "localSearch",

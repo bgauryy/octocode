@@ -491,9 +491,9 @@ pub enum PatternSyntax {
 
 impl PatternSyntax {
     /// The query field and value that select this syntax, as a hint tells
-    /// the caller to send them (`regexEngine:"rust"`): `localSearch` and
-    /// `localFetch` name it alike, and every message that suggests another
-    /// engine spells it here.
+    /// the caller of a file read to send them (`regexEngine:"rust"`): every
+    /// message that suggests another engine there spells it here.
+    /// `localSearch` takes one command, so its messages name the `-P` flag.
     #[must_use]
     pub const fn as_query(self) -> &'static str {
         match self {

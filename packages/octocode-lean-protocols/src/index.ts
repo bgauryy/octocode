@@ -1,4 +1,4 @@
-export { createLeanTool, toLeanSchema, validateProtocol } from './runtime.js';
+export { createLeanTool, toLeanSchema, validateProtocol, validateProtocolAsync } from './runtime.js';
 export { toLeanZod, withLeanProtocols } from './mcp.js';
 export { renderSignature, SIGNATURE_LEGEND, signatureLegend } from './signature.js';
 export { simplifyJsonSchema } from './simplify.js';
@@ -20,4 +20,5 @@ export type {
   ValidateOptions,
   ValidationIssue,
   ValidationResult,
+  ZodProjectionOptions,
 } from './types.js';

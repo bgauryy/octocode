@@ -1,5 +1,8 @@
+use super::answers::check;
 use super::sample::{placeholder, sample, sampled, schemas_at};
-use super::{ContractValidationError, ValidationIssue, query_label, sibling_requirement, switches};
+use super::{
+    ContractValidationError, Keeping, ValidationIssue, query_label, sibling_requirement, switches,
+};
 use serde_json::Value;
 
 /// Projects transport-neutral validation issues into the stable tool-error
@@ -8,6 +11,7 @@ use serde_json::Value;
 /// receives the same cause and repair guidance.
 #[must_use]
 pub fn format_input_error(tool_name: &str, error: &ContractValidationError, sent: &Value) -> Value {
+    let _answers = Keeping::enter();
     // A request field inside a row explains every other issue of that row
     // (the row lacks its own fields because it was never a row).
     let misplaced = error
@@ -144,8 +148,8 @@ pub fn format_input_error(tool_name: &str, error: &ContractValidationError, sent
             Some(Renamed {
                 request: Some(request),
                 ..
-            }) => match super::validate(tool_name, request.clone()) {
-                Ok(_) => vec![format!("{EXAMPLE}{request}")],
+            }) => match check(tool_name, &request) {
+                Ok(()) => vec![format!("{EXAMPLE}{request}")],
                 // What else the row gets wrong, in the renamed row's terms.
                 Err(rest) => call_reference(tool_name, sent_row(&rest, &request).as_ref()),
             },
@@ -236,7 +240,7 @@ fn moved_items_example(
             && !state.is_some_and(|state| state.contains(name))
     });
     let request = serde_json::json!({ "queries": [row] });
-    super::validate(tool_name, request.clone()).ok()?;
+    check(tool_name, &request).ok()?;
     Some(format!("{EXAMPLE}{request}"))
 }
 
@@ -288,7 +292,7 @@ fn merged_state_example(tool: &str, sent: &Value, issue: &ValidationIssue) -> Op
         .as_object_mut()?
         .shift_remove("state");
     let request = serde_json::json!({ "queries": [row] });
-    super::validate(tool, request.clone()).ok()?;
+    check(tool, &request).ok()?;
     Some(format!("{EXAMPLE}{request}"))
 }
 
@@ -381,11 +385,11 @@ fn renamed_row(tool_name: &str, error: &ContractValidationError, sent: &Value) -
         let place = [holder, std::slice::from_ref(&meant)].concat();
         let at = crate::json_pointer::of(holder);
         if let Some(value) = shown.pointer(&at).and_then(|held| held.get(field)).cloned() {
-            let stands = |candidate: &Value| match super::validate(
+            let stands = |candidate: &Value| match check(
                 tool_name,
-                serde_json::json!({ "queries": [candidate] }),
+                &serde_json::json!({ "queries": [candidate] }),
             ) {
-                Ok(_) => true,
+                Ok(()) => true,
                 Err(error) => !error.issues.iter().any(|issue| {
                     issue
                         .path
@@ -635,7 +639,7 @@ fn open_choice(tool_name: &str, rejected: &Rejected<'_>, example: &Value) -> Opt
                 .filter(|literal| {
                     let mut row = example.clone();
                     row[field.as_str()] = (*literal).clone();
-                    super::validate(tool_name, serde_json::json!({ "queries": [row] })).is_ok()
+                    check(tool_name, &serde_json::json!({ "queries": [row] })).is_ok()
                 })
                 .filter_map(Value::as_str)
                 .collect::<Vec<_>>();
@@ -746,7 +750,7 @@ fn question_example(row: &serde_json::Map<String, Value>, questions: &Value) -> 
     let mut retry = row.clone();
     retry.insert("questions".into(), Value::Object(named));
     let request = serde_json::json!({"queries":[retry]});
-    super::validate("clasify", request.clone()).ok()?;
+    check("clasify", &request).ok()?;
     Some(format!("{EXAMPLE}{request}"))
 }
 
@@ -784,7 +788,7 @@ fn with_missing_fields(tool_name: &str, rejected: &Rejected<'_>) -> Option<Value
         shown.insert(field.clone(), value);
     }
     let accepted = |row: &serde_json::Map<String, Value>| {
-        super::validate(tool_name, serde_json::json!({ "queries": [row] })).is_ok()
+        check(tool_name, &serde_json::json!({ "queries": [row] })).is_ok()
     };
     if !accepted(&shown) {
         return None;
@@ -843,7 +847,7 @@ fn relocated_row(tool_name: &str, rejected: &Rejected<'_>) -> Option<Value> {
         }
     }
     let accepted = |row: &serde_json::Map<String, Value>| {
-        super::validate(tool_name, serde_json::json!({ "queries": [row] })).is_ok()
+        check(tool_name, &serde_json::json!({ "queries": [row] })).is_ok()
     };
     for (owner, members) in owned {
         let members = Value::Object(members);
@@ -881,7 +885,7 @@ fn switched_row(tool_name: &str, rejected: &Rejected<'_>) -> Option<Value> {
         shown.insert(selector.clone(), literal.clone());
     }
     let issues = |row: &serde_json::Map<String, Value>| {
-        super::validate(tool_name, serde_json::json!({ "queries": [row] }))
+        check(tool_name, &serde_json::json!({ "queries": [row] }))
             .err()
             .map_or(0, |error| error.issues.len())
     };
@@ -1132,7 +1136,7 @@ fn in_row_terms(tool_name: &str, example: &Value, rejected: Option<&Rejected<'_>
         return example.clone();
     };
     let accepted = |candidate: &serde_json::Map<String, Value>| {
-        super::validate(tool_name, serde_json::json!({ "queries": [candidate] })).is_ok()
+        check(tool_name, &serde_json::json!({ "queries": [candidate] })).is_ok()
     };
     // A repository sent as one value names both fields the example sets.
     let named = named_repository(row);
@@ -2425,9 +2429,8 @@ fn authored_row_fields(tool_name: &str) -> Vec<String> {
     let Some(tool) = crate::id::ToolId::from_name(tool_name) else {
         return Vec::new();
     };
-    // A tool that takes its query as one text: callers author that field.
-    if let Some(field) = crate::contracts::text_query::field(tool) {
-        return vec![field.to_owned()];
+    if let Some(fields) = crate::contracts::text_query::authored(tool) {
+        return fields;
     }
     let Ok(contract) = crate::contracts::tool_contract(tool) else {
         return Vec::new();

@@ -298,32 +298,16 @@ pub(super) fn on_every_tool(check: fn(&[Form], &mut Vec<String>)) {
 
 /// [`on_every_tool`] over these `forms`, a tool's together.
 pub(super) fn on_tools(forms: Vec<Form>, check: fn(&[Form], &mut Vec<String>)) {
-    let mut by_tool: Vec<Vec<Form>> = Vec::new();
-    for form in forms {
-        match by_tool.last_mut() {
-            Some(forms) if forms[0].tool == form.tool => forms.push(form),
-            _ => by_tool.push(vec![form]),
-        }
-    }
-    let wrong: Vec<String> = std::thread::scope(|scope| {
-        let running: Vec<_> = by_tool
-            .iter()
-            .map(|forms| {
-                scope.spawn(move || {
-                    let mut wrong = Vec::new();
-                    check(forms, &mut wrong);
-                    wrong
-                })
-            })
-            .collect();
-        running
-            .into_iter()
-            .flat_map(|tool| {
-                tool.join()
-                    .unwrap_or_else(|_| vec!["a tool's check panicked".to_owned()])
-            })
-            .collect()
-    });
+    let wrong = on_each_tool(
+        forms,
+        |form| form.tool,
+        |forms| {
+            let mut wrong = Vec::new();
+            check(&forms, &mut wrong);
+            wrong
+        },
+    )
+    .concat();
     assert!(
         wrong.is_empty(),
         "{} findings\n{}",
@@ -364,6 +348,7 @@ fn a_field_the_operation_does_not_take_never_widens_the_answer() {
                     wrong.push(format!("{} {field}: no value to send", form.named()));
                 }
             }
+            let (plain, _) = normalized_input(tool.as_str(), request(&form.row));
             let [refused, applied, moot, dropped] = counts.entry(form.named()).or_default();
             for (place, value) in all.iter().filter(|(place, _)| !own.contains_key(*place)) {
                 let path = place.path();
@@ -393,7 +378,6 @@ fn a_field_the_operation_does_not_take_never_widens_the_answer() {
                     continue;
                 }
                 let (input, notes) = normalized_input(tool.as_str(), request(&sent));
-                let (plain, _) = normalized_input(tool.as_str(), request(&form.row));
                 if input != plain || !issues(tool, &input).is_empty() {
                     wrong.push(format!("{tool:?} {sent} runs as {input}"));
                 }

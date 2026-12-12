@@ -43,14 +43,33 @@ describe('@octocodeai/octocode-core actual tool schemas (every tool core names)'
     expect(sigNoDescPct).toBeGreaterThan(72);
   });
 
-  it('produces valid OpenAI CFG-safe strict schemas for every tool', () => {
-    for (const [, tool] of entries) {
-      const strict = toLeanSchema(tool.schema, { json: { mode: 'strict' } });
-      expect(strict.json).toBeTypeOf('object');
-      if (strict.json.properties) {
-        expect(strict.json.additionalProperties).toBe(false);
-        expect(Array.isArray(strict.json.required)).toBe(true);
+  it('closes fixed objects and requires their keys through nested strict projections', () => {
+    // Traverse schema positions only. x-checks contains separate admission
+    // rules, and example values can themselves have a "properties" key.
+    function visit(value: unknown, path: string): number {
+      if (!value || typeof value !== 'object') return 0;
+      if (Array.isArray(value)) {
+        return value.reduce<number>((n, item, index) => n + visit(item, `${path}[${index}]`), 0);
       }
+      const node = value as Record<string, unknown>;
+      let count = 0;
+      for (const key of ['properties', '$defs', 'patternProperties']) {
+        const map = node[key];
+        if (!map || typeof map !== 'object') continue;
+        if (key === 'properties') {
+          expect(node.additionalProperties, path).toBe(false);
+          expect(node.required, path).toEqual(Object.keys(map));
+          count++;
+        }
+        for (const [name, child] of Object.entries(map)) count += visit(child, `${path}.${key}.${name}`);
+      }
+      for (const key of ['anyOf', 'allOf', 'oneOf', 'items', 'prefixItems', 'additionalProperties'])
+        count += visit(node[key], `${path}.${key}`);
+      return count;
+    }
+    for (const [name, tool] of entries) {
+      const strict = toLeanSchema(tool.schema, { json: { mode: 'strict' } });
+      expect(visit(strict.json, name), name).toBeGreaterThan(0);
     }
   });
 });

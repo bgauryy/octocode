@@ -76,7 +76,7 @@ fn invalid_patterns_and_deadlines_are_typed() {
     )
     .map(CappedSpans::into_spans);
     assert!(
-        matches!(&slow, Err(Pcre2RangesError::Unavailable(message)) if message.contains("deadline"))
+        matches!(&slow, Err(Pcre2RangesError::PatternLimit(message)) if message.contains("deadline"))
             || slow.as_ref().is_ok_and(|ranges| ranges.len() == 1 << 20),
         "{:?}",
         slow.as_ref().map(Vec::len)
@@ -88,6 +88,19 @@ fn invalid_patterns_and_deadlines_are_typed() {
         }
         std::thread::sleep(Duration::from_millis(25));
     }
+}
+
+/// A pattern that compiles and then hits PCRE2's matching limit is told from a
+/// scan that could not run: the caller changes the pattern.
+#[test]
+fn a_matching_limit_names_the_pattern_and_the_other_engine() {
+    let text = format!("{}b", "a".repeat(60_000));
+    let error = pcre2_find_ranges("(a+)+$", false, &text, 10).unwrap_err();
+    assert!(
+        matches!(&error, Pcre2RangesError::PatternLimit(message)
+            if message.contains("limit") && message.contains(PatternSyntax::Regex.as_query())),
+        "{error:?}"
+    );
 }
 
 /// A match a redaction's own placeholder makes is none, as on the Rust

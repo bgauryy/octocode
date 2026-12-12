@@ -158,15 +158,15 @@ async fn a_tree_page_fills_its_window_and_limit_caps_it() {
     );
 }
 
-/// A huge directory and a huge entry: 20,000 entries walk in pages bounded
-/// by the window, and an entry whose name alone is wider than the window is
+/// A long directory and a huge entry: 3,000 entries walk in some thirty pages
+/// bounded by the window (each page reads the whole tree), and an entry whose name alone is wider than the window is
 /// a page of its own (the response pager splits it), with every entry
 /// listed once and the pages continuing past it.
 #[tokio::test]
-async fn a_huge_listing_and_an_entry_wider_than_the_window_walk_once() {
+async fn a_long_listing_and_an_entry_wider_than_the_window_walk_once() {
     let server = server().await;
     let long = format!("{}.txt", "n".repeat(3_000));
-    let total = 20_000;
+    let total = 3_000;
     let tree = (0..total)
         .map(|n| format!("f{n:05}.rs"))
         .chain([long.clone()])
@@ -198,6 +198,7 @@ async fn a_huge_listing_and_an_entry_wider_than_the_window_walk_once() {
     unique.dedup();
     assert_eq!(unique.len(), total + 1, "a row listed twice");
     assert_eq!(pages[0]["pagination"]["total"], total + 1, "{}", pages[0]);
+    assert!(pages.len() > 10, "{} pages", pages.len());
     for page in &pages {
         let rows = listed_files(page);
         assert!(

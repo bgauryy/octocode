@@ -72,13 +72,13 @@ fn an_empty_text_that_narrows_never_goes_unsaid() {
                     .as_object_mut()
                     .expect("a row")
                     .shift_remove(place.name);
-                if held.is_some() && refusal(tool, &request(&without)).is_some() {
+                if held.is_some() && !runs(tool, &request(&without)) {
                     continue;
                 }
                 let sent = request(&with(&form.row, place.name, json!("")));
                 let (input, notes) = normalized_input(tool.as_str(), sent.clone());
                 // Refused, or a value its contract takes (a tree's root).
-                if refusal(tool, &input).is_some() || input["queries"][0][place.name] == "" {
+                if !runs(tool, &input) || input["queries"][0][place.name] == "" {
                     continue;
                 }
                 let dropped = format!("{} dropped", place.name);

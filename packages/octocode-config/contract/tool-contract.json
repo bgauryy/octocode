@@ -29757,7 +29757,7 @@
     "restart": "branch",
     "retry": "branch"
   },
-  "fingerprint": "3e9f0c01c2bfb719d29dfbca3a2e59bf9ff97d8ea2fca0f0eb2797f56e660d7a",
+  "fingerprint": "8682b8300dab2753b8076bc40ff128bb5024a7d62a4830dc48240d887a851a89",
   "limits": {
     "defaultReadContextLines": 0,
     "defaultResponseChars": 8000,
@@ -33464,7 +33464,7 @@
         {
           "example": {
             "keywords": [
-              "localSearch"
+              "ToolDefinition"
             ],
             "owner": "bgauryy",
             "repo": "octocode",

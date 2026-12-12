@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { JsonSchemaNode } from './types.js';
+import type { JsonSchemaNode, ZodProjectionOptions } from './types.js';
 
 /** Internal symbol linking a `toLeanZod()` wrapper back to its original unmodified Zod 4 schema. */
 export const ORIGINAL_ZOD_SCHEMA = Symbol.for('@octocodeai/octocode-lean-protocols/original-zod');
@@ -47,9 +47,33 @@ export function assertZod4Schema(schema: unknown): asserts schema is z.ZodType {
 
 /** Zod 4 string-format constructors whose JSON Schema carries a built-in `pattern`. */
 const FORMAT_CONSTRUCTORS = [
-  'email', 'uuid', 'uuidv4', 'uuidv6', 'uuidv7', 'guid', 'hostname', 'emoji', 'base64',
-  'base64url', 'hex', 'jwt', 'nanoid', 'cuid', 'cuid2', 'ulid', 'xid', 'ksuid', 'ipv4', 'ipv6',
-  'mac', 'cidrv4', 'cidrv6', 'e164',
+  'email',
+  'uuid',
+  'uuidv4',
+  'uuidv6',
+  'uuidv7',
+  'guid',
+  'hostname',
+  'emoji',
+  'base64',
+  'base64url',
+  'hex',
+  'jwt',
+  'nanoid',
+  'cuid',
+  'cuid2',
+  'ulid',
+  'xid',
+  'ksuid',
+  'ipv4',
+  'ipv6',
+  'mac',
+  'iban',
+  'creditCard',
+  'currencyCode',
+  'cidrv4',
+  'cidrv6',
+  'e164',
 ] as const;
 
 /** Precision values Zod 4 accepts for ISO times: `undefined` (any), `-1` (minutes), `0`–`9` digits. */
@@ -96,14 +120,6 @@ export function zodBuiltinPatterns(): ReadonlyMap<string, string> {
   return map;
 }
 
-let patternFormats: ReadonlySet<string> | undefined;
-
-/** Formats for which Zod 4 writes its own `pattern` next to `format`. */
-export function zodPatternFormats(): ReadonlySet<string> {
-  patternFormats ??= new Set(zodBuiltinPatterns().values());
-  return patternFormats;
-}
-
 /**
  * Extracts a JSON Schema from a Zod 4 schema using Zod 4's official `z.toJSONSchema()`.
  * Always unwraps `toLeanZod()` wrappers so stats and simplification start from the original
@@ -113,16 +129,15 @@ export function extractZod4JsonSchema(
   schema: z.ZodType,
   io: 'input' | 'output' = 'input',
   target?: string,
+  options: ZodProjectionOptions = {},
 ): JsonSchemaNode {
   assertZod4Schema(schema);
   const params: Parameters<typeof z.toJSONSchema>[1] = {
     io,
-    unrepresentable: 'any',
+    unrepresentable: options.unrepresentable ?? (options.mode === 'preserve' ? 'throw' : 'any'),
   };
   if (target) {
-    params.target = target as Parameters<typeof z.toJSONSchema>[1] extends { target?: infer T }
-      ? T
-      : never;
+    params.target = target as Parameters<typeof z.toJSONSchema>[1] extends { target?: infer T } ? T : never;
   }
   return z.toJSONSchema(unwrapLeanZod(schema), params);
 }

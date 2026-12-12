@@ -20,12 +20,10 @@ async fn github(
         .mount(&server)
         .await;
     let workspace = Workspace::new();
-    let persistent = workspace.persistent_cli();
-    let mut command = if resumable {
-        persistent.cli()
-    } else {
-        workspace.cli()
-    };
+    let persistent = resumable.then(|| workspace.persistent_cli());
+    let mut command = persistent
+        .as_ref()
+        .map_or_else(|| workspace.cli(), |persistent| persistent.cli());
     command
         .env("GITHUB_API_URL", format!("{}/api/v3", server.uri()))
         .env("GITHUB_TOKEN", &workspace.token);
@@ -50,18 +48,24 @@ async fn github(
 
 #[tokio::test]
 async fn github_failures_exit_by_failure_kind() {
-    assert_exit(&github(404, &[], true).await.2, 2);
-    assert_exit(&github(401, &[], true).await.2, 4);
-    let denied = github(403, &[], true).await;
-    assert_exit(&denied.2, 4);
-    assert_eq!(first_data(&denied.2)["errorCode"], "permissionDenied");
-    let limited = [
+    let limit = [
         ("x-ratelimit-remaining", "0"),
         ("x-ratelimit-reset", "4102444800"),
     ];
-    assert_exit(&github(403, &limited, true).await.2, 7);
+    // Each call has its own workspace and provider, so they run side by side.
+    let (missing, unauthorized, denied, limited, memory) = tokio::join!(
+        github(404, &[], true),
+        github(401, &[], true),
+        github(403, &[], true),
+        github(403, &limit, true),
+        github(403, &limit, false),
+    );
+    assert_exit(&missing.2, 2);
+    assert_exit(&unauthorized.2, 4);
+    assert_exit(&denied.2, 4);
+    assert_eq!(first_data(&denied.2)["errorCode"], "permissionDenied");
+    assert_exit(&limited.2, 7);
     // A retry is retained work too: a one-shot memory call cannot publish it.
-    let memory = github(403, &limited, false).await;
     assert_exit(&memory.2, 5);
     let error = json_output(&memory.2);
     assert_eq!(error["errorCode"], "executionFailed", "{error}");

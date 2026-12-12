@@ -511,3 +511,111 @@ fn a_catalog_with_no_available_tool_names_the_settings_to_check() {
         "{error}"
     );
 }
+
+#[test]
+fn a_single_tool_never_routes_to_an_unlisted_peer() {
+    let names = presentation_tools();
+    for name in names.iter().filter(|name| !name.starts_with("graph")) {
+        let listing = build(
+            presentation(),
+            &catalog(&[name], json!({"selection":false}), json!([])),
+        )
+        .expect("listing");
+        let description = listing.tools[0]["description"]
+            .as_str()
+            .expect("description");
+        for peer in names.iter().filter(|peer| *peer != name) {
+            assert!(
+                !description.contains(peer.as_str()),
+                "{name} sends the caller to {peer}: {description}"
+            );
+        }
+    }
+}
+
+#[test]
+fn clone_only_recommends_materialize_when_the_reader_is_available() {
+    let listing = build(
+        presentation(),
+        &catalog(
+            &["ghCloneRepo", "ghStructure"],
+            json!({"selection":false}),
+            json!([]),
+        ),
+    )
+    .expect("listing");
+    for tool in listing.tools {
+        assert!(
+            !tool["description"]
+                .as_str()
+                .expect("description")
+                .contains("materialize"),
+            "{tool}"
+        );
+    }
+}
+
+#[test]
+fn materialize_route_requires_storage_and_the_reader() {
+    let mut machine = catalog(
+        &["ghStructure", "localSearch", "localFetch"],
+        json!({}),
+        json!([]),
+    );
+    let has_route = |catalog: &Value| {
+        build(presentation(), catalog)
+            .expect("listing")
+            .instructions
+            .contains("materialize:true")
+    };
+    assert!(has_route(&machine));
+    machine["persistentStorage"] = json!(false);
+    assert!(!has_route(&machine));
+    assert!(!has_route(&catalog(
+        &["ghStructure", "localSearch"],
+        json!({}),
+        json!([])
+    )));
+}
+
+#[test]
+fn clasify_lists_only_the_readers_this_session_can_run() {
+    for enabled in [
+        vec!["clasify"],
+        vec!["clasify", "localSearch"],
+        vec!["clasify", "localFetch"],
+        vec!["clasify", "ghGetFileContent"],
+        vec!["clasify", "localFetch", "ghGetFileContent", "lspSearch"],
+    ] {
+        let listing =
+            build(presentation(), &catalog(&enabled, json!({}), json!([]))).expect("listing");
+        let tool = listing
+            .tools
+            .iter()
+            .find(|tool| tool["name"] == "clasify")
+            .expect("clasify");
+        let input = &tool["inputSchema"];
+        let fields = &input["properties"]["queries"]["items"]["properties"];
+        let local = enabled.contains(&"localFetch");
+        let files = local || enabled.contains(&"ghGetFileContent");
+        assert_eq!(fields.get("source").is_some(), enabled.len() > 1);
+        assert_eq!(fields.get("assets").is_some(), files);
+        assert_eq!(fields.get("resources").is_some(), files);
+        assert_eq!(fields["source"]["properties"].get("url").is_some(), local);
+        assert!(fields.get("content").is_some());
+        assert!(!input.to_string().contains("\"anyOf\":[]"), "{enabled:?}");
+        for reader in [
+            "localFetch",
+            "ghGetFileContent",
+            "localSearch",
+            "lspSearch",
+            "ghSearchCode",
+        ] {
+            assert_eq!(
+                input.to_string().contains(reader),
+                enabled.contains(&reader),
+                "{enabled:?} {reader}"
+            );
+        }
+    }
+}

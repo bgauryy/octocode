@@ -88,9 +88,10 @@ fn streamed_oversized_line_pages_its_bytes_and_later_selected_lines() {
 #[test]
 fn a_streamed_multi_range_read_serves_what_fits_and_continues_the_rest() {
     let fixture = Fixture::new();
-    let source = (1..=1_500_000)
+    let source = (1..=150_000)
         .map(|n| format!("line {n}\n"))
         .collect::<String>();
+    assert!(source.len() > SmallSafe.limits().whole_source, "it streams");
     let path = fixture.write("large.log", &source);
     let paths = Paths(fixture.0.clone());
     let first = checked_streamed_page(
@@ -100,8 +101,8 @@ fn a_streamed_multi_range_read_serves_what_fits_and_continues_the_rest() {
                 r#"{
                     "ranges": [
                         {"startLine": 100, "endLine": 150},
-                        {"startLine": 150000, "endLine": 157500},
-                        {"startLine": 300000, "endLine": 300010}
+                        {"startLine": 70000, "endLine": 77500},
+                        {"startLine": 140000, "endLine": 140010}
                     ]
                 }"#,
             ),
@@ -119,7 +120,7 @@ fn a_streamed_multi_range_read_serves_what_fits_and_continues_the_rest() {
         }
     };
     let content = first.content.as_deref().expect("content");
-    assert!(content.contains("line 100\nline 101\n") && content.contains("line 150000\n"));
+    assert!(content.contains("line 100\nline 101\n") && content.contains("line 70000\n"));
     count(content);
     let next = first.next.expect("continuations");
     assert!(next.read_bounded_lines.is_none(), "{next:?}");
@@ -137,9 +138,7 @@ fn a_streamed_multi_range_read_serves_what_fits_and_continues_the_rest() {
         assert!(pages < 100, "paging must terminate");
     }
     assert!(pages > 1);
-    let requested = (100..=150)
-        .chain(150_000..=157_500)
-        .chain(300_000..=300_010);
+    let requested = (100..=150).chain(70_000..=77_500).chain(140_000..=140_010);
     for n in requested {
         assert_eq!(seen.remove(&n), Some(1), "line {n}");
     }

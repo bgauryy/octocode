@@ -15,7 +15,8 @@ octo() { node packages/octocode-mcp/dist/index.js "$@"; }
 | [3. End to end](#3-end-to-end-on-every-tool) | Every tool, on the CLI and MCP, against the source | 5 min |
 | [4. GitHub search](#4-github-search-by-hand) | AND, OR and NOT answer what GitHub answers | 5 min |
 | [5. Input spellings](#5-input-spellings) | Natural spellings run; refusals keep every filter | 2 min |
-| [6. Benchmark](#6-benchmark-round-the-owner-starts-it) | v20 against v19 and `gh`, as an agent uses them | 3 h |
+| [6. Benchmark](#6-benchmark-round-the-owner-starts-it) | v20 against v19 and `gh`, as an agent uses them | 15 min an arm |
+| [Release](#release) | Core, then the platforms, then the launcher | Owner |
 
 ## 1. Set up
 
@@ -109,15 +110,17 @@ octo ghSearchRepo    '{"queries":[{"operation":"search","keywords":["ripgrep"],"
 
 ## 6. Benchmark round (the owner starts it)
 
-Not run on the current code. The last full round measured the build before these fixes:
+Done for this release ([round](packages/octocode-benchmark/results/rounds/20.4.0-2026-12-12/GITHUB-30.md)):
 
-| 30 GitHub questions, 2026-12-12 | `gh` | v19 | v20 before the fixes |
-|---|---:|---:|---:|
-| Quality (0–10) | **9.73** | 9.60 | 9.60 |
-| False statements | 2 | **0** | 2 |
-| Cost | **$1.91** | $3.30 | $2.22 |
-| Tool calls | 204 | 169 | **152** |
-| Time | 853 s | 1,038 s | **834 s** |
+| 30 GitHub questions, 2026-12-12 | `gh` | v19 | v20 before the fixes | v20 now |
+|---|---:|---:|---:|---:|
+| Quality (0–10), three arms judged together | **9.73** | 9.60 | 9.60 | |
+| Quality, the two v20 builds judged together | | | 9.63 | **9.70** |
+| Questions with a false statement | 2 | **0** | 2 | **0** |
+| Cost | **$1.91** | $3.30 | $2.22 | $2.18 |
+| Tool calls | 204 | 169 | 152 | **138** |
+
+To run another one:
 
 1. Build the release binary, `cd packages/octocode-native && yarn build`, and freeze it with `dev pin`.
 2. Follow [METHOD.md](packages/octocode-benchmark/METHOD.md): the same [30 questions](packages/octocode-benchmark/questions/github/README.md),
@@ -125,31 +128,43 @@ Not run on the current code. The last full round measured the build before these
 3. Run one arm at a time, in this order, with 30 minutes between arms: `gh`, v19, v20. Warm the prompt cache of every
    arm the same way: one question outside the set.
 4. Judge blind with `claude-opus-5-5 --effort medium`. Ask a second judge, with the order reversed, for every gap of two
-   points or more. The last round still owes that for questions 15, 26 and 30.
+   points or more.
 5. Read the transcripts of every question v20 lost. A wrong reply, a refusal or a missing lead is a defect: fix it with
    a failing test first.
-6. Publish both rounds, before and after the fixes, in `packages/octocode-benchmark/results/rounds/<version>-<date>/`.
-
-Documents to update from that round:
-
-- [ ] [Version timeline](packages/octocode-benchmark/results/README.md) and the "Latest" table of the [benchmark README](packages/octocode-benchmark/README.md)
-- [ ] The benchmark numbers in [docs/V20.md](docs/V20.md)
-- [ ] The lean against full schema result in the [lean protocols README](packages/octocode-lean-protocols/README.md): $0.735 against
-  $0.796 on 10 questions, quality 9.5 against 9.8, tool prefix 14,849 against 42,396 tokens
+6. Publish it in `packages/octocode-benchmark/results/rounds/<version>-<date>/`, then update the
+   [version timeline](packages/octocode-benchmark/results/README.md), the "Latest" table of the
+   [benchmark README](packages/octocode-benchmark/README.md) and "Results" in [docs/V20.md](docs/V20.md#results).
 
 ## Open, known limits
 
 | Where | Limit |
 |---|---|
-| `ghSearchRepo` | A search without `owner` leaves forks out, as GitHub does, and the reply does not say so. A `fork` filter needs about 60 bytes of tool schema; 2 of 26,700 are free |
-| `structureSearch` symbols | Outlines leave out `async`, `static` and base classes |
-| `structureSearch` unresolved | Imports with a computed path are not listed |
-| `lspSearch` callers | A test callback is labelled by its file, not by the test's name |
-| `localSearch` | One command over several paths repeats the same error for each path |
-| MCP over stdio | A line that is not JSON gets no `-32700` reply: the `rmcp` library skips it, and the next request is answered |
-| Secret masking | Values over several lines and values built by string formatting are not recognised ([SECURITY.md](docs/SECURITY.md)) |
+| Secret masking | A value with a blank in it, the later lines of a value in plain quotes, and a string that interpolates are not recognised ([SECURITY.md](docs/SECURITY.md)) |
+| `localSearch` | The first page of a search over a whole source tree takes about twice as long as `rg` |
+| `ghSearchCode`, `ghSearchRepo` | The first search is 0.5–1.0 s slower than in v19; the cause is not known yet ([V20.md](docs/V20.md#what-is-slower-or-different)) |
+
+Decided, so not limits:
+
+- **MCP over stdio:** a line that is not JSON gets no `-32700` reply. The `rmcp` library removed that reply because it
+  caused a message storm in a real client ([issue 938](https://github.com/modelcontextprotocol/rust-sdk/issues/938));
+  the next request is answered.
+- **`ghGetHistoryItem`:** a later section of the same pull request states its title and author again, because the server
+  keeps nothing between calls.
+
+## Before the release commit
+
+- [ ] Stop tracking the Scala language server's files, which hold home-directory paths, before anything is pushed:
+  `git rm -r --cached .metals .scala-build` (both are in `.gitignore` now)
+- [x] Three stray backup files (`*.ts.orig`) are deleted in core; the commit there records it
 
 ## Release
 
-Publishing is the owner's step. Core first, then the platform packages, then `@octocodeai/octocode-mcp`
-([development guide](skills-dev/octocode-dev/docs/DEVELOPMENT.md)). Remove this file when every step is done.
+Publishing is the owner's step, in this order:
+
+1. Core 21.9.0 (`../octocode-mcp-host/packages/octocode-core`).
+2. Pin it in `packages/octocode-config` and `packages/octocode-lean-protocols`, run `dev contracts:regen`, then step 2
+   again. The generated contract must not change.
+3. Every platform package, then `@octocodeai/octocode-mcp`: [publishing guide](packages/octocode-native/docs/PUBLISHING.md).
+   npm serves 20.3.2 as `latest`, so the [upgrade note](docs/V20.md#upgrade-from-2032) has readers.
+
+Remove this file when every step is done.

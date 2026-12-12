@@ -67,6 +67,10 @@ impl<'a> Variant<'a> {
 /// `$ref` names no definition in `defs`. The one `$ref` resolver for
 /// contract schemas (every contract reference is a `$defs` entry).
 pub(crate) fn resolve_ref<'a>(schema: &'a Value, defs: &'a Value) -> &'a Value {
+    // Most schemas name no definition, and this runs for every one read.
+    if schema.get("$ref").is_none() {
+        return schema;
+    }
     ref_chain(schema, defs).last().copied().unwrap_or(schema)
 }
 
@@ -82,7 +86,6 @@ pub fn schema_keyword<'a>(schema: &'a Value, defs: &'a Value, keyword: &str) -> 
 /// stays readable on the schema that declares it.
 fn ref_chain<'a>(mut schema: &'a Value, defs: &'a Value) -> Vec<&'a Value> {
     let mut chain = vec![schema];
-    let mut seen = HashSet::from([std::ptr::from_ref(schema)]);
     while let Some(target) = schema
         .get("$ref")
         .and_then(Value::as_str)
@@ -96,7 +99,8 @@ fn ref_chain<'a>(mut schema: &'a Value, defs: &'a Value) -> Vec<&'a Value> {
             })
         })
     {
-        if !seen.insert(std::ptr::from_ref(target)) {
+        // A chain is one or two long.
+        if chain.iter().any(|known| std::ptr::eq(*known, target)) {
             break;
         }
         schema = target;

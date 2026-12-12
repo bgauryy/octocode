@@ -13,7 +13,7 @@ import type {
   LeanMcpOptions,
   McpServerConstructor,
   McpServerLike,
-  SimplifyOptions,
+  ZodProjectionOptions,
 } from './types.js';
 
 interface StandardJsonSchemaMethod {
@@ -75,7 +75,7 @@ interface McpServerInternal extends McpServerLike {
 
 /** @internal */
 export interface LeanHookState {
-  simplifyOptions: SimplifyOptions;
+  simplifyOptions: ZodProjectionOptions;
   includeOutputSchema: boolean;
 }
 
@@ -105,12 +105,12 @@ function normalizeStandardTarget(target?: string): string | undefined {
  */
 export function toLeanZod<TSchema extends z.ZodType>(
   schema: TSchema,
-  options: SimplifyOptions = {},
+  options: ZodProjectionOptions = {},
 ): TSchema {
   assertZod4Schema(schema);
   const original = unwrapLeanZod(schema);
   const isStrict = options.mode === 'strict';
-  const rawForStrict = isStrict ? extractZod4JsonSchema(original, 'input') : undefined;
+  const rawForStrict = isStrict ? extractZod4JsonSchema(original, 'input', undefined, options) : undefined;
   const normalizeInput = (value: unknown): unknown =>
     rawForStrict ? stripStrictNulls(rawForStrict, value) : value;
 
@@ -120,7 +120,12 @@ export function toLeanZod<TSchema extends z.ZodType>(
     const key = `${io}:${target ?? 'draft-2020-12'}`;
     let cached = cache.get(key);
     if (!cached) {
-      cached = simplifyJsonSchema(extractZod4JsonSchema(original, io, target), options);
+      cached = simplifyJsonSchema(
+        io === 'input' && !target && rawForStrict
+          ? rawForStrict
+          : extractZod4JsonSchema(original, io, target, options),
+        options,
+      );
       cache.set(key, cached);
     }
     return structuredClone(cached);
@@ -145,10 +150,8 @@ export function toLeanZod<TSchema extends z.ZodType>(
   if (isStrict) {
     Object.assign(wrapped, {
       parse: (data: unknown, params?: never) => original.parse(normalizeInput(data), params),
-      safeParse: (data: unknown, params?: never) =>
-        original.safeParse(normalizeInput(data), params),
-      parseAsync: (data: unknown, params?: never) =>
-        original.parseAsync(normalizeInput(data), params),
+      safeParse: (data: unknown, params?: never) => original.safeParse(normalizeInput(data), params),
+      parseAsync: (data: unknown, params?: never) => original.parseAsync(normalizeInput(data), params),
       safeParseAsync: (data: unknown, params?: never) =>
         original.safeParseAsync(normalizeInput(data), params),
     });
@@ -160,7 +163,7 @@ export function toLeanZod<TSchema extends z.ZodType>(
   const origZod = (original as unknown as Record<string, ZodInternalShape>)[ZOD_KEY];
   if (origZod) {
     const origRun = origZod.run;
-    const wrappedZod = Object.create(Object.getPrototypeOf(origZod)) as ZodInternalShape;
+    const wrappedZod = Object.create(origZod) as ZodInternalShape;
     Object.assign(wrappedZod, origZod, {
       parent: undefined,
       toJSONSchema: undefined,
@@ -171,15 +174,14 @@ export function toLeanZod<TSchema extends z.ZodType>(
             },
           }
         : {}),
-      processJSONSchema(
-        ctx: ProcessJsonSchemaCtx,
-        json: JsonSchemaNode,
-        params: ProcessJsonSchemaParams,
-      ) {
+      processJSONSchema(ctx: ProcessJsonSchemaCtx, json: JsonSchemaNode, params: ProcessJsonSchemaParams) {
         const io = ctx?.io === 'output' ? 'output' : 'input';
         const lean = getLean(io, ctx?.target);
         const isNested = Array.isArray(params?.path) && params.path.length > 0;
-        const hasLocalDefs = '$defs' in lean || 'definitions' in lean;
+        const hasLocalDefs =
+          '$defs' in lean ||
+          'definitions' in lean ||
+          (isNested && JSON.stringify(lean).includes('"$ref":"#"'));
 
         // If nested inside another z.object() and this sub-schema relies on root-relative $defs,
         // delegate to Zod's default processor so `#/$defs/...` pointers are never orphaned.
@@ -187,7 +189,7 @@ export function toLeanZod<TSchema extends z.ZodType>(
           const defType = origZod.def?.type;
           const fallback = defType ? ctx?.processors?.[defType] : undefined;
           if (fallback) {
-            fallback(original, ctx, json, params);
+            fallback(wrapped, ctx, json, params);
             return;
           }
         }
@@ -234,7 +236,7 @@ export function toLeanZod<TSchema extends z.ZodType>(
 }
 
 /** @internal */
-export function wrapMaybeZod(schema: unknown, options: SimplifyOptions): unknown {
+export function wrapMaybeZod(schema: unknown, options: ZodProjectionOptions): unknown {
   if (isZod4Schema(schema)) return toLeanZod(schema, options);
   if (isZod4RawShape(schema)) return toLeanZod(z.object(schema), options);
   return schema;
@@ -261,8 +263,7 @@ export function wrapToolHandle(handle: unknown, state: LeanHookState): unknown {
   if (typeof record.update !== 'function') return handle;
 
   const origUpdate =
-    (record[HOOKED_UPDATE] as ((updates: Record<string, unknown>) => unknown) | undefined) ??
-    record.update;
+    (record[HOOKED_UPDATE] as ((updates: Record<string, unknown>) => unknown) | undefined) ?? record.update;
   record[HOOKED_UPDATE] = origUpdate;
 
   Object.defineProperty(record, 'update', {
@@ -393,9 +394,7 @@ export function withLeanProtocols(
   // Reuse a single mutable state box per server so re-calling `withLeanProtocols(server, opts)`
   // updates previously returned tool handles without stacking wrappers.
   const existingState = internal[LEAN_STATE] as LeanHookState | undefined;
-  const state: LeanHookState = existingState
-    ? Object.assign(existingState, nextState)
-    : nextState;
+  const state: LeanHookState = existingState ? Object.assign(existingState, nextState) : nextState;
   internal[LEAN_STATE] = state;
 
   // 1. Upgrade any tools that were already registered before `withLeanProtocols(server)` was called.

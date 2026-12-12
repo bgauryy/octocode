@@ -2,13 +2,12 @@
 //! one-megabyte single line. Every page stays near the page size, a hit
 //! deep in the file shows on page 1 with its path and line, a long line is
 //! served in character windows, and following only the one walk
-//! (`next.nextPage`) delivers the rest exactly once.
+//! (`next.nextPage`) delivers the rest exactly once. Every page reads the
+//! whole patch again, so the walks are of patches some twenty pages long and
+//! the largest ones are read for one page.
 use super::*;
 
 const PAGE: usize = 20_000;
-/// The page a walk over the 200,000-line patch reads at: every page
-/// re-reads and windows the whole patch, so a larger page keeps the walk short.
-const WALK_PAGE: usize = 80_000;
 
 /// A commit changing one file, `big.txt`, with `patch`.
 async fn one_file_commit(server: &MockServer, patch: String, additions: usize) {
@@ -98,7 +97,7 @@ async fn a_hit_deep_in_a_huge_patch_is_on_page_one_with_its_line() {
 #[tokio::test]
 async fn a_huge_patch_walks_in_bounded_pages_exactly_once() {
     let server = MockServer::builder().start().await;
-    let lines = 200_000;
+    let lines = 20_000;
     let mut patch = format!("@@ -1,1 +1,{lines} @@\n-old\n");
     for line in 1..=lines {
         patch.push_str(&format!("+line {line}\n"));
@@ -108,15 +107,15 @@ async fn a_huge_patch_walks_in_bounded_pages_exactly_once() {
         &server,
         json!({"operation":"commit","owner":"o","repo":"r","ref":HEAD,
             "sections":["patches"]}),
-        WALK_PAGE,
+        PAGE,
     )
     .await;
     assert!(pages.len() > 10, "{} pages", pages.len());
     for page in &pages {
-        assert!(page_chars(page) <= 2 * WALK_PAGE, "{}", page_chars(page));
+        assert!(page_chars(page) <= 2 * PAGE, "{}", page_chars(page));
     }
     let text = pages.iter().map(patch_text).collect::<String>();
-    for line in [1, 99_999, 200_000] {
+    for line in [1, lines / 2, lines] {
         let added = format!("{line} +line {line}\n");
         assert_eq!(text.matches(&added).count(), 1, "line {line} once");
     }
@@ -124,23 +123,26 @@ async fn a_huge_patch_walks_in_bounded_pages_exactly_once() {
 }
 
 #[tokio::test]
-async fn a_megabyte_line_is_served_in_windows_exactly_once() {
+async fn a_long_line_is_served_in_windows_exactly_once() {
+    let row = json!({"operation":"commit","owner":"o","repo":"r","ref":HEAD,
+        "sections":["patches"]});
+    let patch = |long: usize| format!("@@ -1 +1 @@\n-old\n+{}\n", "x".repeat(long));
+    // A megabyte of it is one bounded page and the call for the rest.
     let server = MockServer::builder().start().await;
-    let long = "x".repeat(1 << 20);
-    one_file_commit(&server, format!("@@ -1 +1 @@\n-old\n+{long}\n"), 1).await;
-    let pages = walk(
-        &server,
-        json!({"operation":"commit","owner":"o","repo":"r","ref":HEAD,
-            "sections":["patches"]}),
-        PAGE,
-    )
-    .await;
+    one_file_commit(&server, patch(1 << 20), 1).await;
+    let first = read_with_budget(&server, row.clone(), Some(PAGE)).await;
+    assert!(page_chars(&first) <= 2 * PAGE, "{}", page_chars(&first));
+    assert!(first.pointer("/next/nextPage").is_some(), "{first}");
+    let server = MockServer::builder().start().await;
+    let long = 1 << 18;
+    one_file_commit(&server, patch(long), 1).await;
+    let pages = walk(&server, row, PAGE).await;
     assert!(pages.len() > 10, "{} pages", pages.len());
     assert_eq!(pages[0]["files"][0]["path"], "big.txt", "{}", pages[0]);
     for page in &pages {
         assert!(page_chars(page) <= 2 * PAGE, "{}", page_chars(page));
     }
     let text = pages.iter().map(patch_text).collect::<String>();
-    assert_eq!(text.matches('x').count(), 1 << 20);
+    assert_eq!(text.matches('x').count(), long);
     assert_eq!(text.matches("-old").count(), 1);
 }

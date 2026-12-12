@@ -64,8 +64,16 @@ fn cli_notes(presentation: &Value) -> &str {
 /// `available` says exist: the routes whose tools are all there, then each such
 /// tool's block. Served by MCP `initialize` and, with the CLI's own notes, by
 /// the full catalog.
-pub(super) fn instructions(presentation: &Value, available: impl Fn(&str) -> bool) -> String {
-    octocode_runtime_base::contracts::compose_instructions(presentation, available)
+pub(super) fn instructions(
+    presentation: &Value,
+    machine: &Value,
+    available: impl Fn(&str) -> bool,
+) -> String {
+    octocode_runtime_base::contracts::compose_for_storage(
+        presentation,
+        available,
+        storage_is_persistent(machine),
+    )
 }
 
 /// What prints the tool-flow guide: the CLI's reader of the MCP resource.
@@ -98,9 +106,12 @@ pub(super) fn catalog(machine: &Value, view: Option<&str>) -> Result<Value, Sche
             {
                 row["maxQueries"] = json!(limit);
             }
-            if name == "ghStructure" && !storage_is_persistent(machine) {
-                strip_materialize_mode(&mut row);
-            }
+            row["when"] = without_unlisted_clauses(
+                &row["when"],
+                &tool["mcp"]["gatedClauses"],
+                materialize_enabled(machine),
+                |needs| enabled(machine, needs),
+            );
             Some(row)
         })
         .collect();
@@ -124,7 +135,7 @@ pub(super) fn catalog(machine: &Value, view: Option<&str>) -> Result<Value, Sche
         },
         "instructions": format!(
             "{}\n{}",
-            instructions(presentation, |name| enabled(machine, name)),
+            instructions(presentation, machine, |name| enabled(machine, name)),
             cli_notes(presentation)
         ),
     });
@@ -342,6 +353,7 @@ pub(super) fn tool_view(
         value["description"] = without_unlisted_clauses(
             &value["description"],
             &tool["mcp"]["gatedClauses"],
+            materialize_enabled(machine),
             |needs| enabled(machine, needs),
         );
     }
@@ -355,7 +367,7 @@ pub(super) fn tool_view(
         let servers: Vec<&str> = servers.iter().filter_map(Value::as_str).collect();
         value["description"] = Value::String(with_lsp_servers(description, &servers));
     }
-    if name == "ghStructure" && !storage_is_persistent(machine) {
+    if name == "ghStructure" && !materialize_enabled(machine) {
         strip_materialize_mode(&mut value);
     }
     value["availability"] = tool_entry(machine, name)
@@ -374,6 +386,15 @@ pub(super) fn storage_is_persistent(catalog: &Value) -> bool {
     catalog["persistentStorage"].as_bool() != Some(false)
 }
 
+/// CLI catalogs keep availability under each tool's availability object.
+fn materialize_enabled(machine: &Value) -> bool {
+    storage_is_persistent(machine)
+        && enabled(
+            machine,
+            octocode_runtime_base::execution::availability::MATERIALIZE_READER.as_str(),
+        )
+}
+
 /// `description` without the gated clauses (presentation `gatedClauses`:
 /// `needs`, `text`) whose tool `listed` says is missing: a session is never
 /// sent to a tool it does not list. A clause is in the description word for
@@ -381,6 +402,7 @@ pub(super) fn storage_is_persistent(catalog: &Value) -> bool {
 pub(super) fn without_unlisted_clauses(
     description: &Value,
     clauses: &Value,
+    materialize: bool,
     listed: impl Fn(&str) -> bool,
 ) -> Value {
     let Some(text) = description.as_str() else {
@@ -390,7 +412,10 @@ pub(super) fn without_unlisted_clauses(
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|clause| clause["needs"].as_str().is_none_or(|needs| !listed(needs)))
+        .filter(|clause| {
+            (!materialize && clause["materialize"] == true)
+                || clause["needs"].as_str().is_none_or(|needs| !listed(needs))
+        })
         .filter_map(|clause| clause["text"].as_str())
         .fold(text.to_owned(), |text, clause| text.replacen(clause, "", 1));
     Value::String(kept)
@@ -432,10 +457,6 @@ pub(super) fn strip_materialize_mode(value: &mut Value) {
                     .join("\n");
             }
             *text = text
-                .replace(
-                    "; many searches over a few named paths: tree materialize:true, then localSearch",
-                    "",
-                )
                 .replace(", materialize", "")
                 .replace("materialize, ", "");
         }

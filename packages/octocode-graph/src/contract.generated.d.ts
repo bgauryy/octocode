@@ -27,7 +27,7 @@ export type GraphEdgeedgesContinuationInput = ("contains" | "imports" | "uses" |
 export type GraphEdgeconfidenceContinuationInput = ("high" | "medium" | "low")
 export type ClassificationContext = string
 export type ClasifyViewContinuationInput = ("summary" | "details")
-export type GitHubArchive = ("exclude" | "include" | "only")
+export type KeptRepositories = ("exclude" | "include" | "only")
 export type SortOrder = ("asc" | "desc")
 /**
  * @minItems 1
@@ -1725,7 +1725,8 @@ stars?: NumericRangeContinuationInput
 createdAt?: DateRangeContinuationInput
 pushedAt?: DateRangeContinuationInput
 license?: string
-archive?: GitHubArchive
+archive?: KeptRepositories
+fork?: KeptRepositories
 forks?: NumericRangeContinuationInput
 sizeKiB?: NumericRangeContinuationInput
 goodFirstIssueCount?: NumericRangeContinuationInput
@@ -1750,7 +1751,7 @@ limit?: number
 operation: "list"
 owner: string
 filters?: {
-archive?: GitHubArchive
+archive?: KeptRepositories
 }
 sort?: {
 by?: "pushedAt"

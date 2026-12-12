@@ -640,3 +640,18 @@ fn a_search_that_only_names_a_repository_shares_its_read() {
         assert_eq!(super::warm_repository(&query), read, "{query}");
     }
 }
+
+#[test]
+fn a_topic_repair_supplies_the_array_the_contract_requires() {
+    let error = super::leads::reject_qualifier_keywords(&["topic:rust"]).expect_err("qualifier");
+    let hint = error.message;
+    let value = hint
+        .split("set `filters.topics` to `")
+        .nth(1)
+        .and_then(|s| s.split('`').next())
+        .expect("repair");
+    let topics: serde_json::Value = serde_json::from_str(value).expect("JSON");
+    assert_eq!(topics, json!(["rust"]));
+    let input = json!({"queries":[{"filters":{"topics": topics}}]});
+    assert!(octocode_runtime_base::contracts::validate("ghSearchRepo", input).is_ok());
+}

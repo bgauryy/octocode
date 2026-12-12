@@ -306,7 +306,7 @@ fn pcre2_ranges(
     )
     .map(HeldSpans::into_spans)
     .map_err(|error| match error {
-        Pcre2RangesError::InvalidPattern(message) => {
+        Pcre2RangesError::InvalidPattern(message) | Pcre2RangesError::PatternLimit(message) => {
             ExtractionError::new(ErrorCode::InvalidPattern, message)
         }
         Pcre2RangesError::Unavailable(message) => {

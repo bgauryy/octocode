@@ -161,13 +161,15 @@ pub(super) fn class_members(class: &Class, li: &SpanPositions) -> Vec<DocumentSy
             ClassElement::AccessorProperty(a) => {
                 if let Some((name, name_span)) = property_key_name(&a.key) {
                     children.push(
-                        leaf(&name, symbol_kind::PROPERTY, a.span, name_span, li).with_modifiers(&[
-                            (a.r#static, Static),
-                            (
-                                a.r#type == AccessorPropertyType::TSAbstractAccessorProperty,
-                                Abstract,
-                            ),
-                        ]),
+                        leaf(&name, symbol_kind::PROPERTY, a.span, name_span, li).with_modifiers(
+                            &[
+                                (a.r#static, Static),
+                                (
+                                    a.r#type == AccessorPropertyType::TSAbstractAccessorProperty,
+                                    Abstract,
+                                ),
+                            ],
+                        ),
                     );
                 }
             }

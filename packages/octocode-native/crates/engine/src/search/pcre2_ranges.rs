@@ -27,8 +27,11 @@ const PCRE2_DEADLINE_GRACE: Duration = Duration::from_secs(2);
 pub enum Pcre2RangesError {
     /// The pattern does not compile.
     InvalidPattern(String),
-    /// The scan could not run or finish: worker slots saturated, the
-    /// deadline passed, or the worker failed.
+    /// The pattern compiles but costs too much on this text: it hit PCRE2's
+    /// matching limit or passed the deadline. Another pattern or the Rust
+    /// engine answers.
+    PatternLimit(String),
+    /// The scan could not run: worker slots saturated, or the worker failed.
     Unavailable(String),
 }
 
@@ -126,9 +129,12 @@ fn scan_ranges<S: SpanSink + Send + 'static>(
     spawned.map_err(|error| Pcre2RangesError::Unavailable(error.to_string()))?;
     match rx.recv_timeout(deadline) {
         Ok(Ok(sink)) => Ok(sink),
-        Ok(Err(error)) => Err(Pcre2RangesError::Unavailable(error)),
+        Ok(Err(error)) => Err(Pcre2RangesError::PatternLimit(format!(
+            "{error}; simplify the pattern or use {}",
+            PatternSyntax::Regex.as_query()
+        ))),
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            Err(Pcre2RangesError::Unavailable(format!(
+            Err(Pcre2RangesError::PatternLimit(format!(
                 "PCRE2 regex passed its {}s deadline; simplify it or use {}",
                 deadline.as_secs(),
                 PatternSyntax::Regex.as_query()

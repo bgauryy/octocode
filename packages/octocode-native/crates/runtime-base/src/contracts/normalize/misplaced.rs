@@ -27,7 +27,10 @@
 //! stated, so a field that widens what a call reads (`includeIgnored`) never
 //! takes effect unseen.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 use serde_json::{Map, Value};
 
@@ -37,7 +40,7 @@ use super::super::schema_facts::{
 };
 use super::{Note, notes};
 use crate::contracts::field_effects::{narrows, request_narrows};
-use crate::contracts::validate::ValidationIssue;
+use crate::contracts::validate::{BatchIssues, ValidationIssue};
 use crate::id::ToolId;
 
 /// How a call is tried.
@@ -45,7 +48,7 @@ pub(super) struct Judge<'a> {
     /// The call as its values are read.
     pub(super) read: &'a dyn Fn(&Value) -> Value,
     /// What validation refuses of a call so read; `None` when it cannot say.
-    pub(super) issues: &'a dyn Fn(&Value) -> Option<Vec<ValidationIssue>>,
+    pub(super) issues: &'a dyn Fn(&Value) -> Option<Rc<BatchIssues>>,
 }
 
 /// One field read in its place: the paths it was sent at and the paths it goes
@@ -148,7 +151,7 @@ fn settle(
     let Some((_, issues, beside)) = contract.judged(call, judge) else {
         return made;
     };
-    let mut issues = issues.len() + beside;
+    let mut issues = issues.iter().count() + beside;
     while issues > 0 {
         let step = steps
             .iter()
@@ -187,7 +190,7 @@ fn together(
         places.extend(&step.to);
     }
     let (after, left, beside) = contract.judged(&sent, judge)?;
-    let count = left.len() + beside;
+    let count = left.iter().count() + beside;
     let in_place = |issue: &ValidationIssue| places.iter().any(|to| issue.path.starts_with(to));
     let runs = said.len() > 1 && count < issues && !left.iter().any(in_place);
     runs.then_some(Step {
@@ -216,7 +219,7 @@ impl Move {
             let mut places = self.to.iter();
             places.any(|to| issue.path.starts_with(to))
         };
-        let count = left.len() + beside;
+        let count = left.iter().count() + beside;
         if count >= issues || left.iter().any(in_place) {
             return None;
         }
@@ -477,11 +480,7 @@ impl<'a> Contract<'a> {
     /// `call` [`alone`](Self::alone) as it is read, what validation refuses of
     /// that, and the number of fields left beside its rows, each a fault of
     /// its own.
-    fn judged(
-        &self,
-        call: &Value,
-        judge: &Judge<'_>,
-    ) -> Option<(Value, Vec<ValidationIssue>, usize)> {
+    fn judged(&self, call: &Value, judge: &Judge<'_>) -> Option<(Value, Rc<BatchIssues>, usize)> {
         let (alone, beside) = self.alone(call)?;
         let read = (judge.read)(&alone);
         let issues = (judge.issues)(&read)?;

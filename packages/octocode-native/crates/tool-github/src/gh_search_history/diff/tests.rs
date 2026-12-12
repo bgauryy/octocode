@@ -72,11 +72,11 @@ fn counter(terms: &[&str], engine: &str) -> Counter {
 #[test]
 fn a_blob_counts_its_matches_case_sensitively_and_binary_is_skipped() {
     let literal = counter(&["needle"], "literal");
-    assert_eq!(literal.count(b"needle Needle needle"), Count::Text(2));
-    assert_eq!(literal.count(b"nothing"), Count::Text(0));
+    assert_eq!(literal.count(b"needle Needle needle"), Count::Text(vec![2]));
+    assert_eq!(literal.count(b"nothing"), Count::Text(vec![0]));
     assert_eq!(literal.count(b"needle\0needle"), Count::Binary);
     let regex = counter(&["ne+dle"], "rust");
-    assert_eq!(regex.count(b"nedle needle neeedle"), Count::Text(3));
+    assert_eq!(regex.count(b"nedle needle neeedle"), Count::Text(vec![3]));
 }
 
 /// A pattern the engine refuses fails the row before any git work, naming
@@ -119,9 +119,9 @@ fn a_row_states_each_files_count_change_and_names_files_past_the_searched_path()
         submodule: false,
     };
     let counts = HashMap::from([
-        (A.to_owned(), Count::Text(1)),
-        (B.to_owned(), Count::Text(3)),
-        (C.to_owned(), Count::Text(1)),
+        (A.to_owned(), Count::Text(vec![1])),
+        (B.to_owned(), Count::Text(vec![3])),
+        (C.to_owned(), Count::Text(vec![1])),
     ]);
     let mut walk = Walk {
         limit: 10,
@@ -154,4 +154,44 @@ fn a_row_states_each_files_count_change_and_names_files_past_the_searched_path()
         )],
         "an unchanged count is no row"
     );
+}
+
+#[test]
+fn a_rename_with_an_unchanged_total_still_reports_each_changed_term() {
+    for engine in ["literal", "rust", "pcre2"] {
+        let counter = counter(&["old", "new", "old"], engine);
+        let counts = HashMap::from([
+            (A.to_owned(), counter.count(b"old old")),
+            (B.to_owned(), counter.count(b"new new")),
+            (C.to_owned(), counter.count(b"unchanged")),
+        ]);
+        let change = |old: &str, new: &str, path: &str| Change {
+            old: old.into(),
+            new: new.into(),
+            path: path.into(),
+            submodule: false,
+        };
+        let mut walk = Walk {
+            limit: 1,
+            ..Walk::default()
+        };
+        walk.take(
+            vec![Listed {
+                changes: vec![
+                    change(A, B, "a"),
+                    change(A, ABSENT, "b"),
+                    change(ABSENT, C, "c"),
+                    change(A, A, "d"),
+                ],
+                ..Listed::default()
+            }],
+            &counts,
+            &|_| false,
+        );
+        assert_eq!(
+            walk.rows[0]["files"],
+            json!(["1:-2,2:+2=a", "1:-2=b"]),
+            "{engine}"
+        );
+    }
 }

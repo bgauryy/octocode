@@ -181,16 +181,21 @@ fn a_lone_leased_server_over_its_memory_budget_is_not_reported_as_an_overrun() {
     };
     // The smallest budget, which the one leased server cannot fit, and the
     // default (half the host's memory).
-    for max_resident_bytes in [1, LspPoolOptions::default().max_resident_bytes] {
-        let pool = LspClientPool::new(LspPoolOptions {
+    let pools = [1, LspPoolOptions::default().max_resident_bytes].map(|max_resident_bytes| {
+        LspClientPool::new(LspPoolOptions {
             max_resident_bytes,
+            client: FAKE_SERVER_CLIENT,
             ..LspPoolOptions::default()
-        });
-        assert!(overflow_warnings(&pool).is_empty());
-        // The watchdog samples the server's memory after its start: a warm
-        // call sees the sample.
-        std::thread::sleep(std::time::Duration::from_secs(3));
-        assert!(overflow_warnings(&pool).is_empty());
+        })
+    });
+    for pool in &pools {
+        assert!(overflow_warnings(pool).is_empty());
+    }
+    // The watchdog samples each server's memory after its start: a warm call
+    // sees the sample.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    for pool in &pools {
+        assert!(overflow_warnings(pool).is_empty());
         runtime.block_on(pool.clear_all());
     }
 }
@@ -212,7 +217,7 @@ fn a_start_past_the_deadline_returns_by_it_and_the_next_call_reuses_the_server()
         )
         .replace(
             "    send({ jsonrpc: '2.0', id: msg.id, result: { capabilities: { hoverProvider: true, textDocumentSync: 1 } } });",
-            "    const start = (value) => send({ jsonrpc: '2.0', method: '$/progress', params: { token: 'start', value } });\n    start({ kind: 'begin', title: 'Starting', message: 'reading the build' });\n    setTimeout(() => {\n      start({ kind: 'end' });\n      send({ jsonrpc: '2.0', id: msg.id, result: { capabilities: { hoverProvider: true, textDocumentSync: 1 } } });\n    }, 6000);",
+            "    const start = (value) => send({ jsonrpc: '2.0', method: '$/progress', params: { token: 'start', value } });\n    start({ kind: 'begin', title: 'Starting', message: 'reading the build' });\n    const gate = setInterval(() => {\n      if (!fs.existsSync(__dirname + '/released')) return;\n      clearInterval(gate);\n      start({ kind: 'end' });\n      send({ jsonrpc: '2.0', id: msg.id, result: { capabilities: { hoverProvider: true, textDocumentSync: 1 } } });\n    }, 50);",
         )
         .replace(
             "  } else if (msg.method === 'textDocument/hover') {\n    process.exit(3);",
@@ -261,7 +266,7 @@ fn a_start_past_the_deadline_returns_by_it_and_the_next_call_reuses_the_server()
     let waited = started.elapsed();
     assert!(
         waited < deadline + crate::lsp_search::tests::DEADLINE_SLACK,
-        "the call ends by its deadline, not the start's 6 s: {waited:?} / {first}"
+        "the call ends by its deadline, not the start's end: {waited:?} / {first}"
     );
     assert_row_contract(ToolId::LspSearch, &first);
     assert_eq!(first["status"], "empty", "{first}");
@@ -280,6 +285,7 @@ fn a_start_past_the_deadline_returns_by_it_and_the_next_call_reuses_the_server()
         &first,
         "fake-lsp.js is still working: Starting (reading the build); ",
     );
+    std::fs::write(root.join("released"), "").expect("release the start");
     let second = call(None);
     assert_eq!(second["hover"]["contents"], "ready", "{second}");
     assert_eq!(

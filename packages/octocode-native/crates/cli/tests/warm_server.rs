@@ -656,7 +656,8 @@ fn a_client_with_another_path_discovers_and_starts_servers_under_its_own() {
 }
 
 /// A language server that answers the handshake and counts its launches in
-/// `marker`, one line each.
+/// `marker`, one line each. It reports a load begun and over, so no caller
+/// waits to learn whether it loads.
 #[cfg(unix)]
 fn counting_language_server(bin: &std::path::Path, marker: &std::path::Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -680,7 +681,10 @@ while IFS= read -r header; do
       id=$(printf %s "$body" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
       [ -n "$method" ] || continue
       case "$method" in
-        initialize) reply '{{"jsonrpc":"2.0","id":'"$id"',"result":{{"capabilities":{{"textDocumentSync":1,"documentSymbolProvider":true}}}}}}' ;;
+        initialize)
+          reply '{{"jsonrpc":"2.0","id":'"$id"',"result":{{"capabilities":{{"textDocumentSync":1,"documentSymbolProvider":true}}}}}}'
+          reply '{{"jsonrpc":"2.0","method":"$/progress","params":{{"token":"load","value":{{"kind":"begin","title":"Loading"}}}}}}'
+          reply '{{"jsonrpc":"2.0","method":"$/progress","params":{{"token":"load","value":{{"kind":"end"}}}}}}' ;;
         exit) exit 0 ;;
         *) [ -z "$id" ] || reply '{{"jsonrpc":"2.0","id":'"$id"',"result":null}}' ;;
       esac ;;

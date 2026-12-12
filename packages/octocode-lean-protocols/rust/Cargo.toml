@@ -13,8 +13,9 @@ default = ["rmcp"]
 rmcp = ["dep:rmcp"]
 
 [dependencies]
+ryu-js = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 rmcp = { version = "3.12", default-features = false, features = ["server"], optional = true }
 
 [dev-dependencies]

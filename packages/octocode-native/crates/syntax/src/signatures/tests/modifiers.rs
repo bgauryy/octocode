@@ -18,8 +18,7 @@ fn modifiers(source: &str, path: &str) -> Vec<(String, Vec<GraphModifier>)> {
             .collect::<Vec<_>>()
     };
     let facts = crate::signatures::extract_graph_facts(source, path).expect("graph facts");
-    let outline =
-        crate::signatures::extract_declarations_document(source, path).expect("outline");
+    let outline = crate::signatures::extract_declarations_document(source, path).expect("outline");
     assert_eq!(listed(&facts), listed(&outline), "{path}");
     listed(&outline)
 }
@@ -60,11 +59,7 @@ fn javascript_and_typescript_state_their_modifiers() {
     check(
         "nested.ts",
         "function outer() {\n  async function inner() {}\n  const arrow = async () => {};\n}\nconst api = { async get() {}, plain() {} };\n",
-        &[
-            ("inner", &[Async]),
-            ("arrow", &[Async]),
-            ("get", &[Async]),
-        ],
+        &[("inner", &[Async]), ("arrow", &[Async]), ("get", &[Async])],
     );
     check(
         "members.ts",

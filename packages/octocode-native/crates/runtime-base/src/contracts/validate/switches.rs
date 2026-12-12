@@ -9,11 +9,10 @@ use std::collections::HashSet;
 use serde_json::{Map, Value, json};
 
 use super::union::render_selector;
-use super::{ValidationIssue, sample, validate_batch};
+use super::{ValidationIssue, refused, sample};
 use crate::contracts::normalize::normalized_input;
 use crate::contracts::query_schema_value;
 use crate::contracts::schema_facts::{operations, property_schemas};
-use crate::contracts::text_query::Caller;
 use crate::id::ToolId;
 
 /// Whether a row runs with a field where it holds it, and reads it there.
@@ -239,9 +238,7 @@ fn is_unknown(issue: &ValidationIssue) -> bool {
 /// What validation refuses of the one row, as it is read.
 fn faults(tool: ToolId, row: &Value) -> Option<Vec<ValidationIssue>> {
     let (read, _) = normalized_input(tool.as_str(), json!({ "queries": [row] }));
-    let (_, issues) = validate_batch(tool.as_str(), read, Caller::Internal).ok()?;
-    let rows = issues.rows.into_iter().flatten();
-    Some(rows.chain(issues.envelope).collect())
+    Some(refused(tool.as_str(), &read)?.iter().cloned().collect())
 }
 
 /// What `row` must still change to hold the field at `path` and run, its

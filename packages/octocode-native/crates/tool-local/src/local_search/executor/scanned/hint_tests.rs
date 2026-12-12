@@ -33,10 +33,10 @@ fn a_directory_hint_names_only_offered_leads_by_tool() {
     }
 }
 
-/// A regex that compiles but hits the engine's matching limit in every
-/// file is an execution failure, not an invalid pattern.
+/// A regex that hits the engine's matching limit in every file is the
+/// caller's to correct: no other tool or scope answers it.
 #[test]
-fn a_matching_limit_in_every_file_is_an_execution_failure() {
+fn a_matching_limit_in_every_file_asks_for_another_pattern() {
     let stats = octocode_engine::types::TextSearchStats {
         error_count: Some(2),
         pattern_error_count: Some(2),
@@ -44,18 +44,15 @@ fn a_matching_limit_in_every_file_is_an_execution_failure() {
         ..Default::default()
     };
     let error = super::unreadable_scope(&stats);
-    assert_eq!(error.code, super::ErrorCode::ExecutionFailed, "{error:?}");
+    assert_eq!(error.code, super::ErrorCode::InvalidPattern, "{error:?}");
     assert!(error.message.contains("matching limit"), "{error:?}");
-    // The correction is the hint's, in the command's own terms: the Rust
-    // engine, which an rgCommand reaches by dropping -P.
+    // The correction is the hint's, in the command's own terms: localSearch
+    // takes one command, so a field named there would be refused.
     let [hint] = error.hints.as_slice() else {
         panic!("one hint: {error:?}")
     };
-    assert!(
-        hint.contains(octocode_engine::types::PatternSyntax::Regex.as_query()),
-        "{hint}"
-    );
     assert!(hint.contains("drop -P"), "{hint}");
+    assert!(!hint.contains("regexEngine"), "{hint}");
 }
 
 /// A one-file refusal names its localFetch lead by tool.

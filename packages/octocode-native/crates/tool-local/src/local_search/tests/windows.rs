@@ -169,10 +169,9 @@ fn the_window_that_ends_a_paused_search_has_the_unpaused_snapshot() {
     assert!(next.get("walkOffset").is_none(), "{next}");
 }
 
-/// A paused window names its engine as the field and value a localSearch
-/// query declares.
+/// A paused window names its engine by the command's flag.
 #[test]
-fn a_paused_window_names_its_engine_as_the_query_sends_it() {
+fn a_paused_window_names_its_engine_by_the_flag_of_the_command() {
     let root = spread();
     let (policy, security) = policy_for(root.path());
     let query = ls_query(
@@ -199,5 +198,5 @@ fn a_paused_window_names_its_engine_as_the_query_sends_it() {
         .filter_map(Value::as_str)
         .find(|warning| warning.contains("paused"))
         .unwrap_or_else(|| panic!("a paused-window warning: {body}"));
-    assert_names_declared_query_fields(octocode_runtime_base::id::ToolId::LocalSearch, paused);
+    assert_names_the_command_flag(paused);
 }

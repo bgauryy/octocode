@@ -2,10 +2,16 @@
 //! `serde` runtime validation.
 
 mod options;
+mod preserve;
+mod references;
 #[cfg(feature = "rmcp")]
 mod rmcp_ext;
 mod signature;
 mod simplify;
+mod strict;
+mod wire;
+pub use strict::strip_strict_nulls;
+pub use wire::stringify_schema;
 
 pub use options::{
     LeanSchemaOptions, LeanSchemaResult, LeanSchemaStats, SignatureOptions, SimplifyMode,
@@ -39,8 +45,8 @@ pub fn to_lean_schema(schema: &Value, options: &LeanSchemaOptions) -> LeanSchema
     // `fold_bounds_into_description`) never strip formats, rename types, or alter optionality.
     let signature = render_signature(schema, &options.signature);
 
-    let raw_bytes = serde_json::to_string(schema).map_or(0, |s| s.len());
-    let json_bytes = serde_json::to_string(&json).map_or(0, |s| s.len());
+    let raw_bytes = stringify_schema(schema).len();
+    let json_bytes = stringify_schema(&json).len();
     let signature_bytes = signature.len();
 
     LeanSchemaResult {

@@ -163,8 +163,7 @@ pub(super) fn paused_row(
         is_partial: true,
         terminal_limit: false,
         warnings: vec![format!(
-            "The PCRE2 ({}) search paused at its time budget after {position} files in walk order (matchCount and filesScanned count those): the result ranks every file in scope, so files are listed once the search ends; `the reply's next` resumes it there.",
-            octocode_engine::types::PatternSyntax::Pcre2.as_query()
+            "The PCRE2 (-P) search paused at its time budget after {position} files in walk order (matchCount and filesScanned count those): the result ranks every file in scope, so files are listed once the search ends; `the reply's next` resumes it there."
         )],
         skipped_paths: None,
         source_snapshot: None,

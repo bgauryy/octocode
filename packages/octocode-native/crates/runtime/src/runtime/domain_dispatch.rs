@@ -62,10 +62,13 @@ impl BatchPrewarm {
             .anchor_targets
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        // A file at the workspace root has the same parent and root.
+        // Claim the root before caching any parent shortcut.
+        let first = targets.insert((root, classifier.clone()));
         if let Some(parent_dir) = parent {
-            targets.insert((parent_dir, classifier.clone()));
+            targets.insert((parent_dir, classifier));
         }
-        targets.insert((root, classifier))
+        first
     }
 
     pub(crate) fn unseen_manifest_paths(
@@ -74,7 +77,7 @@ impl BatchPrewarm {
         query: &Value,
         data: &Value,
     ) -> Vec<Value> {
-        let candidates = collect_manifest_candidates(query, data);
+        let candidates = prewarm::manifest::named_paths(query, data);
         if candidates.is_empty() {
             return Vec::new();
         }
@@ -101,53 +104,6 @@ fn file_classifier(file: &Path) -> OsString {
             .file_name()
             .map(OsStr::to_os_string)
             .unwrap_or_default(),
-    }
-}
-
-fn collect_manifest_candidates(query: &Value, data: &Value) -> Vec<String> {
-    let root = data.get("root").and_then(Value::as_str);
-    let mut named = Vec::new();
-    for item in data
-        .get("files")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        match item {
-            Value::String(entry) => named.push(join_manifest_dir(root, strip_entry_fields(entry))),
-            Value::Object(row) => {
-                named.extend(row.get("path").and_then(Value::as_str).map(str::to_owned));
-                let dir = row.get("dir").and_then(Value::as_str);
-                let entries = row.get("files").and_then(Value::as_array);
-                for entry in dir.and(entries).into_iter().flatten() {
-                    let name = entry
-                        .as_str()
-                        .or_else(|| entry.get("name").and_then(Value::as_str));
-                    named.extend(name.map(|name| join_manifest_dir(dir, strip_entry_fields(name))));
-                }
-            }
-            _ => {}
-        }
-    }
-    named.extend(
-        [data, query]
-            .into_iter()
-            .filter_map(|value| value.get("path").and_then(Value::as_str))
-            .map(str::to_owned),
-    );
-    named
-}
-
-fn strip_entry_fields(entry: &str) -> &str {
-    let name = octocode_runtime_base::response::groups::entry_fields(entry)
-        .map_or(entry, |(name, _)| name);
-    name.strip_suffix('/').unwrap_or(name)
-}
-
-fn join_manifest_dir(dir: Option<&str>, name: &str) -> String {
-    match dir {
-        None | Some("" | ".") => name.to_owned(),
-        Some(dir) => format!("{dir}/{name}"),
     }
 }
 
@@ -466,6 +422,9 @@ impl DomainDispatcher {
             }
             None => dispatch::execute_local(tool, query, &context, &env)?,
         };
+        if !prewarm::is_open(&self.lsp_execution_config) {
+            return Ok(result);
+        }
         let batch_prewarm = warm.and_then(|share| share.local_prewarm.as_ref());
         // Start the server of the file the row names in the background, one
         // unique target per batch; a file with no configured server starts

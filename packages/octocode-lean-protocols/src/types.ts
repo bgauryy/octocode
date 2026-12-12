@@ -4,12 +4,13 @@ import type { z } from 'zod';
 export type JsonSchemaNode = Record<string, unknown>;
 
 /** Output mode for Lean JSON Schema normalization. */
-export type SimplifyMode = 'lean' | 'strict';
+export type SimplifyMode = 'lean' | 'strict' | 'preserve';
 
 export interface SimplifyOptions {
   /**
    * - `'lean'` (default): Maximum boilerplate reduction for standard MCP / tool APIs.
-   * - `'strict'`: CFG-safe mode for OpenAI Structured Outputs (`additionalProperties: false`,
+   * - `'preserve'`: retain validation keywords and annotations. Ignore lossy presentation flags.
+   * - `'strict'`: provider-oriented object rewriting (`additionalProperties: false`,
    *   every property in `required`, optional fields widened to nullable, unions kept intact).
    */
   mode?: SimplifyMode;
@@ -47,9 +48,14 @@ export interface SignatureOptions {
   showStrict?: boolean;
 }
 
+export interface ZodProjectionOptions extends SimplifyOptions {
+  /** Zod export fallback. Defaults to 'throw' in preserve mode and 'any' otherwise. */
+  unrepresentable?: 'any' | 'throw';
+}
+
 export interface LeanSchemaOptions {
   /** Options for the lean JSON Schema (`json`). */
-  json?: SimplifyOptions;
+  json?: ZodProjectionOptions;
   /** Options for the TypeScript-like signature (`signature`). */
   signature?: SignatureOptions;
 }
@@ -67,7 +73,9 @@ export interface LeanSchemaStats {
   signatureReductionPct: number;
 }
 
-export interface LeanSchemaResult {
+export interface LeanSchemaResult<TSchema extends z.ZodType = z.ZodType> {
+  /** Local only. Recover the original validator and a fresh copy of its unsimplified input export. */
+  source(): { schema: TSchema; json: JsonSchemaNode };
   /** Protocol-valid Lean (or Strict) JSON Schema. */
   json: JsonSchemaNode;
   /** Token-dense TypeScript-like signature string for prompts, CLI help and code mode. */
@@ -86,8 +94,7 @@ export interface ValidationIssue {
 }
 
 export type ValidationResult<T> =
-  | { ok: true; data: T }
-  | { ok: false; issues: ValidationIssue[]; feedback: string };
+  { ok: true; data: T } | { ok: false; issues: ValidationIssue[]; feedback: string };
 
 export interface ValidateOptions {
   /**
@@ -106,8 +113,7 @@ export interface LeanToolConfig<TSchema extends z.ZodType, TOutput = unknown> {
 }
 
 export type LeanToolCallResult<TOutput = unknown> =
-  | { isError: false; content: TOutput }
-  | { isError: true; content: string; issues: ValidationIssue[] };
+  { isError: false; content: TOutput } | { isError: true; content: string; issues: ValidationIssue[] };
 
 export interface LeanTool<TSchema extends z.ZodType, TOutput = unknown> {
   name: string;
@@ -125,7 +131,7 @@ export interface LeanTool<TSchema extends z.ZodType, TOutput = unknown> {
 }
 
 /** Options for `withLeanProtocols(server, options?)`. */
-export interface LeanMcpOptions extends SimplifyOptions {
+export interface LeanMcpOptions extends ZodProjectionOptions {
   /**
    * Also convert `outputSchema` to Lean JSON Schema when registered on the MCP server.
    * Default: `true`.

@@ -621,16 +621,15 @@ pub(crate) fn unreadable_scope(stats: &octocode_engine::types::TextSearchStats) 
     let count = stats.error_count.unwrap_or(0);
     let first = stats.first_error.as_deref().unwrap_or("unknown error");
     // Every file was readable; the regex failed in each (a backtracking or
-    // JIT-stack limit): the pattern, not the scope, needs the change. It
-    // compiled, so it is an execution failure, not `invalidPattern`.
+    // JIT-stack limit): the pattern, not the scope, needs the change.
     if stats.pattern_error_count == Some(count) {
         return ToolError {
-            hints: vec![format!(
-                "The pattern needs the change: use {} (no backtracking; in an rgCommand, drop -P), or simplify nested repetition.",
-                octocode_engine::types::PatternSyntax::Regex.as_query()
-            )],
+            hints: vec![
+                "The pattern needs the change: drop -P (the default engine does not backtrack), or simplify nested repetition."
+                    .to_owned(),
+            ],
             ..ToolError::new(
-                ErrorCode::ExecutionFailed,
+                ErrorCode::InvalidPattern,
                 format!(
                     "The regex hit the engine's matching limit in every file ({count}; first: {first})."
                 ),

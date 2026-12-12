@@ -11,13 +11,24 @@ use serde_json::Value;
 /// The instructions for the tools `enabled` accepts. A part the presentation
 /// lacks contributes nothing; the contract tests rule that out.
 pub fn compose_instructions(presentation: &Value, enabled: impl Fn(&str) -> bool) -> String {
+    compose_for_storage(presentation, enabled, true)
+}
+
+/// Compose the catalog routes for a host with or without persistent storage.
+pub fn compose_for_storage(
+    presentation: &Value,
+    enabled: impl Fn(&str) -> bool,
+    persistent: bool,
+) -> String {
     let parts = &presentation["instructions"];
     let text = |part: &Value| part["text"].as_str().unwrap_or_default().to_owned();
     let listed = |name: &str| parts[name].as_array().into_iter().flatten();
     let mut out = parts["head"].as_str().unwrap_or_default().to_owned();
     for route in listed("routes") {
         let needs = route["needs"].as_array().into_iter().flatten();
-        if needs.filter_map(Value::as_str).all(&enabled) {
+        if (persistent || route["storage"] != "persistent")
+            && needs.filter_map(Value::as_str).all(&enabled)
+        {
             out.push_str(&text(route));
         }
     }

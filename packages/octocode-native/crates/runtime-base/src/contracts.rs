@@ -19,7 +19,7 @@ pub mod security;
 #[cfg(test)]
 pub(crate) mod undeclared;
 mod validate;
-pub use instructions::{compose_instructions, setting_instructions};
+pub use instructions::{compose_for_storage, compose_instructions, setting_instructions};
 use octocode_contract_types::ErrorCode;
 pub use validate::{
     ContractValidationError, ValidationIssue, format_input_error, levenshtein, tool_error,

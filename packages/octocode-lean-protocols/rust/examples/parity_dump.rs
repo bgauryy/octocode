@@ -1,8 +1,11 @@
-use octocode_lean_protocols::{SimplifyMode, SimplifyOptions, simplify_json_schema};
+use octocode_lean_protocols::{
+    LeanSchemaOptions, SignatureOptions, SimplifyMode, SimplifyOptions, to_lean_schema,
+};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::env;
 use std::fs;
+use std::io::{self, Read};
 use std::process;
 
 #[derive(Deserialize)]
@@ -20,6 +23,10 @@ struct ParityCase {
     name: String,
     options: ParityOptions,
     input: Value,
+    #[serde(default)]
+    signature: SignatureOptions,
+    #[serde(default)]
+    payloads: Vec<Value>,
 }
 
 fn main() {
@@ -27,7 +34,13 @@ fn main() {
         eprintln!("usage: parity_dump <fixtures.json>");
         process::exit(2);
     };
-    let raw = match fs::read_to_string(&path) {
+    let source = if path == "-" {
+        let mut s = String::new();
+        io::stdin().read_to_string(&mut s).map(|_| s)
+    } else {
+        fs::read_to_string(&path)
+    };
+    let raw = match source {
         Ok(text) => text,
         Err(err) => {
             eprintln!("failed to read {path}: {err}");
@@ -54,8 +67,25 @@ fn main() {
             fold_bounds_into_description: case.options.fold_bounds_into_description.unwrap_or(true),
             shorten_def_names: case.options.shorten_def_names.unwrap_or(false),
         };
-        let simplified = simplify_json_schema(&case.input, &opts);
-        out.insert(case.name, simplified);
+        let result = to_lean_schema(
+            &case.input,
+            &LeanSchemaOptions {
+                json: opts,
+                signature: case.signature,
+            },
+        );
+        let normalized: Vec<_> = case
+            .payloads
+            .into_iter()
+            .map(|v| octocode_lean_protocols::strip_strict_nulls(&case.input, v))
+            .collect();
+        out.insert(case.name, serde_json::json!({
+            "normalized":normalized,
+            "json":octocode_lean_protocols::stringify_schema(&result.json),
+            "signature":result.signature,
+            "bytes":[result.stats.raw_bytes,result.stats.json_bytes,result.stats.signature_bytes],
+            "reductions":[result.stats.json_reduction_pct,result.stats.signature_reduction_pct]
+        }));
     }
 
     match serde_json::to_string(&Value::Object(out)) {

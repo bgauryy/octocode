@@ -139,9 +139,10 @@ fn assert_once<T: Ord + Clone + std::fmt::Debug>(walked: &[T], expected: &[T], l
 }
 
 /// Lines with escapes, Unicode, a few long values, a `\r\n` terminator and a
-/// lone `\r`.
+/// lone `\r`: longer than the largest [`TINY`] window, so every walk turns a
+/// page.
 fn body() -> String {
-    let mut text: String = (0..240)
+    let mut text: String = (0..80)
         .map(|line| {
             let long = if line % 37 == 0 {
                 "long ".repeat(300)
@@ -227,12 +228,13 @@ async fn github_reads_walk_exactly_once_on_both_transports() {
 #[tokio::test]
 async fn local_searches_walk_exactly_once_on_both_transports() {
     let workspace = Workspace::new();
-    for file in 0..5 {
+    let files = 3;
+    for file in 0..files {
         workspace.write(&format!("docs/f{file}.txt"), body());
     }
     let runtime = workspace.runtime(&[]);
     let row = json!({"rgCommand": "rg -i evidence_ docs"});
-    let lines = 5 * usize::try_from(body_lines()).expect("lines");
+    let lines = files * usize::try_from(body_lines()).expect("lines");
     let baseline = hits(
         &walk_on(
             &runtime,

@@ -24,12 +24,11 @@
 //! - everything nested (callbacks, IIFEs, nested declarations, static blocks,
 //!   non-function member values) inherits the enclosing owner.
 //!
-//! Beyond call/construct sites the walk records three syntax-only facts with
+//! Beyond call/construct sites the walk records two syntax-only facts with
 //! the same owner rules: JSX component usage (`<Foo/>`, `<Foo.Bar>`, kind
-//! `renders`; intrinsic lowercase tags and fragments are skipped), bare
+//! `renders`; intrinsic lowercase tags and fragments are skipped) and bare
 //! decorators (`@Foo`, `@a.b`, kind `decorates`; `@Foo()` stays a `calls`
-//! fact), and the `extends`/`implements` clauses of named classes and
-//! interfaces (collected as [`GraphHeritage`]).
+//! fact).
 //!
 //! The walk stops descending once the running deep-stack job is cancelled
 //! (see [`octocode_engine::deep_stack::job_cancelled`]).

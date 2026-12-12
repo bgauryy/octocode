@@ -8,9 +8,11 @@ pub enum SimplifyMode {
     /// Maximum boilerplate reduction for standard MCP and agent tool APIs.
     #[default]
     Lean,
-    /// OpenAI Structured Outputs CFG-safe mode (`additionalProperties: false`,
+    /// Provider-oriented object rewriting (`additionalProperties: false`,
     /// every key required, optional keys nullable).
     Strict,
+    /// Retain JSON Schema validation keywords and annotations.
+    Preserve,
 }
 
 /// Options controlling JSON Schema simplification.
@@ -42,16 +44,23 @@ impl Default for SimplifyOptions {
 }
 
 /// Options controlling TypeScript-like compact signature rendering.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct SignatureOptions {
     /// Include field `/* description */` comments. Default: `true`.
     pub include_descriptions: bool,
+    pub multiline: bool,
+    pub include_rules: bool,
+    pub show_strict: bool,
 }
 
 impl Default for SignatureOptions {
     fn default() -> Self {
         Self {
             include_descriptions: true,
+            multiline: false,
+            include_rules: true,
+            show_strict: false,
         }
     }
 }

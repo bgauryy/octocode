@@ -260,8 +260,7 @@ pub(in crate::lsp_search) async fn hierarchy(
         }
         let mut walk = walk.finish(client, cancel).await?;
         if expansion == Expansion::IncomingCalls {
-            walk.edges =
-                name_module_callers(
+            walk.edges = name_module_callers(
                 client,
                 std::mem::take(&mut walk.edges),
                 &mut file_facts,

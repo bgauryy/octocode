@@ -407,7 +407,10 @@ const QUALIFIER_FIELDS: &[Qualifier] = &[
     qualifier!(["size"] => range "filters.sizeKiB"),
     qualifier!(["good-first-issues"] => range "filters.goodFirstIssueCount"),
     qualifier!(["help-wanted-issues"] => range "filters.helpWantedIssueCount"),
-    qualifier!(["topic"] => "filters.topics"),
+    Qualifier {
+        names: &["topic"],
+        field: |value| set_to("filters.topics", &serde_json::json!([value]).to_string()),
+    },
     qualifier!(["license"] => "filters.license"),
     qualifier!(["created"] => "filters.createdAt" ("`{from, to}` date-times")),
     qualifier!(["pushed"] => "filters.pushedAt" ("`{from, to}` date-times")),
@@ -423,7 +426,7 @@ const QUALIFIER_FIELDS: &[Qualifier] = &[
             )
         },
     },
-    qualifier!(["in"] => "matchIn" ("`name`, `description`, `readme` or `topics`")),
+    qualifier!(["in"] => "matchIn" ("a list of `name`, `description`, `readme` or `topics`")),
     qualifier!(["user", "org"] => "owner"),
     Qualifier {
         names: &["repo"],
@@ -492,4 +495,9 @@ pub(super) fn reject_qualifier_keywords<S: AsRef<str>>(
         octocode_github::ProviderErrorKind::Validation,
         hints.join(" "),
     ))
+}
+
+#[test]
+fn qualifier_repairs_name_public_fields() {
+    crate::qualifier_keywords::assert_declared("ghSearchRepo", QUALIFIER_FIELDS);
 }

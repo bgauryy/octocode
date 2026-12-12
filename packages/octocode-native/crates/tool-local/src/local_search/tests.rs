@@ -65,8 +65,15 @@ fn assert_names_declared_query_fields(tool: octocode_runtime_base::id::ToolId, t
     }
 }
 
+/// `text` names the engine by the command's `-P` flag: localSearch takes one
+/// command, so a `field:"value"` it named would be refused.
+fn assert_names_the_command_flag(text: &str) {
+    assert!(text.contains("-P"), "names no flag: {text}");
+    assert!(!text.contains("regexEngine"), "names a field: {text}");
+}
+
 /// Every regex engine a message names is sent as the field and value
-/// localSearch and localFetch queries declare for it.
+/// localFetch queries declare for it.
 #[test]
 fn every_engine_a_message_names_is_a_declared_query_value() {
     use octocode_engine::types::PatternSyntax;
@@ -75,12 +82,10 @@ fn every_engine_a_message_names_is_a_declared_query_value() {
         PatternSyntax::Regex,
         PatternSyntax::Pcre2,
     ] {
-        for tool in [
-            octocode_runtime_base::id::ToolId::LocalSearch,
+        assert_names_declared_query_fields(
             octocode_runtime_base::id::ToolId::LocalFetch,
-        ] {
-            assert_names_declared_query_fields(tool, syntax.as_query());
-        }
+            syntax.as_query(),
+        );
     }
 }
 

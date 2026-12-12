@@ -12,6 +12,7 @@ describe('public API', () => {
       'toLeanSchema',
       'toLeanZod',
       'validateProtocol',
+      'validateProtocolAsync',
       'withLeanProtocols',
     ]);
   });

@@ -130,7 +130,11 @@ fn callers_are_the_innermost_callable_or_none_at_top_level() {
 #[test]
 fn a_call_in_a_test_callback_belongs_to_the_test() {
     let source = "describe('adding', () => {\n  it('adds two', () => {\n    run();\n  });\n  run();\n  beforeEach(() => { run(); });\n});\nitems.map(() => run());\n";
-    let caller = |line| site(source, "a.test.ts", line, "run").caller.map(|unit| unit.name);
+    let caller = |line| {
+        site(source, "a.test.ts", line, "run")
+            .caller
+            .map(|unit| unit.name)
+    };
     assert_eq!(caller(2).as_deref(), Some("adds two"));
     assert_eq!(caller(4).as_deref(), Some("adding"));
     assert_eq!(caller(5).as_deref(), Some("adding"));

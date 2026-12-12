@@ -45,7 +45,7 @@ pub fn unavailable_source_issues(
     let mut path = prefix.to_vec();
     path.extend(suffix);
     Some(octocode_runtime_base::contracts::ValidationIssue {
-        rule_id: "clasify.source-reader-available".into(),
+        rule_id: "availability.clasify-source-reader".into(),
         path,
         message: format!(
             "This source reads through {reader}, which is disabled in this runtime: {reason} Supply the data as content instead."

@@ -1,5 +1,5 @@
 import type { z } from 'zod';
-import { extractZod4JsonSchema } from './zod4.js';
+import { extractZod4JsonSchema, unwrapLeanZod } from './zod4.js';
 import { simplifyJsonSchema, stripStrictNulls } from './simplify.js';
 import { renderSignature, type SignatureParts } from './signature.js';
 import type {
@@ -21,9 +21,11 @@ function byteLength(str: string): number {
   return utf8.encode(str).length;
 }
 
-function reductionPct(rawBytes: number, nextBytes: number): number {
+export function reductionPct(rawBytes: number, nextBytes: number): number {
   if (rawBytes <= 0) return 0;
-  return Number((((rawBytes - nextBytes) / rawBytes) * 100).toFixed(1));
+  // Match Rust f64::round, including negative half steps on expansions.
+  const tenths = ((rawBytes - nextBytes) / rawBytes) * 1000;
+  return (Math.sign(tenths) * Math.round(Math.abs(tenths))) / 10 || 0;
 }
 
 /**
@@ -32,41 +34,42 @@ function reductionPct(rawBytes: number, nextBytes: number): number {
  * - `signature`: token-dense TypeScript-like signature for prompts
  * alongside exact UTF-8 byte reduction stats against raw `z.toJSONSchema()` output.
  */
-export function toLeanSchema(
-  schema: z.ZodType,
+export function toLeanSchema<TSchema extends z.ZodType>(
+  schema: TSchema,
   options: LeanSchemaOptions = {},
-): LeanSchemaResult {
+): LeanSchemaResult<TSchema> {
   return compileLeanSchema(schema, options).result;
 }
 
-function compileLeanSchema(
-  schema: z.ZodType,
+function compileLeanSchema<TSchema extends z.ZodType>(
+  schema: TSchema,
   options: LeanSchemaOptions,
-): { raw: JsonSchemaNode; result: LeanSchemaResult; signatureParts: SignatureParts } {
-  const raw = extractZod4JsonSchema(schema);
+): { raw: JsonSchemaNode; result: LeanSchemaResult<TSchema>; signatureParts: SignatureParts } {
+  const raw = extractZod4JsonSchema(schema, 'input', undefined, options.json);
   const json = simplifyJsonSchema(raw, options.json);
   const signatureParts = renderSignature(raw, options.signature);
   const signature = [...signatureParts.declarations, signatureParts.body].join('\n');
 
-  const rawBytes = byteLength(JSON.stringify(raw));
+  const serialized = JSON.stringify(raw);
+  const rawBytes = byteLength(serialized);
   const jsonBytes = byteLength(JSON.stringify(json));
   const signatureBytes = byteLength(signature);
 
-  return {
-    raw,
-    result: {
-      json,
-      signature,
-      stats: {
-        rawBytes,
-        jsonBytes,
-        signatureBytes,
-        jsonReductionPct: reductionPct(rawBytes, jsonBytes),
-        signatureReductionPct: reductionPct(rawBytes, signatureBytes),
-      },
+  const result = {
+    json,
+    signature,
+    stats: {
+      rawBytes,
+      jsonBytes,
+      signatureBytes,
+      jsonReductionPct: reductionPct(rawBytes, jsonBytes),
+      signatureReductionPct: reductionPct(rawBytes, signatureBytes),
     },
-    signatureParts,
+    source: () => ({ schema: unwrapLeanZod(schema), json: JSON.parse(serialized) as JsonSchemaNode }),
   };
+  // The original validator stays process-local. JSON and structuredClone keep the old wire shape.
+  Object.defineProperty(result, 'source', { enumerable: false });
+  return { raw, result, signatureParts };
 }
 
 /**
@@ -82,14 +85,20 @@ export function validateProtocol<TSchema extends z.ZodType>(
 ): ValidationResult<z.output<TSchema>> {
   const normalized =
     options?.mode === 'strict' ? stripStrictNulls(extractZod4JsonSchema(schema), payload) : payload;
-  return runZodValidation(schema, normalized);
+  return validationResult(schema.safeParse(normalized));
 }
 
-function runZodValidation<TSchema extends z.ZodType>(
+export async function validateProtocolAsync<TSchema extends z.ZodType>(
   schema: TSchema,
   payload: unknown,
-): ValidationResult<z.output<TSchema>> {
-  const parsed = schema.safeParse(payload);
+  options?: ValidateOptions,
+): Promise<ValidationResult<z.output<TSchema>>> {
+  const normalized =
+    options?.mode === 'strict' ? stripStrictNulls(extractZod4JsonSchema(schema), payload) : payload;
+  return validationResult(await schema.safeParseAsync(normalized));
+}
+
+function validationResult<T>(parsed: z.ZodSafeParseResult<T>): ValidationResult<T> {
   if (parsed.success) {
     return { ok: true, data: parsed.data };
   }
@@ -135,7 +144,7 @@ export function createLeanTool<TSchema extends z.ZodType, TOutput = unknown>(
     schema: config.schema,
     async call(rawInput: unknown): Promise<LeanToolCallResult<TOutput>> {
       const normalized = isStrict ? stripStrictNulls(raw, rawInput) : rawInput;
-      const checked = runZodValidation(config.schema, normalized);
+      const checked = validationResult(await config.schema.safeParseAsync(normalized));
       if (!checked.ok) {
         return {
           isError: true,

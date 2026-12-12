@@ -15,6 +15,7 @@ const { test } = require('node:test');
 
 const SCRIPT = path.join(__dirname, '..', 'scripts', 'rust-tests.cjs');
 const { HELD_ENV } = require('../scripts/build-slot.cjs');
+const { SELECTIONS, devSelection } = require('../scripts/rust-tests.cjs');
 const { BASE, PREFIX } = require('../scripts/test-tmpdir.cjs');
 
 // Leaves what a killed test leaves (a file, and a directory a test locked), logs what it saw,
@@ -40,7 +41,7 @@ if (testing && process.env.FAKE_MODE === 'hang') setInterval(() => {}, 1000);
 if (args[0] === 'test' && args.includes('--no-run')) {
   const dir = path.dirname(process.env.FAKE_BINARY);
   const kind = process.env.FAKE_KIND || 'lib';
-  console.log(JSON.stringify({ reason: 'compiler-artifact', package_id: 'path+file://' + dir + '#octocode-fake@1.0.0', manifest_path: path.join(dir, 'Cargo.toml'), target: { kind: [kind], name: 'octocode_fake' }, profile: { test: true }, executable: process.env.FAKE_BINARY, filenames: [], fresh: true }));
+  console.log(JSON.stringify({ reason: 'compiler-artifact', package_id: 'path+file://' + dir + '#octocode-io@1.0.0', manifest_path: path.join(dir, 'Cargo.toml'), target: { kind: [kind], name: 'octocode_io' }, profile: { test: true }, executable: process.env.FAKE_BINARY, filenames: [], fresh: true }));
 }
 `;
 
@@ -129,24 +130,52 @@ test('test:dev runs only the crates it names, with the libtest arguments it was 
   const durations = path.join(__dirname, '..', 'target', '.keep', 'test-durations.json');
   const recorded = () => (existsSync(durations) ? readFileSync(durations, 'utf8') : null);
   const before = recorded();
-  const named = await run(env, ['dev', '--crate', 'fake', '--', 'a_filter']).exited;
+  const named = await run(env, ['dev', '--crate', 'io', '--', 'a_filter']).exited;
   assert.equal(named.code, 0, named.output);
   assert.equal(recorded(), before, 'a filtered run leaves the full run durations as they were');
   assert.deepEqual(calls().map(call => call.args.slice(0, 2)), [['test', '--no-run']]);
+  assert.deepEqual(calls()[0].args.slice(4), devSelection(['octocode-io'], false), 'only that crate is built');
   testRuns(calls(), env, 'test:dev');
   assert.deepEqual(binaries().map(record => record.args[0]), ['a_filter']);
   for (const kind of ['bin', 'rlib']) {
-    const unitKind = await run({ ...env, FAKE_KIND: kind }, ['dev', '--crate', 'fake', '--lib', '--', `${kind}_unit`]).exited;
+    const unitKind = await run({ ...env, FAKE_KIND: kind }, ['dev', '--crate', 'io', '--lib', '--', `${kind}_unit`]).exited;
     assert.equal(unitKind.code, 0, unitKind.output);
   }
-  const integrationOnly = await run({ ...env, FAKE_KIND: 'test' }, ['dev', '--crate', 'fake', '--lib', '--', 'skipped_integration']).exited;
+  const integrationOnly = await run({ ...env, FAKE_KIND: 'test' }, ['dev', '--crate', 'io', '--lib', '--', 'skipped_integration']).exited;
   assert.equal(integrationOnly.code, 0, integrationOnly.output);
   assert.deepEqual(binaries().map(record => record.args[0]), ['a_filter', 'bin_unit', 'rlib_unit'], '--lib runs lib, rlib and bin unit targets, never integration test targets');
+  const builds = calls().length;
   const unknown = await run(env, ['dev', '--crate', 'no-such-crate']).exited;
   assert.equal(unknown.code, 2, unknown.output);
-  assert.match(unknown.output, /Unknown crate no-such-crate\. Crates: octocode-fake/);
+  assert.match(unknown.output, /Unknown crate no-such-crate\. Crates: .*octocode-io/);
   assert.equal(binaries().length, 3, 'an unknown crate runs nothing');
+  assert.equal(calls().length, builds, 'nor builds anything');
   assert.deepEqual(slots(), []);
+});
+
+test('test:dev builds the named crates tests alone, with the features the full selection gives them', () => {
+  const built = (crates, lib) => devSelection(crates, lib);
+  const packages = args => args.filter((_, index) => args[index - 1] === '-p');
+  const targets = args => args.filter(arg => /^--(lib|bins|test=)/.test(arg));
+  const full = SELECTIONS[0];
+  const features = args => args.slice(args.indexOf('--features'), args.indexOf('--features') + 2);
+  const one = built(['octocode-runtime-base'], false);
+  assert.deepEqual(features(one), features(full));
+  assert.deepEqual(packages(one), ['octocode-runtime-base', 'octocode-cli']);
+  assert.deepEqual(targets(one), ['--lib']);
+  // A crate's integration tests build unless only its unit tests are asked for.
+  assert.deepEqual(targets(built(['octocode-engine'], false)), ['--lib', '--test=integration']);
+  assert.deepEqual(targets(built(['octocode-engine'], true)), ['--lib']);
+  // The CLI has no library: its unit tests are its binary's.
+  assert.deepEqual(targets(built(['octocode-cli'], false)), ['--bins', '--test=cli']);
+  assert.deepEqual(packages(built(['octocode-cli'], false)), ['octocode-cli']);
+  // The carrier of the features adds none of its own targets to another crate's run.
+  const own = targets(built(['octocode-cli'], false));
+  for (const name of packages(full).filter(name => name !== 'octocode-cli')) {
+    assert.ok(targets(built([name], false)).every(target => !own.includes(target)), name);
+  }
+  // Every selected crate can be named.
+  for (const name of packages(full)) assert.ok(targets(built([name], true)).length > 0, name);
 });
 
 test('a failing run removes the temp root too, locked directories included', unix, async t => {

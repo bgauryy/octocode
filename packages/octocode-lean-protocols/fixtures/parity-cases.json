@@ -21,7 +21,10 @@
         "role": {
           "default": "member",
           "type": "string",
-          "enum": ["admin", "member"]
+          "enum": [
+            "admin",
+            "member"
+          ]
         },
         "expiresInDays": {
           "type": "integer",
@@ -34,7 +37,10 @@
           "maximum": 9007199254740991
         }
       },
-      "required": ["email", "teamId"]
+      "required": [
+        "email",
+        "teamId"
+      ]
     }
   },
   {
@@ -45,16 +51,25 @@
       "properties": {
         "freeform": {
           "type": "object",
-          "propertyNames": { "type": "string" },
+          "propertyNames": {
+            "type": "string"
+          },
           "additionalProperties": {}
         },
         "byEmail": {
           "type": "object",
-          "propertyNames": { "type": "string", "format": "email" },
-          "additionalProperties": { "type": "number" }
+          "propertyNames": {
+            "type": "string",
+            "format": "email"
+          },
+          "additionalProperties": {
+            "type": "number"
+          }
         }
       },
-      "required": ["freeform"]
+      "required": [
+        "freeform"
+      ]
     }
   },
   {
@@ -64,40 +79,69 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
-        "range": { "$ref": "#/$defs/LineRange" }
+        "range": {
+          "$ref": "#/$defs/LineRange"
+        }
       },
-      "required": ["range"],
+      "required": [
+        "range"
+      ],
       "$defs": {
         "LineRange": {
           "type": "object",
           "properties": {
-            "start": { "type": "integer", "minimum": 1 },
-            "end": { "type": "integer", "minimum": 1 }
+            "start": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "end": {
+              "type": "integer",
+              "minimum": 1
+            }
           },
-          "required": ["start", "end"]
+          "required": [
+            "start",
+            "end"
+          ]
         }
       }
     }
   },
   {
     "name": "shared_multi_ref_defs_shortened",
-    "options": { "shortenDefNames": true },
+    "options": {
+      "shortenDefNames": true
+    },
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
-        "start": { "$ref": "#/$defs/Point" },
-        "end": { "$ref": "#/$defs/Point" }
+        "start": {
+          "$ref": "#/$defs/Point"
+        },
+        "end": {
+          "$ref": "#/$defs/Point"
+        }
       },
-      "required": ["start", "end"],
+      "required": [
+        "start",
+        "end"
+      ],
       "$defs": {
         "Point": {
           "type": "object",
           "properties": {
-            "x": { "type": "number" },
-            "y": { "type": "number" }
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
           },
-          "required": ["x", "y"]
+          "required": [
+            "x",
+            "y"
+          ]
         }
       }
     }
@@ -109,63 +153,103 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
-        "root": { "$ref": "#/$defs/Node" }
+        "root": {
+          "$ref": "#/$defs/Node"
+        }
       },
-      "required": ["root"],
+      "required": [
+        "root"
+      ],
       "$defs": {
         "Node": {
           "type": "object",
           "properties": {
-            "name": { "type": "string" },
+            "name": {
+              "type": "string"
+            },
             "children": {
               "type": "array",
-              "items": { "$ref": "#/$defs/Node" }
+              "items": {
+                "$ref": "#/$defs/Node"
+              }
             }
           },
-          "required": ["name"]
+          "required": [
+            "name"
+          ]
         }
       }
     }
   },
   {
     "name": "draft07_definitions",
-    "options": { "shortenDefNames": true },
+    "options": {
+      "shortenDefNames": true
+    },
     "input": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
       "properties": {
-        "from": { "$ref": "#/definitions/Coord" },
-        "to": { "$ref": "#/definitions/Coord" }
+        "from": {
+          "$ref": "#/definitions/Coord"
+        },
+        "to": {
+          "$ref": "#/definitions/Coord"
+        }
       },
-      "required": ["from", "to"],
+      "required": [
+        "from",
+        "to"
+      ],
       "definitions": {
         "Coord": {
           "type": "object",
           "properties": {
-            "lat": { "type": "number" },
-            "lng": { "type": "number" }
+            "lat": {
+              "type": "number"
+            },
+            "lng": {
+              "type": "number"
+            }
           },
-          "required": ["lat", "lng"]
+          "required": [
+            "lat",
+            "lng"
+          ]
         }
       }
     }
   },
   {
     "name": "strict_mode_optional_nullable",
-    "options": { "mode": "strict" },
+    "options": {
+      "mode": "strict"
+    },
     "input": {
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "label": { "type": "string" },
-        "count": { "type": "integer", "minimum": 1, "maximum": 10 }
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        }
       },
-      "required": ["id"]
+      "required": [
+        "id"
+      ]
     }
   },
   {
     "name": "preserve_keywords_no_folding",
-    "options": { "foldBoundsIntoDescription": false },
+    "options": {
+      "foldBoundsIntoDescription": false
+    },
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -182,7 +266,9 @@
           "default": 20
         }
       },
-      "required": ["email"]
+      "required": [
+        "email"
+      ]
     }
   },
   {
@@ -203,23 +289,35 @@
         },
         "tags": {
           "type": "array",
-          "items": { "type": "string", "minLength": 1, "maxLength": 24 },
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 24
+          },
           "minItems": 1,
           "maxItems": 5
         }
       },
-      "required": ["sha"]
+      "required": [
+        "sha"
+      ]
     }
   },
   {
     "name": "preserve_strict_additional_properties",
-    "options": { "preserveStrict": true },
+    "options": {
+      "preserveStrict": true
+    },
     "input": {
       "type": "object",
       "properties": {
-        "name": { "type": "string" }
+        "name": {
+          "type": "string"
+        }
       },
-      "required": ["name"],
+      "required": [
+        "name"
+      ],
       "additionalProperties": false
     }
   },
@@ -230,7 +328,14 @@
       "type": "object",
       "properties": {
         "note": {
-          "anyOf": [{ "type": "string" }, { "type": "null" }],
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
           "description": "Optional note"
         }
       }
@@ -272,7 +377,10 @@
               "type": "string"
             }
           },
-          "required": ["kind", "value"]
+          "required": [
+            "kind",
+            "value"
+          ]
         },
         {
           "type": "object",
@@ -287,7 +395,10 @@
               "type": "string"
             }
           },
-          "required": ["kind", "value"]
+          "required": [
+            "kind",
+            "value"
+          ]
         }
       ]
     }
@@ -298,7 +409,9 @@
     "input": {
       "type": "object",
       "rule": "end > start",
-      "rules": ["window <= 30d"],
+      "rules": [
+        "window <= 30d"
+      ],
       "properties": {
         "code": {
           "type": "string",
@@ -323,7 +436,10 @@
           "anyOf": [
             {
               "type": "string",
-              "enum": ["local", "repo"]
+              "enum": [
+                "local",
+                "repo"
+              ]
             },
             {
               "type": "null"
@@ -332,7 +448,9 @@
           "default": "local"
         }
       },
-      "required": ["code"]
+      "required": [
+        "code"
+      ]
     }
   },
   {
@@ -366,7 +484,10 @@
         },
         "Mode": {
           "type": "string",
-          "enum": ["fast", "slow"]
+          "enum": [
+            "fast",
+            "slow"
+          ]
         }
       }
     }
@@ -404,7 +525,529 @@
         },
         "Mode": {
           "type": "string",
-          "enum": ["fast", "slow"]
+          "enum": [
+            "fast",
+            "slow"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "disjoint_object_intersection",
+    "options": {},
+    "input": {
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "a"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "b": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "b"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "repeated_and_recursive_aliases",
+    "options": {},
+    "input": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "$ref": "#/$defs/A"
+        },
+        "end": {
+          "$ref": "#/$defs/B"
+        },
+        "list": {
+          "$ref": "#/$defs/L1"
+        },
+        "tail": {
+          "$ref": "#/$defs/L2"
+        }
+      },
+      "$defs": {
+        "A": {
+          "type": "object",
+          "properties": {
+            "line": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "column": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "line"
+          ]
+        },
+        "B": {
+          "type": "object",
+          "properties": {
+            "line": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "column": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "line"
+          ]
+        },
+        "L1": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "string"
+            },
+            "next": {
+              "$ref": "#/$defs/L1"
+            }
+          }
+        },
+        "L2": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "string"
+            },
+            "next": {
+              "$ref": "#/$defs/L2"
+            }
+          }
+        }
+      }
+    },
+    "signature": {
+      "multiline": true
+    }
+  },
+  {
+    "name": "short_inline_range",
+    "options": {},
+    "input": {
+      "type": "object",
+      "properties": {
+        "f0": {
+          "$ref": "#/$defs/0"
+        },
+        "f1": {
+          "$ref": "#/$defs/0"
+        }
+      },
+      "$defs": {
+        "0": {
+          "type": "object",
+          "properties": {
+            "min": {
+              "type": "integer"
+            },
+            "max": {
+              "type": "integer"
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "numeric_definition_names",
+    "options": {},
+    "input": {
+      "type": "object",
+      "properties": {
+        "createdAt": {
+          "$ref": "#/$defs/0"
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/0"
+        },
+        "closedAt": {
+          "$ref": "#/$defs/0"
+        },
+        "mergedAt": {
+          "$ref": "#/$defs/0"
+        },
+        "birthday": {
+          "$ref": "#/$defs/1"
+        },
+        "holiday": {
+          "$ref": "#/$defs/1"
+        },
+        "workday": {
+          "$ref": "#/$defs/1"
+        },
+        "payday": {
+          "$ref": "#/$defs/1"
+        },
+        "parser": {
+          "$ref": "#/$defs/2"
+        },
+        "fallbackParser": {
+          "$ref": "#/$defs/2"
+        },
+        "embeddedParser": {
+          "$ref": "#/$defs/2"
+        }
+      },
+      "$defs": {
+        "0": {
+          "type": "object",
+          "properties": {
+            "from": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "to": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        "1": {
+          "type": "object",
+          "properties": {
+            "from": {
+              "type": "string",
+              "format": "date"
+            },
+            "to": {
+              "type": "string",
+              "format": "date"
+            }
+          }
+        },
+        "2": {
+          "enum": [
+            "typescript",
+            "javascript",
+            "python",
+            "rust",
+            "go",
+            "java"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "strict_placeholder_roundtrip",
+    "options": {
+      "mode": "strict"
+    },
+    "input": {
+      "type": "object",
+      "properties": {
+        "record": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Row"
+          }
+        },
+        "tuple": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "$ref": "#/$defs/Row"
+            }
+          ],
+          "items": {
+            "$ref": "#/$defs/Row"
+          }
+        },
+        "choice": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "k": {
+                  "const": "a"
+                },
+                "value": {
+                  "$ref": "#/$defs/Row"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "properties": {
+                "k": {
+                  "const": "b"
+                },
+                "value": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#"
+          }
+        },
+        "n": {
+          "type": "integer"
+        }
+      },
+      "$defs": {
+        "Row": {
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "default": 1
+            },
+            "note": {},
+            "mode": {
+              "type": "string",
+              "const": "on"
+            },
+            "real": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "key": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "key"
+          ]
+        }
+      }
+    },
+    "payloads": [
+      {
+        "n": null,
+        "tuple": [
+          {
+            "count": null,
+            "mode": null,
+            "real": null,
+            "note": null,
+            "key": null
+          },
+          {
+            "count": null,
+            "mode": null,
+            "real": null,
+            "note": null,
+            "key": null
+          }
+        ],
+        "record": {
+          "foo": {
+            "count": null,
+            "mode": null,
+            "real": null,
+            "note": null,
+            "key": null
+          }
+        },
+        "choice": {
+          "k": "a",
+          "value": {
+            "count": null,
+            "mode": null,
+            "real": null,
+            "note": null,
+            "key": null
+          }
+        },
+        "rows": [
+          {
+            "n": null
+          },
+          {
+            "choice": {
+              "k": "b",
+              "value": null
+            }
+          }
+        ]
+      },
+      {
+        "choice": {
+          "k": "unknown",
+          "value": {
+            "count": null,
+            "mode": null,
+            "real": null,
+            "note": null,
+            "key": null
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "escaped_pointer_and_external",
+    "options": {},
+    "input": {
+      "type": "object",
+      "properties": {
+        "__proto__": {
+          "type": "boolean"
+        },
+        "constructor": {
+          "$ref": "#/$defs/a~1b~0"
+        },
+        "other": {
+          "$ref": "https://example.org/schema/a"
+        }
+      },
+      "$defs": {
+        "a/b~": {
+          "type": "string"
+        },
+        "a": {
+          "type": "integer"
+        }
+      }
+    }
+  },
+  {
+    "name": "preserve_metadata",
+    "options": {
+      "mode": "preserve"
+    },
+    "input": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "properties": {
+        "x": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        }
+      },
+      "examples": [
+        {
+          "propertyNames": {
+            "type": "string"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "allof_scalar_constraints",
+    "options": {},
+    "input": {
+      "allOf": [
+        {
+          "type": "string",
+          "minLength": 2
+        },
+        {
+          "type": "string",
+          "maxLength": 6
+        }
+      ]
+    }
+  },
+  {
+    "name": "nullable_notes",
+    "options": {},
+    "input": {
+      "description": "outer",
+      "default": "yes",
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "description": "inner"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  {
+    "name": "strict_boolean_and_nullable_props",
+    "options": {
+      "mode": "strict"
+    },
+    "input": {
+      "type": "object",
+      "properties": {
+        "never": false,
+        "any": true,
+        "s": {
+          "type": "integer",
+          "const": 5
+        },
+        "mixed": {
+          "type": "string",
+          "enum": [
+            "a",
+            "b"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "custom_format_pattern",
+    "options": {
+      "foldBoundsIntoDescription": false
+    },
+    "input": {
+      "type": "string",
+      "format": "email",
+      "pattern": "^team@"
+    }
+  },
+  {
+    "name": "ref_sibling_bounds",
+    "options": {
+      "foldBoundsIntoDescription": false
+    },
+    "input": {
+      "type": "object",
+      "properties": {
+        "count": {
+          "$ref": "#/$defs/N",
+          "minimum": 3
+        }
+      },
+      "$defs": {
+        "N": {
+          "type": "integer",
+          "minimum": 5
         }
       }
     }

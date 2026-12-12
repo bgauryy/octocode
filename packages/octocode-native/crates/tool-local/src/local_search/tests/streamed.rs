@@ -514,14 +514,17 @@ fn a_walk_that_fills_its_last_page_exactly_offers_no_page_after_it() {
         }
     };
     for (base, policy) in [(&workspace_root, &inside), (&outside_root, &elsewhere)] {
-        for window in [Some(20_000), Some(2_500)] {
-            let dir = base.join(format!("w{}", window.unwrap_or(0)));
+        for size in [20_000usize, 2_500] {
+            let window = Some(size);
+            let dir = base.join(format!("w{size}"));
             fs::create_dir_all(&dir).expect("dir");
-            // One hit in every tenth file.
-            let files = 8_000usize;
+            // One hit in every tenth file, its line long enough for a few
+            // files to fill three pages.
+            let files = size / 8;
+            let long = "x".repeat(200);
             for file in 0..files {
                 let text = if file % 10 == 0 {
-                    format!("needle line {file}\n")
+                    format!("needle line {file} {long}\n")
                 } else {
                     format!("other line {file}\n")
                 };

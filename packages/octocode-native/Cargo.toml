@@ -218,6 +218,11 @@ debug = false
 # Panic messages keep file:line; backtrace frames in these crates lose it.
 [profile.dev.package.octocode-native]
 debug = false
+# The secret scanner walks every byte of its samples in its own code: its tests took 88 s at
+# opt-level 0 and 35 s at 2, for a 14 s compile (2026-12-12). The same step does nothing for the
+# tests above it, and optimizing the engine or runtime-base costs each edit more than it saves.
+[profile.dev.package.octocode-security]
+opt-level = 2
 [profile.dev.package.octocode-syntax]
 debug = false
 [profile.dev.package.octocode-runtime-base]

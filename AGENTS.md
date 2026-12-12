@@ -118,10 +118,10 @@ Native change → rebuild native and the affected interface → restart MCP → 
 - One owner at a time holds the gates, contract regeneration and the report; the others own disjoint directories,
   run focused tests (`dev test:dev --crate <crate>`) and report to the owner. Hand ownership over in one message
   that lists the files still held.
-- Gates are one command, run by the owner while nobody edits: `dev gates` (`build:dev`, then `check`, `deny`, `shear`,
-  `native scripts`, `dev scripts`, `docs:rust`, `check:tool-contract`, `config tests`, `docs:verify`, `skills:check` and `test:rust`
-  side by side, then `core tests` and `core typecheck`, then `e2e local` (`dev e2e --tier local` on that build); one
-  summary table). Then `dev prune:rust` and `df -h .`. A change to a reply's shape updates the end-to-end readers
+- Gates are one command, run by the owner while nobody edits: `dev gates` (`build:dev` beside `core tests` and
+  `core typecheck`, then `deny`, `shear`, `native scripts`, `dev scripts`, `docs:rust`, `check:tool-contract`, `config tests`,
+  `mcp tests`, `docs:verify` and `skills:check` side by side, then `check` beside `e2e local` (`dev e2e --tier local` on that
+  build), then `test:rust` alone; one summary table). Then `dev prune:rust` and `df -h .`. A change to a reply's shape updates the end-to-end readers
   (`skills-dev/octocode-dev/scripts/e2e/`) in the same step; run `dev e2e --tier all` before a release.
 - `dev contracts:regen` runs one at a time machine-wide and refuses when core does not typecheck. Still say
   "regenerating now" and "regenerate done", so the others hold core edits meanwhile. A change that removes or

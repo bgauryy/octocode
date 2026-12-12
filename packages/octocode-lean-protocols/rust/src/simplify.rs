@@ -1,60 +1,98 @@
 use crate::options::{SimplifyMode, SimplifyOptions};
+use crate::references::unescape;
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 const SAFE_INT_MIN: i64 = -9_007_199_254_740_991;
 const SAFE_INT_MAX: i64 = 9_007_199_254_740_991;
 
-/// Rust/schemars machine integer formats that tell an LLM nothing beyond `type: "integer"`.
-const NOISE_INT_FORMATS: &[&str] = &[
-    "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "isize",
-    "usize", "double", "float",
-];
+// Exact matches only. See scripts/update-zod-patterns.mjs.
+static BUILTINS: std::sync::LazyLock<HashMap<String, String>> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("zod-patterns.json")).unwrap_or_default()
+});
 
-/// Standard string formats whose accompanying `pattern` is redundant validator regex noise.
-const BUILTIN_STRING_FORMATS: &[&str] = &[
-    "email",
-    "uuid",
-    "uri",
-    "url",
-    "date-time",
-    "date",
-    "time",
-    "duration",
-    "ipv4",
-    "ipv6",
-    "hostname",
-    "e164",
-    "base64",
-    "base64url",
-    "jwt",
-    "ulid",
-    "cuid",
-    "cuid2",
-    "nanoid",
-];
-
-fn is_safe_int_bound(v: &Value) -> bool {
-    v.as_i64()
-        .is_some_and(|n| n == SAFE_INT_MIN || n == SAFE_INT_MAX)
-        || v.as_f64()
-            .is_some_and(|f| f == SAFE_INT_MIN as f64 || f == SAFE_INT_MAX as f64)
+fn default_bound(obj: &Map<String, Value>, key: &str, v: &Value) -> bool {
+    let lower = key == "minimum";
+    match obj.get("type").and_then(Value::as_str) {
+        Some("integer") => {
+            v.as_f64() == Some(if lower { SAFE_INT_MIN } else { SAFE_INT_MAX } as f64)
+        }
+        Some("number") => v.as_f64() == Some(if lower { -f64::MAX } else { f64::MAX }),
+        _ => false,
+    }
 }
 
-fn is_schemars_uint_min(obj: &Map<String, Value>, v: &Value) -> bool {
-    let is_uint = obj
+pub(crate) fn patterns(obj: &Map<String, Value>) -> (Vec<String>, Vec<String>) {
+    let mut formats: Vec<String> = obj
         .get("format")
         .and_then(Value::as_str)
-        .is_some_and(|f| f.starts_with("uint") || f == "usize");
-    is_uint && v.as_i64() == Some(0)
+        .map(str::to_owned)
+        .into_iter()
+        .collect();
+    let mut regexes = Vec::new();
+    for pat in obj
+        .get("pattern")
+        .into_iter()
+        .chain(
+            obj.get("allOf")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.get("pattern")),
+        )
+        .filter_map(Value::as_str)
+    {
+        if let Some(f) = BUILTINS.get(pat) {
+            if !formats.contains(f) {
+                formats.push(f.clone());
+            }
+        } else if !regexes.iter().any(|s| s == pat) {
+            regexes.push(pat.to_owned());
+        }
+    }
+    (formats, regexes)
 }
 
-fn extract_local_ref(r: &str) -> Option<&str> {
+fn hint_group(obj: &Map<String, Value>) -> bool {
+    obj.get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|t| t != "object")
+        && obj
+            .get("allOf")
+            .and_then(Value::as_array)
+            .is_some_and(|parts| {
+                parts.iter().all(|p| {
+                    p.as_object().is_some_and(|m| {
+                        m.keys().all(|k| {
+                            matches!(
+                                k.as_str(),
+                                "format"
+                                    | "pattern"
+                                    | "minLength"
+                                    | "maxLength"
+                                    | "minimum"
+                                    | "maximum"
+                                    | "exclusiveMinimum"
+                                    | "exclusiveMaximum"
+                                    | "multipleOf"
+                                    | "minItems"
+                                    | "maxItems"
+                                    | "default"
+                                    | "rule"
+                                    | "rules"
+                            )
+                        })
+                    })
+                })
+            })
+}
+
+pub(crate) fn extract_local_ref(r: &str) -> Option<&str> {
     r.strip_prefix("#/$defs/")
         .or_else(|| r.strip_prefix("#/definitions/"))
 }
 
-fn extract_rules(obj: &Map<String, Value>) -> Vec<String> {
+pub(crate) fn extract_rules(obj: &Map<String, Value>) -> Vec<String> {
     let mut rules = Vec::new();
     if let Some(r) = obj.get("rule").and_then(Value::as_str).map(str::trim)
         && !r.is_empty()
@@ -104,7 +142,7 @@ fn count_refs(node: &Value, counts: &mut HashMap<String, usize>) {
             if let Some(r) = map.get("$ref").and_then(Value::as_str)
                 && let Some(name) = extract_local_ref(r)
             {
-                *counts.entry(name.to_owned()).or_insert(0) += 1;
+                *counts.entry(unescape(name)).or_insert(0) += 1;
             }
             for (k, v) in map {
                 if k == "$defs" || k == "definitions" {
@@ -144,9 +182,7 @@ fn detect_cycles(
     visited.insert(name.to_owned());
 }
 
-fn compact_value(v: &Value) -> String {
-    serde_json::to_string(v).unwrap_or_default()
-}
+use crate::stringify_schema as compact_value;
 
 /// One side of a range, and whether it is exclusive: with both an inclusive and an exclusive
 /// bound, the stricter one holds (`tighter(exclusive, inclusive)`).
@@ -188,7 +224,11 @@ fn format_range(min: Option<&Value>, max: Option<&Value>, ex_min: bool, ex_max: 
 }
 
 /// A count's stated bounds: `a..b`, `a` when equal, and `≥a` or `≤b` when one side is stated.
-fn format_count_bounds(prefix: &str, min: Option<u64>, max: Option<u64>) -> Option<String> {
+pub(crate) fn format_count_bounds(
+    prefix: &str,
+    min: Option<u64>,
+    max: Option<u64>,
+) -> Option<String> {
     match (min, max) {
         (None, None) => None,
         (Some(lo), Some(hi)) if lo == hi => Some(format!("{prefix}:{lo}")),
@@ -196,6 +236,93 @@ fn format_count_bounds(prefix: &str, min: Option<u64>, max: Option<u64>) -> Opti
         (Some(lo), None) => Some(format!("{prefix}:≥{lo}")),
         (None, Some(hi)) => Some(format!("{prefix}:≤{hi}")),
     }
+}
+
+pub(crate) fn numeric_bounds(obj: &Map<String, Value>) -> String {
+    let min = strictest(
+        obj.get("minimum")
+            .filter(|v| !default_bound(obj, "minimum", v)),
+        obj.get("exclusiveMinimum"),
+        f64::ge,
+    );
+    let max = strictest(
+        obj.get("maximum")
+            .filter(|v| !default_bound(obj, "maximum", v)),
+        obj.get("exclusiveMaximum"),
+        f64::le,
+    );
+    if min.is_some() || max.is_some() {
+        let (min_value, min_open) = min.unzip();
+        let (max_value, max_open) = max.unzip();
+        return format_range(
+            min_value,
+            max_value,
+            min_open == Some(true),
+            max_open == Some(true),
+        );
+    }
+
+    String::new()
+}
+
+// Merge only independent object fields. Conflicting keys and other constraints
+// stay under allOf so neither operand can overwrite the other.
+fn merge_objects(obj: &Map<String, Value>, preserve_strict: bool) -> Option<Value> {
+    let parts = obj.get("allOf")?.as_array()?;
+    if parts.is_empty()
+        || obj.get("type").is_some_and(|v| v != "object")
+        || obj.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "allOf"
+                    | "type"
+                    | "description"
+                    | "rule"
+                    | "rules"
+                    | "$schema"
+                    | "$defs"
+                    | "definitions"
+                    | "title"
+            )
+        })
+    {
+        return None;
+    }
+    let mut props = Map::new();
+    let mut required = Vec::new();
+    for part in parts {
+        let m = part.as_object()?;
+        if part["type"] != "object"
+            || m.keys().any(|k| {
+                !matches!(
+                    k.as_str(),
+                    "type" | "properties" | "required" | "additionalProperties"
+                )
+            })
+            || m.get("additionalProperties")
+                .is_some_and(|v| v != true && (v != false || preserve_strict))
+        {
+            return None;
+        }
+        for (k, v) in part["properties"].as_object()? {
+            if props.insert(k.clone(), v.clone()).is_some() {
+                return None;
+            }
+        }
+        for name in part["required"].as_array().into_iter().flatten() {
+            if !required.contains(name) {
+                required.push(name.clone());
+            }
+        }
+    }
+    let mut merged = obj.clone();
+    merged.shift_remove("allOf");
+    merged.insert("type".into(), Value::String("object".into()));
+    merged.insert("properties".into(), Value::Object(props));
+    if !required.is_empty() {
+        merged.insert("required".into(), Value::Array(required));
+    }
+    Some(Value::Object(merged))
 }
 
 fn is_null_branch(v: &Value) -> bool {
@@ -213,8 +340,17 @@ fn append_null_to_enum(map: &mut Map<String, Value>) {
 
 fn widen_nullable(node: Value) -> Value {
     let Value::Object(mut map) = node else {
-        return node;
+        return if node == false {
+            serde_json::json!({"type":"null"})
+        } else {
+            node
+        };
     };
+    if map.get("const").is_some_and(|v| !v.is_null())
+        && let Some(v) = map.shift_remove("const")
+    {
+        map.insert("enum".into(), Value::Array(vec![v, Value::Null]));
+    }
     if let Some(t) = map.get("type").cloned() {
         match t {
             Value::String(s) if s != "null" => {
@@ -236,12 +372,20 @@ fn widen_nullable(node: Value) -> Value {
             _ => return Value::Object(map),
         }
     }
-    Value::Object(map)
+    for key in ["anyOf", "oneOf"] {
+        if let Some(Value::Array(branches)) = map.get_mut(key) {
+            if !branches.iter().any(|b| b["type"] == "null") {
+                branches.push(serde_json::json!({"type":"null"}));
+            }
+            return Value::Object(map);
+        }
+    }
+    serde_json::json!({"anyOf":[map,{"type":"null"}]})
 }
 
-struct DiscBranch<'a> {
-    tag: Value,
-    schema: &'a Value,
+pub(crate) struct DiscBranch<'a> {
+    pub(crate) tag: Value,
+    pub(crate) schema: &'a Value,
 }
 
 fn json_scalar_type(v: &Value) -> Option<&'static str> {
@@ -253,7 +397,9 @@ fn json_scalar_type(v: &Value) -> Option<&'static str> {
     }
 }
 
-fn detect_discriminated_union(branches: &[Value]) -> Option<(String, Vec<DiscBranch<'_>>)> {
+pub(crate) fn detect_discriminated_union(
+    branches: &[Value],
+) -> Option<(String, Vec<DiscBranch<'_>>)> {
     if branches.len() < 2 {
         return None;
     }
@@ -389,10 +535,9 @@ fn merge_colliding_flat_property(existing: &Value, incoming: &Value) -> Value {
 struct Walker<'a> {
     defs: &'a Map<String, Value>,
     defs_key: &'static str,
-    ref_counts: HashMap<String, usize>,
-    recursive: HashSet<String>,
+    hoisted: HashSet<String>,
     rename_map: BTreeMap<String, String>,
-    used_hoisted: BTreeSet<String>,
+    used_hoisted: Vec<String>,
     is_strict: bool,
     preserve_strict: bool,
     flatten_discriminated: bool,
@@ -400,22 +545,11 @@ struct Walker<'a> {
 }
 
 impl<'a> Walker<'a> {
-    fn collect_hints(&self, obj: &Map<String, Value>) -> Vec<String> {
+    fn collect_hints(obj: &Map<String, Value>) -> Vec<String> {
         let mut hints = Vec::new();
-        let format_str = obj.get("format").and_then(Value::as_str);
-        let has_builtin_format = format_str.is_some_and(|f| BUILTIN_STRING_FORMATS.contains(&f));
-        let is_noise_int_format = format_str.is_some_and(|f| NOISE_INT_FORMATS.contains(&f));
-
-        if let Some(fmt) = format_str
-            && !is_noise_int_format
-        {
-            hints.push(format!("fmt:{fmt}"));
-        }
-        if let Some(pat) = obj.get("pattern").and_then(Value::as_str)
-            && !has_builtin_format
-        {
-            hints.push(format!("regex:/{pat}/"));
-        }
+        let (formats, regexes) = patterns(obj);
+        hints.extend(formats.iter().map(|f| format!("fmt:{f}")));
+        hints.extend(regexes.iter().map(|p| format!("regex:/{p}/")));
 
         let min_len = obj.get("minLength").and_then(Value::as_u64);
         let max_len = obj.get("maxLength").and_then(Value::as_u64);
@@ -423,26 +557,9 @@ impl<'a> Walker<'a> {
             hints.push(len_hint);
         }
 
-        let min = strictest(
-            obj.get("minimum")
-                .filter(|v| !is_safe_int_bound(v) && !is_schemars_uint_min(obj, v)),
-            obj.get("exclusiveMinimum"),
-            f64::ge,
-        );
-        let max = strictest(
-            obj.get("maximum").filter(|v| !is_safe_int_bound(v)),
-            obj.get("exclusiveMaximum"),
-            f64::le,
-        );
-        if min.is_some() || max.is_some() {
-            let (min_value, min_open) = min.unzip();
-            let (max_value, max_open) = max.unzip();
-            hints.push(format_range(
-                min_value,
-                max_value,
-                min_open == Some(true),
-                max_open == Some(true),
-            ));
+        let range = numeric_bounds(obj);
+        if !range.is_empty() {
+            hints.push(range);
         }
 
         if let Some(step) = obj.get("multipleOf")
@@ -465,6 +582,16 @@ impl<'a> Walker<'a> {
             hints.push(format!("rule:{rule}"));
         }
 
+        if hint_group(obj)
+            && let Some(parts) = obj.get("allOf").and_then(Value::as_array)
+        {
+            for part in parts {
+                if let Some(mut rest) = part.as_object().cloned() {
+                    rest.shift_remove("pattern");
+                    hints.extend(Self::collect_hints(&rest));
+                }
+            }
+        }
         hints
     }
 
@@ -475,12 +602,11 @@ impl<'a> Walker<'a> {
 
         // 1. Handle local `$ref`
         if let Some(r) = obj.get("$ref").and_then(Value::as_str)
-            && let Some(ref_name) = extract_local_ref(r)
-            && let Some(target) = self.defs.get(ref_name)
+            && let Some(encoded) = extract_local_ref(r)
+            && let Some((ref_name, target)) = self.defs.get_key_value(&unescape(encoded))
+            && let ref_name = ref_name.as_str()
         {
-            let count = self.ref_counts.get(ref_name).copied().unwrap_or(0);
-            let is_cycle = self.recursive.contains(ref_name) || seen_refs.contains(ref_name);
-            let should_inline = !is_cycle && count <= 1;
+            let should_inline = !self.hoisted.contains(ref_name) && !seen_refs.contains(ref_name);
 
             // Keywords beside a `$ref` (description, default, rules) apply with it: an
             // inlined `$ref` merges them over its target, a kept one carries them as the
@@ -492,6 +618,16 @@ impl<'a> Walker<'a> {
                 .collect();
             if should_inline {
                 let mut merged = target.as_object().cloned().unwrap_or_default();
+                if siblings.keys().any(|k| {
+                    merged.contains_key(k)
+                        && !matches!(k.as_str(), "description" | "title" | "default")
+                }) {
+                    seen_refs.insert(ref_name.to_owned());
+                    let left = self.walk(target, seen_refs);
+                    seen_refs.remove(ref_name);
+                    let right = self.walk(&Value::Object(siblings), seen_refs);
+                    return serde_json::json!({"allOf":[left,right]});
+                }
                 merged.extend(siblings);
                 seen_refs.insert(ref_name.to_owned());
                 let inlined = self.walk(&Value::Object(merged), seen_refs);
@@ -499,11 +635,13 @@ impl<'a> Walker<'a> {
                 return inlined;
             }
 
-            self.used_hoisted.insert(ref_name.to_owned());
+            if !self.used_hoisted.iter().any(|n| n == ref_name) {
+                self.used_hoisted.push(ref_name.to_owned());
+            }
             let out_name = self
                 .rename_map
                 .get(ref_name)
-                .map_or(ref_name, String::as_str);
+                .map_or(encoded, String::as_str);
             let mut out = Map::new();
             out.insert(
                 "$ref".into(),
@@ -517,55 +655,91 @@ impl<'a> Walker<'a> {
             return Value::Object(out);
         }
 
+        if hint_group(obj) && !self.fold_bounds {
+            let (formats, regexes) = patterns(obj);
+            let mut base = obj.clone();
+            let parts = base.shift_remove("allOf").unwrap_or_default();
+            if let Value::Object(mut out) = self.walk(&Value::Object(base), seen_refs) {
+                if let Some(fmt) = formats.first() {
+                    out.insert("format".into(), Value::String(fmt.clone()));
+                }
+                let mut extras: Vec<_> = formats
+                    .iter()
+                    .skip(1)
+                    .map(|f| serde_json::json!({"format":f}))
+                    .collect();
+                for regex in regexes {
+                    if out.get("pattern").and_then(Value::as_str) != Some(regex.as_str()) {
+                        extras.push(serde_json::json!({"pattern":regex}));
+                    }
+                }
+                for part in parts.as_array().into_iter().flatten() {
+                    if let Some(mut rest) = part.as_object().cloned() {
+                        rest.shift_remove("pattern");
+                        if !rest.is_empty() {
+                            extras.push(self.walk(&Value::Object(rest), seen_refs));
+                        }
+                    }
+                }
+                if extras.len() == 1
+                    && extras[0]["pattern"].is_string()
+                    && !out.contains_key("pattern")
+                {
+                    out.insert("pattern".into(), extras[0]["pattern"].clone());
+                } else if !extras.is_empty() {
+                    out.insert("allOf".into(), Value::Array(extras));
+                }
+                return Value::Object(out);
+            }
+        }
+        if let Some(merged) = merge_objects(obj, self.preserve_strict) {
+            return self.walk(&merged, seen_refs);
+        }
         // 2. Collapse 2-branch nullable `anyOf` / `oneOf` OR opt-in `flatten_discriminated_unions`
         let union_branches = obj
             .get("anyOf")
             .and_then(Value::as_array)
             .or_else(|| obj.get("oneOf").and_then(Value::as_array));
         if let Some(branches) = union_branches {
-            if branches.len() == 2 {
-                let non_null = if is_null_branch(&branches[0]) {
-                    Some(&branches[1])
-                } else if is_null_branch(&branches[1]) {
-                    Some(&branches[0])
-                } else {
-                    None
-                };
-                if let Some(inner) = non_null {
-                    let walked = self.walk(inner, seen_refs);
-                    let is_primitive = walked
-                        .as_object()
-                        .and_then(|m| m.get("type"))
-                        .is_some_and(Value::is_string);
-                    if is_primitive {
-                        let mut widened = widen_nullable(walked);
-                        if let Value::Object(ref mut m) = widened {
-                            let outer_hints = if self.fold_bounds {
-                                self.collect_hints(obj)
-                            } else {
-                                Vec::new()
-                            };
-                            let base_desc = obj
-                                .get("description")
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .or_else(|| m.get("description").and_then(Value::as_str))
-                                .unwrap_or("")
-                                .to_owned();
-                            if !outer_hints.is_empty() || !base_desc.is_empty() {
-                                m.insert(
-                                    "description".into(),
-                                    Value::String(join_description_with_hints(
-                                        &base_desc,
-                                        &outer_hints,
-                                    )),
-                                );
-                            }
-                        }
-                        return widened;
+            if branches.len() == 2
+                && obj.keys().all(|k| {
+                    matches!(
+                        k.as_str(),
+                        "anyOf"
+                            | "oneOf"
+                            | "$schema"
+                            | "$defs"
+                            | "definitions"
+                            | "title"
+                            | "description"
+                            | "default"
+                            | "rule"
+                            | "rules"
+                    )
+                })
+                && let Some(null) = branches.iter().position(is_null_branch)
+                && let Some(inner) = branches[1 - null].as_object()
+                && inner
+                    .get("type")
+                    .is_some_and(|t| t.is_string() && t != "null")
+                && !["allOf", "anyOf", "oneOf", "not", "$ref", "if"]
+                    .iter()
+                    .any(|k| inner.contains_key(*k))
+                && let Value::Object(mut widened) =
+                    widen_nullable(self.walk(&branches[1 - null], seen_refs))
+            {
+                let mut outer = obj.clone();
+                outer.shift_remove("anyOf");
+                outer.shift_remove("oneOf");
+                if let Value::Object(mut notes) = self.walk(&Value::Object(outer), seen_refs) {
+                    if let Some(a) = notes.get("description").and_then(Value::as_str)
+                        && let Some(b) = widened.get("description").and_then(Value::as_str)
+                    {
+                        notes.insert("description".into(), Value::String(format!("{a} — {b}")));
                     }
+                    widened.extend(notes);
                 }
+                return Value::Object(widened);
             }
 
             if self.flatten_discriminated
@@ -634,14 +808,21 @@ impl<'a> Walker<'a> {
 
         // 3. General node walk + bound folding + noise stripping
         let hints = if self.fold_bounds {
-            self.collect_hints(obj)
+            if obj.contains_key("allOf") && !hint_group(obj) {
+                let mut outer = obj.clone();
+                outer.shift_remove("allOf");
+                Self::collect_hints(&outer)
+            } else {
+                Self::collect_hints(obj)
+            }
         } else {
             Vec::new()
         };
-        let format_str = obj.get("format").and_then(Value::as_str);
-        let has_builtin_format = format_str.is_some_and(|f| BUILTIN_STRING_FORMATS.contains(&f));
-        let is_noise_int_format = format_str.is_some_and(|f| NOISE_INT_FORMATS.contains(&f));
-
+        let has_builtin_format = obj
+            .get("pattern")
+            .and_then(Value::as_str)
+            .and_then(|p| BUILTINS.get(p))
+            .is_some_and(|f| obj.get("format").and_then(Value::as_str) == Some(f.as_str()));
         let mut out = Map::new();
         for (k, v) in obj {
             match k.as_str() {
@@ -670,7 +851,7 @@ impl<'a> Walker<'a> {
                     }
                 }
                 "format" => {
-                    if !self.fold_bounds && !is_noise_int_format {
+                    if !self.fold_bounds {
                         out.insert(k.clone(), v.clone());
                     }
                 }
@@ -680,12 +861,12 @@ impl<'a> Walker<'a> {
                     }
                 }
                 "minimum" => {
-                    if !self.fold_bounds && !is_safe_int_bound(v) && !is_schemars_uint_min(obj, v) {
+                    if !self.fold_bounds && !default_bound(obj, "minimum", v) {
                         out.insert(k.clone(), v.clone());
                     }
                 }
                 "maximum" => {
-                    if !self.fold_bounds && !is_safe_int_bound(v) {
+                    if !self.fold_bounds && !default_bound(obj, "maximum", v) {
                         out.insert(k.clone(), v.clone());
                     }
                 }
@@ -695,7 +876,7 @@ impl<'a> Walker<'a> {
                         out.insert(k.clone(), v.clone());
                     }
                 }
-                "properties" if v.is_object() => {
+                "properties" | "patternProperties" | "dependentSchemas" if v.is_object() => {
                     if let Some(props) = v.as_object() {
                         let mut next_props = Map::new();
                         for (pk, pv) in props {
@@ -704,7 +885,17 @@ impl<'a> Walker<'a> {
                         out.insert(k.clone(), Value::Object(next_props));
                     }
                 }
-                "items" => {
+                "allOf" if hint_group(obj) && self.fold_bounds => continue,
+                "items"
+                | "additionalItems"
+                | "contains"
+                | "not"
+                | "if"
+                | "then"
+                | "else"
+                | "unevaluatedProperties"
+                | "unevaluatedItems"
+                | "contentSchema" => {
                     let walked = match v {
                         Value::Object(_) => self.walk(v, seen_refs),
                         Value::Array(arr) => {
@@ -776,6 +967,9 @@ impl<'a> Walker<'a> {
 /// Simplifies a Draft-07 or Draft 2020-12 JSON Schema into a protocol-valid Lean (or Strict)
 /// JSON Schema for AI agents and MCP `tools/list`.
 pub fn simplify_json_schema(root: &Value, options: &SimplifyOptions) -> Value {
+    if options.mode == SimplifyMode::Preserve {
+        return crate::preserve::preserve(root);
+    }
     let empty_defs = Map::new();
     let (defs, defs_key) = match root.as_object() {
         Some(map) => {
@@ -806,19 +1000,29 @@ pub fn simplify_json_schema(root: &Value, options: &SimplifyOptions) -> Value {
     let is_strict = options.mode == SimplifyMode::Strict;
     let shorten_defs = !is_strict && options.shorten_def_names;
     let mut rename_map = BTreeMap::new();
-    if shorten_defs {
-        for (idx, name) in defs.keys().enumerate() {
-            rename_map.insert(name.clone(), format!("d{idx}"));
+    let mut hoisted = recursive;
+    for (name, def) in defs {
+        let count = ref_counts.get(name).copied().unwrap_or(0);
+        let size = compact_value(def).encode_utf16().count();
+        let overhead = 18
+            + if shorten_defs {
+                2
+            } else {
+                name.encode_utf16().count()
+            };
+        if count >= 2 && count * size > size + count * overhead {
+            hoisted.insert(name.clone());
+        }
+        if shorten_defs && hoisted.contains(name) {
+            rename_map.insert(name.clone(), format!("d{}", rename_map.len()));
         }
     }
-
     let mut walker = Walker {
         defs,
         defs_key,
-        ref_counts,
-        recursive,
+        hoisted,
         rename_map,
-        used_hoisted: BTreeSet::new(),
+        used_hoisted: Vec::new(),
         is_strict,
         preserve_strict: is_strict || options.preserve_strict,
         flatten_discriminated: !is_strict && options.flatten_discriminated_unions,

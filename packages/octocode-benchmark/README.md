@@ -2,7 +2,7 @@
 
 Does Octocode give an AI agent accurate, source-backed answers with less latency, fewer failed tool calls, and clean token economics once MCP tool schemas are cached in the prompt cache? This package owns Octocode's checks, its question sets, the method for a benchmark round and the recorded rounds. An agent runs and judges them; there is no harness.
 
-[Latest comparison (2026-12-12, 10 GitHub questions)](results/rounds/20.4.0-2026-12-12/COMPARISON.md) · [Full comparison (2026-12-10)](results/rounds/20.4.0-2026-12-10/COMPARISON.md) · [Release scorecard (`SCORECARD.md`)](results/rounds/20.4.0-2026-12-10/SCORECARD.md) · [Version timeline](results/README.md#version-timeline) · [Question sets](questions/README.md)
+[Latest (2026-12-12, 30 GitHub questions)](results/rounds/20.4.0-2026-12-12/GITHUB-30.md) · [10 questions side by side (2026-12-12)](results/rounds/20.4.0-2026-12-12/COMPARISON.md) · [Full comparison (2026-12-10)](results/rounds/20.4.0-2026-12-10/COMPARISON.md) · [Release scorecard (`SCORECARD.md`)](results/rounds/20.4.0-2026-12-10/SCORECARD.md) · [Version timeline](results/README.md#version-timeline) · [Question sets](questions/README.md)
 
 | Doc | What it owns |
 |---|---|
@@ -20,7 +20,21 @@ Does Octocode give an AI agent accurate, source-backed answers with less latency
 
 ---
 
-## Latest: 10 GitHub questions side by side (`2026-12-12`)
+## Latest: 30 GitHub questions (`2026-12-12`)
+
+| One pass, `--effort high` | `gh` CLI | v19 | v20 before its fixes | **v20 now** |
+|---|---:|---:|---:|---:|
+| Quality, three answers judged together | **9.73** | 9.60 | 9.60 | |
+| Quality, v20 before and now judged together | | | 9.63 | **9.70** |
+| Questions with a false statement | 2 | **0** | 2 | **0** |
+| Cost | **$1.91** | $3.30 | $2.22 | $2.18 |
+| Tool calls | 204 | 169 | 152 | **138** |
+| Total tokens (share read from the cache) | **1.51M** (79%) | 4.13M (86%) | 2.60M (86%) | 2.73M (87%) |
+
+Quality is a tie between the v20 builds. Cached reads are 87% of v20's tokens and 11% of its cost, so compare cost, not
+total tokens. [Full round](results/rounds/20.4.0-2026-12-12/GITHUB-30.md)
+
+## 10 GitHub questions side by side (`2026-12-12`)
 
 | | v20 (`github` preset) | v19 | `gh` CLI |
 |---|---:|---:|---:|

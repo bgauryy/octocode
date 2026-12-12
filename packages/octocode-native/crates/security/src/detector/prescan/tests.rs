@@ -52,7 +52,10 @@ fn text_without_a_label_word_selects_no_label_pattern() {
     let labelled: Vec<usize> = crate::patterns::PATTERNS
         .iter()
         .enumerate()
-        .filter(|(_, pattern)| pattern.name.ends_with("Assignment"))
+        .filter(|(_, pattern)| {
+            pattern.name.ends_with("Assignment")
+                || ["formattedCredential", "spanningCredential"].contains(&pattern.name)
+        })
         .map(|(idx, _)| idx)
         .collect();
     assert!(!labelled.is_empty());

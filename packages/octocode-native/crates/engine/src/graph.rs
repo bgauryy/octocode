@@ -25,9 +25,9 @@ pub use model::{
     COMMONJS_WHOLE_EXPORT, GraphArity, GraphCallBinding, GraphCallBoundary, GraphDeclaredType,
     GraphFactCall, GraphFactCommonJs, GraphFactCommonJsBinding, GraphFactDeclaration,
     GraphFactDeclaredType, GraphFactEdge, GraphFactExport, GraphFactImport, GraphFactPath,
-    GraphFactRustModule, GraphFactTypeName, GraphFactsDocument, GraphFactsTypedEntry, GraphModifier,
-    GraphPosition, GraphRange, GraphReceiverCall, GraphReferenceCount, GraphTypeMember,
-    GraphTypeStep, UNKNOWN_LOAD,
+    GraphFactRustModule, GraphFactTypeName, GraphFactsDocument, GraphFactsTypedEntry,
+    GraphModifier, GraphPosition, GraphRange, GraphReceiverCall, GraphReferenceCount,
+    GraphTypeMember, GraphTypeStep, UNKNOWN_LOAD,
 };
 
 pub use crate::text::analysis::{ByteRange, ObservedSpan};

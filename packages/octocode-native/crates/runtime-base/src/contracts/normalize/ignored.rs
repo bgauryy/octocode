@@ -23,8 +23,7 @@ use super::misplaced::holds_another_field;
 use crate::contracts::field_effects::narrows;
 use crate::contracts::query_schema_value;
 use crate::contracts::schema_facts::{alternatives, operations};
-use crate::contracts::text_query::Caller;
-use crate::contracts::validate::validate_batch;
+use crate::contracts::validate::refused;
 use crate::id::ToolId;
 
 /// One ignored field: its tool, its name, why the row takes no meaning from
@@ -551,9 +550,7 @@ pub(super) fn read_extension_dots(id: ToolId, request: &mut Value, said: &mut Ve
 /// Validate a single row in a 1-row batch and return its validation error count.
 fn single_row_issues(id: ToolId, row: &Value) -> Option<usize> {
     let batch = serde_json::json!({ "queries": [row] });
-    validate_batch(id.as_str(), batch, Caller::Internal)
-        .ok()
-        .map(|(_, issues)| issues.rows.first().map_or(0, Vec::len))
+    refused(id.as_str(), &batch).map(|issues| issues.rows.first().map_or(0, Vec::len))
 }
 
 /// The empty texts and objects of `row` that may go, each with whether it is

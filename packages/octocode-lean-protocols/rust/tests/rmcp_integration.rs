@@ -1,6 +1,8 @@
+#![cfg(feature = "rmcp")]
+
 use octocode_lean_protocols::{
-    LeanSchemaOptions, LeanServer, SIGNATURE_LEGEND, SimplifyMode, SimplifyOptions,
-    render_signature, simplify_json_schema, to_lean_schema,
+    LeanRmcpOptions, LeanSchemaOptions, LeanServer, SIGNATURE_LEGEND, SimplifyMode,
+    SimplifyOptions, render_signature, simplify_json_schema, to_lean_schema,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -311,9 +313,8 @@ fn benchmark_octocode_native_cli_presentation_with_and_without_lean() {
 }
 
 #[test]
-fn renders_an_all_of_as_an_intersection_of_its_parts() {
-    // A shared shape extended by a part that forbids a key: both parts, in the
-    // `A & B` notation the legend explains (the TypeScript renderer's form).
+fn inlines_single_use_intersection_without_a_dangling_name() {
+    // Only hoisted shapes may appear by name. A single-use shape contributes its fields.
     let raw = json!({
         "type": "object",
         "properties": {
@@ -328,7 +329,7 @@ fn renders_an_all_of_as_an_intersection_of_its_parts() {
         "$defs": { "Rule": { "type": "object", "properties": { "kind": { "type": "string" } } } }
     });
     let signature = render_signature(&raw, &Default::default());
-    assert_eq!(signature, "{ rule: Rule & { field?: str } }");
+    assert_eq!(signature, "{ rule: { kind?: str, field?: str } }");
     assert!(SIGNATURE_LEGEND.contains("A & B: meets both"));
 }
 
@@ -394,7 +395,7 @@ fn keeps_every_field_and_grouping_of_a_composed_schema() {
         ),
         (
             json!({ "type": "object", "properties": { "b": { "type": "integer" } }, "required": ["b"], "allOf": [a] }),
-            "{ a: str } & { b: int }",
+            "{ a: str, b: int }",
         ),
         (
             json!({ "type": "object", "additionalProperties": false }),
@@ -432,4 +433,75 @@ fn states_the_stricter_of_an_inclusive_and_an_exclusive_bound() {
     ] {
         assert_eq!(described(schema), expected);
     }
+}
+
+#[tokio::test]
+async fn strict_list_only_server_normalizes_before_serde() {
+    struct Strict;
+    impl ServerHandler for Strict {
+        fn get_info(&self) -> ServerConfig {
+            DemoServer.get_info()
+        }
+        async fn list_tools(
+            &self,
+            _: Option<PaginatedRequestParams>,
+            _: RequestContext<RoleServer>,
+        ) -> Result<ListToolsResult, ErrorData> {
+            let mut schema = serde_json::Map::new();
+            schema.insert("type".into(), json!("object"));
+            schema.insert(
+                "properties".into(),
+                json!({"count":{"type":"integer","default":0},"note":{"type":["null","string"]}}),
+            );
+            Ok(ListToolsResult::with_all_items(vec![Tool::new(
+                "check",
+                "test",
+                Arc::new(schema),
+            )]))
+        }
+        async fn call_tool(
+            &self,
+            request: CallToolRequestParams,
+            _: RequestContext<RoleServer>,
+        ) -> Result<CallToolResponse, ErrorData> {
+            #[derive(Deserialize)]
+            struct Input {
+                #[serde(default)]
+                count: u32,
+            }
+            let value = Value::Object(request.arguments.unwrap_or_default());
+            let input: Input = serde_json::from_value(value.clone())
+                .map_err(|e| ErrorData::invalid_params(e.to_string(), None))?;
+            if input.count != 0 || value != json!({"note":null}) {
+                return Err(ErrorData::invalid_params("unexpected arguments", None));
+            }
+            Ok(CallToolResult::success(vec![]).into())
+        }
+    }
+    let (client, server) = tokio::io::duplex(16 * 1024);
+    let task = tokio::spawn(async move {
+        let options = LeanRmcpOptions {
+            simplify: SimplifyOptions {
+                mode: SimplifyMode::Strict,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let svc = LeanServer::with_options(Strict, options)
+            .serve(server)
+            .await
+            .expect("serve");
+        let _ = svc.waiting().await;
+    });
+    let client = ().serve(client).await.expect("client");
+    let tools = client.list_all_tools().await.expect("list");
+    assert_eq!(tools[0].input_schema["required"], json!(["count", "note"]));
+    let args = serde_json::from_value(json!({"count":null,"note":null})).expect("args");
+    let response = client
+        .call_tool(CallToolRequestParams::new("check").with_arguments(args))
+        .await
+        .expect("call");
+    assert_ne!(response.is_error, Some(true));
+    drop(client);
+    task.abort();
 }

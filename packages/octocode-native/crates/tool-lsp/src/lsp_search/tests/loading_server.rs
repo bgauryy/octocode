@@ -352,8 +352,13 @@ fn an_empty_answer_from_a_loaded_busy_server_stands() {
     // A settle long enough for the load's report to arrive on a loaded machine:
     // the wait ends when it arrives, and it decides how the answer is judged.
     let server = Loading::new("busyAfterItsLoad", "go", Duration::from_secs(20));
-    // A deadline far past the answer: before this fix the CPU wait ran it out.
-    let row = server.definition_within(Some(Duration::from_secs(30)));
+    // A deadline far past the answer: a wait on the server's CPU runs it out,
+    // be it for the verdict or for the file's diagnostics, which this server
+    // never publishes.
+    let deadline = Duration::from_secs(60);
+    let asked = std::time::Instant::now();
+    let row = server.definition_within(Some(deadline));
+    assert!(asked.elapsed() < deadline / 2, "held for its CPU: {row}");
     assert_eq!(row["status"], "empty", "{row}");
     assert_eq!(row["category"], "noLocations", "{row}");
     assert_ne!(row["isPartial"], true, "{row}");

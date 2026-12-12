@@ -204,10 +204,9 @@ fn a_regex_match_limit_is_named_in_partial_reasons() {
 }
 
 /// A regex past its match limit, in some files or in every one, tells the
-/// caller which engine to send instead as the field and value a localSearch
-/// query declares.
+/// caller to drop the flag that chose the engine.
 #[test]
-fn a_regex_match_limit_names_the_engine_as_the_query_sends_it() {
+fn a_regex_match_limit_names_the_flag_of_the_command() {
     let root = workspace();
     fs::write(
         root.path().join("narrow/runaway.txt"),
@@ -223,7 +222,7 @@ fn a_regex_match_limit_names_the_engine_as_the_query_sends_it() {
         .filter_map(serde_json::Value::as_str)
         .find(|warning| warning.contains("matching limit"))
         .unwrap_or_else(|| panic!("a match-limit warning: {row}"));
-    assert_names_declared_query_fields(octocode_runtime_base::id::ToolId::LocalSearch, limit);
+    assert_names_the_command_flag(limit);
 
     let only = root.path().join("narrow/runaway.txt");
     let (policy, security) = policy_for(root.path());
@@ -232,8 +231,5 @@ fn a_regex_match_limit_names_the_engine_as_the_query_sends_it() {
     let error = search_in(&ls_query(fields, None), &policy, &security, None)
         .expect_err("every file past the limit");
     assert!(error.message.contains("matching limit"), "{error:?}");
-    assert_names_declared_query_fields(
-        octocode_runtime_base::id::ToolId::LocalSearch,
-        &error.hints.join(" "),
-    );
+    assert_names_the_command_flag(&error.hints.join(" "));
 }

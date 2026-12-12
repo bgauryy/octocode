@@ -64,6 +64,20 @@ impl NativeLspClient {
         WaitBudget::new(self.load_quiet_ms(), self.inner.clock.now()).ceiling()
     }
 
+    /// Whether this server reported its own load
+    /// ([`Readiness::ProgressIdle`]): that signal alone says whether it is
+    /// loading. Its process CPU also counts cache priming and other callers'
+    /// requests, which never stop under a busy client.
+    fn reports_its_load(&self) -> bool {
+        self.readiness() == Some(Readiness::ProgressIdle)
+    }
+
+    /// Whether this server reported its load and has no work open now: it
+    /// owes no file anything a longer wait would bring.
+    pub fn reported_loaded(&self) -> bool {
+        self.reports_its_load() && !self.inner.progress.has_active()
+    }
+
     /// How long a load may show no sign of work (no CPU, no new work-done
     /// notice, no message) before an open token stops counting as work: the
     /// language's readiness budget. It bounds silence, never work.
@@ -104,12 +118,10 @@ impl NativeLspClient {
             // The server is gone: the next request reports that.
             return EmptyAnswer::Stands;
         };
-        // A server that reported its own load ([`Readiness::ProgressIdle`]) is
-        // judged by that signal alone. Its process CPU also counts cache
-        // priming and other callers' requests, which never stop under a busy
-        // client: sampling it would hold this answer until the whole queue
-        // drains (measured: 71-152 s for answers ready in 0.5 s).
-        if self.readiness() == Some(Readiness::ProgressIdle) {
+        // Sampling the CPU of a server that reports its load would hold this
+        // answer until the whole queue drains (measured: 71-152 s for answers
+        // ready in 0.5 s).
+        if self.reports_its_load() {
             if progress.has_active() {
                 worked = true;
                 if !self.outwait_load(&connection, deadline).await {

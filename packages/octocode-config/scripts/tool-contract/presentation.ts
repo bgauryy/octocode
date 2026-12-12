@@ -149,8 +149,7 @@ export function toolHelpSection(definition: Definition): string {
  * limits and the refusal of unknown keys kept as keywords a client can check.
  */
 export const LEAN_JSON_OPTIONS = {
-  preserveStrict: true,
-  foldBoundsIntoDescription: false,
+  mode: 'preserve',
 } as const;
 
 const leanJson = (schema: Json): Json =>

@@ -49,6 +49,17 @@ pub fn beside(tool: ToolId) -> &'static [String] {
     })
 }
 
+/// Every field a caller may write in a row of `tool`, a tool that takes its
+/// query as one text: the text and what stands beside it.
+pub fn authored(tool: ToolId) -> Option<Vec<String>> {
+    let text = field(tool)?.to_owned();
+    Some(
+        std::iter::once(text)
+            .chain(beside(tool).iter().cloned())
+            .collect(),
+    )
+}
+
 type Decode = fn(&str) -> Result<Map<String, Value>, String>;
 type Encode = fn(&Map<String, Value>) -> Result<String, String>;
 
@@ -158,7 +169,7 @@ pub(crate) fn read_row(
         return Err(refuse(
             path.to_vec(),
             format!(
-                "{} takes one field, {field}: its whole query as one command{written}.",
+                "{} takes its whole query as one command, {field}{written}.",
                 tool.as_str()
             ),
         ));
@@ -191,7 +202,7 @@ pub(crate) fn read_row(
             rule_id: "schema.unknown-field".into(),
             path: at(name),
             message: format!("Unknown field: {name}"),
-            schema: Some(serde_json::json!({"knownFields": [field]})),
+            schema: Some(serde_json::json!({"knownFields": authored(tool)})),
             received: None,
         }));
     }

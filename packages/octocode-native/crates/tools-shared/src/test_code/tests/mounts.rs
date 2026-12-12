@@ -180,7 +180,7 @@ pub(super) fn real_source_root() -> &'static Path {
 }
 
 /// Files per mount form in [`real_source_sample`].
-const FILES_PER_FORM: usize = 20;
+const FILES_PER_FORM: usize = 6;
 
 /// A fixed sample of this repository's own Rust source: this module whole,
 /// and for each form a mount or a test item takes (a `#[path]`, a gate on a

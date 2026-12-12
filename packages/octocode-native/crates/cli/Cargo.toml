@@ -16,8 +16,10 @@ description = "Command-line hosts for the Octocode runtime"
 name = "octocode-mcp"
 path = "src/main.rs"
 
+# Its own name: `test:dev` selects this crate beside the one tested (scripts/rust-tests.cjs), and a
+# `--test` flag picks every selected crate's target of that name.
 [[test]]
-name = "integration"
+name = "cli"
 path = "tests/main.rs"
 
 [dependencies]

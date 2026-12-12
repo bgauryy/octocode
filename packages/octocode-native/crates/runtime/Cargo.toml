@@ -51,7 +51,7 @@ harness = false
 # above them; `hyper` and `hyper-util` carry the features wiremock turns on. No
 # dev-dependency turns on tokio's `test-util`: tests move time through injected
 # clocks instead of tokio's paused clock.
-dev-unify = ["octocode-engine/test-hooks", "octocode-runtime-base/test-support", "octocode-providers/test-support", "getrandom/std", "getrandom/sys_rng", "octocode-tools-shared/test-support", "octocode-tool-graph/test-support", "octocode-tool-lsp/test-support", "octocode-tool-github/test-support", "octocode-tool-local/test-support", "octocode-tool-ast/test-support", "octocode-tool-packages/test-support", "octocode-tool-clasify/test-support", "dep:hyper", "dep:hyper-util", "dep:getrandom"]
+dev-unify = ["octocode-engine/test-hooks", "octocode-runtime-base/test-support", "octocode-providers/test-support", "getrandom/std", "getrandom/sys_rng", "octocode-tools-shared/test-support", "octocode-tool-graph/test-support", "octocode-tool-lsp/test-support", "octocode-tool-github/test-support", "octocode-tool-local/test-support", "octocode-tool-ast/test-support", "octocode-tool-packages/test-support", "octocode-tool-clasify/test-support", "dep:hyper", "dep:hyper-util", "dep:getrandom", "dep:zerocopy"]
 
 [dependencies]
 octocode-runtime-base = { path = "../runtime-base" }
@@ -83,6 +83,9 @@ hyper = { workspace = true, features = ["full"], optional = true }
 hyper-util = { workspace = true, features = ["http2"], optional = true }
 # Only for `dev-unify`, which turns on features the test build uses.
 getrandom = { workspace = true, optional = true }
+# `simd` comes with criterion, which only the crates with benches pull in: without it here, the tests
+# of another crate built alone compile zerocopy and every crate above it a second time.
+zerocopy = { workspace = true, features = ["simd"], optional = true }
 
 [build-dependencies]
 # Reads the path dependencies of the manifests the build identity hashes.
@@ -119,4 +122,4 @@ workspace = true
 
 [package.metadata.cargo-shear]
 # Named only by `dev-unify`, for the features the test build turns on.
-ignored = ["hyper", "hyper-util", "getrandom"]
+ignored = ["hyper", "hyper-util", "getrandom", "zerocopy"]

@@ -2,7 +2,7 @@
 
 Octocode's GitHub, package and local code research tools, as an MCP server and a CLI in one package and one command. Run bare by an MCP client, `octocode-mcp` is the MCP server over stdio; `octocode-mcp <command>` runs a CLI command (a research tool, `schema`, `auth`, `config`, `install`, `skill` and more). Typed bare in a terminal, it prints help; `octocode-mcp mcp` starts the server by hand.
 
-The package requires Node.js 24.15 or later and runs the native Octocode binary for your platform. Run it with `npx -y @octocodeai/octocode-mcp`, or install it with `npm install -g @octocodeai/octocode-mcp` and drop `npx -y`. When npm runs the package's install script, the installed `octocode-mcp` command is the binary itself, so calls skip Node's startup; otherwise (`--ignore-scripts`, Windows, Yarn 2 or later, a pnpm global install) a Node launcher starts it.
+The package requires Node.js 24.15 or later and runs the native Octocode binary for your platform. Run it with `npx -y @octocodeai/octocode-mcp`, or install it with `npm install -g @octocodeai/octocode-mcp` and drop `npx -y`. The installed command starts the platform binary through a Node launcher. Keep the MCP session open to reuse the process. Integrations can use `resolveInstalledNativeBin()` from `@octocodeai/octocode-mcp/native` to start an installed binary directly. Fall back to the launcher when it returns `undefined`.
 
 ## Connect a client
 

@@ -32,78 +32,90 @@ fn a_list_of_one_reads_as_the_value_its_field_takes() {
     // take a list, and those some row said nothing of.
     let mut found: BTreeMap<&str, [BTreeSet<String>; 4]> = BTreeMap::new();
     let mut wrong = Vec::new();
-    for form in forms() {
-        let [checked, exampled, lists, skipped] = found.entry(form.tool.as_str()).or_default();
-        let own = form.fields.iter().map(|(field, schemas)| {
-            let value = form.value(schemas, field);
-            let held = form.row.get(*field).cloned();
-            let row = [held, value]
-                .into_iter()
-                .flatten()
-                .map(|value| with(&form.row, field, value))
-                .find(|row| form.runs(row));
-            (format!("/{field}"), row)
-        });
-        let members = form.objects.iter().flat_map(|(object, (members, listed))| {
-            let inside = if *listed { "/0" } else { "" };
-            members.keys().map({
-                let form = &form;
-                move |member| {
-                    (
-                        format!("/{object}{inside}/{member}"),
-                        form.with_member(object, member),
-                    )
+    let by_tool = on_each_tool(
+        forms(),
+        |form| form.tool,
+        |forms| {
+            let tool = forms[0].tool.as_str();
+            let (mut found, mut wrong) = (<[BTreeSet<String>; 4]>::default(), Vec::new());
+            let [checked, exampled, lists, skipped] = &mut found;
+            for form in forms {
+                let own = form.fields.iter().map(|(field, schemas)| {
+                    let value = form.value(schemas, field);
+                    let held = form.row.get(*field).cloned();
+                    let row = [held, value]
+                        .into_iter()
+                        .flatten()
+                        .map(|value| with(&form.row, field, value))
+                        .find(|row| form.runs(row));
+                    (format!("/{field}"), row)
+                });
+                let members = form.objects.iter().flat_map(|(object, (members, listed))| {
+                    let inside = if *listed { "/0" } else { "" };
+                    members.keys().map({
+                        let form = &form;
+                        move |member| {
+                            (
+                                format!("/{object}{inside}/{member}"),
+                                form.with_member(object, member),
+                            )
+                        }
+                    })
+                });
+                for (at, row) in own.chain(members) {
+                    let Some(row) = row else {
+                        skipped.insert(at);
+                        continue;
+                    };
+                    let value = row.pointer(&at).expect("set").clone();
+                    let sent = |value: Value| {
+                        let mut row = row.clone();
+                        *row.pointer_mut(&at).expect("set") = value;
+                        request(&row)
+                    };
+                    let one = sent(json!([value]));
+                    // The field takes a list, of these or of anything.
+                    if value.is_array() || runs(form.tool, &one) {
+                        lists.insert(at);
+                        continue;
+                    }
+                    let placed = normalized_input(tool, request(&row));
+                    let read = normalized_input(tool, one.clone());
+                    // A row that takes no meaning from the field drops it whole, in
+                    // any form: the request is the same, and nothing was read.
+                    if placed.0["queries"][0].pointer(&at).is_none() {
+                        assert_eq!(read.0, placed.0, "{one}");
+                        skipped.insert(at);
+                        continue;
+                    }
+                    if read != placed || !runs(form.tool, &placed.0) {
+                        wrong.push(format!("{one} reads as {} {:?}", read.0, read.1));
+                    }
+                    for other in [json!([]), json!([value, value]), json!([unfit()])] {
+                        let sent = sent(other);
+                        let (input, _) = normalized_readings(tool, sent.clone());
+                        // Two items may be a range's two ends (`ordered_pair`).
+                        let left = input["queries"][0].pointer(&at);
+                        if left.is_none_or(|left| *left == value) || runs(form.tool, &input) {
+                            wrong.push(format!("{sent} is not refused: {input}"));
+                        }
+                    }
+                    let mixed = sent(json!([unfit(), value]));
+                    if let Some(shown) = example(form.tool, &mixed) {
+                        if shown["queries"][0].pointer(&at) != Some(&value) {
+                            wrong.push(format!("{mixed} is shown as {shown}"));
+                        }
+                        exampled.insert(at.clone());
+                    }
+                    checked.insert(at);
                 }
-            })
-        });
-        for (at, row) in own.chain(members) {
-            let Some(row) = row else {
-                skipped.insert(at);
-                continue;
-            };
-            let value = row.pointer(&at).expect("set").clone();
-            let sent = |value: Value| {
-                let mut row = row.clone();
-                *row.pointer_mut(&at).expect("set") = value;
-                request(&row)
-            };
-            let one = sent(json!([value]));
-            let tool = form.tool.as_str();
-            // The field takes a list, of these or of anything.
-            if value.is_array() || refusal(form.tool, &one).is_none() {
-                lists.insert(at);
-                continue;
             }
-            let placed = normalized_input(tool, request(&row));
-            let read = normalized_input(tool, one.clone());
-            // A row that takes no meaning from the field drops it whole, in
-            // any form: the request is the same, and nothing was read.
-            if placed.0["queries"][0].pointer(&at).is_none() {
-                assert_eq!(read.0, placed.0, "{one}");
-                skipped.insert(at);
-                continue;
-            }
-            if read != placed || refusal(form.tool, &placed.0).is_some() {
-                wrong.push(format!("{one} reads as {} {:?}", read.0, read.1));
-            }
-            for other in [json!([]), json!([value, value]), json!([unfit()])] {
-                let sent = sent(other);
-                let (input, _) = normalized_readings(tool, sent.clone());
-                // Two items may be a range's two ends (`ordered_pair`).
-                let left = input["queries"][0].pointer(&at);
-                if left.is_none_or(|left| *left == value) || refusal(form.tool, &input).is_none() {
-                    wrong.push(format!("{sent} is not refused: {input}"));
-                }
-            }
-            let mixed = sent(json!([unfit(), value]));
-            if let Some(shown) = example(form.tool, &mixed) {
-                if shown["queries"][0].pointer(&at) != Some(&value) {
-                    wrong.push(format!("{mixed} is shown as {shown}"));
-                }
-                exampled.insert(at.clone());
-            }
-            checked.insert(at);
-        }
+            (tool, found, wrong)
+        },
+    );
+    for (tool, fields, findings) in by_tool {
+        found.insert(tool, fields);
+        wrong.extend(findings);
     }
     let takes_fields =
         |tool: &ToolId| !bills(*tool) && crate::contracts::text_query::field(*tool).is_none();

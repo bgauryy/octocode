@@ -227,6 +227,13 @@ pub fn open(execution: &LspExecutionConfig) {
     state(execution).open();
 }
 
+/// Skip discovery and candidate collection until the runtime accepts leads.
+/// Scheduling rechecks admission under the state lock.
+#[must_use]
+pub fn is_open(execution: &LspExecutionConfig) -> bool {
+    state(execution).gate == Gate::Open
+}
+
 /// The starts the runtime of `execution` admitted.
 #[must_use]
 pub fn admitted(execution: &LspExecutionConfig) -> usize {

@@ -63,7 +63,7 @@ pub fn schedule_manifests(
 /// entries named from the row's `root` when it states one), and the row's
 /// and the query's own `path`. A listing entry's fields (`Cargo.toml (21, 2
 /// lines)`) and a directory's `/` are no part of its name.
-pub(super) fn named_paths(query: &Value, data: &Value) -> Vec<String> {
+pub fn named_paths(query: &Value, data: &Value) -> Vec<String> {
     let root = data.get("root").and_then(Value::as_str);
     let mut named = Vec::new();
     for item in data

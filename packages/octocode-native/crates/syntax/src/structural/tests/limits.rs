@@ -42,8 +42,11 @@ fn a_pattern_at_exactly_the_depth_limit_matches_on_the_pool() {
         evaluate_source(&source, "deep.ts", "ts", Some(&pattern), None)
     };
     // The largest nesting that is not refused; the pattern's own root sits a
-    // few levels below the matcher's first, so the search finds the edge.
-    let (mut fits, mut refused) = (1, octo::MAX_STRUCTURAL_DEPTH + 1);
+    // few levels below the matcher's first, so the search finds the edge among
+    // the last ones.
+    let limit = octo::MAX_STRUCTURAL_DEPTH;
+    let (mut fits, mut refused) = (limit - 16, limit + 1);
+    assert_eq!(run(fits).status, "ok", "{fits} levels of {limit} fit");
     while refused - fits > 1 {
         let middle = fits + (refused - fits) / 2;
         if run(middle).status == "ok" {
@@ -57,12 +60,6 @@ fn a_pattern_at_exactly_the_depth_limit_matches_on_the_pool() {
     let past = run(refused);
     assert_eq!(past.status, "truncated");
     assert_eq!(past.diagnostics[0].code, "structural.match.depthLimit");
-    let overhead = octo::MAX_STRUCTURAL_DEPTH - fits;
-    assert!(
-        overhead < 16,
-        "{fits} levels fit but the limit is {}",
-        octo::MAX_STRUCTURAL_DEPTH
-    );
 }
 
 /// A pattern nested past what the large stack holds is refused explicitly,

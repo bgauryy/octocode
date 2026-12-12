@@ -1,7 +1,7 @@
 //! `FileLink`: exports, calls, path specifiers and CommonJS requires.
+use super::super::edges::DYNAMIC_IMPORT;
 use super::super::edges::{RECOVERED_NAMED_REEXPORT, RECOVERED_STAR_REEXPORT};
 use super::*;
-use super::super::edges::DYNAMIC_IMPORT;
 use octocode_engine::graph::{COMMONJS_WHOLE_EXPORT, UNKNOWN_LOAD};
 
 impl FileLink<'_, '_> {

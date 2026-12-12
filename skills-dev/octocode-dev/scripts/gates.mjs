@@ -2,16 +2,16 @@
 // The release gate set as one command: `node skills-dev/octocode-dev/scripts/dev.mjs gates`.
 //
 // A small dependency graph instead of a hand-written chain of commands:
-//   1. build        the host binary every later gate reads
+//   1. build        the host binary every later gate reads; beside it the sibling core's
+//                   tests and typecheck, which touch nothing the build does and time out when
+//                   they share the machine with the Rust suite
 //   2. side by side deny, shear, native script tests, dev script tests, docs:rust,
 //                   contract check, config tests, mcp tests, docs, skills
 //                   (at most one target/-locking Cargo writer per stage so slots never idle on .cargo-lock)
-//   3. check        lint/typecheck + the clippy ratchet & release-feature cargo check, alone on target/
+//   3. check        lint/typecheck + the clippy ratchet & release-feature cargo check, alone on target/;
+//                   beside it e2e local, every local tool's end-to-end cases on the host binary of
+//                   stage 1, through the CLI and one MCP session (dev e2e --tier local)
 //   4. test:rust    the Rust unit + nextest suite, alone on target/ and CPU
-//   5. core         the sibling core's tests and typecheck, alone: they time out
-//                   when they share the machine with the Rust suite
-//   6. e2e local    every local tool's end-to-end cases on the host binary of stage 1,
-//                   through the CLI and one MCP session (dev e2e --tier local), alone
 // Every gate runs to its end whatever the others do, except that a failed build
 // skips the rest (they would only repeat its failure). Output goes to one log per
 // gate in the run's folder under <repo>/.octocode/tmp/gates/; the summary table
@@ -49,6 +49,14 @@ export const STAGES = [
       fact: last(/^build: .*$/gm),
       stops: true,
     },
+    {
+      name: 'core tests',
+      run: yarn('vitest', 'run'),
+      cwd: CORE,
+      fact: last(/Tests\s+.*$/gm),
+      needs: CORE,
+    },
+    { name: 'core typecheck', run: yarn('typecheck'), cwd: CORE, needs: CORE },
   ],
   [
     {
@@ -88,28 +96,8 @@ export const STAGES = [
     { name: 'docs:verify', run: dev('docs:verify') },
     { name: 'skills:check', run: dev('skills:check') },
   ],
-  [{ name: 'check', run: dev('check'), fact: last(/^rust-lint: .*$/gm) }],
   [
-    {
-      name: 'test:rust',
-      run: yarn('test:rust'),
-      fact: log =>
-        [last(/^=== binaries: .*$/gm)(log), last(/Summary \[.*$/gm)(log)]
-          .filter(Boolean)
-          .join(' | ') || undefined,
-    },
-  ],
-  [
-    {
-      name: 'core tests',
-      run: yarn('vitest', 'run'),
-      cwd: CORE,
-      fact: last(/Tests\s+.*$/gm),
-      needs: CORE,
-    },
-    { name: 'core typecheck', run: yarn('typecheck'), cwd: CORE, needs: CORE },
-  ],
-  [
+    { name: 'check', run: dev('check'), fact: last(/^rust-lint: .*$/gm) },
     {
       name: 'e2e local',
       run: dev('e2e', '--tier', 'local'),
@@ -119,6 +107,16 @@ export const STAGES = [
           ? `${count(/^FAIL /gm)} failed, ${count(/^UNVERIFIED /gm)} unverified checks`
           : undefined;
       },
+    },
+  ],
+  [
+    {
+      name: 'test:rust',
+      run: yarn('test:rust'),
+      fact: log =>
+        [last(/^=== binaries: .*$/gm)(log), last(/Summary \[.*$/gm)(log)]
+          .filter(Boolean)
+          .join(' | ') || undefined,
     },
   ],
 ];

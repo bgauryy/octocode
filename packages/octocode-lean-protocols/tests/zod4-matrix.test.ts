@@ -1,102 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { toLeanSchema } from '../src/index.js';
+import { matrix, fullSchema } from './zod4-fixture.js';
+import { toLeanSchema, toLeanZod, validateProtocolAsync } from '../src/index.js';
 
 describe('Zod 4 API support matrix', () => {
-  const matrix: Record<string, z.ZodType> = {
-    string: z.string(),
-    number: z.number(),
-    int: z.int(),
-    int32: z.int32(),
-    int64: z.int64(),
-    float32: z.float32(),
-    float64: z.float64(),
-    boolean: z.boolean(),
-    bigint: z.bigint(),
-    symbol: z.symbol(),
-    undefined: z.undefined(),
-    null: z.null(),
-    void: z.void(),
-    any: z.any(),
-    unknown: z.unknown(),
-    never: z.never(),
-    date: z.date(),
-    nan: z.nan(),
-    email: z.email(),
-    uuid: z.uuid(),
-    uuidv4: z.uuidv4(),
-    uuidv7: z.uuidv7(),
-    url: z.url(),
-    httpUrl: z.httpUrl(),
-    hostname: z.hostname(),
-    emoji: z.emoji(),
-    base64: z.base64(),
-    base64url: z.base64url(),
-    hex: z.hex(),
-    jwt: z.jwt(),
-    nanoid: z.nanoid(),
-    cuid: z.cuid(),
-    cuid2: z.cuid2(),
-    ulid: z.ulid(),
-    ipv4: z.ipv4(),
-    ipv6: z.ipv6(),
-    cidrv4: z.cidrv4(),
-    cidrv6: z.cidrv6(),
-    e164: z.e164(),
-    isoDatetime: z.iso.datetime(),
-    isoDate: z.iso.date(),
-    isoTime: z.iso.time(),
-    isoDuration: z.iso.duration(),
-    stringbool: z.stringbool(),
-    templateLiteral: z.templateLiteral(['v', z.int(), '.', z.int()]),
-    literal: z.literal('ok'),
-    literalMulti: z.literal(['a', 'b', 1]),
-    enumArr: z.enum(['x', 'y']),
-    enumObj: z.enum({ A: 'a', B: 'b' }),
-    array: z.array(z.string()).min(1).max(3),
-    tuple: z.tuple([z.string(), z.int()]).rest(z.boolean()),
-    object: z.object({ a: z.string(), b: z.int().optional() }),
-    strictObject: z.strictObject({ a: z.string() }),
-    looseObject: z.looseObject({ a: z.string() }),
-    record: z.record(z.string(), z.number()),
-    partialRecord: z.partialRecord(z.enum(['a', 'b']), z.number()),
-    looseRecord: z.looseRecord(z.string().regex(/^x_/), z.number()),
-    union: z.union([z.string(), z.number()]),
-    discriminatedUnion: z.discriminatedUnion('k', [
-      z.object({ k: z.literal('a'), v: z.string() }),
-      z.object({ k: z.literal('b'), n: z.int() }),
-    ]),
-    xor: z.xor([z.object({ a: z.string() }), z.object({ b: z.number() })]),
-    intersection: z.intersection(z.object({ a: z.string() }), z.object({ b: z.number() })),
-    map: z.map(z.string(), z.number()),
-    set: z.set(z.string()),
-    file: z.file(),
-    json: z.json(),
-    promise: z.promise(z.string()),
-    custom: z.custom((v) => typeof v === 'string'),
-    optional: z.string().optional(),
-    exactOptional: z.object({ a: z.string().exactOptional() }),
-    nonoptional: z.string().optional().nonoptional(),
-    nullable: z.string().nullable(),
-    nullish: z.string().nullish(),
-    defaultVal: z.string().default('hi'),
-    prefaultVal: z.string().prefault('hi'),
-    catchVal: z.string().catch('fallback'),
-    readonlyObj: z.object({ a: z.string() }).readonly(),
-    branded: z.string().brand<'UserId'>(),
-    pipe: z.string().pipe(z.string().min(3)),
-    preprocess: z.preprocess((v) => String(v), z.string()),
-    transform: z.string().transform((s) => s.length),
-    codec: z.codec(z.iso.datetime(), z.date(), {
-      decode: (s) => new Date(s),
-      encode: (d) => d.toISOString(),
-    }),
-    coerceNumber: z.coerce.number(),
-    refine: z.string().refine((s) => s.length > 0, { error: 'non-empty' }),
-  };
-
-  it('compiles every Zod 4 constructor to lean JSON and a signature, both smaller than z.toJSONSchema()', () => {
-    expect(Object.keys(matrix).length).toBeGreaterThanOrEqual(68);
+  it('compiles the Zod 4 matrix to lean JSON and a signature, both smaller than z.toJSONSchema()', () => {
+    expect(Object.keys(matrix).length).toBeGreaterThanOrEqual(169);
     for (const [name, schema] of Object.entries(matrix)) {
       const res = toLeanSchema(schema);
       expect(res.json, name).toBeTypeOf('object');
@@ -113,10 +22,11 @@ describe('Zod 4 API support matrix', () => {
     expect(toLeanSchema(z.hex()).signature).toBe('str<hex>');
     expect(toLeanSchema(z.never()).signature).toBe('never');
     expect(toLeanSchema(z.iso.time()).signature).toBe('str<time>');
-    expect(toLeanSchema(z.iso.time({ precision: 3 })).json).toEqual({ type: 'string', description: 'fmt:time' });
-    expect(toLeanSchema(z.json()).signature).toBe(
-      'str | num | bool | null | self[] | Record<str, self>',
-    );
+    expect(toLeanSchema(z.iso.time({ precision: 3 })).json).toEqual({
+      type: 'string',
+      description: 'fmt:time',
+    });
+    expect(toLeanSchema(z.json()).signature).toBe('str | num | bool | null | self[] | Record<str, self>');
     expect(
       toLeanSchema(
         z.union([
@@ -125,5 +35,107 @@ describe('Zod 4 API support matrix', () => {
         ]),
       ).signature,
     ).toBe('{ shared: str, a: int } | { shared: str, b: bool }');
+  });
+});
+
+describe('Zod 4 API inventory and composition', () => {
+  it('covers the concrete exported schema classes, with a tripwire for new classes', () => {
+    const present = new Set(Object.values(matrix).map((s) => s.constructor.name));
+    const nonConcrete = new Set([
+      'ZodType',
+      'ZodStringFormat',
+      'ZodError',
+      'ZodRealError',
+      'ZodCompileAsyncError',
+      'ZodCompileUnsupportedError',
+    ]);
+    expect(
+      Object.entries(z)
+        .filter(
+          ([name, value]) =>
+            name.startsWith('Zod') &&
+            typeof value === 'function' &&
+            !nonConcrete.has(name) &&
+            !present.has(name),
+        )
+        .map(([name]) => name),
+    ).toEqual([]);
+  });
+
+  it.each(Object.entries(matrix))(
+    '%s keeps the original validator, raw export and input/output paths',
+    async (name, schema) => {
+      const wrapped = toLeanZod(schema);
+      const result = toLeanSchema(wrapped);
+      const source = result.source();
+      expect(source.schema).toBe(schema);
+      expect(source.json).toEqual(z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' }));
+      expect(wrapped['~standard'].jsonSchema.input({ target: 'draft-2020-12' })).toEqual(result.json);
+      for (const io of ['input', 'output'] as const) {
+        for (const target of ['draft-07', 'draft-2020-12'] as const) {
+          const projected = wrapped['~standard'].jsonSchema[io]({ target });
+          expect(JSON.parse(JSON.stringify(projected)), name).toEqual(projected);
+          const classic = z.toJSONSchema(wrapped, { io, target, unrepresentable: 'any' });
+          const { $schema: _draft, ...body } = classic;
+          expect(body).toEqual(projected);
+        }
+      }
+      for (const value of [null, 'yes', 0, {}, []]) {
+        const original = await schema.safeParseAsync(value);
+        const actual = await validateProtocolAsync(wrapped, value);
+        expect(actual.ok).toBe(original.success);
+        if (actual.ok && original.success) expect(actual.data).toEqual(original.data);
+        if (!actual.ok && !original.success)
+          expect(actual.issues.map((i) => i.code)).toEqual(original.error.issues.map((i) => i.code));
+      }
+    },
+  );
+
+  it('retains every field in one export, preserves the snapshot and runs a real mixed payload', async () => {
+    const result = toLeanSchema(fullSchema);
+    expect(Object.keys(result.json.properties as object)).toEqual(Object.keys(matrix));
+    const source = result.source();
+    expect(source.json).toEqual(z.toJSONSchema(fullSchema, { io: 'input', unrepresentable: 'any' }));
+    expect(JSON.parse(JSON.stringify(result))).toEqual({
+      json: result.json,
+      signature: result.signature,
+      stats: result.stats,
+    });
+    source.json.properties = {};
+    expect(Object.keys(result.source().json.properties as object)).toEqual(Object.keys(matrix));
+    const payload = {
+      string: 'abc',
+      int: 2,
+      asyncRefine: 'yes',
+      asyncTransform: 'hello',
+      coerceNumber: '4',
+      recursive: { name: 'root', children: [] },
+      map: new Map([['a', 4]]),
+      set: new Set(['a']),
+      bigint: 1n,
+      date: new Date(0),
+      codec: '2026-12-01T00:00:00Z',
+      nullableLiteral: null,
+      tuple: ['a', 1, true],
+      scalarIntersection: 'xy',
+    };
+    const parsed = await validateProtocolAsync(fullSchema, payload);
+    expect(parsed).toEqual({ ok: true, data: await fullSchema.parseAsync(payload) });
+    expect(await validateProtocolAsync(fullSchema, { ...payload, asyncRefine: 'no' })).toMatchObject({
+      ok: false,
+    });
+  });
+
+  it('can refuse unsupported inputs and outputs instead of silently widening them', () => {
+    const schema = z.object({ when: z.date() });
+    const json = { unrepresentable: 'throw' } as const;
+    expect(() => toLeanSchema(schema, { json })).toThrow(/Date/);
+    expect(() => toLeanZod(schema, json)).toThrow(/Date/);
+    const wrapped = toLeanZod(
+      z.string().transform((s) => s.length),
+      json,
+    );
+    expect(() => wrapped['~standard'].jsonSchema.output({ target: 'draft-07' })).toThrow(/Transform/);
+    expect(toLeanSchema(z.unknown(), { json }).json).toEqual({});
   });
 });

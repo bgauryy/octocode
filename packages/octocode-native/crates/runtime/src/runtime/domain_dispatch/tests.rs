@@ -73,3 +73,24 @@ fn batch_prewarm_deduplicates_five_rows_in_one_workspace_to_single_anchor_and_ma
         "repeated Cargo.toml references across a 5-row batch must schedule manifest prewarm once"
     );
 }
+
+#[test]
+fn batch_prewarm_schedules_root_files_once_in_either_order() {
+    let dir = tempfile::tempdir().expect("workspace");
+    std::fs::write(dir.path().join("package.json"), "{}").expect("manifest");
+    std::fs::create_dir(dir.path().join("src")).expect("src");
+    for file in ["a.ts", "b.ts", "src/c.ts"] {
+        std::fs::write(dir.path().join(file), "export const a = 1;").expect("source");
+    }
+    let discovery = LspDiscoveryOptions {
+        invocation_dir: Some(dir.path().to_path_buf()),
+        ..Default::default()
+    };
+    for files in [["a.ts", "b.ts", "src/c.ts"], ["src/c.ts", "a.ts", "b.ts"]] {
+        let batch = BatchPrewarm::default();
+        assert_eq!(
+            files.map(|file| batch.should_schedule_anchor(&dir.path().join(file), &discovery)),
+            [true, false, false]
+        );
+    }
+}

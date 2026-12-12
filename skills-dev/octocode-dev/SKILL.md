@@ -32,7 +32,7 @@ Run from the repo root with `dev` and `octo` as [AGENTS.md](../../AGENTS.md#work
 
 - `dev format` runs every workspace's `format` script (prettier over whole packages; native has none): format only your files (`rustfmt --edition 2024 <file>`, `npx prettier --write <file>`).
 - `dev profile --build`, `cargo dev-test` and `bacon` run cargo outside the build slots.
-- A `-p` or feature selection other than `test:rust`'s compiles a second copy of the crates; `dev test:dev` reuses that selection.
+- A `-p` or feature selection other than `test:rust`'s can compile a second copy of the crates; `dev test:dev --crate` builds only the named crates' tests, with the same features.
 - A change in `tools-shared`, `runtime-base` or `github` also runs its users' tests (`tool-local`, `tool-github`, `native`).
 - `scripts/tool-inventory.mjs` reads the generated contract; regenerate first if core changed.
 

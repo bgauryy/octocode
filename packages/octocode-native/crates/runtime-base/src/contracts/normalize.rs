@@ -53,8 +53,7 @@
 
 use serde_json::{Map, Value};
 
-use super::text_query::Caller;
-use super::validate::{ValidationIssue, validate_batch};
+use super::validate::{Keeping, ValidationIssue, refused};
 use crate::id::ToolId;
 
 mod beside_cursor;
@@ -95,6 +94,7 @@ pub(crate) fn normalized_readings(tool_name: &str, input: Value) -> (Value, Vec<
 
 /// The request as read, the readings it states, and the ones it makes silently.
 fn normalize(tool_name: &str, input: Value) -> (Value, Vec<Note>, Vec<Note>) {
+    let _answers = Keeping::enter();
     let Some(id) = ToolId::from_name(tool_name) else {
         return (input, Vec::new(), Vec::new());
     };
@@ -195,14 +195,6 @@ fn read_rows(tool_name: &str, id: ToolId, mut request: Value) -> Read {
         quiet,
         refused,
     }
-}
-
-/// What validation refuses of `request`, its rows' issues and its own;
-/// `None` when the contract itself fails.
-fn refused(tool_name: &str, request: &Value) -> Option<Vec<ValidationIssue>> {
-    let (_, issues) = validate_batch(tool_name, request.clone(), Caller::Internal).ok()?;
-    let rows = issues.rows.into_iter().flatten();
-    Some(rows.chain(issues.envelope).collect())
 }
 
 /// `notes` without those of a row `request` is refused for, whose refusal is
@@ -466,7 +458,7 @@ fn read_values(
     input: Value,
     (said, quiet): (&mut Vec<Note>, &mut Vec<Note>),
 ) -> (Value, bool) {
-    let Ok((_, mut issues)) = validate_batch(tool_name, input.clone(), Caller::Internal) else {
+    let Some(mut issues) = refused(tool_name, &input) else {
         return (input, false);
     };
     let Ok(tool) = super::tool_contract(id) else {
@@ -480,17 +472,15 @@ fn read_values(
     let mut made: Vec<(Note, bool)> = Vec::new();
     for _ in 0..MAX_READ_VALUE_ROUNDS {
         let before = made.len();
-        for issue in issues.rows.iter().flatten().chain(&issues.envelope) {
+        for issue in issues.iter() {
             if let Some((note, stated)) = read_value((id, query), &mut read, issue) {
                 made.push(((row_of(&issue.path), note), stated));
             }
         }
         if made.is_empty() {
-            let refused =
-                !issues.envelope.is_empty() || issues.rows.iter().any(|row| !row.is_empty());
-            return (input, refused);
+            return (input, !issues.is_empty());
         }
-        let Ok((_, after)) = validate_batch(tool_name, read.clone(), Caller::Internal) else {
+        let Some(after) = refused(tool_name, &read) else {
             return (input, false);
         };
         issues = after;
