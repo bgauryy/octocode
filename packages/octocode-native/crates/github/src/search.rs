@@ -102,18 +102,47 @@ pub struct RepositorySearchPage {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sso_partial_organizations: Vec<u64>,
 }
+
+/// A provider field can be explicitly null. Its outer Option tracks whether
+/// the field was requested and returned at all.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct Nullable<T>(pub Option<T>);
+
+/// Missing fields use serde's default (None). A supplied field must decode
+/// as its declared type, including an explicit null only for nullable facts.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct RepositorySearchItem {
     pub full_name: String,
     pub name: String,
     pub html_url: String,
     pub default_branch: String,
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(default)]
-    pub stargazers_count: usize,
-    #[serde(default)]
-    pub forks_count: usize,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub description: Option<Nullable<String>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub stargazers_count: Option<usize>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub forks_count: Option<usize>,
     /// Open issues and pull requests, GitHub's one count; `None`: not sent.
     #[serde(default)]
     pub open_issues_count: Option<usize>,
@@ -126,22 +155,49 @@ pub struct RepositorySearchItem {
     /// (some GitHub Enterprise servers), which is not the same as public.
     #[serde(default)]
     pub private: Option<bool>,
-    #[serde(default)]
-    pub topics: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub topics: Option<Vec<String>>,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
     pub pushed_at: Option<String>,
-    pub language: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub language: Option<Nullable<String>>,
     pub homepage: Option<String>,
-    pub license: Option<License>,
-    #[serde(default)]
-    pub archived: bool,
-    #[serde(default)]
-    pub fork: bool,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub license: Option<Nullable<License>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub archived: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub fork: Option<bool>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct License {
-    pub spdx_id: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub spdx_id: Option<Nullable<String>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

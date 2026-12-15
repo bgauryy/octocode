@@ -928,3 +928,30 @@ fn classification_disclosures_captured_scope_survives_terminal_first_emission() 
         disclosures["related"]
     );
 }
+
+/// A batch that reused answers states it once, from the usage it carries.
+#[test]
+fn a_batch_that_reused_an_answer_warns_from_its_usage() {
+    let judged = |reused_after| crate::judgment::Judged {
+        answers: Vec::new(),
+        model: "jev-1".into(),
+        input_tokens: 0,
+        output_tokens: 0,
+        provider_calls: 0,
+        known_usage_calls: 0,
+        long_context_retry: None,
+        request_ids: Vec::new(),
+        reused_after,
+    };
+    let mut session = session();
+    let mut usage = ClassificationUsage::default();
+    usage.add(&Ok(judged(None)));
+    let fresh = emit(&mut session, &usage, None);
+    assert!(!fresh.to_string().contains("reused"), "{fresh}");
+    usage.add(&Ok(judged(Some(Duration::from_secs(4)))));
+    let reused = emit(&mut session, &usage, None);
+    assert!(
+        reused["warnings"].to_string().contains("reused"),
+        "{reused}"
+    );
+}

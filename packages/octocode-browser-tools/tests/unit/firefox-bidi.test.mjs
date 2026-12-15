@@ -1,5 +1,6 @@
 // The Firefox engine's pure parts: the BiDi message layer, key combos, the refusal router, Firefox discovery.
 import test from 'node:test';
+import { realpathSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { chromeSchemaFor } from '../../src/contract/chrome.ts';
 
@@ -301,4 +302,50 @@ test('a missing Firefox names every place that was looked at', () => {
     if (saved === undefined) delete process.env[FIREFOX_PATH_ENV];
     else process.env[FIREFOX_PATH_ENV] = saved;
   }
+});
+
+test('configured Firefox resolves parent segments on macOS and preserves other launcher paths', t => {
+  const saved = process.env[FIREFOX_PATH_ENV];
+  t.after(() => {
+    if (saved === undefined) delete process.env[FIREFOX_PATH_ENV];
+    else process.env[FIREFOX_PATH_ENV] = saved;
+  });
+  process.env[FIREFOX_PATH_ENV] =
+    `${import.meta.dirname}/../unit/firefox-bidi.test.mjs`;
+  const expected =
+    process.platform === 'darwin'
+      ? realpathSync.native(import.meta.filename)
+      : process.env[FIREFOX_PATH_ENV];
+  assert.equal(findFirefox(), expected);
+});
+
+test('cache recovery keeps the rest of the step budget after the initial lookup expires', async t => {
+  const { performActFull } = await import(new URL('act.mjs', dist));
+  const { FfPage } = await import(new URL('page.mjs', dist));
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const deadline = Date.now() + 8000;
+  let probes = 0;
+  const client = {
+    async send(method, params, timeout) {
+      if (method === 'browsingContext.locateNodes') {
+        assert.equal(++probes, 1, 'initial lookup renewed its time budget');
+        assert.ok(timeout < deadline - Date.now());
+        t.mock.timers.tick(timeout);
+        return { nodes: [] };
+      }
+      assert.equal(method, 'script.evaluate');
+      assert.equal(params.expression, 'location.origin');
+      assert.equal(timeout, deadline - Date.now());
+      throw new Error('reached cache lookup');
+    },
+  };
+  await assert.rejects(
+    performActFull(
+      new FfPage(client, 'tab', () => deadline),
+      { action: 'click', selector: '#gone', cache: 'sure' },
+      undefined,
+      { workspace: '.', log() {} }
+    ),
+    /reached cache lookup/
+  );
 });

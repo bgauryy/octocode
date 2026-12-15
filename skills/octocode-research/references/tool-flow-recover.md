@@ -18,7 +18,7 @@ Before an exhaustive claim, finish the pages and branches the claim needs, as th
 
 ## History
 
-Search `pullRequest`, `issue` or `commit` with typed filters, then read by number or ref; `compare` uses `baseRef` and `headRef`. Files, patches and discussion page independently. For merged behavior read the merge revision: a PR head can differ. Finish requested patches and disclose files left unsearched or terminally unavailable.
+Filter `pullRequest`, `issue` or `commit`, then read by number or ref. Use `baseRef` and `headRef` for `compare`. For PR totals, start with `sections:["files"]` and sum all pages of paths and deltas. Check for missing stats. `sections:["hunks"]` alone adds ranges to that inventory. Scope `patches` to the file with `include` and, for known text, `matchString`. Page files, patches and discussion independently. Check merged behavior at the merge revision. Finish requested patches and report missing coverage.
 
 ## Docs and web
 

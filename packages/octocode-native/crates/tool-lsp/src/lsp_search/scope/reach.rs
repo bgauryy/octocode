@@ -152,30 +152,6 @@ impl Reach {
             Self::Item(item) => item.searched(stopped),
         }
     }
-
-    /// The bound as a reader checks it, paths relative to `root`.
-    pub(super) fn describe(&self, root: &str) -> String {
-        let shown = |file: &str| {
-            Path::new(file)
-                .strip_prefix(root)
-                .unwrap_or(Path::new(file))
-                .to_string_lossy()
-                .into_owned()
-        };
-        match self {
-            Self::Local { file, lines } => format!(
-                "a local binding reaches only lines {}-{} of {}",
-                lines.start() + 1,
-                lines.end() + 1,
-                shown(file)
-            ),
-            Self::Module { file } => format!(
-                "a declaration its module does not export reaches only {}",
-                shown(file)
-            ),
-            Self::Item(item) => item.describe(root),
-        }
-    }
 }
 
 /// Where every file a bounded reach admits lies ([`Reach::searched`]): under
@@ -208,8 +184,6 @@ pub(super) struct ItemReach {
     /// The defining package (canonical manifest directory) and its name.
     package: PathBuf,
     name: String,
-    /// What the written visibility reads, as `pub(super)`.
-    written: String,
     /// The modules of the territory placed by `#[path]`, which may sit
     /// outside its directory; read once, on the first file outside it.
     relocated: std::sync::OnceLock<Vec<PathBuf>>,
@@ -239,7 +213,6 @@ impl ItemReach {
             bound: declared.bound(path, &package, &roots),
             package,
             name,
-            written: declared.written,
             relocated: std::sync::OnceLock::new(),
             included: std::sync::OnceLock::new(),
             dependents: std::sync::Mutex::new(foldhash::HashMap::default()),
@@ -367,29 +340,6 @@ impl ItemReach {
             rust::Bound::Territory(territory) => Some(territory.clone()),
             rust::Bound::Crate => Some(self.package.clone()),
             rust::Bound::Public => None,
-        }
-    }
-
-    /// The bound as a reader checks it, paths relative to `root`.
-    fn describe(&self, root: &str) -> String {
-        let shown = |path: &Path| {
-            path.strip_prefix(root)
-                .unwrap_or(path)
-                .to_string_lossy()
-                .into_owned()
-        };
-        match &self.bound {
-            rust::Bound::Territory(territory) => format!(
-                "{} reaches only module {} (its directory and file) of crate {}",
-                self.written,
-                shown(territory),
-                self.name
-            ),
-            rust::Bound::Crate => format!("{} reaches only crate {}", self.written, self.name),
-            rust::Bound::Public => format!(
-                "{} reaches only crate {} and the crates that depend on it",
-                self.written, self.name
-            ),
         }
     }
 }

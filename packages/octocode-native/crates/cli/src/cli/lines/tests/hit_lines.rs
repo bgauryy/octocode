@@ -741,15 +741,12 @@ fn a_group_of_inline_code_prints_its_hits_without_a_path() {
         {"matches": [{"line": 1, "value": "foo(1)"}, {"line": 1, "value": "foo(3)"}]}]}}]});
     let counted = json!({"results": [{"index": 0, "data": {"matchCount": 2, "files": [
         {"matchCount": 2}]}}]});
-    for form in [Form::TERMINAL, Form::MCP] {
-        let lines = render_as(ToolId::StructureSearch, &hits, &query, None, form).expect("lines");
-        let rows: Vec<&str> = lines.out.lines().take(2).collect();
-        assert_eq!(rows, ["1:foo(1)", "1:foo(3)"], "{}", lines.out);
-        let lines =
-            render_as(ToolId::StructureSearch, &counted, &query, None, form).expect("lines");
-        assert!(lines.out.contains("matchCount 2"), "{}", lines.out);
-        assert!(!lines.out.contains("files"), "the rg layout: {}", lines.out);
-    }
+    let lines = render(ToolId::StructureSearch, &hits, &query, None).expect("lines");
+    let rows: Vec<&str> = lines.out.lines().take(2).collect();
+    assert_eq!(rows, ["1:foo(1)", "1:foo(3)"], "{}", lines.out);
+    let lines = render(ToolId::StructureSearch, &counted, &query, None).expect("lines");
+    assert!(lines.out.contains("matchCount 2"), "{}", lines.out);
+    assert!(!lines.out.contains("files"), "the rg layout: {}", lines.out);
     // Only structureSearch groups may lack a path: another tool's row without one
     // prints in the generic layout, never under an empty name.
     let other = render(ToolId::LocalSearch, &hits, &query, None).expect("lines");
@@ -849,4 +846,25 @@ fn a_hit_inside_the_declaration_its_line_opens_does_not_declare_it() {
         "{out}"
     );
     assert!(!out.contains("declares 47-50"), "{out}");
+}
+
+#[test]
+fn repeated_labels_resume_after_changes_and_keep_sparse_fields() {
+    let result = json!({"results":[{"data":{"files":[{"path":"a.ts","matches":[
+        {"line":1,"value":"first","role":"call","source":"recovered"},
+        {"line":2,"value":"second","role":"call","endLine":9,"clipped":true},
+        {"line":3,"value":"third","role":"reference"},
+        {"line":4,"value":"fourth","role":"call","source":"recovered"}
+    ]}]}}]});
+    let out = render(ToolId::LspSearch, &result, &json!({}), None)
+        .expect("lines")
+        .out;
+    assert_eq!(out.matches("role call").count(), 2, "{out}");
+    assert_eq!(out.matches("source recovered").count(), 2, "{out}");
+    assert!(out.contains("2:second  [endLine 9 clipped true]"), "{out}");
+    assert!(out.contains("3:third  [role reference]"), "{out}");
+    assert!(
+        out.contains("4:fourth  [role call source recovered]"),
+        "{out}"
+    );
 }

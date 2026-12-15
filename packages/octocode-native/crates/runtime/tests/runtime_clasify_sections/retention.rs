@@ -283,11 +283,16 @@ async fn exiting_memory_clasify_keeps_literal_siblings_and_long_lived_source_rea
 
     // Request lifetime, not channel naming or storage mode alone, owns retention.
     for (index, channel) in [Channel::Cli, Channel::Mcp].into_iter().enumerate() {
+        // Its own question per channel: an identical evaluation is reused,
+        // never billed, and each channel's call must reach the provider.
+        let mut evaluation = evaluation.clone();
+        evaluation["questions"]["q"]["instructions"] =
+            json!(format!("Does this say restart? (channel {index})"));
         let outcome = runtime
             .execute(
                 runtime.admit("living-clasify".into()).unwrap(),
                 "clasify".into(),
-                json!({"queries":[evaluation.clone()]}),
+                json!({"queries":[evaluation]}),
                 channel,
             )
             .await

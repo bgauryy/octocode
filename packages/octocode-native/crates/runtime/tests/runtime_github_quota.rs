@@ -150,6 +150,13 @@ async fn each_row_discloses_its_own_client_waits() {
         "row 0 waited out the spent search quota: {:?}",
         started.elapsed()
     );
+    // The row that waited states it as a warning, not as a field; the
+    // row that waited for nothing states none.
+    assert!(
+        rows[0]["data"]["warnings"].to_string().contains("Waited"),
+        "{}",
+        outcome.structured_content
+    );
     assert!(
         rows[0]["data"].get("clientWaits").is_none(),
         "{}",
@@ -162,7 +169,7 @@ async fn each_row_discloses_its_own_client_waits() {
         outcome.structured_content
     );
     assert!(
-        rows[1]["data"].get("clientWaits").is_none(),
+        !rows[1]["data"].to_string().contains("Waited"),
         "{}",
         outcome.structured_content
     );
@@ -174,7 +181,7 @@ async fn each_row_discloses_its_own_client_waits() {
     .await
     .expect("an unpaced row");
     assert!(
-        row_data(&alone).get("clientWaits").is_none(),
+        !row_data(&alone).to_string().contains("Waited"),
         "{}",
         alone.structured_content
     );
@@ -610,6 +617,15 @@ async fn file_rows_disclose_the_batch_warm_ups_cooldown_wait() {
             outcome.structured_content
         );
     }
+    // The warm-up's wait is stated once, on the row that adopted it.
+    let stated = (0..2)
+        .filter(|&index| {
+            outcome.structured_content["results"][index]["data"]
+                .to_string()
+                .contains("Waited")
+        })
+        .count();
+    assert_eq!(stated, 1, "{}", outcome.structured_content);
     runtime.close().await;
 }
 

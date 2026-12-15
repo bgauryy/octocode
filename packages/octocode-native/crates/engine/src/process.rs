@@ -184,40 +184,56 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     command
 }
 
-/// Give a child its own process group before spawning it, and on Linux ask
-/// the kernel to `SIGKILL` the child if its parent dies abruptly. Windows
-/// containment is attached immediately after spawn through [`Job`]. The
-/// child is one [`command`] started.
-pub fn contain(command: &mut std::process::Command) {
+/// Give a long-lived child its own process group before spawning it, without
+/// Linux's thread-bound `PR_SET_PDEATHSIG`. On Linux `PR_SET_PDEATHSIG` fires
+/// when the *spawning OS thread* exits rather than only on parent-process exit,
+/// so pooled children that outlive a transient worker or blocking thread (such
+/// as language servers) use this helper and rely on pipe EOF plus explicit
+/// process-group teardown ([`kill_tree`]). Windows containment is attached
+/// immediately after spawn through [`Job`]. The child is one [`command`]
+/// started.
+pub fn contain_long_lived(command: &mut std::process::Command) {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
-        #[cfg(target_os = "linux")]
-        {
-            // SAFETY: `getpid()` has no preconditions and reads the parent
-            // process ID before `fork()` so the child can close the race window
-            // where the parent dies between `fork()` and `prctl`.
-            let parent_pid = unsafe { libc::getpid() };
-            // SAFETY: `pre_exec` runs in the forked child before `exec` using
-            // only async-signal-safe `libc` syscalls (`prctl`, `getppid`,
-            // `_exit`) on `Copy` integer state captured before `fork()`,
-            // without heap allocation or lock acquisition.
-            unsafe {
-                command.pre_exec(move || {
-                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    if libc::getppid() != parent_pid {
-                        libc::_exit(1);
-                    }
-                    Ok(())
-                });
-            }
-        }
     }
     #[cfg(not(unix))]
     let _ = command;
+}
+
+/// Give a short-lived synchronous child its own process group before spawning
+/// it ([`contain_long_lived`]), and on Linux ask the kernel to `SIGKILL` the
+/// child if its spawning thread or parent process dies abruptly. Use only when
+/// the spawning OS thread stays alive until the child exits; long-lived pooled
+/// children must use [`contain_long_lived`]. Windows containment is attached
+/// immediately after spawn through [`Job`]. The child is one [`command`]
+/// started.
+pub fn contain(command: &mut std::process::Command) {
+    contain_long_lived(command);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: `getpid()` has no preconditions and reads the parent
+        // process ID before `fork()` so the child can close the race window
+        // where the parent dies between `fork()` and `prctl`.
+        let parent_pid = unsafe { libc::getpid() };
+        // SAFETY: `pre_exec` runs in the forked child before `exec` using
+        // only async-signal-safe `libc` syscalls (`prctl`, `getppid`,
+        // `_exit`) on `Copy` integer state captured before `fork()`,
+        // without heap allocation or lock acquisition.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::getppid() != parent_pid {
+                    libc::_exit(1);
+                }
+                Ok(())
+            });
+        }
+    }
 }
 
 #[cfg(test)]

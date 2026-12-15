@@ -73,30 +73,31 @@ pub(super) fn match_spans(
 /// is not the source's evidence. A scan cut short by its budget compares
 /// nothing and answers `false`.
 pub(crate) fn same_matches(q: &LocalFetchQuery, source: &str, served: &str) -> bool {
-    let patterns = local_fetch_query::match_strings(q);
-    let per_line = |text: &str| {
-        let found = match_spans(q, text, &[], &patterns).ok()?;
+    // Spans are in source order. Count intervening newlines once and borrow
+    // each hit, releasing the first scan's span budget before the second.
+    fn per_line<'a>(
+        q: &LocalFetchQuery,
+        patterns: &[&str],
+        text: &'a str,
+    ) -> Option<Vec<(usize, &'a str)>> {
+        let found = match_spans(q, text, &[], patterns).ok()?;
         if found.truncated {
             return None;
         }
-        let starts: Vec<usize> = std::iter::once(0)
-            .chain(text.match_indices('\n').map(|(at, _)| at + 1))
-            .collect();
-        Some(
-            found
-                .spans
-                .iter()
-                .map(|&(start, end)| {
-                    let line = starts.partition_point(|&at| at <= start);
-                    (line, text.get(start..end).unwrap_or_default().to_owned())
-                })
-                .collect::<Vec<_>>(),
-        )
-    };
-    match (per_line(source), per_line(served)) {
-        (Some(source), Some(served)) => source == served,
-        _ => false,
+        let mut hits = Vec::with_capacity(found.spans.len());
+        let (mut previous, mut line) = (0, 1);
+        for &(start, end) in &found.spans {
+            line += memchr::memchr_iter(b'\n', text.as_bytes().get(previous..start)?).count();
+            hits.push((line, text.get(start..end)?));
+            previous = start;
+        }
+        Some(hits)
     }
+    let patterns = local_fetch_query::match_strings(q);
+    let Some(expected) = per_line(q, &patterns, source) else {
+        return false;
+    };
+    per_line(q, &patterns, served).is_some_and(|actual| expected == actual)
 }
 
 /// Copy `spans` onto `found`'s, holding the copy through `found`'s own

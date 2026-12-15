@@ -247,3 +247,19 @@ fn a_comment_between_the_header_and_the_item_is_its_doc_in_every_language() {
         assert_eq!((found.1, found.4), (2, Some(1)), "{spans:?}");
     }
 }
+
+#[test]
+fn rust_test_identity_crosses_comments_but_stops_at_the_next_item() {
+    let source = format!(
+        "#[test]\n{}#[inline]\n/* gap */\npub fn marked() {{}}\nfn plain() {{}}\n#[tokio::test]\nasync fn qualified() {{}}\n#[test()]\nfn arguments() {{}}\n",
+        "// gap\n".repeat(1024)
+    );
+    let doc = extract_declarations_document(&source, "lib.rs").expect("declarations");
+    let tests = doc
+        .declarations
+        .iter()
+        .filter(|declaration| declaration.test_identity.is_some())
+        .map(|declaration| declaration.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(tests, ["marked"]);
+}

@@ -86,9 +86,10 @@ fn context() -> Value {
 mod call_notes;
 mod control_chars;
 mod done_facts;
+mod history_text;
 mod hit_lines;
 mod listing_lines;
-mod mcp_form;
 mod recorded_results;
 mod served_locations;
 mod stated_once;
+mod text_layout;

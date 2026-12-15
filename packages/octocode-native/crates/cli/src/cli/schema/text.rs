@@ -45,10 +45,17 @@ fn strings(value: &Value) -> Vec<&str> {
 /// A tool's header: its name and description, what enables it when it is
 /// off, and the command that runs it.
 fn header(view: &Value, lines: &mut Vec<String>) {
+    // Keep the routing markup for JSON and MCP. On a terminal the lead
+    // reads as prose, including any language servers resolved at runtime.
+    let description = str_of(&view["description"]);
+    let plain = description
+        .strip_prefix("<when>")
+        .and_then(|text| text.split_once("</when>"))
+        .map(|(lead, rest)| format!("{lead}{rest}"));
     lines.push(format!(
         "{}: {}",
         str_of(&view["name"]),
-        str_of(&view["description"])
+        plain.as_deref().unwrap_or(description)
     ));
     let availability = &view["availability"];
     if availability["enabled"] != true {

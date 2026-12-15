@@ -187,3 +187,27 @@ fn a_quoted_anchor_error_is_redacted_where_its_source_line_is_served_as_written(
         "{plain}"
     );
 }
+
+#[test]
+fn an_empty_answer_quotes_only_the_first_anchor_error_and_counts_all_errors() {
+    let mut row = json!({"status": "empty"});
+    let items = json!([
+        {"severity":"error","line":2,"message":"unrelated"},
+        {"severity":"warning","line":20,"message":"warning"},
+        {"severity":"error","line":20,"message":"first anchor"},
+        {"severity":"error","line":20,"message":"second anchor"}
+    ]);
+    annotate_diagnostics(&mut row, &query(), Some(&items), 20);
+    let context = &row["lsp"]["analysisContext"];
+    assert_eq!(context["errorCount"], 3);
+    assert_eq!(context["anchorErrorCount"], 2);
+    let warning = row["warnings"][0].as_str().expect("anchor warning");
+    assert!(
+        warning.contains("first anchor") && warning.contains("1 more error"),
+        "{warning}"
+    );
+    assert!(
+        !warning.contains("unrelated") && !warning.contains("second anchor"),
+        "{warning}"
+    );
+}

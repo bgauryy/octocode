@@ -111,12 +111,9 @@ pub(super) fn disclose_rename(
         return;
     };
     let short = rename.commit.get(..7).unwrap_or(&rename.commit);
-    octocode_runtime_base::response::paging::push_warnings(
-        value,
-        [format!(
-            "The history of `{path}` ends at {short}, which renamed it from `{}`; the related search continues the history under that path.",
-            rename.previous_path
-        )],
+    let mut warning = format!(
+        "The history of `{path}` ends at {short}, which renamed it from `{}`.",
+        rename.previous_path
     );
     if let Some(parent) = &rename.parent {
         let mut row = same_query(q);
@@ -125,16 +122,23 @@ pub(super) fn disclose_rename(
         if let Some(search) = wire_query::<GhSearchHistoryQuery>(row) {
             // The path's history goes on under its previous name.
             value["calls"]["olderPath"] = Continuation::related_query(search).required().build();
+            warning.push_str(" The related search continues under that path.");
         }
     }
+    octocode_runtime_base::response::paging::push_warnings(value, [warning]);
 }
 
 /// Result page `page` of the same query.
-pub(super) fn next_page(q: &GhSearchHistoryQuery, page: usize) -> Option<Continuation> {
-    Some(Continuation::continued_query(edited(
-        q,
-        &json!({"page": page}),
-    )?))
+pub(super) fn next_page(
+    q: &GhSearchHistoryQuery,
+    page: usize,
+    after: Option<String>,
+) -> Option<Continuation> {
+    let mut progress = json!({"page": page});
+    if let Some(cursor) = after {
+        progress["after"] = Value::String(cursor);
+    }
+    Some(Continuation::continued_query(edited(q, &progress)?))
 }
 
 /// The hint beside [`broaden_search`]'s variants.

@@ -22,8 +22,8 @@ mod tests;
 pub mod text;
 pub mod workflow_run;
 pub use default_branch::{
-    DefaultBranchRetry, WarmTarget, default_branch, default_branch_retry, unresolved_refs,
-    with_default_branch,
+    DefaultBranchRetry, TagSpellingRetry, WarmTarget, default_branch, default_branch_retry,
+    tag_spelling_retry, unresolved_refs, with_default_branch,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use failed_read::hosted_repository;
@@ -37,7 +37,9 @@ pub use failure::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use fields::pick_fields;
-pub use fields::{ensure_calls, field_names, lean_rows, pick_rows, push_warning_front};
+pub use fields::{
+    disclose_client_waits, ensure_calls, field_names, lean_rows, pick_rows, push_warning_front,
+};
 #[cfg(test)]
 pub(crate) use paths::repo_path;
 pub use paths::{

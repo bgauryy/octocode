@@ -4,7 +4,7 @@ Load when setting loop limits, detecting stalls or repetition, or defining stop 
 
 ## Controls
 
-Take cost, token, time and concurrency limits from the caller or host; with none given, state the limit you assumed in the result. Stop at a limit with a Partial return. Track cancellation, checkpoints, retry safety and completion. Budgets bound exposure; evidence decides whether more work is useful. A fixed iteration count alone cannot distinguish progress from repetition.
+Take cost, token, time and concurrency limits from the caller or host. Without a stated limit, avoid inventing one; continue while useful work remains within the available authority. Stop at a limit with a Partial return. Track cancellation, checkpoints, retry safety and completion. Budgets bound exposure; evidence decides whether more work is useful. A fixed iteration count alone cannot distinguish progress from repetition.
 
 ## Loop types
 

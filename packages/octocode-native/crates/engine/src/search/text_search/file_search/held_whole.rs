@@ -121,7 +121,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
                 )?;
                 let mut outcome = FileOutcome::from(prefix_sink);
                 outcome.binary = true;
-                outcome.opaque = is_leading_binary(prefix, outcome.matched_lines > 0);
+                outcome.opaque = is_leading_binary(prefix);
                 outcome
             }
         };

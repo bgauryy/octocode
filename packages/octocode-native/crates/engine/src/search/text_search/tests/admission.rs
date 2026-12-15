@@ -245,25 +245,24 @@ fn count_listed_with_judge_completes_under_sub_file_budget_without_self_deadlock
     let matched = make("ALPHA");
     let files = vec![f1, f2];
 
-    let cancel = Arc::new(AtomicBool::new(false));
-    let cancel_worker = Arc::clone(&cancel);
-    let (tx, rx) = std::sync::mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        let res = count_listed(&[&missing, &matched], &files, &|| {
-            cancel_worker.load(Ordering::SeqCst)
-        });
-        let _ = tx.send(res);
+    // Under a sub-file limit each ticket is clamped to the whole limit, so a
+    // thread that waits while it holds a ticket can never be admitted: that
+    // wait is the self-deadlock, and stopping the search ends it. A wait
+    // behind other tests' tickets is not one, and ends when they release,
+    // however loaded the machine is.
+    let self_held = AtomicBool::new(false);
+    let res = count_listed(&[&missing, &matched], &files, &|| {
+        let stuck = crate::memory::ByteAdmission::waiting_while_holding();
+        if stuck {
+            self_held.store(true, Ordering::SeqCst);
+        }
+        stuck
     });
-
-    let finished = rx.recv_timeout(Duration::from_millis(500));
-    if finished.is_err() {
-        cancel.store(true, Ordering::SeqCst);
-    }
-    worker.join().expect("worker joined");
-
-    let counts = finished
-        .expect("count_listed self-deadlocked holding two WHOLE_FILES tickets on one thread")
-        .expect("count_listed");
+    assert!(
+        !self_held.load(Ordering::SeqCst),
+        "count_listed waited for a WHOLE_FILES ticket while holding one on the same thread"
+    );
+    let counts = res.expect("count_listed");
     assert_eq!(counts, vec![0, 2]);
     assert!(
         WHOLE_FILES.peak() <= budget,

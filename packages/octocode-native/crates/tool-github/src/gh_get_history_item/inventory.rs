@@ -4,7 +4,7 @@ use super::axis::Axis;
 use super::filter::*;
 use super::patch::page::{shape_patch_page, shape_patch_page_reserving};
 use super::text::needle;
-use super::util::{str_at, string, usize_at};
+use super::util::{str_at, string};
 use super::window::{WindowState, auto_page, patch_room};
 use super::{DEFAULT_PAGE_SIZE, HistoryItemRequest};
 use crate::gh_get_history_item::gh_get_history_item_query;
@@ -18,7 +18,7 @@ mod shaped;
 
 use missing_patch::inventory_patch_flag;
 pub(super) use missing_patch::{
-    WITHHELD, has_patch_text, missing_patch_reason, source_readable_without_patch,
+    WITHHELD, has_patch_text, missing_patch_reason, patch_gap, source_readable_without_patch,
 };
 pub(super) use review::review_selection;
 pub(super) use shaped::ShapedFiles;
@@ -97,14 +97,18 @@ pub(super) fn status_code(status: &str) -> &str {
 /// its 0/0 is not evidence.
 pub(super) fn change_counts(file: &Value) -> String {
     let status = status_code(str_at(file, "/status").unwrap_or(""));
-    if is_omitted(file) {
+    if is_omitted(file) || str_at(file, "/patchUnavailable") == Some(missing_patch::UNVERIFIED) {
         return status.to_owned();
     }
-    format!(
-        "{status} +{} -{}",
-        usize_at(file, "/additions"),
-        usize_at(file, "/deletions")
-    )
+    match (
+        file.get("additions").and_then(Value::as_u64),
+        file.get("deletions").and_then(Value::as_u64),
+    ) {
+        (Some(added), Some(deleted)) => format!("{status} +{added} -{deleted}"),
+        (Some(added), None) => format!("{status} +{added}"),
+        (None, Some(deleted)) => format!("{status} -{deleted}"),
+        _ => status.to_owned(),
+    }
 }
 
 /// A file GitHub sent with neither patch nor line counts: a shaped row
@@ -117,24 +121,93 @@ fn is_omitted(file: &Value) -> bool {
             && missing_patch_reason(file) == Some("omitted"))
 }
 
-/// One compact inventory row: `M +3 -1 [!reason ]name[ <- full/old/path]`.
-pub(super) fn inventory_row(file: &Value, name: &str) -> String {
-    let mut row = change_counts(file);
-    if let Some(reason) = str_at(file, "/patchUnavailable") {
-        row.push_str(" !");
-        row.push_str(reason);
+/// Decide on the full path and its basename so grouping cannot change
+/// whether a file needs a structured row. A path can otherwise look like a
+/// rename, a hunk header or a missing-patch marker.
+fn ambiguous_path(path: &str) -> bool {
+    let reserved = |name: &str| {
+        let Some((first, rest)) = name.split_once(' ') else {
+            return false;
+        };
+        matches!(first, "!binary" | "!omitted" | "!tooLarge" | "!withheld")
+            || (first.parse::<usize>().is_ok()
+                && (rest.starts_with("hunk ") || rest.starts_with("hunks ")))
+    };
+    path.contains("<-")
+        || path.contains(['\r', '\n'])
+        || reserved(path)
+        || path
+            .rsplit_once('/')
+            .is_some_and(|(_, name)| reserved(name))
+}
+
+/// Inventory, hunks and summaries use the same spelling of names and
+/// change facts. Only an unrepresentable row needs named fields.
+fn render_row(
+    file: &Value,
+    name: &str,
+    previous: Option<&str>,
+    reason: Option<&str>,
+    hunk_count: Option<usize>,
+    headers: Option<&Value>,
+) -> Value {
+    let mut change = if reason == Some(missing_patch::UNVERIFIED) {
+        status_code(str_at(file, "/status").unwrap_or("")).to_owned()
+    } else {
+        change_counts(file)
+    };
+    if ambiguous_path(str_at(file, "/filename").unwrap_or(name))
+        || previous.is_some_and(ambiguous_path)
+    {
+        let mut row = json!({"path":name, "change":change});
+        if let Some(old) = previous {
+            row["previousPath"] = json!(old);
+        }
+        if let Some(reason) = reason {
+            row["patchUnavailable"] = json!(reason);
+        }
+        if let Some(count) = hunk_count {
+            row["hunkCount"] = json!(count);
+        }
+        if let Some(headers) = headers {
+            row[HUNKS] = headers.clone();
+        }
+        return row;
     }
-    row.push(' ');
-    row.push_str(name);
-    if let Some(previous) = str_at(file, "/previousFilename") {
-        row.push_str(" <- ");
-        row.push_str(previous);
+    if let Some(count) = hunk_count {
+        let unit = if count == 1 { "hunk" } else { "hunks" };
+        change.push_str(&format!(" {count} {unit}"));
     }
-    row
+    if let Some(reason) = reason {
+        change.push_str(" !");
+        change.push_str(reason);
+    }
+    change.push(' ');
+    change.push_str(name);
+    if let Some(old) = previous {
+        change.push_str(" <- ");
+        change.push_str(old);
+    }
+    for header in headers.and_then(Value::as_array).into_iter().flatten() {
+        change.push('\n');
+        change.push_str(header.as_str().unwrap_or_default());
+    }
+    Value::String(change)
+}
+
+fn inventory_row(file: &Value, name: &str) -> Value {
+    render_row(
+        file,
+        name,
+        str_at(file, "/previousFilename"),
+        str_at(file, "/patchUnavailable"),
+        None,
+        file.get(HUNKS),
+    )
 }
 
 /// Compact a patch-free page of provider files, for a pull request, a
-/// commit, a comparison and a PR commit alike: files of one directory share
+/// commit, a comparison and a PR commit alike: files of one directory may share
 /// a `{"dir/": [rows]}` group (see [`group_by_directory`]); every other file
 /// is a full-path row. A file GitHub sent without a patch says why
 /// (`A +0 -0 !binary logo.png`), so its zero counts never read as an empty
@@ -144,18 +217,23 @@ pub(super) fn compact_inventory(files: &[Value]) -> Vec<Value> {
     group_by_directory(&rows, inventory_row)
 }
 
-/// The private key of a metadata row's hunk headers ([`hunk_inventory`]).
+/// The key of a metadata row's hunk headers ([`hunk_inventory`]).
 const HUNKS: &str = "hunks";
 
 /// [`compact_inventory`] for a `hunks` read: each row's later lines are its
 /// patch's hunk headers (`@@ -a,b +c,d @@ context`), in patch order, so a
 /// reader picks the patch to read without reading every patch. A file GitHub
 /// sent without a patch keeps its one line and says why.
-pub(super) fn hunk_inventory(files: &[Value]) -> Vec<Value> {
+pub(super) fn hunk_inventory(files: &[Value]) -> (Vec<Value>, bool) {
+    let mut partial = false;
     let rows = files
         .iter()
         .map(|file| {
             let mut row = metadata_row(file);
+            if let Some(reason) = patch_gap(file) {
+                row["patchUnavailable"] = json!(reason);
+            }
+            partial |= str_at(&row, "/patchUnavailable").is_some_and(|r| r != WITHHELD);
             let headers = str_at(file, "/patch")
                 .into_iter()
                 .flat_map(str::lines)
@@ -167,24 +245,29 @@ pub(super) fn hunk_inventory(files: &[Value]) -> Vec<Value> {
             row
         })
         .collect::<Vec<_>>();
-    group_by_directory(&rows, |row, name| {
-        let mut text = inventory_row(row, name);
-        for header in row[HUNKS].as_array().into_iter().flatten() {
-            text.push('\n');
-            text.push_str(header.as_str().unwrap_or_default());
-        }
-        text
-    })
+    (group_by_directory(&rows, inventory_row), partial)
 }
 
 /// The inventory of a patch-free file page `query` reads: with each file's
 /// hunk headers when it asked for `hunks` ([`hunk_inventory`]).
-pub(super) fn file_inventory(files: &[Value], query: &HistoryItemRequest) -> Vec<Value> {
+pub(super) fn file_inventory(
+    out: &mut Value,
+    files: &[Value],
+    query: &HistoryItemRequest,
+) -> Vec<Value> {
     if query
         .sections()
         .has(crate::gh_get_history_item::sections::Section::Hunks)
     {
-        hunk_inventory(files)
+        let (rows, partial) = hunk_inventory(files);
+        if partial {
+            octocode_runtime_base::response::paging::mark_partial(
+                out,
+                octocode_runtime_base::response::paging::PartialReason::PatchUnavailable,
+                &[],
+            );
+        }
+        rows
     } else {
         compact_inventory(files)
     }
@@ -203,72 +286,78 @@ pub(super) fn metadata_row(file: &Value) -> Value {
 /// the patch's hunk count after the change counts
 /// (`M +3 -1 2 hunks name[ <- old/path]`), or why GitHub sent no patch
 /// (`M +3 -1 !tooLarge name`).
-pub(super) fn summary_row(file: &Value, name: &str) -> String {
-    let mut row = change_counts(file);
-    match str_at(file, "/patch") {
-        Some(patch) => {
-            let hunks = patch.lines().filter(|line| line.starts_with("@@")).count();
-            let unit = if hunks == 1 { "hunk" } else { "hunks" };
-            row.push_str(&format!(" {hunks} {unit}"));
-        }
-        None => {
-            if file.get("sha").is_some()
-                && let Some(reason) = missing_patch_reason(file)
-            {
-                row.push_str(" !");
-                row.push_str(reason);
-            }
-        }
-    }
-    row.push(' ');
-    row.push_str(name);
-    if let Some(previous) = str_at(file, "/previous_filename") {
-        row.push_str(" <- ");
-        row.push_str(previous);
-    }
-    row
+fn summary_row(file: &Value, name: &str) -> Value {
+    let count = str_at(file, "/patch")
+        .map(|patch| patch.lines().filter(|line| line.starts_with("@@")).count());
+    let reason = if count.is_none() && file.get("sha").is_some() {
+        missing_patch_reason(file)
+    } else {
+        patch_gap(file)
+    };
+    render_row(
+        file,
+        name,
+        str_at(file, "/previous_filename"),
+        reason,
+        count,
+        None,
+    )
 }
 
-/// Group a page's rows by directory: a directory with two or more files
-/// becomes one `{"dir/": [rows]}` group, where it first appears, whose rows
-/// name files relative to it and keep provider order; every other file is a
-/// full-path row, in provider order.
-pub(super) fn group_by_directory(
-    files: &[Value],
-    render: fn(&Value, &str) -> String,
-) -> Vec<Value> {
-    let dir_of = |file: &Value| {
-        str_at(file, "/filename")
-            .unwrap_or("")
-            .rsplit_once('/')
-            .map_or("", |(dir, _)| dir)
-            .to_owned()
-    };
-    let dirs: Vec<String> = files.iter().map(dir_of).collect();
-    let mut grouped = std::collections::HashMap::<&str, usize>::new();
-    for dir in dirs.iter().filter(|dir| !dir.is_empty()) {
-        *grouped.entry(dir.as_str()).or_default() += 1;
-    }
-    let mut emitted = std::collections::HashSet::<&str>::new();
-    let mut out = Vec::new();
-    for (file, dir) in files.iter().zip(&dirs) {
-        let path = str_at(file, "/filename").unwrap_or("");
-        if grouped.get(dir.as_str()).is_none_or(|count| *count < 2) {
-            out.push(json!(render(file, path)));
-        } else if emitted.insert(dir.as_str()) {
-            let rows = files
-                .iter()
-                .zip(&dirs)
-                .filter(|(_, other)| *other == dir)
-                .map(|(member, _)| {
-                    let name = str_at(member, "/filename").unwrap_or("");
-                    json!(render(member, name.get(dir.len() + 1..).unwrap_or(name)))
-                })
-                .collect::<Vec<_>>();
-            let mut group = Map::new();
-            group.insert(format!("{dir}/"), Value::Array(rows));
-            out.push(Value::Object(group));
+/// Grouping replaces N occurrences of the escaped directory prefix with
+/// one plus the JSON object, quotes, colon and array delimiters. The slash
+/// takes one byte and the two quotes of the measured string are excluded.
+fn group_fits(dir: &str, count: usize) -> bool {
+    const WRAPPER: usize = r#"{"":[]}"#.len();
+    let prefix = octocode_engine::json_size::bytes_or(dir, 0).saturating_sub(1);
+    prefix.saturating_mul(count.saturating_sub(1)) > WRAPPER
+}
+
+/// Keep first-directory and member order, even if the full paths are
+/// shorter than wrapping the same rows in a directory object.
+fn group_by_directory(files: &[Value], render: fn(&Value, &str) -> Value) -> Vec<Value> {
+    // Keep borrowed members in provider order. Removing the bucket when
+    // its first member is visited avoids rescanning all files per group.
+    let mut groups = std::collections::HashMap::<&str, Vec<&Value>>::new();
+    for file in files {
+        if let Some((dir, _)) = str_at(file, "/filename").and_then(|name| name.rsplit_once('/'))
+            && !dir.is_empty()
+        {
+            groups.entry(dir).or_default().push(file);
         }
+    }
+    let mut out = Vec::new();
+    for file in files {
+        let path = str_at(file, "/filename").unwrap_or("");
+        if let Some((dir, _)) = path.rsplit_once('/')
+            && !dir.is_empty()
+        {
+            let Some(members) = groups.remove(dir) else {
+                continue;
+            };
+            if members.len() > 1 {
+                if !group_fits(dir, members.len()) {
+                    out.extend(
+                        members.into_iter().map(|member| {
+                            render(member, str_at(member, "/filename").unwrap_or(""))
+                        }),
+                    );
+                    continue;
+                }
+                let rows = members
+                    .into_iter()
+                    .map(|member| {
+                        let name = str_at(member, "/filename").unwrap_or("");
+                        render(member, name.get(dir.len() + 1..).unwrap_or(name))
+                    })
+                    .collect();
+                let mut group = Map::new();
+                group.insert(format!("{dir}/"), Value::Array(rows));
+                out.push(Value::Object(group));
+                continue;
+            }
+        }
+        out.push(render(file, path));
     }
     out
 }
@@ -316,14 +405,18 @@ pub(super) fn shape_pr_files(
         .then_some((dropped, in_scope));
     let review = review_selection(&slice, patch_room(query));
     if !patches {
-        let rows = file_inventory(&slice, query);
+        let rows = file_inventory(row, &slice, query);
         if !rows.is_empty() {
             row["files"] = Value::Array(rows);
         }
         pagination.insert(Axis::Files.key().into(), page);
         return ShapedFiles {
             review,
-            shown: None,
+            recovery: if query.sections().has(super::sections::Section::Hunks) {
+                slice
+            } else {
+                Vec::new()
+            },
             unsearched,
             leads_unsearched,
             match_dropped,
@@ -332,47 +425,44 @@ pub(super) fn shape_pr_files(
     }
     // A patch read that does not fit one response lists its page's files
     // first (status, change counts, hunks), then the patches in file order.
-    let summary = gh_get_history_item_query::char_offset(query)
-        .is_none()
-        .then(|| group_by_directory(&slice, summary_row));
-    // The summary rides the first window of a page whose patches do not
-    // all fit it: its chars come out of that window, so the row (summary
-    // plus patches) still fits one response page and never splits into a
-    // part without patch rows. A page whose patches fit shows them alone.
-    let summary_chars = summary
-        .as_ref()
-        .filter(|summary| !summary.is_empty())
-        .map_or(0, |value| {
-            octocode_engine::json_size::utf16_units(value).unwrap_or(0)
-        });
-    let patches = if summary_chars == 0 {
-        shape_patch_page(slice, query)
-    } else {
-        let whole = shape_patch_page(slice.clone(), query);
-        if whole.cursor.is_none() {
-            whole
-        } else {
-            shape_patch_page_reserving(slice, query, summary_chars)
-        }
-    };
+    // Avoid scanning every hunk to build a discarded summary on a
+    // complete response. Drop the tentative window before repacking it.
+    let mut patches = shape_patch_page(&slice, query);
+    let summary = (patches.cursor.is_some()
+        && gh_get_history_item_query::char_offset(query).is_none())
+    .then(|| group_by_directory(&slice, summary_row))
+    .filter(|rows| !rows.is_empty());
+    if let Some(summary) = &summary
+        && let Some(reserve) = octocode_engine::json_size::utf16_units(summary)
+        && reserve > 0
+    {
+        drop(patches);
+        patches = shape_patch_page_reserving(&slice, query, reserve);
+    }
     let patches = patches.compact();
     let mut shaped = patches.rows;
     // Beside the summary, a file row states its patch only: the summary row
     // for its path already holds its change (status letter and counts).
-    if patches.cursor.is_some() && summary.as_ref().is_some_and(|summary| !summary.is_empty()) {
+    if patches.cursor.is_some() && summary.is_some() {
         for file in &mut shaped {
             if let Some(file) = file.as_object_mut() {
                 file.remove("change");
             }
         }
     }
-    let shown = shaped
+    // Retain a provider file only when this window first reports a gap.
+    // A file starting on a later window still needs its own source reads.
+    let gaps: std::collections::HashSet<_> = shaped
         .iter()
-        .filter_map(|file| str_at(file, "/path").map(str::to_owned))
+        .filter(|file| file.get("patchUnavailable").is_some())
+        .filter_map(|file| str_at(file, "/path"))
+        .collect();
+    let recovery = slice
+        .into_iter()
+        .filter(|file| str_at(file, "/filename").is_some_and(|path| gaps.contains(path)))
         .collect();
     if let Some(summary) = summary
         && patches.cursor.is_some()
-        && !summary.is_empty()
     {
         row["fileSummary"] = Value::Array(summary);
     }
@@ -391,7 +481,7 @@ pub(super) fn shape_pr_files(
     pagination.insert(Axis::Files.key().into(), page);
     ShapedFiles {
         review,
-        shown: Some(shown),
+        recovery,
         unsearched,
         leads_unsearched,
         match_dropped,
@@ -417,17 +507,17 @@ pub(super) fn compact_file_header(row: &mut Value) {
     let Some(fields) = row.as_object_mut() else {
         return;
     };
-    let rest = std::mem::take(fields);
+    let mut rest = std::mem::take(fields);
     fields.insert(
         "path".into(),
-        rest.get("filename").cloned().unwrap_or_default(),
+        rest.shift_remove("filename").unwrap_or_default(),
     );
     if let Some(change) = change {
         fields.insert("change".into(), Value::String(change));
     }
     for (key, value) in rest {
         match key.as_str() {
-            "filename" | "status" | "additions" | "deletions" => {}
+            "status" | "additions" | "deletions" => {}
             "previousFilename" if continued => {}
             "previousFilename" => {
                 fields.insert("previousPath".into(), value);
@@ -440,5 +530,88 @@ pub(super) fn compact_file_header(row: &mut Value) {
 }
 
 pub(super) fn file_metadata(file: &Value) -> Value {
-    json!({"filename":str_at(file,"/filename").unwrap_or(""),"status":string(file.get("status")),"additions":usize_at(file,"/additions"),"deletions":usize_at(file,"/deletions"),"previousFilename":file.get("previous_filename")})
+    json!({"filename":str_at(file,"/filename").unwrap_or(""),"status":string(file.get("status")),"additions":file.get("additions").and_then(Value::as_u64),"deletions":file.get("deletions").and_then(Value::as_u64),"previousFilename":file.get("previous_filename")})
+}
+
+#[cfg(test)]
+mod grouping_tests {
+    use super::*;
+
+    #[test]
+    fn interleaved_files_keep_the_first_directory_position_and_member_order() {
+        let files = [
+            "foo/深/a.rs",
+            "other.rs",
+            "bar/x.rs",
+            "fn/z.rs",
+            "bar/y.rs",
+            "foo/深/b.rs",
+        ]
+        .map(|path| json!({"filename":path}));
+        let grouped = group_by_directory(&files, |_, name| Value::String(name.to_owned()));
+        assert_eq!(
+            Value::Array(grouped),
+            json!([
+                {"foo/深/":["a.rs","b.rs"]},"other.rs","bar/x.rs","bar/y.rs","fn/z.rs"
+            ])
+        );
+    }
+
+    #[test]
+    fn ambiguous_inventory_names_round_trip_in_all_views() {
+        for (name, old) in [
+            ("a <- b", "c"),
+            ("a", "b <- c"),
+            ("a\n@@ -1 +1 @@", "c"),
+            ("a", "b\rc"),
+            ("!binary x", "c"),
+        ] {
+            let file = json!({"filename": name, "previous_filename": old, "status":"renamed",
+                "additions":1,"deletions":1,"patch":"@@ -2 +2 @@\n-old\n+new"});
+            let files = std::slice::from_ref(&file);
+            let rows = compact_inventory(files);
+            let (hunks, _) = hunk_inventory(files);
+            let summary = group_by_directory(files, summary_row);
+            for view in [&rows, &hunks, &summary] {
+                assert_eq!(view[0]["path"], name, "{view:?}");
+                assert_eq!(view[0]["previousPath"], old);
+                assert_eq!(view[0]["change"], "R +1 -1");
+            }
+            assert_eq!(hunks[0]["hunks"], json!(["@@ -2 +2 @@"]));
+            assert_eq!(summary[0]["hunkCount"], 1);
+        }
+        let files = [
+            json!({"filename":"long-directory/a <- b", "previous_filename":"old/c",
+                "sha":"1", "status":"renamed", "additions":1, "deletions":0}),
+            json!({"filename":"long-directory/normal", "status":"modified","additions":1,"deletions":0}),
+        ];
+        for view in [
+            compact_inventory(&files),
+            hunk_inventory(&files).0,
+            group_by_directory(&files, summary_row),
+        ] {
+            let rows = &view[0]["long-directory/"];
+            assert_eq!(rows[0]["path"], "a <- b");
+            assert_eq!(rows[0]["previousPath"], "old/c");
+            assert_eq!(rows[0]["patchUnavailable"], "tooLarge");
+            assert_eq!(rows[1], "M +1 -0 normal");
+        }
+    }
+
+    #[test]
+    fn directory_layout_uses_the_smaller_escaped_json() {
+        for dir in ["a", "src", "middle", "a\"b\"c", "深深深", "long-directory"] {
+            let files = ["x","y"].map(|name| json!({"filename":format!("{dir}/{name}"), "status":"modified", "additions":1,"deletions":0}));
+            let flat = json!([format!("M +1 -0 {dir}/x"), format!("M +1 -0 {dir}/y")]);
+            let grouped = json!([{(format!("{dir}/")): ["M +1 -0 x", "M +1 -0 y"]}]);
+            let actual = Value::Array(compact_inventory(&files));
+            let bytes = |v: &Value| v.to_string().len();
+            assert_eq!(
+                bytes(&actual),
+                bytes(&flat).min(bytes(&grouped)),
+                "{actual}"
+            );
+            assert!(actual == grouped || actual == flat);
+        }
+    }
 }

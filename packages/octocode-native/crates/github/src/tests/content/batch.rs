@@ -276,11 +276,16 @@ async fn a_commits_files_are_read_in_one_request_and_then_read_with_nothing_sent
         rest = rest.file(path, text);
     }
     mount(&server, answers, rest).await;
-    let (provider, _) = keeping_provider(&server).await;
+    let (provider, held) = keeping_provider(&server).await;
     let context = context();
     let names = files.map(|(path, _)| path);
     warm(&provider, &paths(&names), &context).await;
     assert_eq!(graphql_requests(&server).await, 1);
+    assert_eq!(
+        held.hits.load(std::sync::atomic::Ordering::Relaxed),
+        0,
+        "warming must not probe its own writes"
+    );
     for (path, text) in files {
         assert_eq!(read(&provider, path, &context).await, text.as_bytes());
         // A read that refuses links reads the same proof.
@@ -299,6 +304,48 @@ async fn a_commits_files_are_read_in_one_request_and_then_read_with_nothing_sent
     // Asked again, nothing is sent: the files already answer.
     warm(&provider, &paths(&names), &context).await;
     assert_eq!(graphql_requests(&server).await, 1);
+}
+
+/// What another process's earlier read leaves visible mid-write: a file's
+/// body kept, its link proof not yet. The warm-up must not call such a file
+/// answered, or its read asks REST for the folder's tree: whether it does
+/// would depend on when the other writer finished.
+#[tokio::test]
+async fn a_body_kept_without_its_link_proof_is_still_warmed() {
+    let server = MockServer::start().await;
+    let (path, text) = ("src/a.rs", "fn a() {}\n");
+    mount(
+        &server,
+        Answers::default().file(path, text),
+        GitRepository::new().file(path, text),
+    )
+    .await;
+    let (provider, held) = keeping_provider(&server).await;
+    let context = context();
+    let files = paths(&[path]);
+    warm(&provider, &files, &context).await;
+    assert_eq!(graphql_requests(&server).await, 1);
+    let blob = oid(text);
+    held.answers
+        .lock()
+        .unwrap()
+        .retain(|_, saved| saved.answer.body.as_str() != blob);
+    assert!(
+        held.answers.lock().unwrap().values().any(|saved| saved
+            .answer
+            .body
+            .as_str()
+            .contains(text)),
+        "the body stays kept"
+    );
+    warm(&provider, &files, &context).await;
+    assert_eq!(
+        graphql_requests(&server).await,
+        2,
+        "a file without its proof is read ahead again"
+    );
+    assert_eq!(read(&provider, path, &context).await, text.as_bytes());
+    assert_eq!(rest_requests(&server).await, 0, "the proof was kept");
 }
 
 /// One way GitHub's answer cannot vouch for a file: its name and the change
@@ -469,6 +516,91 @@ async fn files_of_two_repositories_are_read_in_one_request() {
         .bytes;
     assert_eq!(bytes.as_ref(), b"y\n");
     assert_eq!(rest_requests(&server).await, 0);
+}
+
+/// Two refs in the same call can resolve to the same commit. Duplicates
+/// should neither push the unique files into another chunk nor cause extra
+/// cache probes when already answered.
+#[tokio::test]
+async fn equivalent_pins_share_the_folder_and_file_aliases_before_chunking() {
+    let server = MockServer::start().await;
+    let files: Vec<_> = (0..crate::FILES_PER_REQUEST)
+        .map(|i| format!("src/file{i}.rs"))
+        .collect();
+    let mut answers = Answers::default();
+    for name in &files {
+        answers = answers.file(name, name);
+    }
+    mount(&server, answers, GitRepository::new()).await;
+    let (provider, held) = keeping_provider(&server).await;
+    let context = context();
+    let upper = COMMIT.to_ascii_uppercase();
+    let groups = [
+        crate::FilesAtCommit {
+            owner: "a",
+            repo: "b",
+            commit: &upper,
+            paths: &files[..1],
+        },
+        crate::FilesAtCommit {
+            owner: "a",
+            repo: "b",
+            commit: COMMIT,
+            paths: &files,
+        },
+    ];
+    provider.warm_files_at_commits(&groups, &context).await;
+    assert_eq!(graphql_requests(&server).await, 1);
+    let requests = server.received_requests().await.expect("requests");
+    let body: Value = serde_json::from_slice(&requests[0].body).expect("GraphQL");
+    let variables = body["variables"].as_object().expect("variables");
+    assert_eq!(variables.keys().filter(|k| k.starts_with('d')).count(), 1);
+    assert_eq!(
+        variables.keys().filter(|k| k.starts_with('f')).count(),
+        files.len()
+    );
+    let hits = || held.hits.load(std::sync::atomic::Ordering::Relaxed);
+    let before = hits();
+    provider.warm_files_at_commits(&groups, &context).await;
+    // One probe of each file's body and one of its link proof.
+    assert_eq!(hits() - before, 2 * files.len());
+    for name in &files {
+        assert_eq!(read(&provider, name, &context).await, name.as_bytes());
+    }
+    assert_eq!(graphql_requests(&server).await, 1);
+    assert_eq!(rest_requests(&server).await, 0);
+}
+
+#[tokio::test]
+async fn a_shared_pin_does_not_merge_repositories_or_case_distinct_paths() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(Repositories(vec![("a", COMMIT, Answers::default())]))
+        .mount(&server)
+        .await;
+    let (provider, _) = keeping_provider(&server).await;
+    let files = paths(&["src/a.rs", "src/A.rs"]);
+    let groups =
+        [("a", "b"), ("a", "other"), ("c", "b")].map(|(owner, repo)| crate::FilesAtCommit {
+            owner,
+            repo,
+            commit: COMMIT,
+            paths: &files,
+        });
+    provider.warm_files_at_commits(&groups, &context()).await;
+    let requests = server.received_requests().await.expect("requests");
+    assert_eq!(requests.len(), 1);
+    let body: Value = serde_json::from_slice(&requests[0].body).expect("GraphQL");
+    let variables = body["variables"].as_object().expect("variables");
+    assert_eq!(
+        variables.keys().filter(|k| k.starts_with('d')).count(),
+        groups.len()
+    );
+    assert_eq!(
+        variables.keys().filter(|k| k.starts_with('f')).count(),
+        groups.len() * files.len()
+    );
 }
 
 #[tokio::test]
@@ -754,5 +886,38 @@ async fn a_read_ahead_speaks_for_its_files_at_the_commit_it_states_alone() {
     let ahead = warm_at_head(&provider, &names, &context()).await;
     for name in &names {
         assert!(!ahead.spoke_for(0, name, COMMIT), "{name}: {ahead:?}");
+    }
+}
+
+#[tokio::test]
+async fn restricted_batch_cannot_seed_files_or_path_proofs() {
+    for (header, value) in [
+        ("cache-control", "private, no-store"),
+        ("vary", "Accept, *"),
+        ("x-github-sso", "partial-results; organizations=7"),
+    ] {
+        let server = MockServer::start().await;
+        let files = ["a.rs", "b.rs", "c.rs"];
+        let mut answers = Answers::default();
+        for name in files {
+            answers = answers.file(name, "restricted");
+        }
+        let responses = Repositories(vec![("a", COMMIT, answers)]);
+        Mock::given(method("POST"))
+            .and(path("/api/graphql"))
+            .respond_with(move |req: &Request| responses.respond(req).insert_header(header, value))
+            .mount(&server)
+            .await;
+        GitRepository::new()
+            .file("a.rs", "direct")
+            .mount(&server, "a", "b", COMMIT)
+            .await;
+        let (provider, held) = keeping_provider(&server).await;
+        let context = context();
+        warm(&provider, &paths(&files), &context).await;
+        assert_eq!(graphql_requests(&server).await, 1);
+        assert!(held.answers.lock().unwrap().is_empty(), "{header}");
+        assert_eq!(read(&provider, "a.rs", &context).await, b"direct");
+        assert!(rest_requests(&server).await > 0);
     }
 }

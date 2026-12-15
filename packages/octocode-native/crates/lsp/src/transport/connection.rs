@@ -237,6 +237,23 @@ impl JsonRpcConnection {
             .is_empty()
     }
 
+    /// Bound the entire optional operation, including any server-directed
+    /// retries, by one activity window. Dropping an unfinished request
+    /// cancels it without counting a missing supplemental report as a fault.
+    pub(crate) async fn wait_for_optional<F: Future>(
+        &self,
+        base_ms: u32,
+        work: F,
+    ) -> Option<F::Output> {
+        let started = self.shared.clock.now();
+        let budget = WaitBudget::optional(base_ms, started);
+        self.shared
+            .activity
+            .wait(std::pin::pin!(work), started, budget)
+            .await
+            .ok()
+    }
+
     /// The reports of `documents` (`uri`, minimum version), waiting while any
     /// lacks a fresh one and the server works: a window of `quiet_ms` in
     /// which it shows no sign of work (CPU time, a work-done notice, any

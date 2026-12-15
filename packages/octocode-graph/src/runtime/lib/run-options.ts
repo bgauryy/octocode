@@ -13,6 +13,8 @@ const common = {
   'ingest-jobs': string,
   lsp: string,
   exclude: string,
+  scope: { type: 'string', multiple: true } as const,
+  'max-files': string,
   whole: boolean,
   'no-cache': boolean,
   'explain-cache': boolean,
@@ -43,6 +45,9 @@ interface RunFlags {
   'ingest-jobs'?: string;
   lsp?: string;
   exclude?: string;
+  scope?: string[];
+  extend?: string;
+  'max-files'?: string;
   whole?: boolean;
   replay?: string;
   port?: string;
@@ -62,7 +67,7 @@ export function runOptions(argv: string[], viewer = false) {
         'no-open': boolean,
         'exit-when-done': boolean,
       }
-    : { ...common, progress: boolean };
+    : { ...common, progress: boolean, extend: string };
   const {
     values: parsed,
     positionals,
@@ -73,11 +78,11 @@ export function runOptions(argv: string[], viewer = false) {
   const seen = new Set<string>();
   for (const token of tokens) {
     if (token.kind !== 'option') continue;
-    if (seen.has(token.name))
+    if (token.name !== 'scope' && seen.has(token.name))
       throw new Error(`Repeated option --${token.name}`);
     seen.add(token.name);
   }
-  for (const name of ['replay', 'out'] as const)
+  for (const name of ['replay', 'out', 'extend'] as const)
     if (values[name] === '') throw new Error(`--${name} needs a directory`);
   if (values.replay && (positionals.length || values.out))
     throw new Error(
@@ -99,6 +104,9 @@ export function runOptions(argv: string[], viewer = false) {
   const port = Number(values.port ?? 0);
   if (values.port !== undefined && (!/^\d+$/.test(values.port) || port > 65535))
     throw new Error('--port requires an integer from 0 to 65535');
+  if (values.scope) opts.scopes = values.scope;
+  if (values['max-files'] !== undefined)
+    opts.maxFiles = Number(values['max-files']);
   opts.whole = Boolean(values.whole);
   opts.lsp = lspMode(values.lsp);
   opts.exclude = (values.exclude ?? '').split(',').filter(Boolean);
@@ -113,6 +121,7 @@ export function runOptions(argv: string[], viewer = false) {
     root,
     out: out ? resolve(out) : freshOut(input!),
     opts,
+    extend: values.extend,
     replay: Boolean(values.replay),
     port,
     progress: Boolean(values.progress),

@@ -224,3 +224,22 @@ async fn pull_requests_filtered_by_comments_state_githubs_whole_count() {
     );
     assert_eq!(graphql_requests(&server).await, 1);
 }
+
+#[tokio::test]
+async fn unread_counts_preserve_unrelated_missing_field_warnings() {
+    let server = MockServer::builder().start().await;
+    mount_search(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({"message":"Unavailable"})))
+        .mount(&server)
+        .await;
+    let mut row = sorted_by_comments();
+    row["fields"] = json!(["totalCommentsCount", "labels"]);
+    let data = search(&server, row).await;
+    for key in ["labels", "totalCommentsCount"] {
+        assert_eq!(warnings_naming(&data, key), 1, "{data}");
+    }
+    assert_eq!(data["isPartial"], true);
+    assert_eq!(graphql_requests(&server).await, 1);
+}

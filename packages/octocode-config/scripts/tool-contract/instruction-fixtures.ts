@@ -62,6 +62,11 @@ export function instructionFixtures(): InstructionFixtures {
     ['all on', tools, {}],
     ['no optional tool', plain, {}],
     ['local only', local, {}],
+    ['local text and read', ['localSearch', 'localFetch'], {}],
+    ['structure and read', ['structureSearch', 'localFetch'], {}],
+    ['search without reader', ['ghSearchCode'], {}],
+    ['file only', ['localFetch'], {}],
+    ['no readers', ['securityCheck'], {}],
     ['github only', plain.filter(tool => tool.startsWith('gh')), {}],
     ...[...optional].map((tool): [string, string[], Record<string, string>] => [
       `${tool} added to the local set`,

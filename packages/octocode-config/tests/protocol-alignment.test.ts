@@ -5,7 +5,16 @@
 import { describe, expect, it } from 'vitest';
 import { at, tools, type Json } from './cli-presentation-fixture.ts';
 
-const size = (value: unknown): number => JSON.stringify(value).length;
+/**
+ * A view's size without its prose: the full view merges every operation and
+ * states only what all of them share, so an operation's own view may state a
+ * per-operation fact the merged one leaves to native's refusal (ghSearchRepo
+ * search: `relevance: only desc`). Its schema is never larger.
+ */
+const structuralSize = (value: unknown): number =>
+  JSON.stringify(value, (key, inner: unknown) =>
+    key === 'description' && typeof inner === 'string' ? undefined : inner
+  ).length;
 const isJson = (value: unknown): value is Json =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -50,7 +59,7 @@ function keepsRecursiveGrammar(view: unknown): boolean {
 function largerThanFull(): string[] {
   return SERVED.flatMap(({ tool, form, full, selections }) =>
     Object.entries(selections)
-      .filter(([, selected]) => size(selected) > size(full) && !keepsRecursiveGrammar(selected))
+      .filter(([, selected]) => structuralSize(selected) > structuralSize(full) && !keepsRecursiveGrammar(selected))
       .map(([name]) => `${tool} ${form} ${name}`)
   );
 }

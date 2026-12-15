@@ -138,9 +138,17 @@ fn select_takes_a_second_pair() {
     match narrowed {
         Some(narrowed) => {
             assert_eq!(pair["querySchema"], narrowed["querySchema"]);
+            let fields = |view: &Value| -> Vec<String> {
+                view["querySchema"]["properties"]
+                    .as_object()
+                    .map(|fields| fields.keys().cloned().collect())
+                    .unwrap_or_default()
+            };
             assert!(
-                pair["querySchema"].to_string().len() <= operation["querySchema"].to_string().len(),
-                "a narrowed row is no larger than its operation's"
+                fields(&pair)
+                    .iter()
+                    .all(|name| fields(&operation).contains(name)),
+                "a narrowed row adds no field to its operation's"
             );
         }
         None => assert_eq!(pair, operation),

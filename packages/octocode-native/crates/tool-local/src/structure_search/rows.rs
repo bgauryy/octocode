@@ -147,18 +147,25 @@ impl Row {
         root: &std::path::Path,
         security: &ContentSecurity,
     ) -> (String, bool) {
+        Self::path_override(e, root, security).unwrap_or_else(|| (e.relative_path.clone(), false))
+    }
+
+    /// None means the walk already owns exactly the path we can show and sort by.
+    fn path_override(
+        e: &FileSystemEntry,
+        root: &std::path::Path,
+        security: &ContentSecurity,
+    ) -> Option<(String, bool)> {
+        use std::borrow::Cow;
         let is_root = e.relative_path.is_empty() || std::path::Path::new(&e.path) == root;
         let relative = if is_root {
-            root.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
+            root.file_name().unwrap_or_default().to_string_lossy()
         } else {
-            e.relative_path.clone()
+            Cow::Borrowed(e.relative_path.as_str())
         };
         match security.sanitize_text(&relative, None).content {
-            std::borrow::Cow::Borrowed(_) => (relative, false),
-            std::borrow::Cow::Owned(text) => (text, true),
+            Cow::Borrowed(_) => is_root.then(|| (relative.into_owned(), false)),
+            Cow::Owned(text) => Some((text, true)),
         }
     }
 

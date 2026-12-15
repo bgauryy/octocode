@@ -73,7 +73,7 @@ fn follow_commit_page(
         assert!(calls < 1_000, "cursor did not advance");
         let mut query = window(json!({"offset":offset}));
         query.auto_page_chars = page_budget;
-        let page = shape_patch_page(files.to_vec(), &query);
+        let page = shape_patch_page(files, &query);
         for row in &page.rows {
             let name = str_at(row, "/filename").unwrap_or("").to_owned();
             if row.get("patchUnavailable").is_some() {

@@ -132,6 +132,32 @@ pub struct NextCalls {
     /// checkout that leaves it out (a related call: it rides `related[]`).
     #[serde(rename = "reclone", skip_serializing_if = "Option::is_none", default)]
     pub reclone: Option<serde_json::Value>,
+    /// `ranges` reads of the declarations a paged match read's `[hits]`
+    /// index names, one range per distinct declaration span (rows outside any
+    /// declaration get no range) and at most
+    /// [`HITS_RANGES_PER_READ`] ranges a read: `readSpans`, `readSpans2`, …
+    /// together cover every span of the index once.
+    #[serde(flatten, serialize_with = "serialize_read_spans")]
+    pub read_spans: Vec<FetchCall>,
+}
+
+/// The most `ranges` one read holds in the query contract.
+pub const HITS_RANGES_PER_READ: usize = 100;
+
+/// The reads of [`NextCalls::read_spans`] under their numbered names.
+fn serialize_read_spans<S: serde::Serializer>(
+    reads: &[FetchCall],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeMap;
+    let mut map = serializer.serialize_map(Some(reads.len()))?;
+    for (position, read) in reads.iter().enumerate() {
+        map.serialize_entry(
+            &octocode_runtime_base::id::numbered("readSpans", position),
+            read,
+        )?;
+    }
+    map.end()
 }
 
 /// Which source a continuation read reads.
@@ -161,6 +187,20 @@ macro_rules! fetch_reads {
         ) -> [(&'static str, ReadSource, &mut Option<FetchCall>); { [$($wire),+].len() }] {
             [$(($wire, ReadSource::$source, &mut self.$field)),+]
         }
+
+        /// [`Self::reads_slots`] beside the numbered `readSpans` reads, which
+        /// read the file as it is ([`ReadSource::Current`]).
+        fn reads_and_hits(
+            &mut self,
+        ) -> (
+            [(&'static str, ReadSource, &mut Option<FetchCall>); { [$($wire),+].len() }],
+            &mut Vec<FetchCall>,
+        ) {
+            (
+                [$(($wire, ReadSource::$source, &mut self.$field)),+],
+                &mut self.read_spans,
+            )
+        }
     };
 }
 
@@ -187,6 +227,9 @@ impl NextCalls {
                 *mine = theirs.take();
             }
         }
+        if self.read_spans.is_empty() {
+            self.read_spans = std::mem::take(&mut other.read_spans);
+        }
         for (mine, theirs) in [
             (&mut self.view_tree, other.view_tree),
             (&mut self.text_search, other.text_search),
@@ -204,17 +247,24 @@ impl NextCalls {
 
     /// The localFetch reads among these continuations.
     pub fn reads_mut(&mut self) -> impl Iterator<Item = &mut FetchCall> {
-        self.reads_slots()
+        let (slots, hits) = self.reads_and_hits();
+        slots
             .into_iter()
             .filter_map(|(_, _, read)| read.as_mut())
+            .chain(hits.iter_mut())
     }
 
     /// The reads of `source`.
     pub fn reads_of_mut(&mut self, source: ReadSource) -> impl Iterator<Item = &mut FetchCall> {
-        self.reads_slots()
+        let (slots, hits) = self.reads_and_hits();
+        slots
             .into_iter()
             .filter(move |(_, reads, _)| *reads == source)
             .filter_map(|(_, _, read)| read.as_mut())
+            .chain(
+                hits.iter_mut()
+                    .filter(move |_| source == ReadSource::Current),
+            )
     }
 
     /// Whether a continuation reads evidence this result left unread, as

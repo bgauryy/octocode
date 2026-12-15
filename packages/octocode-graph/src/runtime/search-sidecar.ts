@@ -374,7 +374,12 @@ export function withSearchIndex(
     attachDiskQueryReplay(
       D,
       tokens => {
-        if (tokens[0]?.toLowerCase() !== 'search') return '';
+        const op = tokens[0]?.toLowerCase();
+        if (
+          op !== 'search' &&
+          !(op === 'about' && tokens.some(t => t.includes('#')))
+        )
+          return '';
         let current: string;
         try {
           current = createHash('sha256')

@@ -82,6 +82,10 @@ impl Combined {
             spent.refused.min(calls),
             &request_ids,
         );
+        reply::disclose_reuse(
+            &mut output,
+            spent.spends.iter().filter_map(|spend| spend.reused_after),
+        );
         reply::priced(&mut output, spent.price);
         output
     }
@@ -154,11 +158,11 @@ pub(super) fn answered(
     if quiet > 0 {
         coverage["quiet"] = json!(quiet);
     }
-    Ok(json!({
-        "answers": answers,
-        "coverage": coverage,
-        "sections": parts,
-    }))
+    Ok(Value::Object(Map::from_iter([
+        ("answers".into(), Value::Object(answers)),
+        ("coverage".into(), coverage),
+        ("sections".into(), parts),
+    ])))
 }
 
 /// Every part as the part of the source it is, ranked: highest `noul`
@@ -166,36 +170,36 @@ pub(super) fn answered(
 /// it sits and its own outcome for every question, so no second, billed
 /// call is needed to learn every place.
 fn parts(row: &super::Row, sections: Vec<JudgedSection>) -> Value {
-    let mut parts: Vec<Value> = sections
+    let mut parts = sections
         .into_iter()
         .map(|section| {
-            let answers = row
-                .keys
-                .iter()
-                .enumerate()
-                .map(|(index, key)| {
-                    let cell = section
-                        .cells
-                        .get(index)
-                        .and_then(Option::as_ref)
-                        .cloned()
-                        .unwrap_or_else(|| json!({"status":"unassessed","reason":"Not assessed."}));
-                    (key.clone(), cell)
-                })
-                .collect::<Map<_, _>>();
-            let mut part = json!({"target": section.target, "answers": answers});
+            let mut cells = section.cells.into_iter();
+            let answers =
+                row.keys
+                    .iter()
+                    .map(|key| {
+                        let cell = cells.next().flatten().unwrap_or_else(
+                            || json!({"status":"unassessed","reason":"Not assessed."}),
+                        );
+                        (key.clone(), cell)
+                    })
+                    .collect::<Map<_, _>>();
+            let mut part = Map::new();
+            part.insert("target".into(), section.target);
+            part.insert("answers".into(), Value::Object(answers));
             if let Some(kind) = section.kind {
-                part["kind"] = json!(kind);
+                part.insert("kind".into(), Value::String(kind));
             }
-            part
+            let part = Value::Object(part);
+            (top_noul(&part), part)
         })
-        .collect();
-    parts.sort_by(|a, b| top_noul(b).total_cmp(&top_noul(a)));
-    Value::Array(parts)
+        .collect::<Vec<_>>();
+    parts.sort_by(|a, b| b.0.total_cmp(&a.0));
+    Value::Array(parts.into_iter().map(|(_, part)| part).collect())
 }
 
 /// A part's highest `noul` answer, else below every probability.
-fn top_noul(part: &Value) -> f64 {
+pub(super) fn top_noul(part: &Value) -> f64 {
     part["answers"]
         .as_object()
         .into_iter()
@@ -460,21 +464,13 @@ pub(super) struct Bands {
 /// has its named parts as its yes.
 pub(super) fn bands(output: &Value) -> Bands {
     let parts = output["sections"].as_array().map_or(&[][..], Vec::as_slice);
-    let top = |part: &Value| -> Option<f64> {
-        part["answers"]
-            .as_object()
-            .into_iter()
-            .flat_map(Map::values)
-            .filter_map(|cell| cell["answer"]["noul"].as_f64().or(cell["noul"].as_f64()))
-            .reduce(f64::max)
-    };
     let named = named_lines(
         output["answers"]
             .as_object()
             .into_iter()
             .flat_map(Map::values),
     );
-    if parts.iter().all(|part| top(part).is_none()) {
+    if parts.iter().all(|part| top_noul(part) < 0.0) {
         return Bands {
             yes: named.clone(),
             named,
@@ -484,9 +480,9 @@ pub(super) fn bands(output: &Value) -> Bands {
     let (mut yes, mut unsettled, mut no) = (Vec::new(), Vec::new(), 0);
     for part in parts {
         let lines = json!({"lines": part["target"]["lines"]});
-        match top(part) {
-            Some(noul) if noul >= YES => yes.push(lines),
-            Some(noul) if noul >= NO => unsettled.push(lines),
+        match top_noul(part) {
+            noul if noul >= YES => yes.push(lines),
+            noul if noul >= NO => unsettled.push(lines),
             _ => no += 1,
         }
     }

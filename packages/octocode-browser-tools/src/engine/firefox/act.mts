@@ -87,9 +87,9 @@ async function locate(
   if (!isCacheLabel(cache))
     throw new Error(`Invalid cache label: ${JSON.stringify(cache)}`);
   if (hasTarget(step)) {
-    const quick = new FfPage(page.client, page.context, () =>
-      Math.min(page.deadline(), Date.now() + 1500)
-    );
+    // Polls share one cutoff so a missing selector leaves time for recovery.
+    const cutoff = Math.min(page.deadline(), Date.now() + 1500);
+    const quick = new FfPage(page.client, page.context, () => cutoff);
     try {
       return { step, ...(await resolveTarget(quick, step, refs, step.action)) };
     } catch (error) {

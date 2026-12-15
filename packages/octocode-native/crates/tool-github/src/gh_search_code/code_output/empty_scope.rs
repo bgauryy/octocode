@@ -263,8 +263,15 @@ pub(in crate::gh_search_code) fn empty_hints(
         .map(|reference| {
             let branch =
                 default_branch.map_or_else(String::new, |branch| format!(" `{branch}`"));
+            // A pinned query already supplies the exact SHA. Keep it in
+            // executable follow-ups without echoing it in the prose.
+            if octocode_github::is_full_sha(reference) {
+                return format!(
+                    "Only default branch{branch} indexed. Requested SHA not searched. Keep ref and read known files directly."
+                );
+            }
             format!(
-                "Code search indexes only the default branch{branch}; `{reference}` was not searched."
+                "GitHub indexes only the default branch{branch}; `{reference}` was not searched. Keep ref. Read known files, skip index retries."
             )
         })
         .into_iter()

@@ -42,6 +42,9 @@ impl GitHubServices {
                 }
             };
         }
+        // The row's own request: the limit waits it spent are stated on the
+        // row that waited, whichever tool ran it.
+        let held = request.ok();
         let request = request.map_err(Clone::clone);
         let row = match tool {
             GitHubTool::GhSearchRepo => {
@@ -163,6 +166,12 @@ impl GitHubServices {
         context.check()?;
         let mut row = row;
         drop_withheld_reads(&mut row.data, paths);
+        if let Some(held) = held {
+            octocode_tool_github::gh_shared::disclose_client_waits(
+                &mut row.data,
+                &held.client_waits(),
+            );
+        }
         Ok(row)
     }
 

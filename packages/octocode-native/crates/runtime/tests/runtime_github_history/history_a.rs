@@ -112,7 +112,8 @@ async fn history_a_every_pr_view_carries_source_target_and_merge_commits() {
                 "operation": "pullRequest",
                 "owner": "a",
                 "repo": "b",
-                "number": 9
+                "number": 9,
+                "sections": ["stats"]
             }"#,
         ),
     )

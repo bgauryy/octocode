@@ -2235,9 +2235,9 @@ operation: "pullRequest"
 number: number
 /**
  * @minItems 1
- * @maxItems 9
+ * @maxItems 10
  */
-sections?: ("body" | "comments" | "reviewComments" | "reviews" | "commits" | "files" | "hunks" | "patches" | "commitFiles")[]
+sections?: ("stats" | "body" | "comments" | "reviewComments" | "reviews" | "commits" | "files" | "hunks" | "patches" | "commitFiles")[]
 bots?: boolean
 /**
  * @minItems 1
@@ -2256,9 +2256,9 @@ operation: "pullRequest"
 number: number
 /**
  * @minItems 1
- * @maxItems 9
+ * @maxItems 10
  */
-sections?: ("body" | "comments" | "reviewComments" | "reviews" | "commits" | "files" | "hunks" | "patches" | "commitFiles")[]
+sections?: ("stats" | "body" | "comments" | "reviewComments" | "reviews" | "commits" | "files" | "hunks" | "patches" | "commitFiles")[]
 bots?: boolean
 /**
  * @minItems 1

@@ -41,7 +41,7 @@ pub(in crate::gh_get_history_item) struct PatchPage {
 /// same file page and completed files are not re-emitted. The first window
 /// also lists binary and empty files (metadata only).
 pub(in crate::gh_get_history_item) fn shape_patch_page(
-    files: Vec<Value>,
+    files: impl AsRef<[Value]>,
     query: &HistoryItemRequest,
 ) -> PatchPage {
     shape_patch_page_reserving(files, query, 0)
@@ -52,17 +52,18 @@ pub(in crate::gh_get_history_item) fn shape_patch_page(
 /// the row still fits one response page. The window keeps at least a
 /// quarter of itself, so a walk always moves.
 pub(in crate::gh_get_history_item) fn shape_patch_page_reserving(
-    files: Vec<Value>,
+    files: impl AsRef<[Value]>,
     query: &HistoryItemRequest,
     reserve: usize,
 ) -> PatchPage {
+    let files = files.as_ref();
     let PatchViews {
         views,
         narrowed,
         hits,
         clipped,
         same_as,
-    } = PatchViews::of(&files, query);
+    } = PatchViews::of(files, query);
     // A patch identical to an earlier one of the page is delivered once:
     // the repeat takes no stream chars and names the first.
     let lengths = views
@@ -84,7 +85,7 @@ pub(in crate::gh_get_history_item) fn shape_patch_page_reserving(
     // row past the page's patch share shrinks by those rows (an explicit
     // smaller `length` already fits). The quarter floor keeps a walk moving.
     let window = if offset == 0 {
-        let used = reserve + patchless_rows_chars(&files, &views, &lengths);
+        let used = reserve + patchless_rows_chars(files, &views, &lengths);
         window.min(share.saturating_sub(used).max(share / 4)).max(1)
     } else {
         window
@@ -114,7 +115,7 @@ pub(in crate::gh_get_history_item) fn shape_patch_page_reserving(
     let stream_window = SpanFacts::window("chars", offset, end.saturating_sub(offset), total);
     let cursor = stream_window.next_offset();
     let stream = PatchStream {
-        views: &views,
+        views,
         same_as: &same_as,
         narrowed: &narrowed,
         hits: &hits,
@@ -124,7 +125,7 @@ pub(in crate::gh_get_history_item) fn shape_patch_page_reserving(
         offset,
         end,
     };
-    let (rows, _unfinished, clipped) = stream.rows(&files);
+    let (rows, _unfinished, clipped) = stream.rows(files);
     PatchPage {
         rows,
         #[cfg(test)]

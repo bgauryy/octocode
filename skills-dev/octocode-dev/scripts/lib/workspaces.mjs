@@ -51,6 +51,7 @@ const BUILD_INPUTS = {
   '@octocodeai/octocode-mcp': [
     '@octocodeai/skills-common',
     '@octocodeai/skill-brainstorming',
+    '@octocodeai/skill-hypothesis',
     '@octocodeai/skill-scraping',
   ],
   '@octocodeai/octocode-native': ['@octocodeai/config'],

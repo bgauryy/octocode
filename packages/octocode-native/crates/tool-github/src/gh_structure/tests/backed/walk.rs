@@ -725,3 +725,45 @@ async fn a_deep_listing_of_a_directory_reads_that_directorys_tree_once() {
         .count();
     assert_eq!(reads, 1, "one tree read for the whole listing");
 }
+
+#[tokio::test]
+async fn identical_link_blobs_are_read_once_and_listed_at_both_paths() {
+    let server = MockServer::builder().start().await;
+    mount_ref(&server, "main").await;
+    let oid = "a".repeat(40);
+    mount_json(
+        &server,
+        format!("/api/v3/repos/a/b/git/trees/{TREE_SHA}"),
+        200,
+        json!({"sha":TREE_SHA,"truncated":false,"tree":[
+            {"path":"first","type":"blob","mode":"120000","sha":oid,"size":6},
+            {"path":"second","type":"blob","mode":"120000","sha":oid,"size":6}
+        ]}),
+    )
+    .await;
+    let blob = format!("/api/v3/repos/a/b/git/blobs/{oid}");
+    mount_json(
+        &server,
+        blob.clone(),
+        200,
+        json!({"encoding":"base64","content":"dGFyZ2V0"}),
+    )
+    .await;
+    let out = run(
+        &server,
+        json!({"operation":"tree","owner":"a","repo":"b","ref":"main","maxDepth":1}),
+    )
+    .await
+    .expect("listing");
+    assert_eq!(
+        out.data["files"]
+            .to_string()
+            .matches("link -> target")
+            .count(),
+        2,
+        "{}",
+        out.data
+    );
+    let calls = server.received_requests().await.expect("recorded");
+    assert_eq!(calls.iter().filter(|r| r.url.path() == blob).count(), 1);
+}

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Multi-provider web search for brainstorming: Tavily, Exa, Serper, and DeepSeek in parallel, merged by canonical URL.
+ * Multi-provider web search: Tavily, Exa, Serper, and DeepSeek in parallel, merged by canonical URL.
  * Results are leads, not evidence: read the page and record a verbatim quote before using a claim.
  * Keys come from getKey (./keys.mjs): the process environment, then <home>/.env, then <workspace>/.octocode/.env.
  * No key is ever printed.
@@ -9,8 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { fail } from './lib/fail.mjs';
 import { isMainModule } from './lib/entrypoint.mjs';
 import { getKey, keyFiles } from './keys.mjs';
+import { KINDS } from './lib/search-routes.mjs';
 
-const KINDS = ['web', 'news', 'papers'];
 // `kinds` are the searches a vendor can serve; it is skipped for the others.
 const PROVIDERS = {
   tavily: { env: 'TAVILY_API_KEY', base: getKey('TAVILY_BASE_URL').value || 'https://api.tavily.com', kinds: KINDS, docs: 'https://app.tavily.com/' },

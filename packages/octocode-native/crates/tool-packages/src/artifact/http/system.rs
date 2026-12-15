@@ -18,6 +18,10 @@ use std::time::{Duration, Instant};
 pub struct SystemArtifactHttp {
     /// Retries after a 5xx or 429 (the runtime's `max_retries`).
     retries: u8,
+    /// A test's own client: its pool is not the process-wide one that
+    /// parallel tests share and evict from.
+    #[cfg(test)]
+    own: Option<reqwest::Client>,
 }
 
 impl SystemArtifactHttp {
@@ -26,7 +30,23 @@ impl SystemArtifactHttp {
     /// a request's first need ([`SystemArtifactHttp::client_for`]).
     #[must_use]
     pub fn shared() -> Self {
-        Self { retries: 1 }
+        Self {
+            retries: 1,
+            #[cfg(test)]
+            own: None,
+        }
+    }
+
+    /// A client with a connection pool of its own, for a test that counts
+    /// connections: the shared pool is keyed per runtime and evicts the oldest
+    /// of its few entries, so a test racing others there may lose its pooled
+    /// connection between attempts.
+    #[cfg(test)]
+    pub(super) fn isolated() -> Self {
+        Self {
+            own: Some(build_client(Proxy::Direct, None).expect("test client")),
+            ..Self::shared()
+        }
     }
 
     /// Retry a 5xx or 429 answer up to `retries` times.
@@ -110,7 +130,14 @@ impl SystemArtifactHttp {
             budget.check().map_err(budget_error)?;
             // After the budget check: a request with no time left builds no
             // client.
-            let client = Self::client_for(request)?;
+            #[cfg(test)]
+            let own = self.own.clone();
+            #[cfg(not(test))]
+            let own = None;
+            let client = match own {
+                Some(own) => own,
+                None => Self::client_for(request)?,
+            };
             let builder = match post {
                 Some(body) => client
                     .post(request.url.clone())
@@ -135,6 +162,9 @@ impl SystemArtifactHttp {
                 builder = builder.header(name, value);
             }
             let sent = Instant::now();
+            if let Some(stats) = budget.stats() {
+                stats.count_sent();
+            }
             let response = match budget
                 .wait_stalled(builder.send())
                 .await

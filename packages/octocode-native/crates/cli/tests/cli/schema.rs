@@ -137,6 +137,32 @@ fn schema_lists_clasify_only_with_a_key() {
     }
 }
 
+#[test]
+fn schema_routing_uses_mcp_permissions_and_stable_order() {
+    let workspace = Workspace::new();
+    let run = |names: &str, json: bool| {
+        let mut cli = workspace.cli();
+        cli.env("TOOLS_TO_RUN", names)
+            .args(["schema", "--view", "routing"]);
+        if json {
+            cli.arg("--json");
+        }
+        let output = cli.output().expect("routing");
+        assert!(output.status.success(), "{}", stderr(&output));
+        stdout(&output).trim().to_owned()
+    };
+    let hint = run("ghGetHistoryItem,ghStructure", false);
+    let json: serde_json::Value =
+        serde_json::from_str(&run("ghStructure,ghGetHistoryItem", true)).expect("JSON");
+    assert_eq!(json["routing"], hint);
+    assert!(hint.starts_with("With deferred Octocode tools"), "{hint}");
+    assert!(
+        hint.ends_with("ghStructure for paths and refs, ghGetHistoryItem for history details."),
+        "{hint}"
+    );
+    assert!(!hint.contains("ghSearchCode") && !hint.contains("localFetch"));
+}
+
 /// The guide the CLI catalog points to, whole, as the skill's own part files.
 #[test]
 fn schema_flow_prints_the_tool_flow_guide() {
@@ -185,6 +211,15 @@ fn schema_views_and_help_examples_are_usable_without_node() {
         shown(&["schema", "localSearch"]),
         shown(&["schema", "localSearch", "--view", "query"])
     );
+    let local = shown(&["schema", "localSearch"]);
+    let original = query(&["schema", "localSearch"]);
+    let description = original["description"].as_str().expect("description");
+    let (when, _) = description
+        .strip_prefix("<when>")
+        .unwrap()
+        .split_once("</when>")
+        .unwrap();
+    assert!(local.contains(when) && !local.contains("<when>") && !local.contains("</when>"));
     let variants = query(&["schema", "structureSearch", "--view", "variants"]);
     assert!(
         variants["variants"]
@@ -252,12 +287,12 @@ fn schema_views_and_help_examples_are_usable_without_node() {
     );
 }
 
-/// `full` and `flow` are catalog views: a tool asked for either is refused
+/// `full`, `flow` and `routing` are catalog views: a tool asked for one is refused
 /// with the call that reads it, not just the views a tool has.
 #[test]
 fn a_catalog_view_asked_of_a_tool_is_refused_with_the_catalog_call() {
     let workspace = Workspace::new();
-    for view in ["full", "flow"] {
+    for view in ["full", "flow", "routing"] {
         let output = workspace
             .cli()
             .args(["schema", "ghSearchCode", "--view", view])

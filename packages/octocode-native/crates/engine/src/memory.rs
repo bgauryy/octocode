@@ -68,6 +68,9 @@ pub struct ByteAdmission {
     peak: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     reliefs: std::sync::atomic::AtomicUsize,
+    /// The thread that took each live ticket, one entry per ticket.
+    #[cfg(test)]
+    holders: std::sync::Mutex<Vec<std::thread::ThreadId>>,
 }
 
 struct Admitted {
@@ -85,6 +88,8 @@ pub struct Ticket<'a> {
     bytes: usize,
     admitted: usize,
     counts_for_relief: bool,
+    #[cfg(test)]
+    owner: std::thread::ThreadId,
 }
 
 /// How often a waiting request looks at whether its search was stopped.
@@ -112,6 +117,8 @@ impl ByteAdmission {
             peak: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             reliefs: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            holders: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -131,6 +138,8 @@ impl ByteAdmission {
         let turn = state.next;
         state.next += 1;
         state.queue.push_back(turn);
+        #[cfg(test)]
+        let _waiting = WaitMark::set(self.held_by_this_thread() > 0);
         loop {
             let limit = self.limit();
             let effective = bytes.min(limit);
@@ -174,12 +183,41 @@ impl ByteAdmission {
         #[cfg(test)]
         self.peak
             .fetch_max(state.used, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        let owner = std::thread::current().id();
+        #[cfg(test)]
+        self.holders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(owner);
         Ticket {
             gate: self,
             bytes,
             admitted: bytes,
             counts_for_relief: true,
+            #[cfg(test)]
+            owner,
         }
+    }
+
+    /// Whether the calling thread is waiting in [`Self::acquire`] while it
+    /// holds a ticket of the same gate; read from the stop check the wait
+    /// polls. Under a sub-file limit every ticket is clamped to the whole
+    /// limit, so that wait can never be admitted.
+    #[cfg(test)]
+    pub(crate) fn waiting_while_holding() -> bool {
+        WAITING_WHILE_HOLDING.with(std::cell::Cell::get)
+    }
+
+    #[cfg(test)]
+    fn held_by_this_thread(&self) -> usize {
+        let this = std::thread::current().id();
+        self.holders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|owner| **owner == this)
+            .count()
     }
 
     /// The most bytes admitted at once since the last reset.
@@ -231,6 +269,17 @@ impl Ticket<'_> {
 
 impl Drop for Ticket<'_> {
     fn drop(&mut self) {
+        #[cfg(test)]
+        {
+            let mut holders = self
+                .gate
+                .holders
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(at) = holders.iter().position(|owner| *owner == self.owner) {
+                holders.swap_remove(at);
+            }
+        }
         let mut state = self
             .gate
             .state
@@ -263,6 +312,31 @@ impl Drop for Ticket<'_> {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             release_freed_memory();
         }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static WAITING_WHILE_HOLDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Marks the calling thread's wait in [`ByteAdmission::acquire`] until the
+/// wait ends, however it ends.
+#[cfg(test)]
+struct WaitMark;
+
+#[cfg(test)]
+impl WaitMark {
+    fn set(holding: bool) -> Self {
+        WAITING_WHILE_HOLDING.with(|mark| mark.set(holding));
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for WaitMark {
+    fn drop(&mut self) {
+        WAITING_WHILE_HOLDING.with(|mark| mark.set(false));
     }
 }
 

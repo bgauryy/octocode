@@ -37,20 +37,6 @@ pub fn flag_partial(
     let name = lsp_search_query::symbol_name(query).filter(|name| !name.trim().is_empty());
     let text_only = name.and_then(|name| scope.text_only_files(name));
     let agrees = text_only.as_ref().is_some_and(Vec::is_empty);
-    // The lead also reads each answered file that uses the name on lines
-    // the answer misses; it is answered, so it is not counted.
-    let lead_files = text_only.clone().map(|mut files| {
-        for gap in name
-            .map(|name| scope.answer_gaps(name))
-            .iter()
-            .flat_map(|gaps| gaps.iter())
-        {
-            if !files.contains(&gap.file) {
-                files.push(gap.file.clone());
-            }
-        }
-        files
-    });
     if let (Some(name), Some(files)) = (name, &text_only) {
         record_text_only(row, scope, name, files.len());
     }
@@ -63,6 +49,20 @@ pub fn flag_partial(
             payload.entry("coverage").or_insert_with(|| json!({}))["reason"] = json!(reason);
         }
     }
+    // The lead also reads each answered file that uses the name on lines
+    // the answer misses; it is answered, so it is not counted.
+    let lead_files = text_only.map(|mut files| {
+        for gap in name
+            .map(|name| scope.answer_gaps(name))
+            .iter()
+            .flat_map(|gaps| gaps.iter())
+        {
+            if !files.contains(&gap.file) {
+                files.push(gap.file.clone());
+            }
+        }
+        files
+    });
     let warnings = warning.map(str::to_owned).into_iter().collect::<Vec<_>>();
     // A warning, not a hint: the hint policy keeps hints for empty/error rows
     // only, and this caveat matters most when the row looks complete.
@@ -235,8 +235,9 @@ pub fn flag_answer_gaps(
 /// Stamp the text check of `name` on `row`: `coverage.textOnlyFiles`
 /// (`files`, those that could still hold a missed site) and, when the
 /// anchor's declaration bounds which files could reference it,
-/// `coverage.outOfReachFiles` with that bound, said once as a notice: those
-/// files are checked, not unverified.
+/// `coverage.outOfReachFiles` (read) and `coverage.unreadOutOfReach` (not
+/// read): those files are checked, not unverified, so the counts are facts
+/// of the coverage footer and no warning.
 pub fn record_text_only(
     row: &mut Value,
     scope: &super::super::scope::Scope,
@@ -258,18 +259,6 @@ pub fn record_text_only(
         if out.unsearched > 0 {
             coverage["unreadOutOfReach"] = json!(out.unsearched);
         }
-        let counted = match (out.files > 0, out.unsearched > 0) {
-            (true, false) => "coverage.outOfReachFiles",
-            (false, _) => "coverage.unreadOutOfReach",
-            (true, true) => "coverage.outOfReachFiles and coverage.unreadOutOfReach",
-        };
-        octocode_runtime_base::response::paging::push_notice(
-            row,
-            format!(
-                "{counted}: files outside the reach of `{name}` ({}) cannot reference it, so coverage stays complete without them.",
-                out.bound
-            ),
-        );
     }
 }
 
@@ -294,7 +283,7 @@ pub fn flagged_with(
 /// The whole-word, case-sensitive content search of `name` under `path`: a
 /// `rust` regex, as an unset `regex` would search its `\b` spelling as
 /// literal text. `None` when `name` or `path` is not a representable value.
-fn text_search_query(name: &str, path: &str) -> Option<LocalSearchQueryContent> {
+pub(super) fn text_search_query(name: &str, path: &str) -> Option<LocalSearchQueryContent> {
     let pattern = octocode_engine::text::word_pattern(name);
     Some(LocalSearchQueryContent {
         case_mode: CaseMode::Sensitive,

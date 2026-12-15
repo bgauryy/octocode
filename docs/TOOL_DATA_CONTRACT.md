@@ -1,10 +1,69 @@
 # Read tool results
 
-Use `--json` in the CLI to get structured results. MCP returns JSON in its text block by default. To look up a field, run `octocode-mcp schema <tool> --view output`.
+The `octocode-mcp` server always returns lean JSON in one MCP text block. The CLI defaults to text. Use `--lean` for the same JSON as MCP or `--json` for the full result schema shown by `octocode-mcp schema <tool> --view output`.
+
+## Load schemas on demand
+
+MCP hosts can read `octocode://contract/tools` via `resources/read` for the sorted list of enabled tool names. Choose tools for the current step and read `octocode://contract/tools/ghSearchCode,ghGetFileContent` for their full definitions in that order. A single name also returns an array. Parse the resource text as JSON and keep the definitions in the current session only. Use the original names and inputs with `tools/call`. Unknown, disabled, duplicate or empty names reject the entire request. Standard `tools/list` remains available.
+
+Start with `ghSearchCode` for a known repository. Request paths for candidate files and add `ghStructure` for neighboring files. Pass the returned revision to `ghGetFileContent` for a targeted match or range. Locally, use `localSearch` for candidate paths, `structureSearch` for syntax and `lspSearch` for semantic links. Confirm the relevant lines with `localFetch`. Load only the tools the question needs.
+
+## Lean JSON
+
+Check each page independently. A page with one plain success at index zero can put `data` at the top level, even when another page follows. Treat that as the first query’s result. Pages with multiple rows, split rows, errors or additional row metadata retain `results`. Inspect warnings and follow [top-level `next`](#executable-continuations) in either form.
+
+For example, a path-only page can look like this. The cursor is illustrative.
+
+```json
+{"data":{"paths":["src/main.rs","src/lib.rs"]},"next":{"tool":"ghSearchCode","input":{"cursor":"…"}}}
+```
+
+Read the compact fields when present. Richer results keep the original fields described below.
+
+| Tool | How to read the compact field |
+|---|---|
+| `ghSearchRepo` | Missing facts are unknown. Keep zero counts, false flags and empty lists. Only `language=null`, `license=null` and `description=null` in the field list denote null. Text after `: ` is literal. Resolve shared facts before reading individual rows. |
+| `ghSearchCode` | `paths` holds path strings when every file has only a path. Check `files` for matches and locations. Expand `alsoAt` immediately after its file, in order. |
+| `ghStructure` | `entries` lists one directory relative to `path`. On a complete direct request, inherit an omitted path and pinned SHA from the query. A missing summary means count the files and directories here. Add only file sizes in bytes. A directory ends in `/` and its optional number counts children. A link with an ambiguous target has `path` (full repository path) and `symlinkTarget`. |
+| `structureSearch` | For a complete `files` search with `entryType:"file"`, `entries` lists the files within the input path. Its length is the file count. |
+| `ghGetHistoryItem` | Resolve grouped paths against their directory. A rename with ambiguous punctuation uses an object. Keep `previousPath` as given, even inside a group. Use `hunks` for headers and `hunkCount` for a summary. |
+| `ghSearchHistory` | When `columns` is present, map `alerts` cells to names in order. Missing trailing cells are absent. Keep explicit nulls. `prTitles` uses `7: title`. A numeric issue or PR with facts and no date or author can start directly with `7 merged@… base=main` or `7 closed`. Split at the first `: ` to preserve punctuation inside the title. |
+| `localFetch`, `ghGetFileContent` | In `hits`, cite the number before each colon directly. A jump between hit lines marks a gap. An optional leading index ends at `--`. Inside `source`, `text` spans `startLine` through `endLine` inclusive, counting blank lines. The optional `selectedLines` array lists absolute hit or selected line numbers. All other lines are context. If the list is absent, all lines are selected. The optional `preface` inside `source` holds the exact outline or hit index and separator outside the line span. Short reads, gaps and standalone outlines can keep numbered `content`. |
+| Native `graphQuery` (CLI only) | `columns` names each cell in `rows` in order. A short row omits trailing fields. An explicit `null` is a value. |
+
+GitHub clients can also see these forms in lean JSON.
+
+- For complete tree batches, read a common revision from `shared.data.commitSha` when the rows omit it. The row index and directory remain specific to each query. A recursive listing can omit its summary when every file size and both entry counts can be reconstructed. Count each folder once and never add its child count to the bytes.
+- Treat `matchKeys` as a line locator. Multiple members can share one line. Read its text to confirm which member matched.
+- A complete file read can put an exact declaration index in `scopes` beside `hits`. Treat it as the leading `[hits]` section ending at `--`. For disjoint ranges, each element of `sources` follows the existing `source` rules. Start at that block’s own `startLine` and include blank lines. The space between blocks is unread.
+- `issueTitles` uses the same `7: title` form as `prTitles`. When `baseRef` appears beside a PR list, it applies to every PR on that page. Read branch names from that field or from the row header. Text inside a title is never a branch field.
+
+## Reading GitHub evidence
+
+For indexed filenames use `ghSearchCode` with `matchIn:["path"]`. For all filename
+substrings in a tree use `ghStructure` with `include:["*name*"]` and finish the
+walk at the same commit. For files containing either of two strings use
+`matchString:["x","y"]` and `fields:["path"]`. One tool call may perform multiple
+provider searches.
+
+For an implementation, give `ghGetFileContent` the selected path and the search
+result's `commitSha` as `ref`. Use `block:true` with a name or a one-line range.
+Check the reported span and exits. When a range cuts a recognized declaration,
+a warning identifies unread lines and a related read can recover the missing
+source. The absence of a warning does not establish completeness, especially
+when no syntax tree is available. For quotes or comments use `view:"content"`.
+
+In CLI text, a PR title selection prints `number: title` or
+`owner/repo#number: title`. Only the first separator splits the title. A
+files-only selection prints one PR header with available head, base, merge
+and changed count, followed by file changes. Indented names belong to the
+preceding directory. Missing counts stay unknown. Mixed and split rows may
+retain the full layout. CLI `--json` keeps the original fields and positional grammar,
+including `7 - -: title` for omitted date and author.
 
 ## Requests
 
-Send independent questions to one tool in `queries`. Each result's `index` is the position of its question, starting at zero. Most tools accept up to five queries per call. `graphBuild` accepts one.
+Send independent questions to one tool in `queries`. Each row in `results` uses `index` for the position of its question, starting at zero. Top-level `data` implies index zero. Most tools accept up to five queries per call. `graphBuild` accepts one.
 
 ```bash
 octocode-mcp localFetch '{"queries":[{"path":"README.md","ranges":[{"startLine":1,"endLine":1}]}]}' --json

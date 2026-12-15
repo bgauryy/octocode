@@ -326,6 +326,9 @@ fn longer_spellings(
         .iter()
         .filter_map(|found| qualified.qualified_names(&found.metavars))
         .collect::<BTreeSet<_>>();
+    if candidates.is_empty() {
+        return Some(Vec::new());
+    }
     let beside = rule.to_string();
     let mut found = Vec::new();
     for names in candidates {
@@ -488,6 +491,10 @@ fn directory_probe(
             probed.push((file, source, digest, extension));
         }
     }
+    if probed.is_empty() {
+        return Some(probe);
+    }
+    let rule_key = rule.to_string();
     let workers = octocode_tools_shared::workers::workers(probed.len(), None);
     let stop = || cancel.check().is_err();
     let found = octocode_tools_shared::workers::each_parallel(
@@ -512,7 +519,7 @@ fn directory_probe(
                 };
                 file_spellings(rule, qualifiers, text.as_deref(), matches)
             };
-            kept_spellings((source, digest, extension), rule, &stop, probe)
+            kept_spellings((source, digest, extension), &rule_key, &stop, probe)
         },
     );
     for ((file, _, _, extension), outcome) in probed.iter().zip(found) {
@@ -536,12 +543,11 @@ static SPELLINGS: octocode_tools_shared::page_memo::PageMemo<Option<FileSpelling
 /// `extension`) under `rule`: the kept answer, else `probe`'s.
 fn kept_spellings(
     (source, digest, extension): (&std::path::Path, &str, &str),
-    rule: &Value,
+    rule: &str,
     stop: &dyn Fn() -> bool,
     probe: impl FnOnce() -> Option<FileSpellings>,
 ) -> Option<FileSpellings> {
     let path = source.to_string_lossy();
-    let rule = rule.to_string();
     let key = format!(
         "{digest}:{}:{extension}:{}:{path}:{rule}",
         extension.len(),

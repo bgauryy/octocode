@@ -202,7 +202,7 @@ fn a_one_page_match_read_leads_with_enclosing_spans_without_splitting_the_page()
         wholly_shown.outline.is_none() && wholly_shown.next.is_none(),
         "{wholly_shown:?}"
     );
-    // Markdown sections (`readHits` follow-up reads without context): states the enclosing section.
+    // Markdown sections (`readSpans` follow-up reads without context): states the enclosing section.
     let markdown = "# Guide\n\nIntro hit here.\n\n## Install\n\nRun yarn.\n\nMore steps.\n";
     let md_read = process_fetched_content(
         &query(

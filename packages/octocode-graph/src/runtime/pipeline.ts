@@ -30,18 +30,18 @@ import {
   withEngineRoot,
 } from './lib.ts';
 import type { GraphLimits } from './lib.ts';
-import { refine, name } from './plan.ts';
-import { planBuild } from './build-plan.ts';
+import { graphSource, refine, name } from './plan.ts';
+import { planBuild, selectedScopes, SourceLimit } from './build-plan.ts';
 import { buildSection, CHUNK_DATA } from './section.ts';
 import type { SectionEmit, StreamedRows } from './section.ts';
-import { chunkDeclarations, chunkOf, packageKey, stitch } from './stitch.ts';
-import { graphBuild } from './graph-pages.ts';
+import { chunkDeclarations, chunkOf, stitch } from './stitch.ts';
 import { RunCache, type CacheSettings } from './graph-cache.ts';
 import { computeMetrics } from './metrics.ts';
 import { describeCall, pagedTool, responseShape, rowsOf } from './tools.ts';
 import { writeBrief } from './render.ts';
 import {
   lspPhase,
+  lspMatch,
   lspReasons,
   receiverCallSources,
   type CarriedProbes,
@@ -96,6 +96,7 @@ export interface RunContext {
   files: string[];
   chunks: Chunk[];
   partitions?: Chunk[];
+  selected?: Map<string, string[]>;
   contract: GraphLimits;
   datas: Map<string, SectionData>;
   used: Set<string>;
@@ -210,7 +211,8 @@ export async function listFiles(
   root: string,
   emit: Emit,
   file?: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  exclude: string[] = []
 ) {
   signal?.throwIfAborted();
   if (file) {
@@ -225,14 +227,22 @@ export async function listFiles(
   const files: string[] = [];
   try {
     const base = await nativeWorkspaceRoot();
+    let page = 0;
     await pagedTool(
       'structureSearch',
       {
         queries: [
-          { operation: 'files', path: root, entryType: 'file', view: 'paths' },
+          {
+            operation: 'files',
+            path: root,
+            entryType: 'file',
+            view: 'paths',
+            ...(exclude.length && { exclude }),
+          },
         ],
       },
       {
+        retainPages: false,
         ...(signal && {
           run: (tool, input) =>
             octocode([tool, '--json', JSON.stringify(input)], {
@@ -240,24 +250,25 @@ export async function listFiles(
               signal,
             }),
         }),
-        onPage: (page, n) => {
+        onResult: result => {
           signal?.throwIfAborted();
-          const from = answerBase(page.results?.[0]?.data, base);
-          const rows = listedPaths(rowsOf<ListedEntry>([page], 'files')).map(
-            path => relative(root, resolve(from, path))
-          );
-          files.push(...rows);
+          const from = answerBase(result.data, base);
+          const rows = listedPaths(
+            rowsOf<ListedEntry>([{ results: [result] }], 'files')
+          ).map(path => relative(root, resolve(from, path)));
+          for (const path of rows) files.push(path);
           emit({
             type: 'skeleton',
             files: rows,
-            page: n,
-            total: page.results?.[0]?.data?.pagination?.total,
+            page: ++page,
+            total: result.data?.pagination?.total,
           });
         },
       }
     );
   } catch (error) {
     signal?.throwIfAborted();
+    if (error instanceof SourceLimit) throw error;
     if (
       error instanceof Error &&
       'errorClass' in error &&
@@ -292,10 +303,61 @@ export async function listFiles(
       );
     }
     const rows = raw.split('\n').filter(p => p && existsSync(join(root, p)));
-    files.push(...rows);
+    for (const path of rows) files.push(path);
     emit({ type: 'skeleton', files: rows, page: 1, total: rows.length });
   }
   return [...new Set(files)].filter(p => !p.startsWith('..'));
+}
+
+// Keep all saved ids relative to the repository while native only lists selected roots.
+export async function listSelection(
+  root: string,
+  emit: Emit,
+  opts: RunOptions,
+  extensions: ReadonlySet<string>,
+  signal?: AbortSignal
+) {
+  const { maxFiles, exclude } = opts;
+  const seen = new Set<string>();
+  const publish: Emit = event => {
+    if (maxFiles && event.type === 'skeleton') {
+      for (const path of (event as SkeletonEvent).files) {
+        if (
+          !graphSource(path, extensions) ||
+          path
+            .split('/')
+            .slice(0, -1)
+            .some(d => exclude.includes(d))
+        )
+          continue;
+        seen.add(path);
+        if (seen.size > maxFiles) throw new SourceLimit(maxFiles);
+      }
+    }
+    emit(event);
+  };
+  if (!opts.scopes) return listFiles(root, publish, opts.file, signal, exclude);
+  const files: string[] = [];
+  let page = 0;
+  for (const scope of opts.scopes) {
+    const prefix = (path: string) => `${scope}/${path}`;
+    const rows = await listFiles(
+      join(root, scope),
+      event => {
+        if (event.type !== 'skeleton') return emit(event);
+        publish({
+          type: 'skeleton',
+          files: (event as SkeletonEvent).files.map(prefix),
+          page: ++page,
+        });
+      },
+      undefined,
+      signal,
+      exclude
+    );
+    for (const path of rows) files.push(prefix(path));
+  }
+  return files;
 }
 
 export function manifestName(root: string, dir: string): string | undefined {
@@ -347,40 +409,16 @@ function rebase(kind: string, rows: unknown[], prefix: string) {
 // The listed files a chunk owns, relative to its section (a file section: the file's name).
 function chunkFiles(c: Chunk, ctx: RunContext) {
   if (ctx.opts.file) return [ctx.opts.file.split('/').pop()!];
+  const selected = ctx.selected?.get(c.path);
+  if (selected && !c.exclude?.length) return selected;
   const prefix = prefixOf(c.path);
   return ctx.files
     .filter(p => chunkOf(p, ctx.chunks)?.id === c.id)
     .map(p => p.slice(prefix.length));
 }
 
-// A chunk answered from the graph cache: graphBuild publishes (or reuses) its snapshot, so the freshness checks and a
-// later refresh query a live one, and the rows stream once per kind as a replay reads them. Null when the engine's
-// snapshot disagrees with the cached one, or the tree changed during the build: the chunk then builds in full.
-async function fromCache(
-  c: Chunk,
-  ctx: RunContext,
-  probe: Awaited<ReturnType<RunCache['chunk']>>,
-  section: string,
-  exclude: string[],
-  onRows: SectionEmit
-) {
-  let snap;
-  try {
-    snap = await graphBuild(
-      { path: section, ...(exclude.length ? { exclude } : {}) },
-      { onProgress: line => onRows('build', [], { line }) }
-    );
-  } catch (error) {
-    if (/changed during graph analysis/.test(errorMessage(error))) return null;
-    throw error;
-  }
-  const d = await probe.restore(join(ctx.out, 'chunks', c.id), snap);
-  if (!d) return null;
-  onRows('snapshot', [], {
-    id: snap.graph,
-    counts: snap.counts,
-    linkage: snap.linkage?.ratio,
-  });
+// Stream a cache hit once per kind, just as event replay reads it.
+function replayChunk(c: Chunk, ctx: RunContext, d: SectionData) {
   for (const kind of ['files', 'witnesses', 'symbols']) {
     const rows = chunkRows(kind, d, prefixOf(c.path));
     ctx.emit({
@@ -392,7 +430,6 @@ async function fromCache(
       total: rows.length,
     });
   }
-  return d;
 }
 
 // One chunk's snapshot and graph pages; `ctx.datas` receives its data. A chunk the graph refuses as too broad
@@ -418,10 +455,8 @@ export async function buildChunk(c: Chunk, ctx: RunContext): Promise<Chunk[]> {
       });
   };
   try {
-    const others = ctx.chunks.filter(x => x !== c);
-    const crossPackages = others.length
-      ? new Set(others.filter(x => x.package).map(x => packageKey(x.package)))
-      : null;
+    // A selected fragment keeps its native gaps even before the next scope joins it.
+    const cross = Boolean(opts.scopes) || ctx.chunks.length > 1;
     const section = join(root, opts.file ?? c.path);
     const exclude = [...opts.exclude, ...(c.exclude ?? [])];
     const probe = await ctx.cache?.chunk({
@@ -431,35 +466,38 @@ export async function buildChunk(c: Chunk, ctx: RunContext): Promise<Chunk[]> {
       files: chunkFiles(c, ctx),
       exclude,
       file: opts.file ?? null,
-      cross: crossPackages !== null,
+      cross,
       extensions: ctx.contract.extensions,
     });
-    const cached = probe?.hit
-      ? await fromCache(c, ctx, probe, section, exclude, onRows)
-      : null;
-    let partitions: string[][] | undefined;
-    if (!cached && c.path === '.' && !c.exclude?.length && ctx.partitions) {
-      const groups = new Map(
-        ctx.partitions.map(part => [part.id, [] as string[]])
-      );
-      for (const file of ctx.files) {
-        const owner = chunkOf(file, ctx.partitions);
-        if (owner) groups.get(owner.id)?.push(file);
-      }
-      partitions = [...groups.values()];
-    }
-    const d =
-      cached ??
-      (await buildSection(section, {
-        out: join(out, 'chunks', c.id),
-        ...ctx.contract,
-        jobs: opts.jobs,
-        exclude,
-        emit: onRows,
-        crossPackages,
-        ...(partitions && { partitions }),
-      }));
-    if (!cached) await probe?.store(join(out, 'chunks', c.id), d);
+    const dir = join(out, 'chunks', c.id);
+    let cached = false;
+    const d = await buildSection(section, {
+      out: dir,
+      ...ctx.contract,
+      jobs: opts.jobs,
+      exclude,
+      emit: onRows,
+      cross,
+      restore: async snap => {
+        if (!probe?.hit) return null;
+        const restored = await probe.restore(dir, snap);
+        cached = restored !== null;
+        return restored;
+      },
+      partitions: () => {
+        if (c.path !== '.' || c.exclude?.length || !ctx.partitions) return [];
+        const groups = new Map(
+          ctx.partitions.map(part => [part.id, [] as string[]])
+        );
+        for (const file of ctx.files) {
+          const owner = chunkOf(file, ctx.partitions);
+          if (owner) groups.get(owner.id)?.push(file);
+        }
+        return [...groups.values()];
+      },
+    });
+    if (cached) replayChunk(c, ctx, d);
+    else await probe?.store(dir, d);
     ctx.datas.set(c.id, d);
     emit({
       type: 'chunk',
@@ -612,15 +650,29 @@ export function stitchPhase(ctx: RunContext) {
         'bindingScopePartitioned',
       ]),
     ];
-    D.coverage.note =
-      'The native scope limit required separate snapshots. All retained evidence is available, but cross-partition bindings, cycles and findings can be incomplete. Narrow the requested scope or adjust the native owning limit to obtain one semantic snapshot.';
+    if (ctx.opts?.scopes) {
+      D.coverage.scopes = ctx.opts.scopes;
+      D.coverage.partialReasons.push('selectedScopes');
+      D.coverage.note =
+        'Only selected directories were analyzed. Other directories were not inventoried. Cross-scope calls, cycles and findings may be incomplete.';
+    } else
+      D.coverage.note =
+        'The native scope limit required separate snapshots. All retained evidence is available, but cross-partition bindings, cycles and findings can be incomplete. Narrow the requested scope or adjust the native owning limit to obtain one semantic snapshot.';
   }
+  D.snapshot.isPartial = D.coverage.isPartial;
+  D.snapshot.partialReasons = D.coverage.partialReasons;
   if (ctx.opts?.file) D.section = join(root, ctx.opts.file);
   scopeNotes(D, s.unresolved, ctx);
   // One chunk: keep its section-wide health, which stitching cannot merge across chunks.
   if (datas.size === 1)
     D.insights.health = [...datas.values()][0].insights.health;
   D.uncoveredFiles = files.filter(p => !chunkOf(p, chunks));
+  const nativePin = (id: string) => {
+    const data = datas.get(id);
+    return data?.snapshot && !data.frozen
+      ? { path: data.snapshot.root, graph: data.snapshot.id }
+      : undefined;
+  };
   D.chunks = chunks.map(
     ({ id, path, files: n, loose, exclude, package: pkg, error }) => ({
       id,
@@ -630,6 +682,7 @@ export function stitchPhase(ctx: RunContext) {
       exclude,
       package: pkg,
       built: datas.has(id),
+      native: nativePin(id),
       error,
     })
   );
@@ -756,6 +809,8 @@ const CALLABLE_OR_MEMBER = new Set([
 // The functions holding a receiver call no rule bound to a method some chunk declares (lsp.ts receiverCallSources),
 // as root-relative ids.
 function receiverSourcesOf(ctx: RunContext) {
+  if (!ctx.chunks.some(c => ctx.datas.get(c.id)?.unresolvedCalls?.length))
+    return [];
   const all = [...chunkDeclarations(ctx.chunks, ctx.datas)];
   const declared = new Set(
     all
@@ -839,6 +894,7 @@ function wikiPhase(D: GraphData, { out, emit, changed }: RunContext) {
 }
 
 export interface PipelineOptions {
+  listed?: string[];
   root: string;
   out: string;
   opts: RunOptions;
@@ -873,12 +929,15 @@ async function buildPipeline({
   signal,
   publish,
   workspace,
+  listed,
   cache = { enabled: true },
 }: PipelineOptions & { workspace: string | undefined }) {
   signal?.throwIfAborted();
   const t0 = Date.now();
   const phase: Phase = (id, state, extra = {}) =>
     emit({ type: 'phase', id, state, ms: Date.now() - t0, ...extra });
+  if (opts.scopes !== undefined || opts.maxFiles !== undefined)
+    opts = { ...opts, scopes: selectedScopes(root, opts) };
   mkdirSync(out, { recursive: true });
   emit({
     type: 'run',
@@ -890,27 +949,38 @@ async function buildPipeline({
     workspace,
   });
   // The per-user registry finds this result for `query <root>` wherever --out put it (registry.ts).
-  recordRun(root, out, text => emit({ type: 'note', level: 'warn', text }));
+  if (!opts.scopes)
+    recordRun(root, out, text => emit({ type: 'note', level: 'warn', text }));
   const contract = await prepareGraphRun();
   signal?.throwIfAborted();
   phase('list', 'start');
   // --exclude prunes directory names everywhere, as ingest does, so excluded trees are never planned.
   const excluded = new Set(opts.exclude);
-  const files = (await listFiles(root, emit, opts.file, signal)).filter(
-    p =>
-      !p
-        .split('/')
-        .slice(0, -1)
-        .some(d => excluded.has(d))
-  );
-  writeFileAtomicSync(join(out, 'listing.json'), JSON.stringify(files));
+  if (listed)
+    emit({ type: 'skeleton', files: listed, page: 1, total: listed.length });
+  const files =
+    listed ??
+    (await listSelection(root, emit, opts, contract.extensions, signal)).filter(
+      p =>
+        !p
+          .split('/')
+          .slice(0, -1)
+          .some(d => excluded.has(d))
+    );
   phase('list', 'done', { files: files.length });
   signal?.throwIfAborted();
   phase('plan', 'start');
-  const { snapshots: chunks, partitions } = planBuild(files, {
+  const {
+    snapshots: chunks,
+    partitions,
+    selected,
+  } = planBuild(files, {
     whole: opts.whole,
+    scopes: opts.scopes,
+    maxFiles: opts.maxFiles,
     extensions: contract.extensions,
   });
+  writeFileAtomicSync(join(out, 'listing.json'), JSON.stringify(files));
   if (opts.file && !chunks.length)
     throw new Error(
       `No graph source file found for ${join(root, opts.file)}. Check that the file exists and its extension has a graph grammar.`
@@ -938,6 +1008,7 @@ async function buildPipeline({
     files,
     chunks,
     partitions,
+    selected,
     contract,
     datas: new Map(),
     used: new Set(chunks.map(c => c.id)),
@@ -1072,18 +1143,28 @@ export async function lspQuery(
   const pages = await pagedTool('lspSearch', {
     queries: [{ operation, path: join(root, safe), symbolName, line }],
   });
+  let unreadable = false;
   const rows = rowsOf<NonNullable<LspData['files']>[number]>(
     pages,
     'files'
   ).flatMap(g =>
-    (g.matches ?? []).map(m => ({
-      path: relative(root, resolve(base, m.path ?? g.path)),
-      symbolName: m.symbolName,
-      kind: m.kind,
-      line: m.line,
-      endLine: m.endLine,
-      sites: m.sites,
-    }))
+    (g.matches ?? []).flatMap(row => {
+      const m = lspMatch(row);
+      if (!m) {
+        unreadable = true;
+        return [];
+      }
+      return [
+        {
+          path: relative(root, resolve(base, m.path ?? g.path)),
+          symbolName: m.symbolName,
+          kind: m.kind,
+          line: m.line,
+          endLine: m.endLine,
+          sites: m.sites,
+        },
+      ];
+    })
   );
   const error = pages
     .flatMap(p => p.results ?? [])
@@ -1103,6 +1184,7 @@ export async function lspQuery(
       )
     ),
   ];
+  if (unreadable) notes.push('Some language-server matches could not be read.');
   return {
     rows,
     notes,

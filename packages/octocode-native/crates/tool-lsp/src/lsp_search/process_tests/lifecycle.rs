@@ -404,3 +404,55 @@ fn a_tsgo_that_fails_to_start_falls_back_to_tsserver_and_says_so() {
         pool.clear_all().await;
     });
 }
+
+/// A launcher may exist while its toolchain is missing. Its failed handshake
+/// must not become a clean diagnostics answer, and repeated queries must use
+/// the pool's startup backoff instead of repeatedly launching it.
+#[test]
+fn missing_toolchain_is_not_clean_diagnostics_and_start_is_bounded() {
+    let (_dir, root, script) = fixture();
+    crate::lsp_search::tests::write_executable(
+        &script,
+        "#!/bin/sh\necho launch >> \"$(dirname \"$0\")/launches\"\necho 'toolchain missing; install the toolchain' >&2\nexit 1\n",
+    );
+    let execution = execution_config(&root, &script, "plaintext");
+    let pool = fake_server_pool();
+    let paths = octocode_runtime_base::test_support::workspace_policy(&root);
+    let runtime = tokio::runtime::Runtime::new().expect("rt");
+    for _ in 0..2 {
+        let query = serde_json::from_value(serde_json::json!({
+            "operation": "diagnostic", "path": root.join("a.ts").to_string_lossy()
+        }))
+        .expect("query");
+        let row = runtime
+            .block_on(crate::lsp_search::execute(
+                query,
+                &octocode_runtime_base::execution::cancel::NeverCancel,
+                &pool,
+                &paths,
+                &execution,
+                None,
+                crate::lsp_search::test_answers(),
+            ))
+            .expect("row");
+        assert_row_contract(ToolId::LspSearch, &row);
+        assert_eq!(row["isPartial"], true, "{row}");
+        assert_eq!(row["lsp"]["level"], "syntax", "{row}");
+        assert_eq!(row["lsp"]["fellBackFrom"]["level"], "server", "{row}");
+        assert!(row.get("diagnostics").is_none(), "{row}");
+        assert_eq!(
+            row["lsp"]["receipt"]["command"],
+            script.to_string_lossy().as_ref(),
+            "{row}"
+        );
+        assert!(row.to_string().contains("install the toolchain"), "{row}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(root.join("launches"))
+            .expect("launches")
+            .lines()
+            .count(),
+        1
+    );
+    runtime.block_on(pool.clear_all());
+}

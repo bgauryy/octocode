@@ -6,6 +6,7 @@
 // - Viewer malformed URL 400 (HTTP + WS), Host header DNS-rebinding 403, security headers,
 //   oversized POST body 413, RFC 6455 upgrade validation 400, O(N) chunk decoder,
 //   closeServer() preventing queued refreshes, and L.log compaction.
+import { OPS } from '../src/runtime/query-api.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -163,7 +164,7 @@ test(
     );
     assert.match(
       queryTool.inputSchema.properties.query.description,
-      /23 forms/
+      new RegExp(`overview.*evidence.*${Object.keys(OPS).length} forms`)
     );
 
     for (const name of [
@@ -953,3 +954,32 @@ test(
     });
   }
 );
+
+test('query_graph uses the explicit enriched export beside a different data.json', async t => {
+  const f = makeFixture();
+  const c = spawnMcp(f.dir);
+  t.after(async () => {
+    await stopped(c.child);
+    rmSync(f.dir, { recursive: true, force: true });
+  });
+  const result = join(f.out, 'observations.json');
+  const enrichment = {
+    revision: 'demo', baseSha256: 'abc', kinds: ['COVERS'],
+    providers: [{ format: 'llvm-cov', file: 'sample.json', testId: 'a' }],
+    relations: [{ source: 'test:a', relation: 'COVERS', target: 'src/a.ts', path: 'src/a.ts', lines: [1], artifact: 'sample.json' }],
+  };
+  writeFileSync(result, JSON.stringify({ ...f.data, enrichment }));
+  await c.call('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+  const query = refresh => c.call('tools/call', {
+    name: 'query_graph', arguments: { result, query: 'evidence src/a.ts', format: 'json', refresh },
+  });
+  const answer = JSON.parse((await query(false)).result.content[0].text);
+  assert.equal(answer.scope.revision, 'demo');
+  assert.equal(answer.rows[0].artifact, 'sample.json');
+  assert.doesNotMatch(answer.freshness.note, /--refresh/);
+  const refused = (await query(true)).result;
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, /enrich/i);
+  const { openFreshGraph } = await import('../src/runtime/api.ts');
+  await assert.rejects(openFreshGraph(result), /enrich/i);
+});

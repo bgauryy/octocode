@@ -3,9 +3,9 @@
 //! a few files. The rest of the page is the next part: the same page's
 //! continuation lists it from the same code-search answer ([`super::listed`]).
 use super::code_output::{LinePlan, Resolution, shape_files};
-use super::cut::{Cut, MAX_RANGES, Ranked, Unlisted, holds_every};
+use super::cut::{Cut, HitRuns, MAX_RANGES, Ranked, Unlisted};
 use super::leads::unlisted_read;
-use super::lines::{FileHits, Window};
+use super::lines::{FileHits, SharedHits, Window};
 use super::page_facts::reads_per_call;
 use super::{GhSearchCodeQuery, Withholds};
 use crate::gh_shared::{field_names, pick_rows};
@@ -123,7 +123,7 @@ pub(super) async fn read(
                 &mut read_sizes,
             );
             let before = used.fitted();
-            let next = used.clone().with(measured_row.clone(), runs.floor());
+            let next = used.with(&measured_row, runs.floor());
             let added = next
                 .fitted()
                 .saturating_sub(before)
@@ -176,7 +176,7 @@ fn share(measured: &[(Measured, Runs)], rows: usize, room: Room, total: usize) -
     let limit = if rows == total { room.whole } else { room.part };
     let used = measured
         .iter()
-        .fold(Used::default(), |used, (row, _)| used.with(row.clone(), 0));
+        .fold(Used::default(), |used, (row, _)| used.with(row, 0));
     let chars = used.chars();
     let whole = || Shown {
         rows,
@@ -291,7 +291,7 @@ struct Runs {
 impl Runs {
     fn of(
         row: &Value,
-        (sha, hits): &(String, FileHits),
+        (sha, hits): &(String, SharedHits),
         query: &GhSearchCodeQuery,
         window: Window,
     ) -> Self {
@@ -304,7 +304,7 @@ impl Runs {
             line_count,
             declared,
             ..
-        } = hits
+        } = hits.as_ref()
         else {
             return none;
         };
@@ -325,16 +325,11 @@ impl Runs {
         // which a cut row states in `matchedLines` ([`shape_files`]): a
         // listed hit states its number by its `:` mark, as a whole row's do.
         let entries = prefix(lines.iter().map(|line| utf16_units(line).unwrap_or(0) + 1));
-        let numbers = matched
-            .iter()
-            .map(|hit| {
-                octocode_engine::json_size::decimal_digits(
-                    usize::try_from(*hit).unwrap_or(usize::MAX),
-                ) + 1
-            })
-            .collect::<Vec<_>>();
-        let all_numbers = numbers.iter().sum::<usize>();
-        let whole_numbers = 0;
+        let numbers = prefix(matched.iter().map(|hit| {
+            octocode_engine::json_size::decimal_digits(usize::try_from(*hit).unwrap_or(usize::MAX))
+                + 1
+        }));
+        let all_numbers = numbers[matched.len()];
         // What a cut keeps of the row's `declarations` ([`Cut::apply`]):
         // each entry one of its hits states, once. One several hits state (a
         // section) leaves with the last of them, so every cut is priced by
@@ -343,19 +338,18 @@ impl Runs {
         // ([`declared_rows`](super::code_output::declared_rows)): its start
         // line listed, and no other entry starting there.
         let distinct = super::code_output::distinct_declarations(declared);
-        let key = |own: &super::lines::Declared| {
-            (own.line, own.end_line, own.kind.clone(), own.name.clone())
-        };
         let ids = distinct
             .iter()
             .enumerate()
-            .map(|(id, (own, _))| (key(own), id))
+            .map(|(id, (own, _))| (own.key(), id))
             .collect::<std::collections::HashMap<_, _>>();
-        let stated = matched
+        // No declaration means no per-hit work during pricing. Keep
+        // only the hits that can actually contribute a declaration.
+        let stated = declared
             .iter()
-            .map(|hit| {
-                let at = declared.binary_search_by_key(hit, |entry| entry.hit).ok()?;
-                ids.get(&key(&declared[at])).copied()
+            .filter_map(|entry| {
+                let index = matched.binary_search(&entry.hit).ok()?;
+                Some((index, *ids.get(&entry.key())?))
             })
             .collect::<Vec<_>>();
         let priced = distinct
@@ -377,11 +371,11 @@ impl Runs {
         let mut counted = vec![0_usize; distinct.len()];
         let all_entries = entries[lines.len()];
         let ranked = Ranked::new(matched, partial, *best);
-        let every = holds_every(matched, partial);
+        let runs = HitRuns::new(matched, partial);
         let cuts = (1..matched.len())
             .filter_map(|listed| {
                 let cut = ranked.cut(listed);
-                let segments = cut.segments(&every);
+                let segments = runs.segments(cut)?;
                 let spans = segments
                     .iter()
                     .map(|run| Cut::span(run, matched, window, count))
@@ -400,7 +394,11 @@ impl Runs {
                     .sum::<usize>();
                 let kept_declarations = segments
                     .iter()
-                    .flat_map(|run| stated[run.clone()].iter().flatten())
+                    .flat_map(|run| {
+                        let first = stated.partition_point(|&(hit, _)| hit < run.start);
+                        let end = stated.partition_point(|&(hit, _)| hit < run.end);
+                        stated[first..end].iter().map(|(_, id)| id)
+                    })
                     .filter(|&&entry| std::mem::replace(&mut counted[entry], listed) != listed)
                     .map(|&entry| {
                         let (named, unnamed, line, short) = priced[entry];
@@ -418,14 +416,14 @@ impl Runs {
                 // [`Used::fitted`]).
                 let listed_numbers = segments
                     .iter()
-                    .flat_map(|run| numbers[run.clone()].iter())
+                    .map(|run| numbers[run.end] - numbers[run.start])
                     .sum::<usize>();
                 let added = match all_numbers.saturating_sub(listed_numbers) {
                     0 => 0,
                     left => left - 1 + MATCHED_LINES_CHARS,
                 };
                 let kept = kept_lines + kept_declarations;
-                let saved = (all_entries + whole_numbers + all_declarations)
+                let saved = (all_entries + all_declarations)
                     .saturating_sub(kept)
                     .checked_sub(added)?;
                 (saved > 0).then_some((saved, cut))
@@ -557,7 +555,6 @@ fn prefix(costs: impl Iterator<Item = usize>) -> Vec<usize> {
 /// identity, `moved` once the page states it, and the page-level fields a
 /// page of this row alone would state
 /// ([`octocode_runtime_base::response::hoist::apply_on`]).
-#[derive(Clone)]
 struct Measured {
     full: usize,
     moved: usize,
@@ -573,7 +570,7 @@ struct Measured {
 /// it once and each row takes its `moved` size; else each keeps its own. It
 /// never counts less than the published rows take, so a part never overflows
 /// its window.
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Used {
     full: usize,
     moved: usize,
@@ -589,18 +586,16 @@ struct Used {
 }
 
 impl Used {
-    fn with(self, row: Measured, saved: usize) -> Self {
+    fn with(self, row: &Measured, saved: usize) -> Self {
         let (stated, shared) = match self.stated {
             None => {
                 let once = if row.stated.is_empty() {
                     0
                 } else {
                     // `{…}` less its braces, plus the comma that joins it.
-                    utf16_units(&Value::Object(row.stated.clone()))
-                        .unwrap_or(0)
-                        .saturating_sub(1)
+                    utf16_units(&row.stated).unwrap_or(0).saturating_sub(1)
                 };
-                (Some((row.stated, once)), true)
+                (Some((row.stated.clone(), once)), true)
             }
             Some((first, once)) => {
                 let shared = self.shared && row.stated == first;
@@ -647,7 +642,7 @@ impl Used {
 /// unresolved row adds.
 fn row_chars(
     row: &Value,
-    hit: (String, super::lines::FileHits),
+    hit: (String, SharedHits),
     reference: Option<String>,
     query: &GhSearchCodeQuery,
     withholds: Withholds<'_>,
@@ -661,7 +656,7 @@ fn row_chars(
         unlisted: Vec::new(),
     };
     let reads = shape_files(&mut rows, query, withholds, Some(resolution));
-    let mut page = json!({ "files": rows });
+    let mut page = Value::Object(Map::from_iter([("files".to_owned(), Value::Array(rows))]));
     let fields = field_names(&query.fields);
     pick_rows(&mut page, "files", &super::row_id(&fields), &fields);
     let leads = read_sizes.add(reads.hits.len());

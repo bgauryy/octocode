@@ -8,7 +8,8 @@ The agent follows [SKILL.md](SKILL.md). This page covers setup, configuration, w
 
 ## When to use it
 
-- "What breaks if I change `src/config.ts`?"
+- "Where should I start reading this package?"
+- "Which callers and tests should I check before changing this function?"
 - "Show every import cycle in this package."
 - "Which files does this entry point load at startup, and why?"
 - "Compare the graph before and after this PR."
@@ -96,11 +97,12 @@ The skill ships no scripts; it drives the `octocode-graph` CLI. Each command tak
 | Command | Purpose |
 |---|---|
 | `build`, `refresh` | Build a saved graph; update it after edits, keeping `previous.json`. |
-| `query` | Ask a saved graph: `search`, `about`, `context`, `callers`, `impact`, `path`, `cycle`, `critical`, `top` and more. |
+| `query` | Ask a saved graph: `overview`, `search`, `about`, `context`, `callers`, `impact`, `path`, `cycle`, `critical`, `top` and more. |
 | `diff` | Compare two saved graphs, or a refresh with the graph it replaced. |
 | `check` | Check dependency rules for CI: baseline, SARIF, `--since <rev>`. |
 | `graphBuild`, `graphQuery`, `schema` | Native engine commands, including detectors such as `issues`, `cochange` and `drift`. |
 | `serve`, `html`, `render` | Live viewer, standalone HTML export, and writing `brief.txt`. |
+| `capture` | [Run a trusted Node entry](references/capture.md) with explicit authorization and save a separate measured graph. |
 | `enrich`, `locate`, `link`, `wiki` | Add provider evidence, map minified positions, record file links, build the code wiki. |
 | `preflight`, `cache`, `events` | Report what can run, show or prune the cache, summarize a run. |
 | `mcp`, `channel`, `reply` | MCP server, Claude Code channel, and answering viewer requests. |

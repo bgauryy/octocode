@@ -6,7 +6,7 @@
 // graph was written are a warning in every answer (withStaleness). Those times do not prove freshness; with
 // --refresh the native snapshots and source inventory are checked before answering (api.ts openFreshGraph).
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { runHeader } from './lib/run-output.ts';
@@ -45,7 +45,10 @@ function resultGraph(dir: string) {
 
 /** The project root a saved run was built from: its events.jsonl header, the first line. */
 function runRoot(dir: string) {
-  const root = runHeader(dir)?.root;
+  const header = runHeader(dir);
+  // A selected fragment must never silently replace a whole-project answer.
+  if (header?.options?.scopes) return null;
+  const root = header?.root;
   return typeof root === 'string' ? root : null;
 }
 
@@ -125,14 +128,26 @@ export function resultDir(arg: string, home = registryHome()) {
 /** A graph file that could not be read as one: the CLI reports it as a usage error. */
 export class GraphFileError extends Error {}
 
+// An observation belongs to one export digest. Refreshing its directory would
+// silently replace the requested evidence with a different graph.
+export function assertRefreshableExport(path: string, data: QueryData) {
+  if (
+    data.enrichment ||
+    !['data.json', 'stitched.json'].includes(basename(path))
+  )
+    throw new GraphFileError(
+      'Cannot refresh a saved export in place. Refresh the original run and enrich a new export with matching artifacts.'
+    );
+}
+
 /**
  * A saved graph file read and indexed for queries. A file that is not JSON, or not a graph object, is a
  * GraphFileError naming it. data.json is this package's own output: the query engine tolerates any missing field.
  */
-export function readGraphFile(path: string): QueryData {
+export function readGraphFile(path: string, bytes?: Buffer): QueryData {
   let data: unknown;
   try {
-    data = JSON.parse(readFileSync(path, 'utf8'));
+    data = JSON.parse((bytes ?? readFileSync(path)).toString('utf8'));
   } catch (error) {
     throw new GraphFileError(
       `${path} is not a saved graph (a data.json written by build): ${errorMessage(error)}`
@@ -165,11 +180,14 @@ export function withStaleness(
   edited: string[],
   checked = false
 ): QueryResult {
+  const guidance = r.scope.revision
+    ? 'refresh the original run and enrich a new export with matching artifacts'
+    : 'use --refresh (query_graph refresh: true) before relying on current code';
   const warning = edited.length
-    ? `${plural(edited.length, 'graph file')} changed or missing since this graph was written (first: ${edited[0]}); ask again with --refresh (query_graph refresh: true) to refresh the changed chunks first`
+    ? `${plural(edited.length, 'graph file')} changed or missing since this graph was written (first: ${edited[0]}); ${guidance}`
     : checked
       ? null
-      : 'Source freshness is unverified: modification times of indexed files do not detect new files, resolver-input changes or edits preserving timestamps; use --refresh (query_graph refresh: true) before relying on current code';
+      : `Source freshness is unverified: modification times of indexed files do not detect new files, resolver-input changes or edits preserving timestamps; ${guidance}`;
   return mapDelivery(r, full => {
     const warnings = (
       Array.isArray(full.warnings) ? (full.warnings as string[]) : []
@@ -197,7 +215,7 @@ export function withStaleness(
 const usage = (
   cli = graphCommand()
 ) => `usage: ${cli} query <result-dir|data.json|project-dir> ("<query>" | --stdin) [--json] [--refresh]
-  Start with search <name> and about <file|symbol>; then callers, impact, path, cycle, critical or top.
+  Start with overview for entry points or search <name> for a target. Follow with community <id> or about <file|symbol>.
   Natural phrasing is read as one exact query and shown as "read as:" (callers of x, a typo, top pr).
   A project directory selects its newest saved graph under .octocode/octocode-graph, else the newest the
   per-user graph registry lists for it (a build with --out elsewhere); stderr names it. A run its viewer
@@ -223,7 +241,8 @@ async function answerer(
     const edited = editedSince(D, path);
     return (q: string) => withStaleness(runQuery(D, q), edited);
   };
-  let server = opened ? null : serverOf(dirname(path));
+  let server =
+    opened || basename(path) !== 'data.json' ? null : serverOf(dirname(path));
   return async q => {
     if (server)
       try {

@@ -13,9 +13,15 @@ pub(super) struct ToolArgs {
     /// Read the JSON query from a file, or from stdin with `-`.
     #[arg(long, value_name = "FILE|-")]
     pub input: Option<std::path::PathBuf>,
-    /// Follow every page: send each reply's top-level `next` until none is left, then print one reply with the pages joined (rows of one index in order, `rowPart` pieces as one row). Row `next.*` calls stay listed; a failed page ends the walk, reported with its error and `next`.
+    /// Follow top-level `next` calls and join the pages. Stop on a failed page and show its error and `next`. Row-level `next.*` calls stay listed.
     #[arg(long)]
     pub all_pages: bool,
+    /// Compact JSON for one page. Single successes use data. Batches and failures retain their envelope.
+    #[arg(long, conflicts_with = "all_pages")]
+    pub lean: bool,
+    /// Run this call in this process (not on the warm server) and print one JSON line to stderr after the reply: the provider requests it sent and the reads it answered from saved answers, per provider. Adds nothing to the reply.
+    #[arg(long, conflicts_with = "all_pages")]
+    pub stats: bool,
     /// `clasify --content -`: stdin is the one query row's `content`
     /// ([`content_from_stdin`]); only that command defines the flag.
     #[arg(skip)]
@@ -145,6 +151,14 @@ impl FromArgMatches for ToolCommand {
             ));
         };
         let mut args = ToolArgs::from_arg_matches(&sub_matches)?;
+        // Only the root parser provides the global --json flag. Tool-only
+        // parsers must work independently of their parent's option set.
+        if args.lean && matches!(sub_matches.try_get_one::<bool>("json"), Ok(Some(true))) {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::ArgumentConflict,
+                "select one output format, --lean or --json",
+            ));
+        }
         args.content_stdin = sub_matches
             .try_get_one::<String>(CONTENT_FLAG)
             .ok()
@@ -221,8 +235,8 @@ pub(super) enum Command {
     Schema {
         /// Tool name, e.g. `localSearch`. Omit to list every enabled tool.
         tool: Option<String>,
-        /// View: query (default for a tool), variants or output; full for the catalog; flow for the tool-flow guide.
-        #[arg(long, value_parser = ["query", "variants", "output", "full", "flow"])]
+        /// View: query (default for a tool), variants or output; full for the catalog; flow for the tool-flow guide, routing for MCP host instructions.
+        #[arg(long, value_parser = ["query", "variants", "output", "full", "flow", "routing"])]
         view: Option<String>,
         /// Narrow the query view to one branch by a const field, e.g. `operation=symbols`.
         #[arg(long, value_name = "FIELD=VALUE", requires = "tool")]
@@ -291,6 +305,7 @@ const SCHEMA_HELP: &str =
   octocode-mcp schema <tool> --view variants  required fields and examples
   octocode-mcp schema <tool> --view output    what output fields and reasons mean
   octocode-mcp schema --view full             instructions, grammars, every tool's fields
+  octocode-mcp schema --view routing          one hint for MCP hosts before tool discovery
   octocode-mcp schema --view flow             which tool, how little to ask for, recovery
 
 Text: each signature follows a legend of the notation it uses. --json: the JSON Schema form, for programs.";

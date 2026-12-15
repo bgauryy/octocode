@@ -8,9 +8,9 @@ One query language answers over the whole stitched, weighted file graph of a res
 
 | Need | Read |
 |---|---|
-| `search`, `context`, `about`, `files`, `links` | [Find code](query-search.md) |
+| `overview`, `search`, `context`, `about`, `files`, `links` | [Find code](query-search.md) |
 | `impact`, `deps`, `dependents`, `path`, `region`, `order`, `trace`, `cycle`, `community`, `callers`, `callees`, `critical`, `top` | [Walks and rankings](query-walks.md) |
-| `reach`, `why`, `hubs`, `bundle`, `hot`, a minified frame | [What loads and what it costs](query-loads.md) |
+| `evidence`, `reach`, `why`, `hubs`, `bundle`, `hot`, a minified frame | [What loads and what it costs](query-loads.md) |
 | Several questions in one load; asking from the viewer, the library, MCP or the channel | [Where to ask](query-surfaces.md) |
 | Pointing at nodes in a reply · the wiki through `reply wiki` or the channel | [Chat](chat.md) · [wiki operations](wiki.md#operations) |
 
@@ -20,14 +20,14 @@ Every import records its kind (`static-import`, `type-import`, `dynamic-import`,
 
 | Flag | Walks |
 |---|---|
-| `--runtime` | Imports that run: drops type-only imports (`import type`, `export type`, an import TypeScript elides). In JS/TS and Python a call alone loads nothing, so only import pairs; where a language binds at compile time (Go files of one package, C# and Scala namespaces, Java, Rust, C) a resolved call is a dependency too, so its call pairs stay as `compile`. `top`, `cycle` and `critical points` measure again over these edges |
-| `--eager` | Imports that run while the importer loads: also drops `import()` and Python imports inside functions. What loads at startup |
+| `--runtime` | Modeled runtime edges. Drops type-only imports (`import type`, `export type`, an import TypeScript elides). In JS/TS and Python a call alone loads nothing, so only import pairs; where a language binds at compile time (Go files of one package, C# and Scala namespaces, Java, Rust, C) a resolved call is a dependency too, so its call pairs stay as `compile`. `top`, `cycle` and `critical points` measure again over these edges |
+| `--eager` | Modeled startup edges. Also drops `import()` and Python imports inside functions. What loads at startup |
 | `--count` | The count only (`count`), rows left out |
 | `--group dir\|dir:N\|chunk\|package\|depth` | One row per group with its `count` and `bytes`: `dependents util.ts depth all --group dir:2` |
 
 An import whose load the graph cannot establish (a parser fallback, a value import used only as a type, an import between chunks from an engine that did not record its kind) counts as loading; `reach` lists each as `unsettled`.
 
-Ranked answers (`top`, `hubs`, `critical`, `hot`) select the best 20 rows unless given a count or `all`; the summary names the form that selects every row. This selection is independent of delivery pages. `search` selects every matched row and continues through them automatically; `--all` is still accepted but is not needed to reach the remaining matches.
+`overview` selects five multi-file communities by default. Other ranked answers (`top`, `hubs`, `critical`, `hot`) select the best 20 rows unless given a count or `all`; the summary names the form that selects every row. This selection is independent of delivery pages. `search` selects every matched row and continues through them automatically; `--all` is still accepted but is not needed to reach the remaining matches.
 
 ## Delivery pages
 

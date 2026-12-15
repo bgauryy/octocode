@@ -42,6 +42,12 @@ fn a_content_preview_states_its_plan_and_sends_nothing() {
             "questions": {"keep": {"type": "noul", "instructions": "Is the entry fine?"}}
         });
         let preview = previewed(&reader, &query);
+        let notice = preview["redaction"].as_str().unwrap();
+        assert!(notice.contains("secret"));
+        assert!(
+            !notice.contains("unresolved") && !notice.contains("pixels"),
+            "{notice}"
+        );
         let planned = preview["requestsPlanned"].as_u64().expect("planned");
         let ceiling = preview["requestsCeiling"].as_u64().expect("ceiling");
         let tokens = preview["inputTokensAtMost"].as_u64().expect("tokens");
@@ -92,4 +98,77 @@ fn a_preview_without_captured_text_states_no_plan() {
     assert!(preview.get("requestsPlanned").is_none(), "{preview:#}");
     assert!(preview.get("inputTokensAtMost").is_none(), "{preview:#}");
     assert_eq!(preview["requestsCeiling"], 4, "{preview:#}");
+    let notice = preview["redaction"].as_str().unwrap();
+    assert!(
+        notice.contains("unresolved") && notice.contains("pixels"),
+        "{notice}"
+    );
+}
+
+/// A source that is fetched only when the call runs has no price to preview:
+/// the preview says so and names `maxRequests`, the input that bounds it; a
+/// priced preview carries no such note.
+#[test]
+fn an_unpriced_remote_source_preview_names_what_bounds_its_cost() {
+    let provider = Transient::start();
+    let reader = Judging {
+        evaluator: provider.evaluator(1),
+        handle: provider.executor.handle().clone(),
+    };
+    let preview_of = |source: Value, max: Option<u64>| {
+        let mut query = json!({
+            "operation": "evaluate",
+            "source": source,
+            "questions": {"k": {"type": "noul", "instructions": "Is it fine?"}}
+        });
+        if let Some(max) = max {
+            query["maxRequests"] = json!(max);
+        }
+        match super::super::super::preview::row(
+            &reader.evaluator,
+            &row(&query),
+            &reader,
+            &context(),
+        ) {
+            RowOutcome::Preview(out) => {
+                // The note is a warning of the row; `redaction` says only how
+                // selected text is handled.
+                let redaction = out["preview"]["redaction"].as_str().unwrap();
+                assert!(!redaction.contains("No price"), "{redaction}");
+                let warnings = out["warnings"].as_array().expect("a price warning");
+                assert_eq!(warnings.len(), 1, "{out:#}");
+                warnings[0].as_str().unwrap().to_owned()
+            }
+            _ => panic!("a preview"),
+        }
+    };
+    for source in [
+        json!({"url": "https://example.com/page"}),
+        json!({"tool": "ghSearchCode", "query": {"keywords": ["x"], "owner": "o", "repo": "r"}}),
+    ] {
+        let note = preview_of(source.clone(), None);
+        assert!(
+            note.contains("No price") && note.contains("maxRequests"),
+            "{note}"
+        );
+        let note = preview_of(source, Some(3));
+        assert!(note.contains("at most 3 requests"), "{note}");
+    }
+    let content = json!({
+        "operation": "evaluate", "content": "text",
+        "questions": {"k": {"type": "noul", "instructions": "Is it fine?"}}
+    });
+    let RowOutcome::Preview(priced) =
+        super::super::super::preview::row(&reader.evaluator, &row(&content), &reader, &context())
+    else {
+        panic!("a preview");
+    };
+    assert!(priced.get("warnings").is_none(), "{priced}");
+    assert!(
+        !priced["preview"]["redaction"]
+            .as_str()
+            .unwrap()
+            .contains("No price"),
+        "{priced}"
+    );
 }

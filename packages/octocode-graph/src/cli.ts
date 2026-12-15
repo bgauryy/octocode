@@ -9,10 +9,14 @@ import type { ManifestProvider } from './enrich.ts';
 
 // Saved-graph commands, each one line of help; the runtime ones run their entry under src/runtime/commands.
 const COMMANDS = {
+  tools:
+    'Discover the saved MCP commands and examples. Use tools --help --json for the catalog.',
+  session:
+    'Run graphBuild and graphQuery on one worker, one JSON request per line',
   build:
     'Build a stitched graph of a file or directory into a new result directory',
   query:
-    'Ask a saved graph: search, about, callers, impact, path, cycle, critical, region, top…',
+    'Ask a saved graph: overview, search, about, callers, impact, path, cycle, critical, region, top…',
   refresh:
     'Update a saved graph after edits (rebuilds changed snapshot context); keeps previous.json',
   diff: 'Compare two saved graphs, or a refresh with the graph it replaced: review findings first',
@@ -28,6 +32,8 @@ const COMMANDS = {
   preflight:
     'Report what can run here (engine, language servers) and how to enable the rest',
   html: 'Export a saved run as one offline HTML page',
+  capture:
+    'Run a trusted local Node entry with V8 coverage, CPU or heap profiling and enrich a separate graph',
   enrich:
     'Add provider evidence (coverage, traces, control flow, SCIP, bundler metafiles, CPU and heap profiles) to a data.json',
   locate:
@@ -43,9 +49,12 @@ const COMMANDS = {
 // Arguments of the commands this module runs itself; graphCli prefixes the invocation that works here.
 const usage = {
   html: ['html <saved-run> <new.html>'],
+  capture: [
+    'capture <saved-run> --out <new-dir> [--mode coverage|cpu|heap] [--workload <name>] [--stacks] [--comparison-key <key>] [--revision <rev>] [--timeout-ms N] -- <node-entry> [args...]',
+  ],
   enrich: [
     'enrich <data.json> <manifest.json> <new-data.json>',
-    'enrich --manifest-from <data.json> <new-manifest.json> --revision <rev> (--provider <format> <file> [--test-id <id>] [--workload <name>] [--source-root <dir>] [--working-directory <dir>] [--module-file <file>])...',
+    'enrich --manifest-from <data.json> <new-manifest.json> --revision <rev> (--provider <format> <file> [--test-id <id>] [--workload <name>] [--stacks] [--comparison-key <key>] [--source-root <dir>] [--working-directory <dir>] [--module-file <file>])...',
   ],
 } as const;
 const usageOf = (topic: keyof typeof usage) =>
@@ -108,8 +117,16 @@ async function runInProcess(
 
 export async function runGraphCli(args: readonly string[]): Promise<number> {
   const topic = args[0] === 'help' ? args[1] : args[0];
+  if (topic === 'tools' || topic?.endsWith('_graph')) {
+    const { runToolCli } = await import('./runtime/tool-cli.ts');
+    if (topic === 'tools')
+      return runToolCli(['--help', ...args.slice(args[0] === 'help' ? 2 : 1)]);
+    return runToolCli(
+      args[0] === 'help' ? [topic, '--help', ...args.slice(2)] : args
+    );
+  }
   if (runtimeCommands.has(topic)) {
-    if (topic === 'mcp' || topic === 'channel') {
+    if (topic === 'mcp' || topic === 'channel' || topic === 'session') {
       if (
         args[0] === 'help' ||
         args.includes('--help') ||
@@ -118,6 +135,11 @@ export async function runGraphCli(args: readonly string[]): Promise<number> {
         process.stdout.write(
           `Usage: ${graphCli(topic)}\n  ${COMMANDS[topic]}\n`
         );
+        if (topic === 'session') {
+          process.stdout.write(
+            '  {"tool":"graphQuery","input":{"queries":[{"path":".","operation":"stats"}]}}\n  Read one reply per nonblank line. Send next.tool and next.input to continue. Close stdin to exit.\n'
+          );
+        }
         return 0;
       }
       const extra = args.slice(1);
@@ -126,6 +148,11 @@ export async function runGraphCli(args: readonly string[]): Promise<number> {
           `octocode-graph ${topic}: unexpected argument ${extra[0]}\nUsage: ${graphCli(topic)}\n`
         );
         return 2;
+      }
+      if (topic === 'session') {
+        const { graphSession } = await import('./runtime/session.ts');
+        await graphSession();
+        return 0;
       }
       const { serve } = await import('./runtime/mcp-server.ts');
       await serve(topic, { exitOnClose: false });
@@ -141,11 +168,18 @@ export async function runGraphCli(args: readonly string[]): Promise<number> {
     ]);
   }
   if (
-    (topic === 'html' || topic === 'enrich') &&
+    (topic === 'html' || topic === 'enrich' || topic === 'capture') &&
     args.length === 2 &&
     (args[0] === 'help' || args[1] === '--help' || args[1] === '-h')
   ) {
     process.stdout.write(`${usageOf(topic)}\n`);
+    return 0;
+  }
+  if (args[0] === 'capture') {
+    const { capture } = await import('./runtime/capture.ts');
+    process.stdout.write(
+      `${JSON.stringify(await capture(args.slice(1), usageOf('capture')))}\n`
+    );
     return 0;
   }
   if (args[0] === 'html') {
@@ -250,6 +284,7 @@ function usageError(message: string) {
 const PROVIDER_OPTIONS = {
   '--test-id': 'testId',
   '--workload': 'workload',
+  '--comparison-key': 'comparisonKey',
   '--source-root': 'sourceRoot',
   '--working-directory': 'workingDirectory',
   '--module-file': 'moduleFile',
@@ -281,6 +316,10 @@ async function writeManifestCli(args: readonly string[]): Promise<number> {
         return fail('--provider needs a format and a file');
       providers.push({ format: value, file });
       i += 2;
+    } else if (flag === '--stacks') {
+      const provider = providers.at(-1);
+      if (!provider) return fail('--stacks belongs to a --provider before it');
+      provider.stacks = true;
     } else if (Object.hasOwn(PROVIDER_OPTIONS, flag)) {
       const provider = providers.at(-1);
       if (!provider) return fail(`${flag} belongs to a --provider before it`);

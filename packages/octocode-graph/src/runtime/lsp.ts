@@ -6,8 +6,15 @@
 // workspace: 4,961 callers probes took 8,076 s of call time, 6,331 callees probes 1,067 s).
 // Each batch streams confirmed, new and unanswered relationships.
 import { existsSync } from 'node:fs';
+import { isCallableKind } from '../graph-model.ts';
 import { relative, resolve, join } from 'node:path';
-import { errorMessage, isInteger, pool, nativeWorkspaceRoot } from './lib.ts';
+import {
+  errorMessage,
+  isInteger,
+  isRecord,
+  pool,
+  nativeWorkspaceRoot,
+} from './lib.ts';
 import { continuations, pagedTool, readResponse } from './tools.ts';
 import type { ToolData, ToolResult } from './tools.ts';
 import type { ProbeCache, RawCallee } from './graph-cache.ts';
@@ -44,8 +51,59 @@ export type LspData = ToolData & {
   category?: string;
   reason?: string;
   resolvedSymbol?: { lineDeviation?: unknown };
-  files?: { path: string; matches?: LspMatch[] }[];
+  files?: { path: string; matches?: (string | LspMatch)[] }[];
 };
+
+// lspSearch emits a span string when the native call row round-trips, and an
+// object otherwise. Read only the declaration identity and call sites used by
+// the graph. The file grouping names the caller, the path tag the callee.
+export function lspMatch(row: string | LspMatch): LspMatch | null {
+  if (typeof row !== 'string') return row;
+  // Definition and reference hits carry a line gutter, not a call span.
+  const hit = /^(\d+):/.exec(row);
+  if (hit) return { line: Number(hit[1]) };
+  const span = /^(\d+)-(\d+):(\S+) (.+?) \((?=path |at |more )(.+)\)$/.exec(
+    row
+  );
+  if (!span) return null;
+  const [, start, end, kind, symbolName, tags] = span;
+  const line = Number(start),
+    endLine = Number(end);
+  if (
+    !Number.isSafeInteger(line) ||
+    !Number.isSafeInteger(endLine) ||
+    line < 1 ||
+    endLine < line
+  )
+    return null;
+  const match: NamedMatch = { line, endLine, kind, symbolName };
+  // The final JSON may itself contain tag-like text.
+  const more = /(?:^|, )more (\{.*\})$/.exec(tags);
+  if (more) {
+    let extra: unknown;
+    try {
+      extra = JSON.parse(more[1]);
+    } catch {
+      return null;
+    }
+    if (!isRecord(extra)) return null;
+    if (Array.isArray(extra.sites)) {
+      if (!extra.sites.every(site => isRecord(site) && isInteger(site.line)))
+        return null;
+      match.sites = extra.sites.map(site => ({ line: site.line }));
+    }
+  }
+  const fields = more ? tags.slice(0, more.index) : tags;
+  for (const tag of fields.split(/, (?=at |through |via |source )/)) {
+    if (tag.startsWith('path ')) match.path = tag.slice(5);
+    if (tag.startsWith('at ')) {
+      const sites = tag.slice(3).split('|');
+      if (!sites.every(site => /^\d+(?::\d+)?$/.test(site))) return null;
+      match.sites = sites.map(site => ({ line: Number.parseInt(site, 10) }));
+    }
+  }
+  return match.sites ? match : null;
+}
 
 /** A declaration probed for its callees: one with a line. */
 type Probe = Declaration & { line: number };
@@ -75,7 +133,8 @@ interface CalleeAnswer {
 
 /** The server's answer before the graph's declarations place it: incomplete (why), or every definition it named. */
 type RawAnswer =
-  { unanswered: string[] } | { callees: RawCallee[]; withheld: boolean };
+  | { unanswered: string[] }
+  | { callees: RawCallee[]; withheld: boolean; unreadable: boolean };
 
 /** Definition lines by `file#name`: the declaration id at each line, null where two declarations share it. */
 type Definitions = Map<string, Map<number, string | null>>;
@@ -125,17 +184,23 @@ function rawCallees(rowPages: ToolResult[], base: string): RawAnswer {
   }
   // Past the check above, a partial answer's one reason is locationsWithheld.
   const callees: RawCallee[] = [];
+  let unreadable = false;
   for (const d of rows)
     for (const group of d.files ?? [])
-      for (const match of group.matches ?? [])
-        if (isNamedAt(match))
-          callees.push({
-            path: resolve(base, match.path ?? group.path),
-            symbolName: match.symbolName,
-            line: match.line,
-            sites: match.sites ?? [],
-          });
-  return { callees, withheld: partial };
+      for (const row of group.matches ?? []) {
+        const match = lspMatch(row);
+        if (!match || !isNamedAt(match)) {
+          unreadable = true;
+          continue;
+        }
+        callees.push({
+          path: resolve(base, match.path ?? group.path),
+          symbolName: match.symbolName,
+          line: match.line,
+          sites: match.sites ?? [],
+        });
+      }
+  return { callees, withheld: partial, unreadable };
 }
 
 // The definitions an answer named, placed on the graph's declarations by file, name and line.
@@ -180,11 +245,14 @@ function calleesOf(
 ): CalleeAnswer {
   const raw = rawCallees(rowPages, base);
   if ('unanswered' in raw) return raw;
-  return {
-    ...placeCallees(raw, root, definitions),
-    // Only a complete answer is kept: withheld locations depend on the read policy of the run.
-    ...(!raw.withheld && { raw: raw.callees }),
-  };
+  const placed = placeCallees(raw, root, definitions);
+  if (raw.unreadable)
+    return {
+      ...placed,
+      unanswered: [...(placed.unanswered ?? []), 'unreadableCallee'],
+    };
+  // Only complete answers can be reused under the same binding context.
+  return raw.withheld ? placed : { ...placed, raw: raw.callees };
 }
 
 // The language a package manifest's own server reads (the languages lspSearch serves).
@@ -541,7 +609,7 @@ export async function lspPhase(
   const probe = [...symbols.values()].filter(
     (s): s is Probe =>
       isInteger(s.line) &&
-      ['function', 'method', 'constructor'].includes(s.kind) &&
+      isCallableKind(s.kind) &&
       (mode === 'all' ||
         hubs.has(s.file) ||
         cross.has(s.id) ||
@@ -628,18 +696,16 @@ export async function lspPhase(
     const r = applyCarried(D, carried, index, stats);
     publish(r.update, r.added);
   } else if (ambiguous && !known.size) publish([], []);
-  if (known.size) {
+  function applyAnswers(
+    answers: Iterable<[Probe, CalleeAnswer]>,
+    cached: boolean
+  ) {
     const update: LspEvent['update'] = [],
       added: CallEdge[] = [];
-    for (const x of unique) {
-      const callees = known.get(x.id);
-      if (!callees) continue;
-      stats.cached++;
-      const answer = placeCallees(
-        { callees, withheld: false },
-        root,
-        index.definitions
-      );
+    for (const [x, answer] of answers) {
+      if (cached) stats.cached++;
+      else stats.probed++;
+      if (answer.withheld) stats.withheld++;
       if (answer.unanswered) {
         stats.unanswered.push({
           id: x.id,
@@ -655,11 +721,24 @@ export async function lspPhase(
         stats.resolved++;
         markProbed(D, index, x);
       }
+      if (answer.raw) cache?.store(x, answer.raw);
       const r = applyCallees(D, x, answer, index, stats);
       update.push(...r.update);
       added.push(...r.added);
     }
     publish(update, added);
+  }
+  if (known.size) {
+    const answers: [Probe, CalleeAnswer][] = [];
+    for (const x of unique) {
+      const callees = known.get(x.id);
+      if (callees)
+        answers.push([
+          x,
+          placeCallees({ callees, withheld: false }, root, index.definitions),
+        ]);
+    }
+    applyAnswers(answers, true);
   }
   // Half the cores: the language server bounds throughput (measured on 3,516 Rust files: 154 s with 6 workers,
   // 164 s with 12), and the rest stay for the server itself.
@@ -683,32 +762,7 @@ export async function lspPhase(
           { unanswered: [`callFailed: ${errorMessage(error).split('\n')[0]}`] },
         ])
     );
-    const update: LspEvent['update'] = [],
-      added: CallEdge[] = [];
-    for (const [x, answer] of answers) {
-      stats.probed++;
-      if (answer.withheld) stats.withheld++;
-      if (answer.unanswered) {
-        stats.unanswered.push({
-          id: x.id,
-          file: x.file,
-          symbol: x.name,
-          line: x.line,
-          reasons: answer.unanswered,
-          ...(answer.ambiguous && { ambiguousDefinitions: answer.ambiguous }),
-        });
-        if (!answer.callees?.size) continue;
-        stats.partialWithMatches++;
-      } else {
-        stats.resolved++;
-        markProbed(D, index, x);
-      }
-      if (answer.raw) cache?.store(x, answer.raw);
-      const r = applyCallees(D, x, answer, index, stats);
-      update.push(...r.update);
-      added.push(...r.added);
-    }
-    publish(update, added);
+    applyAnswers(answers, false);
   });
   await cache?.flush();
   D.coverage.calls = D.calls.length;

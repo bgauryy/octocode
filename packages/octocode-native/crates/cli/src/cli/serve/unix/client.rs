@@ -88,7 +88,7 @@ pub(in crate::cli) async fn call(
     loaded: &mut Option<octocode_runtime_base::config::ConfigInput>,
 ) -> Option<u8> {
     let remote = Remote::resolve_cli(loaded, mode.json)?;
-    match remote.call_cli(tool, input, mode.json, true).await? {
+    match remote.call_cli(tool, input, mode, true).await? {
         Answered::Printed(printed) => Some((*printed).print()),
         Answered::Exit(code) => Some(code),
     }
@@ -104,9 +104,10 @@ impl Remote {
         &self,
         tool: &str,
         input: &Value,
-        json_out: bool,
+        mode: crate::cli::OutputMode,
         warn: bool,
     ) -> Option<Answered> {
+        let json_out = mode.json;
         let (socket, identity) = self.current_route()?;
         let target = &self.target;
         let request = Request {
@@ -119,7 +120,7 @@ impl Remote {
             process: &target.process,
             surface: Surface::Cli,
         };
-        let req_line = request.line();
+        let req_line = request.line_with_lean(mode.lean);
         // An in-process call prints its configuration warnings at start.
         let warn = || {
             if warn {
@@ -604,7 +605,7 @@ impl Remote {
 
 /// Fast-path MCP reply line decoder: extracts raw JSON payloads without
 /// `serde_json::Value` tree parsing or re-serialization, falling back to
-/// `Value` parsing for text-format replies, `mcpError`, or `fallback`.
+/// `Value` parsing for other key orders, `mcpError`, or `fallback`.
 fn mcp_answer_from_line(line: &str) -> Result<Option<Warm>, Failed> {
     let trimmed = line.trim_end_matches(['\r', '\n']);
     if let Some(rest) = trimmed
@@ -638,10 +639,7 @@ fn mcp_answer_from_line(line: &str) -> Result<Option<Warm>, Failed> {
 fn mcp_answer(reply: &Value) -> Option<Warm> {
     if let Some(result) = reply.get(MCP) {
         let is_error = result.get("isError")?.as_bool()?;
-        let text = match result.get("text").and_then(Value::as_str) {
-            Some(text) => text.to_owned(),
-            None => serde_json::to_string(result.get("raw")?).ok()?,
-        };
+        let text = serde_json::to_string(result.get("raw")?).ok()?;
         return Some(Warm::Answered(McpResult { text, is_error }));
     }
     let error = reply.get(MCP_ERROR)?;
@@ -685,7 +683,11 @@ pub(super) struct Request<'a> {
 impl Request<'_> {
     /// The request as its one line.
     pub(super) fn line(&self) -> String {
-        request_line(&json!({
+        self.line_with_lean(false)
+    }
+
+    fn line_with_lean(&self, lean: bool) -> String {
+        let mut message = json!({
             "tool": self.tool,
             "input": self.input,
             "json": self.json_out,
@@ -694,7 +696,11 @@ impl Request<'_> {
             "identity": self.identity,
             "process": self.process,
             "surface": self.surface.as_str(),
-        }))
+        });
+        if lean {
+            message["lean"] = Value::Bool(true);
+        }
+        request_line(&message)
     }
 }
 

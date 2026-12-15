@@ -380,25 +380,21 @@ const FIND_PULL_REQUEST: &str = "findPullRequest";
 /// checks: a message may still mention other pull requests in prose
 /// ("submitted as part of PR #2483"), which say nothing of the one that
 /// holds the commit.
-pub(in crate::gh_get_history_item) const NO_PULL_REQUEST_NAMED: &str = "Message states no pull request of its own: related[] searches pull requests by this SHA; none found means GitHub links none.";
+pub(in crate::gh_get_history_item) const NO_PULL_REQUEST_NAMED: &str =
+    "No clear PR in message. related[] searches by SHA. A miss is inconclusive.";
 
-/// [`NO_PULL_REQUEST_NAMED`] for `message`, naming the same-repository
-/// references it makes in prose ([`mentioned_numbers`]): each may be an
-/// issue or another pull request, never stated as the commit's own.
+/// Keep prose references separate from evidence of association.
 fn no_pull_request_named(message: &str) -> String {
     let mentioned = mentioned_numbers(message);
     if mentioned.is_empty() {
         return NO_PULL_REQUEST_NAMED.to_owned();
     }
-    let (own, search) = NO_PULL_REQUEST_NAMED
-        .split_once(": ")
-        .unwrap_or((NO_PULL_REQUEST_NAMED, ""));
     let listed = mentioned
         .iter()
         .map(|number| format!("#{number}"))
         .collect::<Vec<_>>()
         .join(", ");
-    format!("{own}; the {listed} it mentions may be an issue or another pull request: {search}")
+    format!("{NO_PULL_REQUEST_NAMED} Unconfirmed issue or PR references: {listed}.")
 }
 
 /// The same-repository references a message makes, in order, once each, in

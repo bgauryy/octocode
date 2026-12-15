@@ -94,6 +94,37 @@ async fn a_spent_quota_waits_for_the_reset_and_a_covered_one_does_not() {
     );
 }
 
+/// A code search held for the reported quota discloses the wait as quota
+/// pacing: it is latency the provider did not cause, not routine spacing.
+#[tokio::test]
+async fn a_search_held_for_the_spent_quota_discloses_the_wait() {
+    let server = MockServer::builder().start().await;
+    let reset = epoch_secs() + 2;
+    let answers = Sequence::new(vec![answer(0, reset), answer(9, reset + 60)]);
+    Mock::given(method("GET"))
+        .and(path("/api/v3/search/code"))
+        .respond_with(answers)
+        .mount(&server)
+        .await;
+    let budget = Arc::new(GitHubBudget::with_config(ExecutorConfig::octokit()));
+    let (transport, _) = executor_transport(&server, budget, short_retry());
+    let first = with_token("t", Duration::from_secs(30), 1 << 20);
+    search(&transport, &first).await.expect("first");
+    assert!(
+        first.client_waits().is_empty(),
+        "the first start waits for nothing"
+    );
+    let held = with_token("t", Duration::from_secs(30), 1 << 20);
+    search(&transport, &held).await.expect("held");
+    let waits = held.client_waits();
+    assert!(
+        waits
+            .iter()
+            .any(|wait| wait.kind == crate::ClientWaitKind::QuotaPacing && wait.ms >= 500),
+        "{waits:?}"
+    );
+}
+
 /// A reset past the request's own deadline is refused at once, with the wait
 /// as `retryAfter`, and nothing is sent; a longer deadline waits instead.
 #[tokio::test]

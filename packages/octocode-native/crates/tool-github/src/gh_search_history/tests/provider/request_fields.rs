@@ -164,7 +164,7 @@ async fn an_absent_picked_key_is_named_once() {
         data["warnings"],
         json_fixture(
             r#"[
-                "No row has committer; these rows have: committedAt, messageHeadline, author."
+                "No row has committer; other fields to pick: committedAt, messageHeadline, author."
             ]"#
         ),
         "{data}"

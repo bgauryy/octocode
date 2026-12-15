@@ -318,6 +318,11 @@ impl Scouted {
         self.units.iter().map(|part| part.lines).collect()
     }
 
+    /// Count actual selected lines, excluding gaps between requested ranges.
+    pub(super) fn preview_scope(&self) -> Value {
+        json!({"lines": self.lines.len(), "sections": self.units.len()})
+    }
+
     /// The units as the judge takes them.
     fn sent(&self) -> Vec<Option<Sent<'_>>> {
         self.units
@@ -519,6 +524,12 @@ pub(super) fn judge(
             )],
         );
     }
+    if choice_without_support(&output) {
+        octocode_runtime_base::response::paging::push_warnings(
+            &mut output,
+            ["A choice comes from a part with no high noul. Check the label in the part that supports your question before relying on it.".to_owned()],
+        );
+    }
     if let Some(captured) = captured {
         read_bands(
             &mut output,
@@ -540,6 +551,29 @@ pub(super) fn judge(
             price: Some(price),
         }),
     }))
+}
+
+/// A choice and its evidence question are independent, so never rewrite
+/// a label. Flag a mismatch only when no yes supports its winning part.
+fn choice_without_support(output: &Value) -> bool {
+    let Some(answers) = output["answers"].as_object() else {
+        return false;
+    };
+    if !answers.values().any(|answer| answer["noul"].is_number()) {
+        return false;
+    }
+    answers.values().any(|answer| {
+        answer["choice"].is_string()
+            && answer["lines"].is_object()
+            && output["sections"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|part| {
+                    part["target"]["lines"] == answer["lines"]
+                        && combined::top_noul(part) < combined::YES
+                })
+    })
 }
 
 /// A text judged as one unit is answered as a text judged whole: its one
@@ -711,6 +745,7 @@ fn judge_units(
                     output_tokens: spend.output_tokens,
                     calls: spend.calls,
                     request_ids: spend.request_ids,
+                    reused_after: spend.reused_after,
                 }),
         );
         // Splitting a refusal never sends past the row's ceiling: what it

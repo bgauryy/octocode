@@ -119,6 +119,9 @@ pub struct ToolRuntime {
     /// Provider answers kept across calls and, when persistent, processes;
     /// none with caching off (`storage.cache`).
     provider_answers: Option<Arc<octocode_providers::saved_answers::KeptAnswers>>,
+    /// What this runtime asked its providers and answered from saved answers
+    /// (the CLI's `--stats`); never part of a reply.
+    provider_stats: octocode_io::stats::ProviderStats,
     lsp_pool: Arc<octocode_lsp::pool::LspClientPool>,
     /// Whether this runtime created [`Self::lsp_pool`]: only its creator
     /// stops the servers on close; a runtime given a shared pool leaves them
@@ -166,6 +169,12 @@ impl ToolRuntime {
     pub fn config(&self) -> &ConfigOutput {
         &self.config
     }
+    /// The requests this runtime's providers sent and the reads they
+    /// answered from saved answers so far.
+    #[must_use]
+    pub fn provider_stats(&self) -> &octocode_io::stats::ProviderStats {
+        &self.provider_stats
+    }
     pub fn begin_close(&self) {
         self.requests.begin_close();
     }
@@ -206,6 +215,7 @@ impl ToolRuntime {
             security: Arc::clone(&self.security),
             github_services: Arc::clone(&self.github_services),
             provider_answers: self.provider_answers.clone(),
+            provider_stats: self.provider_stats.clone(),
             lsp_pool: Arc::clone(&self.lsp_pool),
             owns_lsp_pool: self.owns_lsp_pool,
             page_replays: Arc::clone(&self.page_replays),

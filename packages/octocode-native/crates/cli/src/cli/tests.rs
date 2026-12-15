@@ -412,6 +412,8 @@ fn tool_input_reads_a_file_and_rejects_bad_json() {
         input: Some(path),
         content_stdin: false,
         all_pages: false,
+        lean: false,
+        stats: false,
     };
     assert_eq!(
         super::tool_call::tool_input("localSearch", &args),
@@ -422,6 +424,8 @@ fn tool_input_reads_a_file_and_rejects_bad_json() {
         input: None,
         content_stdin: false,
         all_pages: false,
+        lean: false,
+        stats: false,
     };
     assert!(
         super::tool_call::tool_input("localSearch", &bad)
@@ -432,6 +436,8 @@ fn tool_input_reads_a_file_and_rejects_bad_json() {
         input: None,
         content_stdin: false,
         all_pages: false,
+        lean: false,
+        stats: false,
     };
     assert!(
         super::tool_call::tool_input("localSearch", &missing)
@@ -455,6 +461,8 @@ fn a_text_query_tool_takes_its_command_line_as_the_query() {
             input: None,
             content_stdin: false,
             all_pages: false,
+            lean: false,
+            stats: false,
         };
         super::tool_call::tool_input(tool, &args)
     };
@@ -476,6 +484,8 @@ fn a_missing_query_names_the_cli_that_serves_the_tool() {
         input: None,
         content_stdin: false,
         all_pages: false,
+        lean: false,
+        stats: false,
     };
     for (tool, cli) in [
         ("localSearch", "octocode-mcp"),
@@ -528,6 +538,8 @@ fn content_from_stdin_fills_exactly_one_row_that_names_no_input() {
         input: Some("-".into()),
         content_stdin: true,
         all_pages: false,
+        lean: false,
+        stats: false,
     };
     assert!(tool_input("clasify", &both).is_err_and(|e| e.contains("both read stdin")));
 }

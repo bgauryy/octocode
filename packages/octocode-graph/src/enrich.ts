@@ -24,6 +24,8 @@ export interface ManifestProvider {
   file: string;
   testId?: string;
   workload?: string;
+  stacks?: boolean;
+  comparisonKey?: string;
   sourceRoot?: string;
   workingDirectory?: string;
   moduleFile?: string;
@@ -37,36 +39,44 @@ export interface ManifestProvider {
 export async function writeManifest(
   baseFile: string,
   manifestFile: string,
+  options: { revision: string; providers: ManifestProvider[] }
+) {
+  const bytes = await readFile(baseFile);
+  readExport(bytes);
+  return writePinnedManifest(hash(bytes), manifestFile, options);
+}
+
+// Capture already read and pinned the export before running any code. The importer
+// checks this digest again against the bytes it actually enriches.
+export async function writePinnedManifest(
+  baseSha256: string,
+  manifestFile: string,
   { revision, providers }: { revision: string; providers: ManifestProvider[] }
 ) {
   const at = dirname(resolve(manifestFile));
   const path = (file: string) =>
     relative(at, resolve(file)).split(sep).join('/');
-  const bytes = await readFile(baseFile);
-  readExport(bytes);
-  const manifest = {
-    revision: string(revision, 'revision'),
-    baseSha256: hash(bytes),
-    providers: await Promise.all(
-      providers.map(async ({ format, file, moduleFile, ...options }) => {
-        if (!Object.hasOwn(adapters, format))
-          throw new Error(
-            `Unsupported provider ${format}: one of ${Object.keys(adapters).join(', ')}`
-          );
-        return {
-          format,
-          file: path(file),
-          sha256: hash(await readFile(file)),
-          revision,
-          ...options,
-          ...(moduleFile && {
-            moduleFile: path(moduleFile),
-            moduleSha256: hash(await readFile(moduleFile)),
-          }),
-        };
-      })
-    ),
-  };
+  const records = [];
+  string(revision, 'revision');
+  // One file at a time. A worker per test can leave many simultaneous coverage artifacts.
+  for (const { format, file, moduleFile, ...options } of providers) {
+    if (!Object.hasOwn(adapters, format))
+      throw new Error(
+        `Unsupported provider ${format}: one of ${Object.keys(adapters).join(', ')}`
+      );
+    records.push({
+      format,
+      file: path(file),
+      sha256: hash(await readFile(file)),
+      revision,
+      ...options,
+      ...(moduleFile && {
+        moduleFile: path(moduleFile),
+        moduleSha256: hash(await readFile(moduleFile)),
+      }),
+    });
+  }
+  const manifest = { revision, baseSha256, providers: records };
   await writeNewFile(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
   return manifest;
 }
@@ -77,6 +87,15 @@ export async function enrichExport(
   manifestFile: string,
   outputFile: string
 ) {
+  await materializeExport(baseFile, manifestFile, outputFile);
+}
+
+// Return only provider metadata so the capture CLI can report mapping gaps without reading the export again.
+export async function materializeExport(
+  baseFile: string,
+  manifestFile: string,
+  outputFile: string
+): Promise<Record<string, unknown>[]> {
   const bytes = await readFile(baseFile);
   const manifest = record(JSON.parse(await readFile(manifestFile, 'utf8')));
   const revision = string(manifest.revision, 'revision');
@@ -102,6 +121,15 @@ export async function enrichExport(
     const optional = (field: string) =>
       p[field] === undefined ? undefined : string(p[field], field);
     const workload = optional('workload');
+    const comparisonKey = optional('comparisonKey');
+    if (p.stacks !== undefined && typeof p.stacks !== 'boolean')
+      throw new Error('stacks must be boolean');
+    if (
+      (p.stacks || comparisonKey) &&
+      format !== 'cpuprofile' &&
+      format !== 'heapprofile'
+    )
+      throw new Error('Stack evidence needs a CPU or heap profile');
     const testId = optional('testId');
     const workingDirectory = optional('workingDirectory');
     let moduleSha256: string | undefined;
@@ -118,6 +146,8 @@ export async function enrichExport(
       artifact: file,
       sourceRoot,
       workload,
+      stacks: p.stacks === true,
+      comparisonKey,
       testId,
       moduleSha256,
       workingDirectory,
@@ -139,6 +169,7 @@ export async function enrichExport(
       sha256: p.sha256,
       sourceRoot,
       workload,
+      comparisonKey,
       testId,
       ...(workingDirectory && { workingDirectory }),
       ...(moduleSha256 && { moduleSha256, moduleFile: p.moduleFile }),
@@ -154,4 +185,5 @@ export async function enrichExport(
     relations: edges,
   };
   await writeNewFile(outputFile, JSON.stringify(data));
+  return providers;
 }

@@ -86,3 +86,53 @@ mod owner_route;
 mod pages;
 mod rows;
 mod search;
+
+#[tokio::test]
+async fn uncertain_evidence_never_becomes_an_owner_total() {
+    use super::counts::owner_repositories;
+    use octocode_contract_types::KeptRepositories;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data":{"viewer":null,"repositoryOwner":{
+                "__typename":"User","any":{"totalCount":8},"public":{"totalCount":3}
+            }},
+            "errors":[{"message":"Viewer unavailable","path":["viewer","login"]}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let count = owner_repositories(
+        &one_shot_provider(&server),
+        "o",
+        KeptRepositories::Include,
+        &default_context(),
+    )
+    .await
+    .expect("optional count");
+    assert_eq!(count, None);
+}
+
+#[tokio::test]
+async fn uncertain_evidence_keeps_only_unaffected_search_counts() {
+    use super::counts::search_counts;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data":{"p0":{"repositoryCount":0},"p1":{"repositoryCount":7}},
+            "errors":[{"message":"Partial search","path":["p0","repositoryCount"]}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let counts = search_counts(
+        &one_shot_provider(&server),
+        vec!["foo".into(), "bar".into()],
+        &default_context(),
+    )
+    .await
+    .expect("optional counts");
+    assert_eq!(counts, [None, Some(7)]);
+}

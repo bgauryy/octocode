@@ -249,3 +249,33 @@ fn a_large_frame_keeps_its_place_in_the_connection_order() {
         let _server = server.await.expect("server");
     });
 }
+
+/// The first pull still has a live request ID when progress carries it
+/// past the base window. Its late error reaches the caller.
+#[test]
+fn opening_diagnostics_keep_the_original_pull_during_progress() {
+    paused(|clock| async move {
+        let path = TmpDir::new();
+        let file = path.0.join("lib.rs").to_string_lossy().into_owned();
+        let (client, mut reader, mut writer) =
+            client_with_fake_server_using(client_on(&clock, ts_config()), 64 * 1024).await;
+        let report = json!({"kind": "full", "items": [{"severity": 1, "message": "unknown"}]});
+        let window = 1_000;
+        let step = Duration::from_millis(u64::from(window) / 10);
+        let server = async {
+            let pull = read_client_frame(&mut reader).await;
+            assert_eq!(pull["method"], "textDocument/diagnostic");
+            for _ in 0..12 {
+                clock.sleep(step).await;
+                client.inner.progress.on_report();
+            }
+            send_server_frame(
+                &mut writer,
+                json!({"jsonrpc":"2.0","id":pull["id"],"result":report}),
+            )
+            .await;
+        };
+        let (found, ()) = tokio::join!(client.get_opening_diagnostics(file, window), server);
+        assert_eq!(found.expect("pull"), Some(report));
+    });
+}

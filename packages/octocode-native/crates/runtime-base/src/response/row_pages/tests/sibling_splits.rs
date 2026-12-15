@@ -5,6 +5,7 @@
 //! continue.
 use super::nested_continuation::{Join, continued_elements, declared_collections, merge};
 use super::part_metadata::parts;
+use super::required_text::walk_and_join;
 use crate::id::ToolId;
 use serde_json::{Value, json};
 
@@ -136,5 +137,58 @@ fn a_large_trailing_section_keeps_the_element_it_lies_in() {
         let mut shown = commits(&parts);
         shown.dedup();
         assert_eq!(shown.len(), 1, "budget {budget}: the commit arrives");
+    }
+}
+
+/// An advisory whose `references` split opens under a crowded head, so
+/// planning `references[0]` beside `contexts[0]` splits the sibling `credits`
+/// collection first: the second part of `credits` continues the enclosing
+/// advisory (`advisories[index]`), never `references[0]`, and subsequent
+/// `references` items packed into its tail append cleanly without colliding
+/// with `references[0]`.
+#[test]
+fn a_sibling_collection_split_under_a_crowded_head_keeps_the_enclosing_marker() {
+    let make_advisory = |id: usize, credits_len: usize, refs_len: usize| {
+        let credits: Vec<Value> = (0..credits_len)
+            .map(|n| json!({"login": format!("researcher-{id}-{n}"), "type": "FINDER"}))
+            .collect();
+        let references: Vec<Value> = (0..refs_len)
+            .map(|n| {
+                json!({
+                    "type": if n == 0 { "ADVISORY" } else { "WEB" },
+                    "url": format!("https://example.test/advisories/GHSA-0000-0000-{id:04}/ref/{n}")
+                })
+            })
+            .collect();
+        json!({
+            "id": format!("GHSA-0000-0000-{id:04}"),
+            "cves": [format!("CVE-2026-{id:04}")],
+            "database": "OSV",
+            "severity": "high",
+            "summary": format!("Prototype pollution in helper {id}"),
+            "details": "Affected versions allow property injection via path helpers. ".repeat(6),
+            "publishedAt": "2022-01-06T20:30:46Z",
+            "modifiedAt": "2025-09-29T21:12:31Z",
+            "affected": [{
+                "packageName": "lodash",
+                "ecosystem": "npm",
+                "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "4.17.21"}]}]
+            }],
+            "credits": credits,
+            "references": references,
+        })
+    };
+    let mut advisories: Vec<Value> = (0..7).map(|id| make_advisory(id, 1, 8)).collect();
+    advisories.push(make_advisory(7, 6, 30));
+    let data = json!({
+        "answer": "lodash@4.17.20 is affected: 8 known advisories.",
+        "affected": true,
+        "upgradeTo": "4.17.21",
+        "sources": [{"source": "osv", "status": "found"}, {"source": "github", "status": "found"}],
+        "advisories": advisories,
+    });
+    for budget in (1_200..=2_600).step_by(100) {
+        let (_parts, rebuilt) = walk_and_join(ToolId::SecurityCheck, &data, budget);
+        assert_eq!(rebuilt, data, "budget {budget}");
     }
 }

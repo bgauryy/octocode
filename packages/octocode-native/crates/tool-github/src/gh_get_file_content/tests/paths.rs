@@ -395,3 +395,33 @@ async fn a_listing_entry_given_as_a_path_leads_once_to_the_read_of_its_path() {
     );
     assert_eq!(failure.hints, vec![listing_entry_note("src/lib.rs")]);
 }
+
+#[tokio::test]
+async fn a_provider_gap_on_the_corrected_path_reports_the_rate_limit() {
+    let server = MockServer::builder().start().await;
+    mount_wrong_case(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/contents/src%2Flib.rs"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("retry-after", "120")
+                .set_body_json(json!({"message":"rate limited"})),
+        )
+        .mount(&server)
+        .await;
+    let provider = crate::gh_shared::test_support::one_shot_provider(&server);
+    let Err(failure) = run_default(
+        &provider,
+        json!({"owner":"a","repo":"b","path":"src/Lib.rs"}),
+    )
+    .await
+    else {
+        panic!("expected quota refusal");
+    };
+    assert_eq!(
+        failure.error.kind,
+        octocode_github::ProviderErrorKind::RateLimited,
+        "{}",
+        failure.message
+    );
+}

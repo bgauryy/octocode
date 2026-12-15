@@ -427,6 +427,42 @@ fn a_later_row_naming_only_a_stated_snapshot_prints_what_it_states() {
     }
 }
 
+/// A securityCheck batch as native sends it once an equal Scorecard is
+/// stated once (`pageContextFields.batchStatedOnce`): later rows keep only
+/// the `scoredAt` they read.
+#[test]
+fn a_later_row_naming_only_a_stated_scorecard_prints_what_it_states() {
+    let card = json!({"score":7.5,"scoredAt":"2026-08-24","checks":{"Code-Review":7,"SAST":9}});
+    let result = json!({"results":[
+        {"index":0,"data":{"advisoryCount":2,"scorecard":card}},
+        {"index":1,"data":{"advisoryCount":2,"scorecard":{"scoredAt":"2026-08-24"}}},
+        {"index":2,"data":{"advisoryCount":1,"scorecard":{"scoredAt":"2026-08-24"}}},
+    ]});
+    let asked = json_fixture(
+        r#"{"queries": [
+            {"operation": "package", "ecosystem": "npm", "packageName": "lodash", "version": "4.17.21"},
+            {"operation": "package", "ecosystem": "npm", "packageName": "lodash", "version": "4.17.20"},
+            {"operation": "package", "ecosystem": "npm", "packageName": "lodash", "version": "4.17.15"}
+        ]}"#,
+    );
+    let out = render(ToolId::SecurityCheck, &result, &asked, None)
+        .expect("text")
+        .out;
+    let json = result.to_string();
+    for fact in ["Code-Review", "SAST", "7.5"] {
+        assert_eq!(
+            out.matches(fact).count(),
+            json.matches(fact).count(),
+            "{fact} is printed as often as the response states it:\n{out}"
+        );
+    }
+    assert_eq!(
+        out.matches("2026-08-24").count(),
+        3,
+        "scoredAt on every row:\n{out}"
+    );
+}
+
 /// A batch row is headed by its query's place, on the page that holds it
 /// alone too, and every `# ` line it prints names it.
 #[test]

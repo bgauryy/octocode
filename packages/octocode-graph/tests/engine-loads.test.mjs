@@ -66,3 +66,25 @@ test('stitching keeps each chunk file’s package import lines and loads under i
   assert.deepEqual(big.lines, { 'app/m.ts': [5], 'web/w.ts': [2] });
   assert.deepEqual(big.loads, { 'dynamic-import': 'deferred', 'static-import': 'eager' });
 });
+
+test('saved symbols retain unlinked callable declarations without promoting types', () => {
+  const defs = ['function', 'method', 'constructor', 'class'].map(
+    (kind, i) => ({
+      id: `a.rs#${kind}`,
+      kind,
+      symbolName: kind,
+      path: 'a.rs',
+      line: i + 1,
+    })
+  );
+  const { symbols, declarations } = symbolRows(defs, new Set(['a.rs']), []);
+  assert.equal(declarations.length, 4);
+  assert.deepEqual(
+    symbols.map(s => [s.kind, s.calls]),
+    [
+      ['function', 0],
+      ['method', 0],
+      ['constructor', 0],
+    ]
+  );
+});

@@ -20,6 +20,6 @@ Copy `quote` from `node <skill-folder>/scripts/read-page.mjs --url <url> --grep 
 | `stake` | text | Who gains if the claim is believed; passed through, not counted |
 | `hypothesis` | text | When that context changes interpretation |
 
-Asset and manual-verification fields are in [verification](verification.md).
+Asset and manual-verification fields are in [verification](source-verification.md).
 
-Run `node <skill-folder>/scripts/verify-claims.mjs --ledger <path> --out <path>.verified.jsonl [--since YYYY-MM-DD]`; it adds `verification` per row ([reruns, statuses and several ledgers](verification.md#run-the-verifier)). A nonzero exit leaves unresolved rows to inspect, not evidence to discard silently. The verifier proves the quote is on the page, not that it supports the claim: check that yourself ([validated sources](verification.md#validated-sources)).
+Run `node <skill-folder>/scripts/verify-claims.mjs --ledger <path> --out <path>.verified.jsonl [--since YYYY-MM-DD]`; it adds `verification` per row ([reruns, statuses and several ledgers](source-verification.md#run-the-verifier)). A nonzero exit leaves unresolved rows to inspect, not evidence to discard silently. The verifier proves the quote is on the page, not that it supports the claim: check that yourself ([validated sources](source-verification.md#validated-sources)).

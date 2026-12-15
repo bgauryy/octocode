@@ -199,6 +199,7 @@ pub(super) fn judged(parts: Vec<(Response, u64)>) -> Result<Judged, Classificati
         known_usage_calls: 0,
         long_context_retry: None,
         request_ids: Vec::new(),
+        reused_after: None,
     };
     let mut model_mismatch = false;
     for (part, calls) in parts {

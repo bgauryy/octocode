@@ -15,7 +15,6 @@ pub(super) async fn page(
     checked: Option<RepositoryMetadata>,
     output: &mut ToolData,
 ) -> Result<(), ProviderError> {
-    let broader = leads::broaden_search(query, provider.transport.code_search_room(context));
     let value = &mut output.data;
     let scope = code_output::empty_scope(
         value,
@@ -36,10 +35,20 @@ pub(super) async fn page(
         content["matchIn"] = json!(["content"]);
         value["calls"]["findCode"] = Continuation::related(ToolId::GhSearchCode, content).build();
     }
-    let hints = code_output::empty_hints(query, default_branch);
-    if !unindexed && !hints.is_empty() {
-        octocode_runtime_base::response::result::add_hints(value, hints);
-        if query.path.is_some() && code_output::unsearched_ref(query, default_branch).is_some() {
+    // Two spellings can exhaust the index without checking the requested
+    // revision. Keep the endpoint-specific size limit and the pinned leads.
+    let off_index = code_output::unsearched_ref(query, default_branch).is_some();
+    if !unindexed && off_index {
+        if let Some(coverage) =
+            super::page_facts::coverage(true, true, provider.transport.endpoint())
+        {
+            value["coverage"] = coverage;
+        }
+        octocode_runtime_base::response::result::add_hints(
+            value,
+            code_output::empty_hints(query, default_branch),
+        );
+        if query.path.is_some() {
             crate::gh_shared::ensure_calls(value);
             if value["calls"].get("read").is_none()
                 && let Some(read) = leads::unsearched_ref_read(query)
@@ -57,7 +66,13 @@ pub(super) async fn page(
         value,
         code_output::qualifier_keyword_hints(&super::query::wanted(query)),
     );
-    if let Some(broader) = broader {
+    // A broader index search strips ref. Never offer that scope change as
+    // recovery for a missing revision or an unindexed repository.
+    if !unindexed
+        && !off_index
+        && let Some(broader) =
+            leads::broaden_search(query, provider.transport.code_search_room(context))
+    {
         octocode_runtime_base::response::broaden::set_broadened(
             value,
             &leads::narrowed_row(query),

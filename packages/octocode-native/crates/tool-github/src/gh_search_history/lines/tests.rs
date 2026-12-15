@@ -172,3 +172,10 @@ fn a_megabyte_headline_stays_whole_behind_its_sha() {
     assert_eq!(head[0], "a".repeat(40));
     assert_eq!(title, headline);
 }
+
+#[test]
+fn numeric_base_ref_round_trips_as_text_beside_counts() {
+    let row = json!({"number": 3, "baseRef": "001", "commentsCount": 1, "title": "a: base=2"});
+    let page = json!({"pullRequests": [pull_request(row.clone())]});
+    assert_eq!(parse::line_row(&page, "pullRequests", 0), row);
+}

@@ -1,8 +1,10 @@
 //! The one deadline-and-cancellation budget every provider request runs under
 //! (GitHub, artifact registries, classification).
 use crate::cancellation::Cancellation;
+use crate::stats::RequestStats;
 use std::{
     future::Future,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -39,6 +41,8 @@ pub struct RequestBudget {
     /// The longest one network read may wait for its next bytes
     /// ([`Self::wait_stalled`]); `None` for none beyond the deadline.
     stall: Option<Duration>,
+    /// Where this request's sends and reuses are counted, if anyone reads them.
+    stats: Option<Arc<RequestStats>>,
 }
 
 impl RequestBudget {
@@ -48,7 +52,21 @@ impl RequestBudget {
             cancellation,
             max_body_bytes,
             stall: None,
+            stats: None,
         }
+    }
+
+    /// This budget counting its provider's requests in `stats`.
+    #[must_use]
+    pub fn with_stats(mut self, stats: Arc<RequestStats>) -> Self {
+        self.stats = Some(stats);
+        self
+    }
+
+    /// The counters this budget's provider reports to, if any.
+    #[must_use]
+    pub fn stats(&self) -> Option<&RequestStats> {
+        self.stats.as_deref()
     }
 
     /// This budget with a stall bound: one network read (connect and headers,

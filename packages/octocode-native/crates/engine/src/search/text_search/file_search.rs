@@ -775,7 +775,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
         prefix_searcher.search_slice(&self.matcher, &prefix, &mut prefix_sink)?;
         let mut outcome = FileOutcome::from(prefix_sink);
         outcome.binary = true;
-        outcome.opaque = is_leading_binary(&prefix, outcome.matched_lines > 0);
+        outcome.opaque = is_leading_binary(&prefix);
         Ok(outcome)
     }
 
@@ -841,7 +841,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
         )?;
         let mut outcome = FileOutcome::from(prefix_sink);
         outcome.binary = true;
-        outcome.opaque = is_leading_binary(prefix, outcome.matched_lines > 0);
+        outcome.opaque = is_leading_binary(prefix);
         Ok(outcome)
     }
 }

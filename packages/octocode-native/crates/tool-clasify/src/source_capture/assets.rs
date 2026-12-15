@@ -27,16 +27,16 @@ pub struct CapturedAssets {
     pub(crate) frames: BTreeMap<String, Frame>,
 }
 
+/// `assets` as a keyed map whose every key `state` or a question names:
+/// capture and preview refuse the same uncited asset before reading it.
 /// `state_field` names the request field that wrote `state` (`content`),
 /// or is `None` when the state is a read source the caller did not write.
-pub fn capture(
-    assets: &Value,
+pub fn cited<'a>(
+    assets: &'a Value,
     state: &Value,
     state_field: Option<&str>,
     questions: &[Value],
-    dispatcher: &dyn SourceReader,
-    context: &ExecutionContext,
-) -> Result<CapturedAssets, ClassificationError> {
+) -> Result<&'a Map<String, Value>, ClassificationError> {
     let Some(assets) = assets.as_object() else {
         return Err(invalid("Image assets must be a keyed map."));
     };
@@ -53,6 +53,19 @@ pub fn capture(
             ));
         }
     }
+    Ok(assets)
+}
+
+/// `state_field` as in [`cited`].
+pub fn capture(
+    assets: &Value,
+    state: &Value,
+    state_field: Option<&str>,
+    questions: &[Value],
+    dispatcher: &dyn SourceReader,
+    context: &ExecutionContext,
+) -> Result<CapturedAssets, ClassificationError> {
+    let assets = cited(assets, state, state_field, questions)?;
     let store = url::Store::open(dispatcher)?;
     let mut provider = Map::new();
     let mut provenance = Map::new();

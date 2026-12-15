@@ -500,6 +500,9 @@ export function continuations(page: ToolReply | undefined, tool?: string) {
 }
 
 export interface PagedOptions {
+  onResult?: ReadOptions['onResult'];
+  /** Streaming consumers may discard a page immediately after onPage. */
+  retainPages?: boolean;
   onPage?: (page: ReadReply, n: number, call: ToolCall) => void;
   run?: RunTool;
   collectionPaths?: string[];
@@ -512,12 +515,15 @@ export async function pagedTool(
   input: unknown,
   {
     onPage = () => {},
+    retainPages = true,
+    onResult,
     run = runTool,
     collectionPaths,
     collectionRefs,
   }: PagedOptions = {}
 ) {
   const pages: ReadReply[] = [];
+  let pageNumber = 0;
   const seen = new Set<string>();
   const queue: ToolCall[] = [{ tool, input }];
   while (queue.length) {
@@ -531,6 +537,7 @@ export async function pagedTool(
     seen.add(key);
     const page = await readResponse(call.tool, call.input, {
       run,
+      onResult,
       collectionPaths,
       collectionRefs,
     });
@@ -552,8 +559,8 @@ export async function pagedTool(
         { errorClass: detail.errorClass }
       );
     }
-    pages.push(page);
-    onPage(page, pages.length, call);
+    if (retainPages) pages.push(page);
+    onPage(page, ++pageNumber, call);
     queue.unshift(...continuations(page, call.tool));
   }
   return pages;

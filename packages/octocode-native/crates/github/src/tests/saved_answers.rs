@@ -16,6 +16,7 @@ mod known_misses;
 mod probes;
 mod proven_commits;
 mod repository_proof;
+mod stats;
 mod vary;
 mod what_is_kept;
 

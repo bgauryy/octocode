@@ -1,4 +1,4 @@
-use super::{decode, encode, readings};
+use super::{decode, encode, mended, readings};
 use serde_json::{Map, Value, json};
 
 fn row(value: Value) -> Map<String, Value> {
@@ -303,6 +303,27 @@ fn a_flag_of_display_or_speed_is_left_out() {
     ] {
         assert_eq!(decoded(&format!("rg {flag} foo src")), plain, "{flag}");
     }
+}
+
+/// A grep's recursion flags change nothing under rg, which walks directories
+/// itself: the repair reads `grep -rn` as the command without them, while
+/// rg's own `-r` stays refused.
+#[test]
+fn a_greps_recursion_flags_are_dropped_in_its_repair() {
+    let plain = mended("grep -n fn src").expect("plain");
+    for command in [
+        "grep -rn fn src",
+        "grep -Rn fn src",
+        "grep -r -n fn src",
+        "grep --recursive -n fn src",
+        "grep -nr fn src",
+    ] {
+        assert_eq!(mended(command), Some(plain.clone()), "{command}");
+    }
+    assert_eq!(mended("grep -r fn src"), mended("grep fn src"));
+    // A cluster that may hold a flag's value is left alone.
+    assert_eq!(mended("grep -er src"), mended("grep -e r src"));
+    refused("rg -r x fn src");
 }
 
 #[test]

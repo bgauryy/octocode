@@ -80,7 +80,10 @@ pub(crate) fn line_row(data: &Value, collection: &str, index: usize) -> Value {
                     put("updatedAt", json!(at));
                 } else if let Some((key, value)) = fact.split_once('=') {
                     let key = match key {
-                        "base" => "baseRef",
+                        "base" => {
+                            put("baseRef", json!(value));
+                            continue;
+                        }
                         "comments" => "commentsCount",
                         "totalComments" => "totalCommentsCount",
                         "reactions" => "reactionCount",

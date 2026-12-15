@@ -216,6 +216,12 @@ async fn a_scope_with_an_existing_path_still_clones() {
     .unwrap_or_else(|failure| panic!("clone: {failure:?}"));
     // The scope holds fewer paths than asked: it is stated.
     assert_eq!(cloned.location.paths, Some(vec!["src".to_owned()]));
+    let calls = server.received_requests().await.expect("recorded requests");
+    let trees = calls
+        .iter()
+        .filter(|r| r.url.path().contains("/git/trees/"))
+        .count();
+    assert_eq!(trees, 1, "sibling paths share their parent tree");
 }
 
 /// The pin carries what REST said of the repository's visibility to git: a

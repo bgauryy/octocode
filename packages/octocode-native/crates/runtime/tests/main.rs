@@ -61,6 +61,7 @@ mod runtime_github_large_pr;
 mod runtime_github_quota;
 mod runtime_github_scope;
 mod runtime_github_throttle;
+mod runtime_graph_walks;
 mod runtime_input_guard;
 mod runtime_input_replay;
 mod runtime_judged_leaves;

@@ -34,7 +34,7 @@ pub(super) const PROGRESS: &str = "progress";
 /// The key of a heartbeat frame: the server is alive and the call runs.
 pub(super) const ALIVE: &str = "alive";
 
-/// The key of an MCP call's reply: `{"mcp":{"text","isError"}}`.
+/// The key of an MCP call's reply: `{"mcp":{"isError","raw"}}`.
 pub(super) const MCP: &str = "mcp";
 
 /// The key of the reply to an MCP call that is a protocol error (cancelled,

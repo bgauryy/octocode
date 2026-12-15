@@ -2,6 +2,29 @@ use super::*;
 use octocode_test_support::json_fixture;
 
 #[test]
+fn routing_uses_only_selected_contract_names_once() {
+    use super::super::research_routing;
+    assert_eq!(research_routing(&[]), "");
+    assert_eq!(research_routing(&["unexpected"]), "");
+    let presentation = super::super::cli_presentation().expect("presentation");
+    let routing = &presentation["researchRouting"];
+    let lead = routing["lead"].as_str().unwrap();
+    let routes = routing["routes"].as_array().unwrap();
+    assert_eq!(
+        routes.len(),
+        presentation["tools"].as_array().unwrap().len()
+    );
+    for route in routes {
+        let name = route["name"].as_str().unwrap();
+        let text = route["text"].as_str().unwrap();
+        assert_eq!(
+            research_routing(&[name, "unexpected", name]),
+            format!("{lead} {text}.")
+        );
+    }
+}
+
+#[test]
 fn cli_help_is_the_embedded_core_presentation() {
     let presentation = super::super::cli_presentation().expect("presentation");
     for tool in presentation["tools"].as_array().expect("tools") {
@@ -177,4 +200,37 @@ fn embedded_contract_is_the_unmodified_config_output() {
         embedded, source,
         "embedded contract differs from its source"
     );
+}
+
+#[test]
+fn scoped_mcp_presentation_never_retains_unlisted_definitions() {
+    let full = super::super::cli_presentation().expect("presentation");
+    for names in [
+        vec!["localFetch"],
+        vec!["ghStructure", "ghSearchCode"],
+        vec![],
+    ] {
+        let doc = super::super::mcp_presentation_for(|name| names.contains(&name))
+            .expect("scoped presentation");
+        let entries = doc["tools"].as_array().expect("tools");
+        assert_eq!(entries.len(), names.len());
+        assert_eq!(doc["instructions"], full["instructions"]);
+        for name in names {
+            let find = |tools: &[serde_json::Value]| {
+                tools.iter().position(|t| t["name"] == name).expect("entry")
+            };
+            let all = full["tools"].as_array().expect("all");
+            assert_eq!(entries[find(entries)]["mcp"], all[find(all)]["mcp"]);
+        }
+    }
+    for (name, description) in full["agentText"]["resources"]
+        .as_object()
+        .expect("resources")
+    {
+        assert_eq!(
+            super::super::resource_description(name),
+            description.as_str()
+        );
+    }
+    assert!(super::super::resource_description("unknown").is_none());
 }

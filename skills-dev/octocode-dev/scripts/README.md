@@ -17,7 +17,7 @@
 | [tool-inventory.mjs](tool-inventory.mjs) | `<tool> [--json]`: fields and their declared effects; `--schema-diff <old contract>` and `--sizes` ([tool audit](../docs/TOOL_QUALITY.md#audit-a-tool-end-to-end)) |
 | [pin.mjs](pin.mjs) | `dev pin`: freeze the built binary for a round, print path and sha256 |
 | [walk.mjs](walk.mjs) | `dev walk <tool> '<json>'`: follow every `next` of one call; exit 1 on a repeated page or a row that does not rebuild once |
-| [e2e.mjs](e2e.mjs), [e2e/](e2e/) | `dev e2e [--bin <pin>] [--tier local\|github\|all] [--offline\|--live]` (GitHub and registry answers come from the tape unless `--live`): every tool's end-to-end cases on one binary, CLI and MCP, against the fixture text, `gh api`, the npm registry and OSV; exit 1 on a failed check, 2 on one this machine cannot run |
+| [e2e.mjs](e2e.mjs), [e2e/](e2e/) | `dev e2e [--bin <pin>] [--tier local\|github\|all] [--only <tools or groups>] [--offline\|--live]` (GitHub and registry answers come from the tape unless `--live`): every tool's end-to-end cases on one binary, CLI and MCP, against the fixture text, `gh api`, registries, upstream Git tags and OSV; exit 1 on a failed check, 2 on one this machine cannot run |
 | [artifact-freshness.mjs](artifact-freshness.mjs) | version and contract fingerprint of staged native artifacts |
 | [brew-formula.mjs](brew-formula.mjs), [lsp-lock.mjs](lsp-lock.mjs) | `brew:formula`, `lsp:lock` |
 | [package-build.mjs](package-build.mjs) | used by the `octocode-mcp` build: `node skills-dev/octocode-dev/scripts/package-build.mjs docs <outDir>`; prepack runs `stage <outDir>` (skills + docs) |

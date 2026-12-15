@@ -77,3 +77,21 @@ fn a_symlink_answer_names_its_target() {
     // The repository path it reaches: what a read names instead.
     assert!(error.message.contains("\"real.txt\""), "{}", error.message);
 }
+
+#[test]
+fn base64_accepts_only_line_wrapping_and_preserves_binary_bytes() {
+    for encoded in ["AP+A", "A\rP+\r\nA\n"] {
+        assert_eq!(
+            decode_content(Some("base64"), Some(encoded.to_owned())).unwrap(),
+            [0, 255, 128]
+        );
+    }
+    for invalid in ["AP +A", "AP\t+A", "AP-A", "AP?A"] {
+        assert_eq!(
+            decode_content(Some("base64"), Some(invalid.to_owned()))
+                .unwrap_err()
+                .kind,
+            ProviderErrorKind::Decode
+        );
+    }
+}

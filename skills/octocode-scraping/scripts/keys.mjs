@@ -94,7 +94,7 @@ var CONFIG_FIELDS = [
     "type": "enum",
     "resolved": true,
     "credential": false,
-    "description": "Which tools the octocode-mcp MCP server lists. default: the other tool settings decide, as without a preset. full: every released tool that can run here (clasify needs its key, ghCloneRepo persistent storage). local: the local filesystem tools only (localSearch, structureSearch, localFetch, lspSearch), so nothing leaves the machine. github: the GitHub readers only (ghSearchRepo, ghSearchCode, ghStructure, ghGetFileContent, ghSearchHistory, ghGetHistoryItem). Any preset but default ignores tools.enabled, tools.disabled, local.enabled, tools.enableClone and tools.enableSecurity, with a warning for each one set. The CLI ignores this setting. Restart MCP after changing it.",
+    "description": "Which tools the octocode-mcp MCP server lists. default: the other tool settings decide, as without a preset. full: every released tool that can run here (clasify needs its key, ghCloneRepo persistent storage). local: the local filesystem tools only (localSearch, structureSearch, localFetch, lspSearch), so nothing leaves the machine. github: the GitHub readers only (ghSearchRepo, ghSearchCode, ghStructure, ghGetFileContent, ghSearchHistory, ghGetHistoryItem). githubcode: search, tree and file reads. githubhistory: history search, item details and file reads. Any preset but default ignores tools.enabled, tools.disabled, local.enabled, tools.enableClone and tools.enableSecurity, with a warning for each one set. The CLI ignores this setting. Restart MCP after changing it.",
     "notes": "Home-only, so a repository cannot choose a preset.",
     "env": {
       "name": "OCTOCODE_TOOLS_PRESET",
@@ -106,7 +106,9 @@ var CONFIG_FIELDS = [
       "default",
       "full",
       "local",
-      "github"
+      "github",
+      "githubcode",
+      "githubhistory"
     ]
   },
   {
@@ -294,26 +296,6 @@ var CONFIG_FIELDS = [
     "defaultValue": false
   },
   {
-    "path": "output.mcpResult",
-    "section": "output",
-    "key": "mcpResult",
-    "type": "enum",
-    "resolved": true,
-    "credential": false,
-    "description": 'Format of an MCP tools/call reply: json sends the compact JSON result as one text block; text sends the text view the CLI prints (content lines, then `# key: value` lines, each continuation as a runnable `{"tool","input"}` call), which a client must not parse as JSON; yaml sends the JSON result\'s same tree as YAML, multi-line text as literal blocks without escapes.',
-    "env": {
-      "name": "OCTOCODE_MCP_RESULT",
-      "normalize": "lower",
-      "dotenv": "home"
-    },
-    "defaultValue": "json",
-    "values": [
-      "json",
-      "text",
-      "yaml"
-    ]
-  },
-  {
     "path": "storage.cache",
     "section": "storage",
     "key": "cache",
@@ -419,28 +401,28 @@ var API_KEYS = [
     "name": "TAVILY_API_KEY",
     "dotenv": "all",
     "group": "Web search",
-    "description": "Tavily search API credential used by the octocode-brainstorming skill.",
+    "description": "Tavily search API credential used by octocode-brainstorming and octocode-hypothesis.",
     "docsUrl": "https://app.tavily.com/"
   },
   {
     "name": "EXA_API_KEY",
     "dotenv": "all",
     "group": "Web search",
-    "description": "Exa search API credential used by the octocode-brainstorming skill.",
+    "description": "Exa search API credential used by octocode-brainstorming and octocode-hypothesis.",
     "docsUrl": "https://dashboard.exa.ai/"
   },
   {
     "name": "SERPER_API_KEY",
     "dotenv": "all",
     "group": "Web search",
-    "description": "Serper search API credential used by the octocode-brainstorming skill.",
+    "description": "Serper search API credential used by octocode-brainstorming and octocode-hypothesis.",
     "docsUrl": "https://serper.dev/"
   },
   {
     "name": "DEEPSEEK_API_KEY",
     "dotenv": "all",
     "group": "Web search",
-    "description": "DeepSeek search API credential used by the octocode-brainstorming skill.",
+    "description": "DeepSeek search API credential used by octocode-brainstorming and octocode-hypothesis.",
     "docsUrl": "https://platform.deepseek.com/api_keys"
   },
   {
@@ -470,10 +452,10 @@ var API_KEYS = [
     "docsUrl": "https://docs.typesafe.ai/introduction"
   }
 ];
-var PROTECTED_KEY_NAMES = ["PATH", "HOME", "SHELL", "USER", "LOGNAME", "PWD", "TMPDIR", "NODE_OPTIONS", "PYTHON", "TAVILY_BASE_URL", "EXA_BASE_URL", "SERPER_BASE_URL", "DEEPSEEK_BASE_URL", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "CURL_CA_BUNDLE", "OCTOCODE_GITHUB_CLIENT_ID", "OCTOCODE_HOME", "OCTOCODE_CARGO", "GITHUB_API_URL", "OCTOCODE_ENABLE_LOCAL", "ALLOWED_PATHS", "WORKSPACE_ROOT", "OCTOCODE_GRAPH_HOME", "OCTOCODE_TOOLS_PRESET", "OCTOCODE_ENABLE_CLONE", "OCTOCODE_ENABLE_SECURITY", "OCTOCODE_ALLOW_PRIVATE_REGISTRY", "OCTOCODE_LSP_AUTO_INSTALL", "OCTOCODE_TRUST_PROJECT_LSP_CONFIG", "OCTOCODE_LSP_TRUST_FETCHED_CODE", "OCTOCODE_REDACT_EMAILS", "OCTOCODE_REDACT_UUID", "OCTOCODE_MCP_RESULT", "OCTOCODE_CACHE", "OCTOCODE_STORAGE_MODE", "OCTOCODE_CLONE_CACHE_LIMIT", "OCTOCODE_TYPESAFE_KEY", "OCTOCODE_TYPESAFE_HOST"];
-var HOME_TRUSTED_ENV_KEYS = ["TAVILY_BASE_URL", "EXA_BASE_URL", "SERPER_BASE_URL", "DEEPSEEK_BASE_URL", "OCTOCODE_GITHUB_CLIENT_ID", "OCTOCODE_CARGO", "GITHUB_API_URL", "OCTOCODE_ENABLE_LOCAL", "ALLOWED_PATHS", "WORKSPACE_ROOT", "OCTOCODE_GRAPH_HOME", "OCTOCODE_TOOLS_PRESET", "OCTOCODE_ENABLE_CLONE", "OCTOCODE_ENABLE_SECURITY", "OCTOCODE_ALLOW_PRIVATE_REGISTRY", "OCTOCODE_LSP_AUTO_INSTALL", "OCTOCODE_TRUST_PROJECT_LSP_CONFIG", "OCTOCODE_LSP_TRUST_FETCHED_CODE", "OCTOCODE_REDACT_EMAILS", "OCTOCODE_REDACT_UUID", "OCTOCODE_MCP_RESULT", "OCTOCODE_CACHE", "OCTOCODE_STORAGE_MODE", "OCTOCODE_CLONE_CACHE_LIMIT", "OCTOCODE_TYPESAFE_KEY", "OCTOCODE_TYPESAFE_HOST"];
+var PROTECTED_KEY_NAMES = ["PATH", "HOME", "SHELL", "USER", "LOGNAME", "PWD", "TMPDIR", "NODE_OPTIONS", "PYTHON", "TAVILY_BASE_URL", "EXA_BASE_URL", "SERPER_BASE_URL", "DEEPSEEK_BASE_URL", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "CURL_CA_BUNDLE", "OCTOCODE_GITHUB_CLIENT_ID", "OCTOCODE_HOME", "OCTOCODE_CARGO", "GITHUB_API_URL", "OCTOCODE_ENABLE_LOCAL", "ALLOWED_PATHS", "WORKSPACE_ROOT", "OCTOCODE_GRAPH_HOME", "OCTOCODE_TOOLS_PRESET", "OCTOCODE_ENABLE_CLONE", "OCTOCODE_ENABLE_SECURITY", "OCTOCODE_ALLOW_PRIVATE_REGISTRY", "OCTOCODE_LSP_AUTO_INSTALL", "OCTOCODE_TRUST_PROJECT_LSP_CONFIG", "OCTOCODE_LSP_TRUST_FETCHED_CODE", "OCTOCODE_REDACT_EMAILS", "OCTOCODE_REDACT_UUID", "OCTOCODE_CACHE", "OCTOCODE_STORAGE_MODE", "OCTOCODE_CLONE_CACHE_LIMIT", "OCTOCODE_TYPESAFE_KEY", "OCTOCODE_TYPESAFE_HOST"];
+var HOME_TRUSTED_ENV_KEYS = ["TAVILY_BASE_URL", "EXA_BASE_URL", "SERPER_BASE_URL", "DEEPSEEK_BASE_URL", "OCTOCODE_GITHUB_CLIENT_ID", "OCTOCODE_CARGO", "GITHUB_API_URL", "OCTOCODE_ENABLE_LOCAL", "ALLOWED_PATHS", "WORKSPACE_ROOT", "OCTOCODE_GRAPH_HOME", "OCTOCODE_TOOLS_PRESET", "OCTOCODE_ENABLE_CLONE", "OCTOCODE_ENABLE_SECURITY", "OCTOCODE_ALLOW_PRIVATE_REGISTRY", "OCTOCODE_LSP_AUTO_INSTALL", "OCTOCODE_TRUST_PROJECT_LSP_CONFIG", "OCTOCODE_LSP_TRUST_FETCHED_CODE", "OCTOCODE_REDACT_EMAILS", "OCTOCODE_REDACT_UUID", "OCTOCODE_CACHE", "OCTOCODE_STORAGE_MODE", "OCTOCODE_CLONE_CACHE_LIMIT", "OCTOCODE_TYPESAFE_KEY", "OCTOCODE_TYPESAFE_HOST"];
 var WORKSPACE_NARROW_ONLY_ENV = { "OCTOCODE_ENABLE_LOCAL": "false", "OCTOCODE_ENABLE_CLONE": "false", "OCTOCODE_ENABLE_SECURITY": "false", "OCTOCODE_LSP_TRUST_FETCHED_CODE": "false", "OCTOCODE_REDACT_EMAILS": "true", "OCTOCODE_REDACT_UUID": "true", "OCTOCODE_CACHE": "false", "OCTOCODE_STORAGE_MODE": "memory" };
-var DEFAULT_CONFIG_VALUE = { "github": { "apiUrl": "https://api.github.com" }, "local": { "enabled": false, "allowedPaths": [], "workspaceRoot": void 0, "graphHome": void 0 }, "tools": { "preset": "default", "enabled": null, "disabled": null, "enableClone": false, "enableSecurity": false }, "network": { "allowPrivateRegistry": false }, "lsp": { "autoInstall": "prompt", "trustProjectConfig": false, "trustFetchedCode": false, "prewarm": "targeted" }, "output": { "redactEmails": false, "redactUuid": false, "minifyDefault": false, "mcpResult": "json" }, "storage": { "cache": true, "mode": "persistent", "cloneCacheLimit": "5GiB" }, "classification": { "apiHost": void 0, "model": void 0 } };
+var DEFAULT_CONFIG_VALUE = { "github": { "apiUrl": "https://api.github.com" }, "local": { "enabled": false, "allowedPaths": [], "workspaceRoot": void 0, "graphHome": void 0 }, "tools": { "preset": "default", "enabled": null, "disabled": null, "enableClone": false, "enableSecurity": false }, "network": { "allowPrivateRegistry": false }, "lsp": { "autoInstall": "prompt", "trustProjectConfig": false, "trustFetchedCode": false, "prewarm": "targeted" }, "output": { "redactEmails": false, "redactUuid": false, "minifyDefault": false }, "storage": { "cache": true, "mode": "persistent", "cloneCacheLimit": "5GiB" }, "classification": { "apiHost": void 0, "model": void 0 } };
 function osHome(env) {
   const fromHome = env["HOME"]?.trim();
   if (fromHome) return fromHome;

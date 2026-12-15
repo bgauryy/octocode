@@ -331,7 +331,10 @@ pub(super) fn heading(path: &str, file_note: Option<&str>, out: &mut Vec<String>
 
 /// The fields every hit of a file holds as a text value (`role call`): a
 /// run of hits with the same value states it once, on the first of the run.
-fn run_labels(matches: &[Value]) -> Vec<String> {
+fn run_labels(matches: &[Value]) -> Vec<&str> {
+    if matches.len() < 2 {
+        return Vec::new();
+    }
     let Some(first) = matches.first().and_then(Value::as_object) else {
         return Vec::new();
     };
@@ -343,7 +346,7 @@ fn run_labels(matches: &[Value]) -> Vec<String> {
                 .iter()
                 .all(|item| item.get(key.as_str()).is_some_and(Value::is_string))
         })
-        .cloned()
+        .map(String::as_str)
         .collect()
 }
 
@@ -388,7 +391,7 @@ pub(super) fn hits(
     let mut last_line: Option<u64> = None;
     let mut last_owner: Option<String> = None;
     let labels = run_labels(matches);
-    let mut last_labels = Map::new();
+    let mut previous: Option<&Map<String, Value>> = None;
     for item in matches {
         let item = item.as_object()?;
         let line = item.get("line")?.as_u64()?;
@@ -399,30 +402,34 @@ pub(super) fn hits(
             .max(line);
         let value = item.get("value")?.as_str()?;
         let lines = value_lines(value, line, numbered)?;
-        let mut extra = item.clone();
-        for key in ["line", "value"] {
-            extra.shift_remove(key);
-        }
-        for label in &labels {
-            let value = extra.get(label).cloned();
-            if last_labels.get(label) == value.as_ref() {
-                extra.shift_remove(label);
-            }
-            last_labels.extend(value.map(|value| (label.clone(), value)));
-        }
-        let matched: Option<Vec<u64>> = extra
-            .shift_remove("matchedLines")
-            .and_then(|lines| serde_json::from_value(lines).ok());
-        // A merged window's declarations, one per `matchedLines` entry: each
-        // hit line states the declaration it belongs to.
-        let owners = match (extra.get("enclosing"), &matched) {
-            (Some(Value::Array(owners)), Some(_)) => {
-                let owners = owners.clone();
-                extra.shift_remove("enclosing");
-                Some(owners)
-            }
+        // Borrow the source and merged owners. Only fields that reach the
+        // annotation need an owned copy, including labels that changed.
+        let matched: Option<Vec<u64>> = item
+            .get("matchedLines")
+            .and_then(|lines| serde::Deserialize::deserialize(lines).ok());
+        let owners = match (item.get("enclosing"), &matched) {
+            (Some(Value::Array(owners)), Some(_)) => Some(owners),
             _ => None,
         };
+        let mut extra = Map::new();
+        for (key, field) in item {
+            match key.as_str() {
+                "line" | "value" | "matchedLines" => continue,
+                "enclosing" if owners.is_some() => continue,
+                // Keep the span when the printed lines stop short of it.
+                "endLine" if lines.last().is_some_and(|(n, _)| *n >= end) => continue,
+                label
+                    if labels.contains(&label)
+                        && previous.and_then(|row| row.get(label)) == Some(field) =>
+                {
+                    continue;
+                }
+                _ => {
+                    extra.insert(key.clone(), field.clone());
+                }
+            }
+        }
+        previous = Some(item);
         let owner_of = |n: u64| {
             let at = matched.as_ref()?.iter().position(|m| *m == n)?;
             owners.as_ref()?.get(at).cloned()
@@ -432,10 +439,6 @@ pub(super) fn hits(
             (None, Some(lines)) => lines.contains(&n),
             (None, None) => (line..=end).contains(&n),
         };
-        // `endLine` stays a note when the printed lines stop short of it.
-        if lines.last().is_some_and(|(n, _)| *n >= end) {
-            extra.shift_remove("endLine");
-        }
         let first = lines.first().map_or(line, |(n, _)| *n);
         // As rg: `--` separates groups only when there are context lines.
         if has_context && last_line.is_some_and(|last| first > last + 1) {

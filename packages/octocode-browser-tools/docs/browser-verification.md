@@ -1,6 +1,23 @@
 # Browser verification
 
-[`tools/browser-verification-cases.mjs`](../tools/browser-verification-cases.mjs) maps live-Chrome verification scenarios to `node:test` suites and records coverage boundaries. After `yarn build`:
+## Run from a checkout
+
+Use `packages/octocode-browser-tools` in a repository checkout with workspace dependencies installed. Run `yarn build` first. The npm package ships the [browser guide](firefox.md) and CLI. The tests and verification scripts live in the repository.
+
+### Safari on macOS
+
+Follow [Safari setup](firefox.md#safari-macos-safaridriver) before running the live test. The first command uses a simulated WebDriver. The second opens a visible Safari window on a local test page using Apple's driver.
+
+```sh
+node ../../scripts/test-tmp.mjs node --test tests/unit/safari-webdriver.test.mjs
+OCTOCODE_TEST_SAFARI=1 OCTOCODE_SAFARIDRIVER_PATH=/usr/bin/safaridriver node ../../scripts/test-tmp.mjs node --test tests/unit/safari-real-browser.test.mjs
+```
+
+For live evidence, require one passing test with zero skips. It checks a snapshot, fills a form, clicks a button, waits for the greeting, extracts rows, saves a PNG, checks the tab URL and verifies that Safari refuses a CDP request. Cleanup must stop the host and driver. If Safari refuses to create a session, check **Allow remote automation** before retrying.
+
+### Chrome
+
+The [scenario index](https://github.com/bgauryy/octocode/blob/b432b90b6c8c3f5a80e0f60774c61f1c5a17b1a3/packages/octocode-browser-tools/tools/browser-verification-cases.mjs) maps the following checks to Node.js test suites.
 
 ```sh
 node tools/verify-browser.mjs --check
@@ -27,4 +44,4 @@ node tools/verify-browser.mjs --run frames input
 
 - **Suite boundaries**: Unrelated shared/service workers require explicit target selection. Deterministic unit tests (`tests/unit/`) cover protocol edge cases; when a sandbox blocks loopback sockets (`EPERM`) or Chrome launch, report live verification as unrun rather than passing.
 - **Sandbox ceiling**: Typed `check` and `script` enforce a 5-minute sandbox timeout (`--script-timeout` is `/raw`-only), whereas `run` and `flow` follow per-step deadlines and `observe.afterMs`.
-- **Paired comparisons**: Reset the fixture and profile per run, keep prompts/assertions identical, count serialized tokens with one named tokenizer, and report tool calls, retries, elapsed wall/engine time, wire bytes, and unread artifact scope separately ([benchmark/COMPARISON.md](../benchmark/COMPARISON.md)).
+- **Paired comparisons**: Reset the fixture and profile per run, keep prompts/assertions identical, count serialized tokens with one named tokenizer, and report tool calls, retries, elapsed wall/engine time, wire bytes, and unread artifact scope separately ([comparison report](https://github.com/bgauryy/octocode/blob/b432b90b6c8c3f5a80e0f60774c61f1c5a17b1a3/packages/octocode-browser-tools/benchmark/COMPARISON.md)).

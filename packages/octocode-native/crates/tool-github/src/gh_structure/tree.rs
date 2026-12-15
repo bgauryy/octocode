@@ -28,7 +28,7 @@ pub(super) async fn execute_tree(
     let listing = Listing {
         owner: &query.owner,
         repo: &query.repo,
-        branch: &commit_sha,
+        commit_sha: &commit_sha,
         root: &scope.path,
         max_depth: scope.depth,
     };
@@ -72,9 +72,12 @@ pub(super) async fn execute_tree(
                 (own, earlier, (!done).then_some(reads))
             }
         };
+    // A folder glob discards the folder itself. Remember whether the walk
+    // actually saw it before filtering, without another provider request.
+    let child = shallow_child(&scope, &pinned, &traversal);
     scope.select(&mut traversal);
     // The windows before this one listed what their reads kept.
-    scope.select(&mut earlier);
+    scope.filter_entries(&mut earlier);
     // Every page reads the whole tree of the pinned commit, so a rank is
     // over the whole listing before its page is cut.
     let ranked = rank(&mut traversal.entries, &query.sort);
@@ -116,10 +119,10 @@ pub(super) async fn execute_tree(
         // stopped once that filled the page.
         rest.len()
     } else {
-        fit_candidates(rest, window).min(limit)
+        fit_candidates(&rest[..rest.len().min(limit)], window)
     };
     // The whole selection's facts: this window's and the windows' before it.
-    let listing_facts = ListingFacts::of(&earlier, &traversal);
+    let listing_facts = std::cell::LazyCell::new(|| ListingFacts::of(&earlier, &traversal));
     // A materialize lists links and reads nothing of them.
     let targets = if query.materialize == Some(true) {
         LinkTargets::new()
@@ -142,25 +145,26 @@ pub(super) async fn execute_tree(
                 written: &written,
                 renamed_warning: renamed_warning.as_deref(),
                 materialize_resume,
-                facts: &listing_facts,
+                facts: (page.states_listing()
+                    || (next_walk.is_none() && (traversal.contents_limit || traversal.missed())))
+                .then(|| &*listing_facts),
             },
             &page,
         );
         (page, value)
     };
-    let shown = if next_walk.is_some() {
-        candidates
+    let (page, value) = if next_walk.is_some() {
+        page_of(candidates)
     } else {
-        fit_rows(candidates, rest.len(), window, |shown| {
-            page_of(shown).1.map_or(0, |value| {
+        crate::gh_shared::search::fit_rows(candidates, window, page_of, |(_, value)| {
+            value.as_ref().map_or(0, |value| {
                 octocode_runtime_base::response::read_share::published_row_chars(
                     ToolId::GhStructure,
-                    &value,
+                    value,
                 )
             })
         })
     };
-    let (page, value) = page_of(shown);
     let mut value = value?;
     if resumed && let Some(map) = value.as_object_mut() {
         map.remove("files");
@@ -179,11 +183,14 @@ pub(super) async fn execute_tree(
         // A page past the end is no empty listing: the response stage states
         // it `outOfRange` from its page block, with no broadened lead.
         output.status = Some("empty");
-        match broaden_listing(&pinned).filter(|_| !page.past_end()) {
+        match broaden_listing(&pinned, child).filter(|_| !page.past_end()) {
             // The globs are only mis-written: the one repaired listing and
             // the hint that names the fix.
             Some(Broadened::Repaired { lead, hint }) => {
                 octocode_runtime_base::response::result::attach_related(&mut value, lead);
+                octocode_runtime_base::response::result::add_hints(&mut value, [hint]);
+            }
+            Some(Broadened::Hint(hint)) => {
                 octocode_runtime_base::response::result::add_hints(&mut value, [hint]);
             }
             Some(Broadened::Dropped(lead)) => {
@@ -216,7 +223,7 @@ struct ListedPage<'a> {
     written: &'a Value,
     renamed_warning: Option<&'a str>,
     materialize_resume: Option<MaterializeResume>,
-    facts: &'a ListingFacts,
+    facts: Option<&'a ListingFacts>,
 }
 
 /// The whole selection's facts a page states once: its counts, and what the
@@ -229,13 +236,8 @@ struct ListingFacts {
 
 impl ListingFacts {
     fn of(earlier: &Traversal, own: &Traversal) -> Self {
-        let summary = if earlier.entries.is_empty() {
-            summary(&own.entries)
-        } else {
-            summary(&[earlier.entries.as_slice(), own.entries.as_slice()].concat())
-        };
         Self {
-            summary,
+            summary: summary(earlier.entries.iter().chain(&own.entries)),
             excluded: earlier.excluded + own.excluded,
             test_code_excluded: earlier.test_code_excluded + own.test_code_excluded,
         }
@@ -267,7 +269,7 @@ fn listed_page(listed: &ListedPage<'_>, page: &ListingPage<'_>) -> Result<Value,
     if !scope.path.is_empty() {
         value["path"] = json!(scope.path);
     }
-    value["files"] = json!(if ranked {
+    value["files"] = Value::Array(if ranked {
         ranked_structure(page.entries, targets, &counts)
     } else {
         build_structure(page.entries, targets, &counts)
@@ -277,8 +279,7 @@ fn listed_page(listed: &ListedPage<'_>, page: &ListingPage<'_>) -> Result<Value,
     // walk missed entries (its counts are then what this call saw).
     // A streamed walk knows them once it ends: its last window states them.
     let walked_on = page.next_walk.is_some();
-    if page.states_listing() || ((traversal.contents_limit || traversal.missed()) && !walked_on) {
-        let facts = listed.facts;
+    if let Some(facts) = listed.facts {
         value["summary"] = facts.summary.clone();
         if facts.excluded > 0 {
             value["excludedCount"] = json!(facts.excluded);
@@ -426,6 +427,9 @@ fn folder_globs_note(query: &GhStructureQueryTree, traversal: &Traversal) -> Opt
     if folders.is_empty() || !only_folders {
         return None;
     }
+    if query.max_depth.is_some_and(|depth| depth.get() == 1) {
+        return Some("A trailing / selects folders. At maxDepth 1, list a returned folder as path to see its children. Rebase any filters first.".to_owned());
+    }
     // A glob with no other `/` names a folder at any depth: `**/` keeps that.
     let deep = folders
         .iter()
@@ -448,6 +452,45 @@ fn folder_globs_note(query: &GhStructureQueryTree, traversal: &Traversal) -> Opt
     ))
 }
 
+/// A single literal folder followed by /** cannot show its children at
+/// depth one. Keep exclusions relative to their original root. A file,
+/// link or unseen folder never supplies a new path.
+fn shallow_child(
+    scope: &Scope,
+    query: &GhStructureQueryTree,
+    walk: &Traversal,
+) -> Option<ShallowChild> {
+    let [glob] = query.include.as_slice() else {
+        return None;
+    };
+    if scope.depth != 1 || walk.contents_limit || walk.missed() {
+        return None;
+    }
+    let pattern = glob.as_str().strip_prefix('/').unwrap_or(glob.as_str());
+    let name = scope.below(pattern).strip_suffix("/**")?;
+    if name.is_empty()
+        || name.starts_with(['!', '#'])
+        || name.contains(['*', '?', '[', '{', '/', '\\'])
+    {
+        return None;
+    }
+    let folder = walk
+        .entries
+        .iter()
+        .find(|entry| entry.kind == EntryKind::Dir && scope.below(&entry.path) == name);
+    Some(match folder {
+        Some(entry) if scope.exclude.is_none() && scope.on_kept_side(&entry.path, true) => {
+            ShallowChild::Verified(entry.path.clone())
+        }
+        _ => ShallowChild::Unverified,
+    })
+}
+
+enum ShallowChild {
+    Verified(String),
+    Unverified,
+}
+
 /// How an empty filtered listing recovers ([`broaden_listing`]).
 enum Broadened {
     /// The same listing with its globs repaired, alone: they restate `path`
@@ -457,6 +500,8 @@ enum Broadened {
     /// The same commit's listing without its `include` globs, so what the
     /// tree holds names why they matched nothing.
     Dropped(Value),
+    /// Re-rooting might change which entries are allowed.
+    Hint(String),
 }
 
 /// An empty filtered listing's recovery, never a materialization: when a
@@ -464,7 +509,35 @@ enum Broadened {
 /// globs asked relative to it; else, when an entry is a bare word, the same
 /// globs with each such word as a substring; else the listing without its
 /// `include` globs ([`octocode_runtime_base::response::broaden::broaden`]).
-fn broaden_listing(pinned: &GhStructureQueryTree) -> Option<Broadened> {
+fn broaden_listing(
+    pinned: &GhStructureQueryTree,
+    child: Option<ShallowChild>,
+) -> Option<Broadened> {
+    if let Some(child) = child {
+        let ShallowChild::Verified(path) = child else {
+            return Some(Broadened::Hint(
+                "maxDepth 1 cannot reach children. Check the folder and filters at this path before increasing depth.".to_owned(),
+            ));
+        };
+        let mut row = query_row(
+            pinned,
+            &[
+                "include",
+                "materialize",
+                "rowOffset",
+                "walkOffset",
+                "materializeOffset",
+            ],
+        );
+        row["path"] = json!(path);
+        let input = json!({"queries":[row]});
+        octocode_runtime_base::contracts::validate(ToolId::GhStructure.as_str(), input.clone())
+            .ok()?;
+        return Some(Broadened::Repaired {
+            lead: octocode_runtime_base::response::result::Continuation::related_input(ToolId::GhStructure, input).build(),
+            hint: "maxDepth 1 lists the folder only. The related query lists its immediate children at the same commit.".to_owned(),
+        });
+    }
     let mut lead = octocode_runtime_base::response::broaden::broaden(
         ToolId::GhStructure,
         &query_row(pinned, &[]),

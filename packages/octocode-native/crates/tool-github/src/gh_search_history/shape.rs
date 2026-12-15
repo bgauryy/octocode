@@ -119,7 +119,10 @@ pub(super) fn shape(
     terms: String,
 ) -> Value {
     let HistoryPage {
-        items, warnings, ..
+        items,
+        warnings,
+        end_cursor,
+        ..
     } = result;
     let narrow = if paging.capped {
         leads::narrow_capped(query, &items)
@@ -136,7 +139,7 @@ pub(super) fn shape(
         }
     };
     if !warnings.is_empty() {
-        value["warnings"] = json!(warnings);
+        octocode_runtime_base::response::paging::push_warnings(&mut value, warnings);
     }
     if gh_search_history_query::operation(query) == HistoryOperation::Issue
         && !paging.more
@@ -147,7 +150,7 @@ pub(super) fn shape(
         map.remove("pagination");
     }
     if paging.more
-        && let Some(next) = leads::next_page(query, paging.page + 1)
+        && let Some(next) = leads::next_page(query, paging.page + 1, end_cursor)
     {
         octocode_runtime_base::response::collection::insert_walk(
             &mut value["calls"],
@@ -282,14 +285,16 @@ fn commit_body(item: &Value) -> Option<String> {
 }
 
 fn pull_requests(query: &HistorySearch, items: &[Value], paging: &Paging, terms: String) -> Value {
-    let fields = gh_search_history_query::fields(query);
+    let mut fields = gh_search_history_query::fields(query);
     let state = query.state();
     let rows = items
         .iter()
         .map(|item| {
-            let mut row = rows::map_pr(item.clone());
+            let mut row = rows::map_pr(item);
             rows::drop_implied(&mut row, state.as_deref(), &fields);
-            rows::drop_default_base(&mut row, item);
+            if fields.is_empty() {
+                rows::drop_default_base(&mut row, item);
+            }
             rows::name_repository(
                 &mut row,
                 item,
@@ -299,8 +304,25 @@ fn pull_requests(query: &HistorySearch, items: &[Value], paging: &Paging, terms:
             row
         })
         .collect::<Vec<_>>();
-    let mut v = json!({"pullRequests":rows,"effectiveQuery":terms,
+    // A failed enrichment already names unread facts. Keep the generic
+    // missing-field warning for unrelated picks. An empty pick would
+    // restore the default projection, so keep the mandatory number.
+    if !fields.is_empty() {
+        fields.retain(|key| {
+            let expected = match key.as_str() {
+                "baseRef" | "totalCommentsCount" => true,
+                "mergeCommitSha" => items.iter().any(|item| rows::merged_at(item).is_some()),
+                _ => false,
+            };
+            !expected || rows.iter().any(|row| row.get(key).is_some())
+        });
+        if fields.is_empty() {
+            fields.push("number".to_owned());
+        }
+    }
+    let mut v = json!({"pullRequests":null,"effectiveQuery":terms,
         "pagination":paging.pagination()});
+    v["pullRequests"] = Value::Array(rows);
     if carries(&fields, "body") {
         attach_text(&mut v, "pullRequests", items, "body", item_body);
     }
@@ -338,7 +360,7 @@ fn issues(query: &HistorySearch, items: &[Value], paging: &Paging, terms: String
     let issues = items
         .iter()
         .map(|item| {
-            let mut row = rows::map_issue(item.clone());
+            let mut row = rows::map_issue(item);
             rows::drop_implied(&mut row, state.as_deref(), &fields);
             rows::name_repository(
                 &mut row,
@@ -349,8 +371,9 @@ fn issues(query: &HistorySearch, items: &[Value], paging: &Paging, terms: String
             row
         })
         .collect::<Vec<_>>();
-    let mut v = json!({"issues":issues,
+    let mut v = json!({"issues":null,
         "effectiveQuery":terms,"pagination":paging.pagination()});
+    v["issues"] = Value::Array(issues);
     if carries(&fields, "body") {
         attach_text(&mut v, "issues", items, "body", item_body);
     }
@@ -381,7 +404,7 @@ fn commits(query: &HistorySearch, items: Vec<Value>, paging: &Paging) -> Value {
     let commits = items
         .iter()
         .map(|item| {
-            let mut row = rows::map_commit_list(item.clone());
+            let mut row = rows::map_commit_list(item);
             rows::name_repository(
                 &mut row,
                 item,
@@ -391,7 +414,8 @@ fn commits(query: &HistorySearch, items: Vec<Value>, paging: &Paging) -> Value {
             row
         })
         .collect::<Vec<_>>();
-    let mut v = json!({"commits":commits});
+    let mut v = json!({});
+    v["commits"] = Value::Array(commits);
     shape_commit_rows(&mut v, &items, &fields);
     // `shape` adds the reachable `next.nextPage`. A complete list says so
     // too (`hasMore:false`): the REST list has no total, so a missing block
@@ -431,16 +455,17 @@ fn one_repository_once(v: &mut Value, key: &str) {
     let Some(rows) = v.get(key).and_then(Value::as_array) else {
         return;
     };
-    let at = |row: &Value| (row.get("owner").cloned(), row.get("repo").cloned());
-    let Some((Some(owner), Some(repo))) = rows.first().map(at) else {
+    let Some(first) = rows.first() else { return };
+    let (Some(owner), Some(repo)) = (first.get("owner"), first.get("repo")) else {
         return;
     };
     if !rows
         .iter()
-        .all(|row| at(row) == (Some(owner.clone()), Some(repo.clone())))
+        .all(|row| row.get("owner") == Some(owner) && row.get("repo") == Some(repo))
     {
         return;
     }
+    let (owner, repo) = (owner.clone(), repo.clone());
     for row in v[key].as_array_mut().into_iter().flatten() {
         if let Some(fields) = row.as_object_mut() {
             fields.shift_remove("owner");

@@ -28,6 +28,7 @@ import {
 import { undirected, type Graph } from '../graph-model.ts';
 import type { LoadMode } from '../loads.ts';
 import type { FileMetrics, Loc } from './types.ts';
+import { rankedCommunities } from './community-ranking.ts';
 import { absOf, fileOf } from '../ids.ts';
 
 /** Parsed query arguments: positional words and the edge filters (query-api.ts `parseArgs`). */
@@ -78,6 +79,7 @@ export interface Row {
   match?: string;
   callSites?: number;
   /** region: hops from the entry, hops to the outcome, and whether every modeled route passes it. */
+  nextCall?: CallEvidence;
   fromEntry?: number;
   toOutcome?: number;
   mustPass?: boolean;
@@ -353,8 +355,8 @@ export function impact(I: QueryIndex, { args, depth }: QueryArgs): OpResult {
   };
   const chunks = Object.keys(stats.byChunk).length;
   const summary = r.rows.length
-    ? `${plural(r.rows.length, 'file')} ${r.rows.length === 1 ? 'depends' : 'depend'} on ${label}${depth ? ` within depth ${depth}` : ' transitively'} (${depthText(stats.byDepth)}) across ${plural(chunks, 'chunk')}`
-    : `nothing depends on ${label}`;
+    ? `${plural(r.rows.length, 'file')} ${r.rows.length === 1 ? 'depends' : 'depend'} on ${label}${maxDepth === Infinity ? ' transitively' : ` within depth ${maxDepth}`} (${depthText(stats.byDepth)}) across ${plural(chunks, 'chunk')}`
+    : `no dependents observed for ${label}`;
   const confirm = impactConfirm(I, seeds, weak);
   return {
     ...r,
@@ -918,6 +920,93 @@ function communityId(I: QueryIndex, arg: string | undefined) {
   return c;
 }
 
+/** Start with a few entry points, leaving the member lists and links to community. */
+export function overview(
+  I: QueryIndex,
+  { args, tests, weak, imports, load, depth }: QueryArgs
+): OpResult {
+  const [limit = '5'] = args;
+  if (
+    args.length > 1 ||
+    depth != null ||
+    (limit !== 'all' &&
+      (!/^[1-9]\d*$/.test(limit) || !Number.isSafeInteger(Number(limit))))
+  )
+    throw new QueryError(
+      'overview expects a positive number of communities or all'
+    );
+  if (tests || weak || imports || load)
+    throw new QueryError(
+      'overview uses stored production metrics. Use top or a walk for filtered edges.'
+    );
+  const { D } = I;
+  const measured = D.metrics?.stats;
+  const groups = rankedCommunities(
+    D.metrics?.communities ?? [],
+    id => metricOf(I, id, 'pagerank') ?? 0
+  );
+  const rows = groups
+    .slice(0, limit === 'all' ? groups.length : Number(limit))
+    .map((c, i) => {
+      const query = `community ${c.id}`;
+      return fileRow(I, c.lead, {
+        rank: i + 1,
+        community: c.id,
+        size: c.size,
+        query,
+        role: `${query} · ${c.label} · ${plural(c.size, 'file')}`,
+        pagerank: Number(c.pagerank.toPrecision(5)),
+      });
+    });
+  const stats = {
+    files:
+      D.coverage?.files ??
+      D.files?.filter(f => f.kind !== 'package').length ??
+      null,
+    imports: D.imports?.length ?? null,
+    calls: D.calls?.length ?? null,
+    communities: D.metrics?.communities ? groups.length : null,
+    isolated: measured?.isolated ?? null,
+    cycles: measured?.cycles ?? null,
+    lsp: D.callStats?.lsp ?? null,
+    runtimeProviders: I.runtimeProviders().length,
+    bindingScope: D.coverage?.bindingScope ?? null,
+    workspaceExternals:
+      D.coverage?.workspaceExternals?.reduce(
+        (n, w) => n + w.packages.length,
+        0
+      ) ?? null,
+    verifiedAtBuild: D.verification?.ok ?? null,
+    checkedAtBuild: D.verification?.checked ?? null,
+  };
+  const facts = [
+    stats.files != null && plural(stats.files, 'file'),
+    stats.imports != null && plural(stats.imports, 'import'),
+    stats.calls != null && plural(stats.calls, 'call'),
+    stats.cycles != null && plural(stats.cycles, 'cycle'),
+    stats.isolated != null && plural(stats.isolated, 'singleton'),
+    stats.bindingScope === 'partitioned' && 'partitioned binding',
+    stats.workspaceExternals &&
+      `${plural(stats.workspaceExternals, 'workspace package')} outside this graph (see brief.txt)`,
+    stats.runtimeProviders
+      ? `${plural(stats.runtimeProviders, 'runtime artifact')} · evidence <file>`
+      : 'no runtime measurements attached',
+    stats.lsp && `LSP ${stats.lsp}`,
+    D.verification &&
+      `${stats.verifiedAtBuild}/${stats.checkedAtBuild} files verified at build`,
+  ];
+  const guide = groups.length
+    ? `Top ${rows.length} of ${groups.length} multi-file communities by summed PageRank. Open community <id> for members and links.`
+    : `${stats.communities === null ? 'Community metrics unavailable' : 'No multi-file communities'}. Try search <name>.`;
+  return {
+    rows,
+    stats,
+    nodes: rows.map(r => r.id),
+    edges: [],
+    summary: [...facts, guide].filter(Boolean).join(' · '),
+  };
+}
+
 interface CommunityLink {
   community: number;
   label: string | null;
@@ -1049,6 +1138,24 @@ function symbolCalls(
   const files = new Set(rows.map(r => r.id));
   const coverage =
     dir === 'callers' ? callerCoverage(I, sym) : calleeCoverage(I, sym);
+  // A file import can survive a missing call edge (dynamic imports, handler tables).
+  // Offer the existing import walk as a lead without changing the call counts.
+  const importers =
+    dir === 'callers' &&
+    coverage?.partialReasons &&
+    !rows.length &&
+    I.file.has(file)
+      ? `dependents ${JSON.stringify(file)} depth 1 --imports${I.tests ? ' --tests' : ''}`
+      : undefined;
+  const probes = I.D.callStats;
+  const gap = coverage?.partialReasons
+    ? (probes?.unanswered?.[0]?.reasons?.[0] ??
+      (probes?.withheld
+        ? 'withheld locations'
+        : probes?.partialWithMatches
+          ? 'incomplete locations'
+          : (probes?.scope ?? probes?.lsp ?? 'scope unknown')))
+    : undefined;
   // With --tests, callers count the ones in test files: 0 means no test calls the symbol directly.
   const fromTests =
     dir === 'callers' && I.tests ? rows.filter(r => r.test) : null;
@@ -1072,17 +1179,22 @@ function symbolCalls(
       isPartial: true,
       partialReasons: coverage.partialReasons,
     }),
-    ...(coverage?.next && { next: coverage.next }),
+    ...((coverage?.next || importers) && {
+      next: { ...coverage?.next, ...(importers && { importers }) },
+    }),
     summary: `${plural(rows.length, dir === 'callers' ? 'caller' : 'callee')} of ${sym} in ${plural(files.size, 'file')} (${
       Object.entries(via)
         .map(([k, n]) => `${k} ${n}`)
         .join(', ') || 'none'
-    })${fromTests ? `; ${plural(fromTests.length, 'caller')} in test files` : ''}${coverage?.partialReasons ? `; may be incomplete (${coverage.partialReasons.join(', ')}): see warnings` : ''}`,
+    })${fromTests ? `; ${plural(fromTests.length, 'caller')} in test files` : ''}${coverage?.partialReasons ? `; may be incomplete (${coverage.partialReasons.join(', ')}). Saved LSP coverage: ${gap}.${!rows.length ? ' Absence is unproven.' : ''}` : ''}`,
   };
 }
 
 /** The Octocode calls an answer hands over: read the cited source, or confirm a caller list with LSP. */
 export interface NextCalls {
+  /** Optional file-level lead when a partial lookup has no call edges. Never a continuation. */
+  countercheck?: string;
+  importers?: string;
   /** The graph query that continues this answer where a budget cut it (context --from). */
   query?: string;
   read?: {
@@ -1113,9 +1225,11 @@ export const sourcePath = (I: QueryIndex, file: string) => absOf(I.root, file);
 /** A localFetch call for a file, or for a symbol's declaration span (its line to its end line). */
 export function readCall(
   I: QueryIndex,
-  id: string
+  id: string,
+  span?: { line?: number | null; endLine?: number | null }
 ): NonNullable<NextCalls['read']> {
-  const info = id.includes('#') ? I.symbols().byId.get(id) : undefined;
+  const info =
+    span ?? (id.includes('#') ? I.symbols().byId.get(id) : undefined);
   const source = sourcePath(I, fileOf(id));
   const startLine = info?.line ?? undefined;
   return {
@@ -1158,15 +1272,24 @@ const NON_CALLABLE_KINDS = new Set([
   'property',
 ]);
 
+function completeProbes(stats: QueryIndex['D']['callStats']) {
+  return (
+    stats?.scope === 'all callable declarations' &&
+    stats.lsp === 'ok' &&
+    !stats.unanswered?.length &&
+    !stats.partialWithMatches &&
+    !stats.withheld
+  );
+}
+
 function callerCoverage(I: QueryIndex, sym: string): CallerCoverage {
   const info = I.symbols().byId.get(sym);
   const file = I.file.get(fileOf(sym));
   // Every callable was probed for its callees and every probe answered: each caller the language server knows is here,
   // inside macros and on typed receivers too. Any narrower build cannot show it has every caller.
   const stats = I.D.callStats;
-  if (stats?.scope === 'all callable declarations' && stats.lsp === 'ok')
-    return { warnings: [] };
-  const exported = (I.D.symbols ?? []).find(s => s.id === sym)?.exported;
+  if (completeProbes(stats)) return { warnings: [] };
+  const exported = info?.exported;
   const warnings: string[] = [];
   if ((I.D.chunks?.length ?? 0) > 1 && exported !== false)
     warnings.push(
@@ -1207,10 +1330,12 @@ function calleeCoverage(I: QueryIndex, sym: string): CallerCoverage | null {
   if (!info?.line || NON_CALLABLE_KINDS.has(info.kind ?? '')) return null;
   const file = I.file.get(fileOf(sym));
   const stats = I.D.callStats;
-  if (stats?.scope === 'all callable declarations' && stats.lsp === 'ok')
-    return null;
+  if (completeProbes(stats)) return null;
   const isRust = file?.language === 'rust' || fileOf(sym).endsWith('.rs');
   const unconfirmed =
+    !!stats?.unanswered?.some(p => p.id === sym) ||
+    !!stats?.partialWithMatches ||
+    !!stats?.withheld ||
     isRust ||
     (stats?.lsp !== undefined && stats.lsp !== 'ok') ||
     (I.D.chunks?.length ?? 0) > 1;

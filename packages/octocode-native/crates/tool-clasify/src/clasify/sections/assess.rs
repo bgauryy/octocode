@@ -381,6 +381,11 @@ pub(super) fn judge_units(
                 .filter(|spend| spend.calls > 0)
                 .flat_map(|spend| spend.request_ids.iter().cloned())
                 .collect(),
+            reused_after: answered
+                .spends
+                .iter()
+                .filter_map(|spend| spend.reused_after)
+                .max(),
         };
         let models = answered
             .model
@@ -406,6 +411,7 @@ pub(super) fn judge_units(
                     output_tokens: 0,
                     provider_calls: 0,
                     known_usage_calls: 0,
+                    reused_after: None,
                     ..spend.clone()
                 }
             };

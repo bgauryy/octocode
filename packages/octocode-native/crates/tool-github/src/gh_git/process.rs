@@ -415,7 +415,6 @@ impl SystemGit {
             BoundedError::Failed(message) => process_failure(message),
         })?;
         drop(askpass);
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let stderr = scrub(
             &String::from_utf8_lossy(&output.stderr),
             request.authorization,
@@ -432,6 +431,8 @@ impl SystemGit {
                 request.label
             )));
         }
+        let stdout = String::from_utf8(output.stdout)
+            .unwrap_or_else(|bad| String::from_utf8_lossy(bad.as_bytes()).into_owned());
         Ok(GitOutput { stdout, stderr })
     }
 }

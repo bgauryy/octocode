@@ -11,7 +11,7 @@ For a client that accepts `mcpServers`, add the following entry and restart the 
   "mcpServers": {
     "octocode": {
       "command": "npx",
-      "args": ["-y", "octocode-mcp"],
+      "args": ["-y", "@octocodeai/octocode-mcp"],
       "env": {"OCTOCODE_ENABLE_LOCAL": "true"}
     }
   }

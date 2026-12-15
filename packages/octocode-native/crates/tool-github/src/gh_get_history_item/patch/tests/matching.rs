@@ -504,3 +504,36 @@ fn a_header_only_hit_shows_only_the_hunks_whose_header_holds_it() {
     let whole = history_patch_view(patch, "a.rs", &every);
     assert!(whole.text.contains("export class Server"), "{}", whole.text);
 }
+
+/// A literal `matchString` that holds regex syntax and matches no line as
+/// text reads as a regex, as on a file read: `^\+` keeps only added lines,
+/// and the read says so. Naming `regexEngine` keeps the text reading.
+#[test]
+fn a_regex_shaped_match_string_that_matches_no_text_reads_as_a_regex() {
+    let patch = "@@ -1,4 +1,4 @@\n a\n-gone\n+new\n+newer\n b\n";
+    let view = match_patch(patch, r"^\+", 0, None)
+        .expect("regex fallback")
+        .text;
+    assert_eq!(view, "@@ -1,4 +1,4 @@\n2 +new\n3 +newer\n");
+    let request = patch_request(json!({"matchString":[r"^\+"]}));
+    let matcher = request.matcher.as_deref().expect("matcher");
+    assert!(matcher.matches("+new"));
+    let warnings = matcher.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains(r"^\\+"), "{warnings:?}");
+    let literal = patch_request(json!({"matchString":[r"^\+"],"regexEngine":"literal"}));
+    let literal = literal.matcher.as_deref().expect("matcher");
+    assert!(!literal.matches("+new"));
+    assert!(literal.warnings().is_empty());
+}
+
+#[test]
+fn repeated_match_views_keep_each_files_coverage() {
+    let query = patch_request(json!({"matchString":["needle"]}));
+    let patch = "@@ -1 +1 @@\n-before\n+needle\n";
+    let other = format!("{patch}@@ -50 +50 @@\n-old\n+new\n");
+    let page = shape_patch_page([file("a", patch), file("b", &other)], &query);
+    assert_eq!(page.rows[1]["samePatchAs"], "a");
+    assert_eq!(page.rows[1]["fullPatchChars"], other.chars().count());
+    assert_eq!(page.rows[1]["matchCount"], 1);
+}

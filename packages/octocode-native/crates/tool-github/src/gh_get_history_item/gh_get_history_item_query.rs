@@ -166,6 +166,11 @@ pub(crate) fn match_context(query: &Q) -> (usize, usize) {
 pub(crate) fn match_options(query: &Q) -> Option<(CaseMode, RegexEngine)> {
     match_operation!(query, q => (q.case_mode, q.regex_engine.unwrap_or(RegexEngine::Literal)))
 }
+/// Whether the row named its `regexEngine`; an unnamed one may fall back to
+/// a regex read ([`octocode_tools_shared::source_view::regex_reading`]).
+pub(crate) fn regex_engine_named(query: &Q) -> bool {
+    match_operation!(query, q => q.regex_engine.is_some()).unwrap_or(false)
+}
 pub(crate) fn section_names(query: &Q) -> Vec<String> {
     section_operation!(
         query,

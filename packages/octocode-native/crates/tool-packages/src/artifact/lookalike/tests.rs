@@ -150,10 +150,10 @@ async fn unchecked_registries_ask_nothing() {
     assert!(http.seen().is_empty());
 }
 
-/// crates.io answers by identity: the count lands on the name asked, and
+/// The count lands on the name asked, and
 /// a crate the request did not name (two edits away) is no near name.
 #[tokio::test]
-async fn crates_counts_by_identity() {
+async fn crates_counts_only_requested_names() {
     let http = RouteHttp::always(json!({"crates": [
         {"id": "serde", "name": "serde", "recent_downloads": 447_414_642u64},
         {"id": "sedree", "name": "sedree", "recent_downloads": 2},
@@ -169,4 +169,31 @@ async fn crates_counts_by_identity() {
         [("serde".to_owned(), 447_414_642), ("sedree".to_owned(), 2)]
     );
     assert_eq!(near.measure, "90-day downloads");
+}
+
+#[tokio::test]
+async fn crates_bulk_queries_keep_both_spellings_and_return_the_published_one() {
+    // The ids[] endpoint distinguishes the two spellings, even though
+    // crates.io prevents them from being registered as distinct crates.
+    let http = RouteHttp::always(json!({"crates": [
+        {"name":"serde_json", "recent_downloads":7}
+    ]}));
+    let near = read(&http, ArtifactType::Crates, "serdejson")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(near.names, [("serde_json".to_owned(), 7)]);
+    let seen = http.seen();
+    let asked = seen
+        .iter()
+        .flat_map(|request| request.url.query_pairs())
+        .filter(|(key, _)| key == "ids[]")
+        .map(|(_, name)| name.into_owned())
+        .collect::<Vec<_>>();
+    let unique = asked
+        .iter()
+        .map(String::as_str)
+        .collect::<std::collections::HashSet<_>>();
+    assert!(unique.contains("serde-json") && unique.contains("serde_json"));
+    assert_eq!(asked.len(), unique.len());
 }

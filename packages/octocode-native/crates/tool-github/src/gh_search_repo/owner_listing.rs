@@ -1,10 +1,11 @@
-//! An owner-only query's REST repository listing, by latest push.
+//! An owner-only repository listing, by latest push.
 use super::walk::{Candidate, Enough};
 use octocode_github::{GitHubProvider, ProviderError, RepositorySearchItem, RequestContext};
 
 /// What one listing page read from its row offset: the kept repositories
 /// in listing order, each with its place in the provider's order, and
 /// whether the listing reads on past them.
+#[derive(Default)]
 pub struct OwnerListing {
     pub(super) kept: Vec<Candidate>,
     /// Rows the archive filter left out of the rows read: archived ones
@@ -12,7 +13,7 @@ pub struct OwnerListing {
     pub(super) filtered: Vec<usize>,
     /// The provider's row just past the last one read.
     pub(super) read_to: usize,
-    /// The last provider page read carried a Link `rel="next"`.
+    /// The provider supplied a next page or cursor.
     pub(super) more: bool,
 }
 
@@ -38,12 +39,7 @@ pub async fn owner_listing(
     enough: &mut (dyn Enough + Send),
 ) -> Result<OwnerListing, ProviderError> {
     let mut per = per.max(1);
-    let mut listing = OwnerListing {
-        kept: Vec::new(),
-        filtered: Vec::new(),
-        read_to: offset,
-        more: false,
-    };
+    let mut listing = OwnerListing::default();
     let mut provider_page = offset / per + 1;
     let mut skip = offset % per;
     loop {
@@ -53,16 +49,7 @@ pub async fn owner_listing(
             .await?;
         let first = (provider_page - 1) * per;
         let read = batch.len();
-        for (at, item) in batch.into_iter().enumerate().skip(skip) {
-            let place = first + at;
-            if kept(archive, &item) {
-                listing.kept.push(Candidate { place, item });
-            } else {
-                listing.filtered.push(place);
-            }
-        }
-        listing.read_to = first + read;
-        listing.more = has_next;
+        listing.append(batch, first, skip, archive, has_next)?;
         skip = 0;
         if !has_next || enough.holds(&listing.kept) {
             return Ok(listing);
@@ -88,10 +75,45 @@ fn page_after(page: usize, per: usize) -> (usize, usize) {
 }
 
 /// Whether the archive filter keeps `item`.
-fn kept(archive: octocode_contract_types::KeptRepositories, item: &RepositorySearchItem) -> bool {
+pub(super) fn kept(
+    archive: octocode_contract_types::KeptRepositories,
+    item: &RepositorySearchItem,
+) -> Option<bool> {
     match archive {
-        octocode_contract_types::KeptRepositories::Include => true,
+        octocode_contract_types::KeptRepositories::Include => Some(true),
         octocode_contract_types::KeptRepositories::Only => item.archived,
-        octocode_contract_types::KeptRepositories::Exclude => !item.archived,
+        octocode_contract_types::KeptRepositories::Exclude => item.archived.map(|flag| !flag),
+    }
+}
+
+impl OwnerListing {
+    /// The two APIs walk unfiltered rows so archive disclosures and
+    /// continuation offsets count the same things.
+    pub(super) fn append(
+        &mut self,
+        batch: Vec<RepositorySearchItem>,
+        first: usize,
+        skip: usize,
+        archive: octocode_contract_types::KeptRepositories,
+        has_next: bool,
+    ) -> Result<(), ProviderError> {
+        let read = batch.len();
+        for (at, item) in batch.into_iter().enumerate().skip(skip) {
+            let place = first + at;
+            let keep = kept(archive, &item).ok_or_else(|| {
+                ProviderError::new(
+                    octocode_github::ProviderErrorKind::Decode,
+                    "GitHub omitted archived status. Set filters.archive to include to list without filtering.",
+                )
+            })?;
+            if keep {
+                self.kept.push(Candidate { place, item });
+            } else {
+                self.filtered.push(place);
+            }
+        }
+        self.read_to = first + read;
+        self.more = has_next;
+        Ok(())
     }
 }

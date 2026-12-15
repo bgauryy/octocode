@@ -67,6 +67,7 @@ context
 .claude
 .pi
 AUDIT.md
+!/skills/octocode-agentic/references/audit.md
 
 # Development/benchmark artifacts
 autoresearch.*

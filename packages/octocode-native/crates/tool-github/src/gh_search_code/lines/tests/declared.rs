@@ -139,7 +139,7 @@ fn the_row_states_declarations_line_first_before_its_hits() {
             Some(Resolution {
                 sha: None,
                 reference: None,
-                hits: vec![("a".repeat(40), hits.clone())],
+                hits: vec![("a".repeat(40), hits.clone().into())],
                 unlisted: Vec::new(),
             }),
         );
@@ -295,7 +295,7 @@ fn served_row(path: &str, text: &str, keyword: &str) -> (serde_json::Value, Vec<
         Some(Resolution {
             sha: None,
             reference: None,
-            hits: vec![("a".repeat(40), hits)],
+            hits: vec![("a".repeat(40), hits.into())],
             unlisted: Vec::new(),
         }),
     );

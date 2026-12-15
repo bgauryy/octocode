@@ -91,3 +91,49 @@ async fn a_pull_request_hunks_read_takes_its_headers_from_the_file_list() {
     );
     assert_eq!(pr["changedFileCount"], 1, "{out}");
 }
+
+#[tokio::test]
+async fn renamed_hunk_rows_keep_both_paths_through_the_output_contract() {
+    let server = MockServer::builder().start().await;
+    let mut raw = commit_raw(HEAD, "two renames");
+    raw["parents"] = json!([{"sha":BASE}]);
+    let renamed = |name: &str, old: &str| {
+        json!({"filename":name,"previous_filename":old,"status":"renamed",
+            "additions":2,"deletions":1,"patch":TWO_HUNKS})
+    };
+    raw["files"] = json!([
+        renamed("long-directory/a <- b", "c"),
+        renamed("long-directory/a", "b <- c"),
+        renamed("first\n@@ fake", "third"),
+    ]);
+    mount_json(
+        &server,
+        format!("/api/v3/repos/o/r/commits/{HEAD}"),
+        200,
+        raw,
+    )
+    .await;
+    let out = read(
+        &server,
+        json!({"operation":"commit","owner":"o","repo":"r","ref":HEAD,"sections":["hunks"]}),
+    )
+    .await;
+    assert_history_page_contract(&out);
+    let group = &out["files"][0]["long-directory/"];
+    assert_eq!(group[0]["path"], "a <- b");
+    assert_eq!(group[0]["previousPath"], "c");
+    assert_eq!(group[1]["path"], "a");
+    assert_eq!(group[1]["previousPath"], "b <- c");
+    assert_eq!(out["files"][1]["path"], "first\n@@ fake");
+    for row in [&group[0], &group[1], &out["files"][1]] {
+        assert_eq!(row["change"], "R +2 -1");
+        assert_eq!(
+            row["hunks"],
+            json!([
+                "@@ -10,2 +10,2 @@ fn parse()",
+                "@@ -40,1 +40,2 @@ impl Lexer"
+            ])
+        );
+        assert!(row.get("patch").is_none());
+    }
+}

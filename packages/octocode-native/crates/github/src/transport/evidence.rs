@@ -153,12 +153,35 @@ pub(super) fn request_key(spec: &RequestSpec) -> String {
         HttpMethod::Head => "HEAD",
         HttpMethod::Post => "POST",
     };
-    let mut headers = spec.headers.iter().collect::<Vec<_>>();
+    use std::fmt::Write;
+    let headers = header_digest(&spec.headers);
+    let mut key = format!("{method} {}\nheaders-sha256:{headers}\n", spec.url);
+    if let Some(body) = &spec.body {
+        // The fmt::Write implementation for String is infallible.
+        let _ = write!(key, "{body}");
+    }
+    if let Some(file) = &spec.file {
+        key.push('\n');
+        key.push_str(file);
+    }
+    key
+}
+
+// Only the identity of an empty set is shared across requests. No URL,
+// body, user-supplied header or credential enters this process-wide cell.
+fn header_digest(headers: &HeaderMap) -> std::borrow::Cow<'static, str> {
+    const DOMAIN: &[u8] = b"octocode-request-headers-v1";
+    static EMPTY: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| hex::encode(Sha256::digest(DOMAIN)));
+    if headers.is_empty() {
+        return std::borrow::Cow::Borrowed(&EMPTY);
+    }
+    let mut headers = headers.iter().collect::<Vec<_>>();
     // Header names are canonical already. Stable sorting preserves repeated
     // values' order while making different names' insertion order irrelevant.
     headers.sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
     let mut digest = Sha256::new();
-    digest.update(b"octocode-request-headers-v1");
+    digest.update(DOMAIN);
     for (name, value) in headers {
         let name = name.as_str().as_bytes();
         let value = value.as_bytes();
@@ -167,21 +190,7 @@ pub(super) fn request_key(spec: &RequestSpec) -> String {
         digest.update((value.len() as u64).to_le_bytes());
         digest.update(value);
     }
-    let headers = hex::encode(digest.finalize());
-    let body = spec
-        .body
-        .as_ref()
-        .map(ToString::to_string)
-        .unwrap_or_default();
-    let file = spec
-        .file
-        .as_deref()
-        .map(|file| format!("\n{file}"))
-        .unwrap_or_default();
-    format!(
-        "{method} {}\nheaders-sha256:{headers}\n{body}{file}",
-        spec.url
-    )
+    std::borrow::Cow::Owned(hex::encode(digest.finalize()))
 }
 
 /// The file a request reads when its URL names none, from its [`request_key`].
@@ -297,11 +306,12 @@ impl Journal {
     /// Whether a saved answer answers `spec`: [`Self::replay`] sends nothing
     /// to the provider for it.
     pub(crate) fn answers(&self, spec: &RequestSpec) -> bool {
-        self.saved_answer(&request_key(spec)).is_some()
+        self.saved.is_some() && self.saved_answer(&request_key(spec)).is_some()
     }
 
     /// The saved answer to `spec`, recorded again as this request's own.
     pub(crate) fn replay(&self, spec: &RequestSpec) -> Option<Result<ResponsePage, ProviderError>> {
+        self.saved.as_ref()?;
         let request = request_key(spec);
         let answer = self.saved_answer(&request)?;
         // A replayed answer is as old as the reuse that first answered it.
@@ -325,22 +335,28 @@ impl Journal {
     /// its caller stores itself ([`RequestSpec::kept_by_caller`]) is not
     /// recorded: the caller's copy is its only store.
     pub(crate) fn record_page(&self, spec: &RequestSpec, page: &ResponsePage) {
+        self.record_response(spec, page, false);
+    }
+
+    /// An origin response clears any older reuse timestamp. Derive the
+    /// identity once, even if both the journal and freshness need it.
+    pub(super) fn record_response(&self, spec: &RequestSpec, page: &ResponsePage, asked: bool) {
+        if spec.kept_by_caller && !asked {
+            return;
+        }
+        let key = request_key(spec);
+        if asked {
+            self.record_answered_now(&key);
+        }
         if !spec.kept_by_caller {
-            self.push(request_key(spec), Ok(page.clone()));
+            self.push(key, Ok(page.clone()));
         }
     }
 
-    /// Record GitHub's answer to `spec`: a page, or a definitive not-found
-    /// (any other failure may answer differently when asked again). A page
-    /// its caller stores itself is left out, as in [`Self::record_page`]; a
-    /// not-found holds no body and is recorded.
-    pub(crate) fn record(&self, spec: &RequestSpec, answer: &Result<ResponsePage, ProviderError>) {
-        let recorded = match answer {
-            Ok(_) => !spec.kept_by_caller,
-            Err(error) => error.kind == ProviderErrorKind::NotFound,
-        };
-        if recorded {
-            self.push(request_key(spec), answer.clone());
+    /// Only a definitive miss travels in continuation evidence.
+    pub(super) fn record_missing(&self, spec: &RequestSpec, error: &ProviderError) {
+        if error.kind == ProviderErrorKind::NotFound {
+            self.push(request_key(spec), Err(error.clone()));
         }
     }
 

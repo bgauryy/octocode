@@ -207,6 +207,83 @@ fn an_item_header_is_stated_once_per_item_and_repository() {
     assert!(item(3).get("state").is_none(), "{results:?}");
 }
 
+/// A securityCheck batch on one repository (three rows of lodash) states its
+/// Scorecard once: a later row whose `scoredAt` an earlier one shares omits
+/// each Scorecard fact equal to the one last stated, keeps `scoredAt`, and a
+/// row whose Scorecard differs, or that holds none, is never given another's.
+#[test]
+fn a_security_batch_states_an_equal_scorecard_once() {
+    let groups: Vec<Keyed> = plan::of(ToolId::SecurityCheck)
+        .batch
+        .keyed
+        .iter()
+        .map(|group| {
+            super::keyed_group(
+                &group.by,
+                &group.fields.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    assert!(
+        groups
+            .iter()
+            .any(|group| group.by == "/data/scorecard/scoredAt"),
+        "securityCheck declares its Scorecard group: {groups:?}"
+    );
+    let card = |checks: Value| json!({"score": 7.5, "scoredAt": "2026-08-24", "checks": checks});
+    let same = json!({"Code-Review": 7, "SAST": 9});
+    let original = vec![
+        json!({"index":0,"data":{"advisoryCount":2,"scorecard":card(same.clone())}}),
+        json!({"index":1,"data":{"advisoryCount":2,"scorecard":card(same.clone())}}),
+        json!({"index":2,"data":{"advisoryCount":3,"scorecard":card(json!({"Code-Review": 3}))}}),
+        json!({"index":3,"data":{"advisoryCount":0}}),
+        json!({"index":4,"data":{"advisoryCount":1,"scorecard":card(same)}}),
+    ];
+    let mut results = original.clone();
+    keyed(&mut results, &groups);
+    let scorecard = |at: usize| &results[at]["data"]["scorecard"];
+    assert_eq!(
+        scorecard(0),
+        &original[0]["data"]["scorecard"],
+        "first states all"
+    );
+    for fact in ["score", "checks"] {
+        assert!(
+            scorecard(1).get(fact).is_none(),
+            "an equal repeat omits {fact}"
+        );
+    }
+    // The last stated checks are row 2's: row 4 states its own again, while
+    // its score still equals the last stated.
+    assert_eq!(
+        scorecard(4)["checks"],
+        original[4]["data"]["scorecard"]["checks"]
+    );
+    assert!(scorecard(4).get("score").is_none());
+    assert_eq!(
+        scorecard(1)["scoredAt"],
+        "2026-08-24",
+        "by stays on every row"
+    );
+    assert_eq!(
+        scorecard(2)["checks"],
+        json!({"Code-Review": 3}),
+        "a differing one is stated"
+    );
+    assert!(
+        scorecard(2).get("score").is_none(),
+        "its equal score is not"
+    );
+    assert!(
+        results[3]["data"].get("scorecard").is_none(),
+        "no Scorecard is never given one"
+    );
+    // Nothing is lost: the rows rebuild exactly, each fact stated once.
+    assert_eq!(rebuilt(&results, &groups), original);
+    let text = Value::Array(results).to_string();
+    assert_eq!(text.matches("\"Code-Review\":7").count(), 2, "{text}");
+}
+
 /// Every tool's declared groups read from the embedded contract, and a
 /// contract without any leaves its batches whole.
 #[test]

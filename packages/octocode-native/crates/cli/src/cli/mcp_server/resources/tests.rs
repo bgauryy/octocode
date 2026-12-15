@@ -11,12 +11,7 @@ fn every_reference_takes_its_description_from_core() {
     for reference in &REFERENCES {
         let text = description(reference.name);
         assert!(!text.is_empty(), "{}", reference.name);
-        assert_eq!(
-            described[reference.name],
-            text.as_str(),
-            "{}",
-            reference.name
-        );
+        assert_eq!(described[reference.name], text, "{}", reference.name);
     }
     assert_eq!(described.len(), REFERENCES.len());
 }
@@ -73,6 +68,9 @@ fn operation_templates_include_ast_search_and_exclude_graph_query() {
     let uris: Vec<&str> = listed.iter().map(|t| t.uri_template.as_str()).collect();
     assert_eq!(
         uris,
-        ["octocode://contract/input/structureSearch/{operation}"]
+        [
+            "octocode://contract/input/structureSearch/{operation}",
+            "octocode://contract/tools/{names}"
+        ]
     );
 }

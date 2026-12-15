@@ -16,6 +16,7 @@ pub(super) fn answered(
 ) -> Value {
     let mut usage = crate::judgment::stats::ClassificationUsage::default();
     usage.add_retry(&judged);
+    let reused = judged.reuse_notice();
     // An answer names its type by its value key (noul, choice, score, box), as
     // a sections answer does; the request's question states it too.
     let answers: Map<String, Value> = row
@@ -44,8 +45,13 @@ pub(super) fn answered(
             &judged.request_ids,
         ),
     });
-    if let Some(notice) = usage.long_context_notice() {
-        octocode_runtime_base::response::paging::push_warnings(&mut out, [notice]);
+    let notices: Vec<String> = usage
+        .long_context_notice()
+        .into_iter()
+        .chain(reused)
+        .collect();
+    if !notices.is_empty() {
+        octocode_runtime_base::response::paging::push_warnings(&mut out, notices);
     }
     if let Some(assets) = assets {
         out["assets"] = assets;
@@ -63,6 +69,16 @@ pub(super) fn answered(
     }
     // Where a yes sits is offered across rows ([`super::across`]).
     out
+}
+
+/// Say, as a warning of the row, which answers it reused ([`crate::judgment::reuse`]).
+pub(super) fn disclose_reuse(
+    output: &mut Value,
+    ages: impl IntoIterator<Item = std::time::Duration>,
+) {
+    if let Some(notice) = crate::judgment::reuse::notice_of(ages) {
+        octocode_runtime_base::response::paging::push_warnings(output, [notice]);
+    }
 }
 
 pub(super) fn failed(

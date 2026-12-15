@@ -2,16 +2,18 @@
 
 Use `clasify` to answer a question about a file, image or web page, or to filter results by meaning. For example, search for "test", then keep only passages that give a runnable test command.
 
+MCP lists `clasify` only when [trusted configuration](CONFIGURATION.md) supplies a nonblank `OCTOCODE_TYPESAFE_KEY` or global `classification.api` and the session allows the tool. A workspace key cannot enable it. An explicitly blank process key disables it even with a saved key. The tool list, descriptions, instructions and research guide follow the same decision at startup.
+
 ## Quick start
 
 1. Save your provider key with `octocode-mcp config set OCTOCODE_TYPESAFE_KEY --stdin`, then restart your MCP client. [Key setup](AUTHENTICATION.md#classification-key-clasify) · [Change the provider](CONFIGURATION.md#change-the-classification-host)
 2. Check the key without billing: `octocode-mcp clasify '{"queries":[{"operation":"models"}]}'` lists the provider's models. Run `octocode-mcp schema clasify --view variants` for every operation; discovery is free.
-3. From a project containing a README, ask one question with a budget of one provider request. The reply gives the `tests` answer a `noul` probability and reports the billed input tokens in `usage`.
+3. From a project containing a README, preview a question locally. Check the destination and request ceiling. With approval, remove `preview` to receive the probability and provider usage.
 
 ```bash
 octocode-mcp clasify '{
   "queries": [{
-    "operation": "evaluate", "maxRequests": 1,
+    "operation": "evaluate", "preview": true, "maxRequests": 1,
     "source": {"tool": "localFetch", "query": {"path": "README.md"}},
     "questions": {
       "tests": {"type": "noul", "instructions": "Does the README give a shell command for running the test suite?"}
@@ -19,6 +21,12 @@ octocode-mcp clasify '{
   }]
 }'
 ```
+
+### Preview the scope before reading
+
+A local file preview reports `selection.scope.lines` and the section count when applicable. Named local resources report scope by key. A local search preview reports the unit count and flags `hitsWithoutContext` when the search returned only matching lines. If the action is outside the match, add context to the search and preview again. A path or enclosing symbol alone does not include the implementation.
+
+To inspect screened local captures, keep `preview: true` and add `view: "details"`. The normal preview still shows caller-supplied content, questions, selectors, `mainGoal` and `background`. Remote inputs remain selectors. A live call reads its sources afresh. Check the selected data again if it changes.
 
 ### Choose a source
 
@@ -39,7 +47,7 @@ A fresh evaluation sends your questions and selected evidence to the configured 
 - many search hits or listing rows;
 - a patch, a discussion thread, a log, a web page, an image.
 
-Read directly instead when the evidence is small: a few short hits, or a file under about 150 lines. Exact tools own spelling, counts, symbols and identity.
+Read a few short hits directly. If a known marker already identifies the deciding block, fetch that block. Exact tools own spelling, counts, symbols and identity.
 
 Measured on 10 public files that agents had already chosen to read (2026-12-05 review): the parts judged 0.7 or more held 70% of the lines the agents went on to cite, in 56% of the characters, for one extra provider request per file. The scout saves the most on long files with a narrow question and the least on files the agent would have read whole anyway.
 
@@ -49,13 +57,35 @@ A text source (a local or GitHub file, a range selection or a web page) is cut i
 
 The row answers each question once (its highest part names `lines`), lists the parts ranked by their answers under `sections` (`342-428 login=0.9`: the part's lines, then its answer to each question), and counts them under `coverage`. A summary leaves out the parts whose every answer is below 0.3 and counts them in `coverage.quiet`; `view: "details"` lists them all.
 
-### Write a question
+### Write a question for `clasify`
 
+- State the task in `mainGoal`. Explain domain terms and helper behavior in `background`. Both reach the provider. The caller’s private `reasoning` stays local.
+- The suggested file read takes the union of high-scoring parts across questions. Keep only questions whose answers would change what you open.
 - One condition per question, stated as what a matching part shows: "This code retries a failed request.", not "Is this about retries and timeouts?". Ask two conditions as two questions and combine the answers yourself.
 - Phrase it so that high means yes. Avoid negations ("does not", "is free of") and exclusions ("not test code"): narrow the source instead.
 - Put the boundary in `criteria.true` and `criteria.false`: what counts, and the nearest case that does not.
-- To pick one of several candidates, ask a `choice` with one label per candidate and a `noul` asking whether any of them fits. A choice always picks a label, so a "none" or "unknown" label competes with the real ones; act on the choice only when the `noul` is high.
+- To pick one of several candidates, ask a `choice` with one label per candidate and a `noul` asking whether any of them fits. A choice always picks a label. Check that the same part also scores high on the companion question. A high score elsewhere cannot validate that choice. Explicit `unknown` votes abstain in the section combiner.
 - For graded relevance, ask a `score` whose levels describe situations ("cited for one detail", "defines the behavior asked about"), lowest first.
+
+For example, this preview separates scheduling a retry from merely recording an error. Supply definitions only if you know them from the project.
+
+```json
+{
+  "mainGoal": "Find where rate-limited jobs are retried.",
+  "queries": [{
+    "operation": "evaluate", "preview": true, "maxRequests": 1,
+    "source": {"tool": "localSearch", "query": {"rgCommand": "rg -C 2 429 src"}},
+    "background": "queue(job) schedules another attempt. drop(job) ends delivery.",
+    "questions": {
+      "retry": {
+        "type": "noul",
+        "instructions": "The 429 branch schedules another delivery attempt.",
+        "criteria": {"true": "Requeues the job.", "false": "Only logs or counts the error."}
+      }
+    }
+  }]
+}
+```
 
 ### Read the answers
 
@@ -64,10 +94,10 @@ A `noul` is a probability of yes. The provider documents 0.7 and 0.3 as the star
 | Band | `noul` | What the row does |
 |---|---|---|
 | yes | 0.7 or more | `next.read` opens these parts, each its own range |
-| unsettled | 0.3 to 0.7 | `next.readUnsettled` opens them apart, pinned as `next.read`; with no yes, `next.read` opens them |
+| unsettled | 0.3 to below 0.7 | `next.readUnsettled` opens them apart, pinned as `next.read`; with no yes, `next.read` opens them |
 | no | below 0.3 | left out of a summary and counted in `coverage.quiet` |
 
-A hint names the lines of each band. With no part above 0.3, `next.read` opens each answer's highest part, the nearest miss, so a negative can be checked where it came closest. A 0.5 means the evidence does not settle the question, not "medium": for degree, ask a `score`. Raise the yes threshold when a false yes is costly, lower it when a missed one is.
+A hint names the lines of each band. For a file with every part below 0.3, `next.read` opens each answer's highest part, the nearest miss, so a negative can be checked where it came closest. A 0.5 means the evidence does not settle the question, not "medium": for degree, ask a `score`. Raise the yes threshold when a false yes is costly, lower it when a missed one is.
 
 Answers are calibrated across many predictions, not proof for one: read `next.read` before citing a part.
 
@@ -84,6 +114,8 @@ octocode-mcp clasify '{
   }]
 }'
 ```
+
+Search hits scoring yes lead to `next.read`. If only unsettled and low hits remain, `next.read` opens the unsettled hits with surrounding lines. When both yes and unsettled hits exist, the latter open through `next.readUnsettled`. Follow numbered reads for additional files or ranges. All-low search results offer no hit read. These reads do not rerun Jev.
 
 Search-hit scores appear under `files[path][line]`. Key `p1` answers your first predicate, `p2` the second. A low score can help you prioritize reading. Other row-based sources, such as a list of paths, return answers under `units`. Hits from several files share provider requests, each question naming its path and line, so a page of hits costs about one request per window of evidence, not one per file.
 

@@ -12,6 +12,14 @@ use serde_json::Value;
 /// Parse the query, then run it on the workspace's warm server (read-only
 /// tools) or in this process.
 pub(super) async fn run_tool(tool: commands::ToolCommand, mode: OutputMode) -> u8 {
+    let mode = if tool.args.lean {
+        OutputMode {
+            json: true,
+            lean: true,
+        }
+    } else {
+        mode
+    };
     let input = match tool_input(tool.name, &tool.args) {
         Ok(input) => input,
         // No query to run is a rejected call, printed as the runtime's are.
@@ -30,7 +38,8 @@ pub(super) async fn run_tool(tool: commands::ToolCommand, mode: OutputMode) -> u
         return super::all_pages::run(tool.name, input, mode).await;
     }
     let mut loaded = None;
-    if ToolId::from_name(tool.name).is_some_and(serve::runs_on_server)
+    if !tool.args.stats
+        && ToolId::from_name(tool.name).is_some_and(serve::runs_on_server)
         && let Some(code) = serve::call(tool.name, &input, mode, &mut loaded).await
     {
         return code;
@@ -40,8 +49,25 @@ pub(super) async fn run_tool(tool: commands::ToolCommand, mode: OutputMode) -> u
         Err(error) => return start_failed(&error, mode),
     };
     let code = execute(&runtime, tool.name, input, mode).await;
+    if tool.args.stats {
+        eprintln!("{}", stats_line(&runtime));
+    }
     runtime.close().await;
     code
+}
+
+/// The `--stats` line: per provider, the requests sent and the reads answered
+/// from saved answers while this process ran the call.
+fn stats_line(runtime: &ToolRuntime) -> Value {
+    let stats = runtime.provider_stats();
+    let reading = |stats: &octocode_io::stats::RequestStats| {
+        let seen = stats.snapshot();
+        serde_json::json!({"requests": seen.requests, "reused": seen.reused})
+    };
+    serde_json::json!({"stats": {
+        "github": reading(&stats.github),
+        "packages": reading(&stats.packages),
+    }})
 }
 
 /// The runtime a call runs on in this process, with `loaded` when the
@@ -215,7 +241,7 @@ pub(in crate::cli) enum Answered {
 /// Execute one tool call and print its result. Exits with the code of the
 /// runtime's [`ExitClass`](octocode_runtime_base::response::exit::ExitClass).
 async fn execute(runtime: &ToolRuntime, tool: &str, input: Value, mode: OutputMode) -> u8 {
-    match answer(runtime, tool, input, mode.json).await {
+    match answer(runtime, tool, input, mode).await {
         Answered::Printed(printed) => (*printed).print(),
         Answered::Exit(code) => code,
     }
@@ -227,7 +253,7 @@ pub(super) async fn answer(
     runtime: &ToolRuntime,
     tool: &str,
     input: Value,
-    json_out: bool,
+    mode: OutputMode,
 ) -> Answered {
     const REQUEST: &str = "cli-1";
     let admission = match runtime.admit(REQUEST.into()) {
@@ -236,13 +262,19 @@ pub(super) async fn answer(
             return Answered::Printed(Box::new(Printed::finish(
                 tool,
                 Err(error),
-                json_out,
+                mode,
                 &input,
                 None,
             )));
         }
     };
-    let query = input.clone();
+    let query = if mode.lean {
+        super::lean::projection_query(tool, &input)
+    } else if mode.json {
+        Value::Null
+    } else {
+        input.clone()
+    };
     let execution = runtime.execute(admission, tool.into(), input, Channel::Cli);
     tokio::pin!(execution);
     let result = tokio::select! {
@@ -270,7 +302,7 @@ pub(super) async fn answer(
     Answered::Printed(Box::new(Printed::finish(
         tool,
         result,
-        json_out,
+        mode,
         &query,
         cwd.as_deref(),
     )))

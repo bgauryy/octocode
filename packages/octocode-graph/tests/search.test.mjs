@@ -321,3 +321,24 @@ test('--provider: reranks the best rows by the provider answer; with no provider
 });
 
 const args0 = request => request.queries[0];
+
+test('about opens a declaration-only search hit without inventing call counts', () => {
+  const D = load(fixture().dataPath);
+  const hit = runQuery(D, 'search rotateLogs --symbols');
+  const sym = hit.rows[0].symbol;
+  assert.equal(sym, 'src/log.ts#rotateLogs');
+  const result = runQuery(D, `about ${sym}`);
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.rows[0].symbol, sym);
+  assert.equal(result.rows[0].role, 'subject');
+  assert.equal(result.isPartial, true);
+  assert.match(result.summary, /call evidence unavailable/);
+  assert.deepEqual(result.next.read, hit.next.read);
+  const fresh = load(fixture().dataPath);
+  const direct = runQuery(fresh, `about ${sym}`);
+  assert.deepEqual(direct.rows, result.rows);
+  assert.deepEqual(runQuery(fresh, 'search rotateLogs --symbols').rows, hit.rows);
+  assert.equal(result.stats?.callers, undefined);
+  assert.equal(runQuery(D, 'about src/log.ts#rotate').ok, false);
+  assert.doesNotMatch(runQuery(D, 'about src/log.ts').summary, /0 declarations/);
+});

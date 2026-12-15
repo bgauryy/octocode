@@ -368,7 +368,7 @@ fn declarations_on_lines_inner(
     wanted.dedup();
     let deadline = crate::signatures::extractor::whole_file_deadline();
     let parsed = octocode_engine::contain::within(octocode_engine::contain::Phase::Parse, || {
-        crate::signatures::extractor::parse_with_deadline(content, &entry.language, deadline)
+        super::parse_facts_tree(content, &entry.language, &ext, deadline)
     });
     // No tree: the whole outline declares nothing either.
     let Ok(tree) = parsed else {

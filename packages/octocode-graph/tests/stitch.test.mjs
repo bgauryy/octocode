@@ -1303,3 +1303,30 @@ test('stitchPackage prefers exact package names when hyphen and underscore packa
   assert.equal(cross[0].targetChunk, 'hyphen');
   assert.equal(cross[0].target, 'pkg:foo-bar');
 });
+
+test('a shared snapshot needs no second declaration index to bind its own calls', () => {
+  let reads = 0;
+  const data = {
+    files: [node('main.ts')], imports: [], unresolvedCalls: [],
+    calls: [{ source: 'main.ts#start', target: 'main.ts#end', confidence: 'high' }],
+    get declarations() { reads++; return []; },
+  };
+  const { whole } = stitch({
+    root: tempDir('graph-shared-'), chunks: [{ id: 'root', path: '.' }],
+    datas: new Map([['root', data]]), files: ['main.ts'],
+  });
+  assert.deepEqual(whole.calls, data.calls);
+  assert.equal(reads, 0);
+});
+
+test('a large native call list survives stitching without exceeding the argument stack', () => {
+  const calls = Array.from({ length: 150000 }, (_, i) => ({
+    source: 'main.ts#start', target: `main.ts#end${i}`,
+  }));
+  const { whole } = stitch({
+    root: tempDir('graph-many-'), chunks: [{ id: 'root', path: '.' }],
+    datas: new Map([['root', { files: [node('main.ts')], calls }]]), files: ['main.ts'],
+  });
+  assert.equal(whole.calls.length, calls.length);
+  assert.deepEqual(whole.calls.at(-1), calls.at(-1));
+});

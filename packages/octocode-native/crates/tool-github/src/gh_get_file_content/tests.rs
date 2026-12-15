@@ -145,3 +145,70 @@ fn a_file_past_the_response_limit_is_unservable_and_offers_a_clone() {
     );
     assert_eq!(clone["input"]["queries"][0]["ref"], sha, "{calls}");
 }
+
+#[test]
+fn binary_files_attach_parent_tree_recovery_and_images_also_attach_clasify() {
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let binary_error = || {
+        octocode_github::ProviderError::new(
+            octocode_github::ProviderErrorKind::Validation,
+            "Binary file (512 bytes, blob abc); ghGetFileContent returns text only.",
+        )
+        .with_reason(octocode_github::ProviderErrorReason::BinaryFile)
+    };
+
+    for (path, expected_parent) in [("dist/module.wasm", "dist"), ("blob.bin", ".")] {
+        let query: octocode_contract_types::GhGetFileContentQuery =
+            serde_json::from_value(json!({"owner": "o", "repo": "r", "path": path}))
+                .expect("query");
+        let failed = errors::failure(binary_error(), &query, Some(sha), None);
+        let calls = failed.calls.as_deref().expect("binary recovery leads");
+        assert_eq!(calls["viewTree"]["tool"], "ghStructure", "{calls}");
+        assert_eq!(
+            calls["viewTree"]["input"]["queries"][0]["path"], expected_parent,
+            "{calls}"
+        );
+        assert_eq!(
+            calls["viewTree"]["input"]["queries"][0]["ref"], sha,
+            "{calls}"
+        );
+        assert!(
+            calls.get("clasify").is_none(),
+            "non-image binary must not offer clasify: {calls}"
+        );
+    }
+
+    for path in [
+        "assets/logo.png",
+        "assets/photo.JPG",
+        "assets/hero.jpeg",
+        "assets/anim.gif",
+        "assets/banner.WEBP",
+    ] {
+        let query: octocode_contract_types::GhGetFileContentQuery =
+            serde_json::from_value(json!({"owner": "o", "repo": "r", "path": path}))
+                .expect("query");
+        let failed = errors::failure(binary_error(), &query, Some(sha), None);
+        let calls = failed.calls.as_deref().expect("image recovery leads");
+        assert_eq!(calls["viewTree"]["tool"], "ghStructure", "{calls}");
+        assert_eq!(
+            calls["viewTree"]["input"]["queries"][0]["path"], "assets",
+            "{calls}"
+        );
+        assert_eq!(
+            calls["viewTree"]["input"]["queries"][0]["ref"], sha,
+            "{calls}"
+        );
+        let clasify = &calls["clasify"];
+        assert_eq!(clasify["tool"], "clasify", "{calls}");
+        let row = &clasify["input"]["queries"][0];
+        assert_eq!(row["operation"], "evaluate", "{calls}");
+        assert_eq!(row["preview"], true, "{calls}");
+        assert_eq!(row["source"]["tool"], "ghGetFileContent", "{calls}");
+        assert_eq!(
+            row["source"]["query"],
+            json!({"owner": "o", "repo": "r", "path": path, "ref": sha}),
+            "{calls}"
+        );
+    }
+}

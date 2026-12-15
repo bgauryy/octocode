@@ -1,5 +1,5 @@
 // Where Firefox lives: OCTOCODE_FIREFOX_PATH, then the standard install locations of this OS.
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { platform } from 'node:os';
 
@@ -49,7 +49,12 @@ export const firefoxNotFoundMessage = () =>
 export function findFirefox(): string {
   const configured = process.env[FIREFOX_PATH_ENV]?.trim();
   if (configured) {
-    if (existsSync(configured)) return configured;
+    // macOS Firefox locates XPCOM from its launch path and can fail on '..'.
+    // Preserve launcher names elsewhere, including Linux Snap symlinks.
+    if (existsSync(configured))
+      return platform() === 'darwin'
+        ? realpathSync.native(configured)
+        : configured;
     throw new Error(
       `${FIREFOX_PATH_ENV}=${configured} does not exist. ${firefoxNotFoundMessage()}`
     );

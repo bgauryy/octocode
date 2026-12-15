@@ -1,4 +1,4 @@
-//! One provider page: a search, or the REST commit or pull-request list.
+//! One provider page: a search, a commit list or a pull-request connection.
 use super::{HistoryOperation, HistorySearch, gh_search_history_query, query};
 use octocode_github::{
     CommitListRequest, GitHubTransport, HistoryPage, HistoryRequest, ProviderError,
@@ -31,6 +31,15 @@ pub(super) async fn fetch(
     searching: bool,
     context: &RequestContext,
 ) -> Result<Fetched, ProviderError> {
+    if let super::GhSearchHistoryQuery::PullRequest(row) = &**query
+        && row.after.is_some()
+        && (searching || projection(&row.fields).is_none())
+    {
+        return Err(ProviderError::new(
+            octocode_github::ProviderErrorKind::Validation,
+            "This pull request continuation cannot switch to REST. Restart the listing.",
+        ));
+    }
     let search = query::build_query(query, transport.endpoint().deployment())?;
     let (sort, order) = query::search_order(query);
     let request = HistoryRequest {
@@ -95,16 +104,76 @@ async fn rename_end(
         .execute(RequestSpec::get(url), context)
         .await
         .ok()?;
-    let read: Value = serde_json::from_slice(&page.body).ok()?;
-    let file = read.get("files")?.as_array()?.iter().find(|file| {
-        file["filename"] == path
-            && matches!(file["status"].as_str(), Some("renamed" | "added"))
-            && file["previous_filename"].is_string()
+    decode_rename(&page.body, commit, path)
+}
+
+/// The commit can contain megabytes of patches. Let serde skip them instead
+/// of allocating every patch, message and nested author to find a rename.
+fn decode_rename(body: &[u8], commit: &str, path: &str) -> Option<RenameEnd> {
+    #[derive(serde::Deserialize)]
+    struct Commit {
+        files: Vec<Object<File>>,
+        #[serde(default)]
+        parents: Value,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct File {
+        #[serde(default)]
+        filename: Value,
+        #[serde(default)]
+        status: Value,
+        #[serde(default)]
+        previous_filename: Value,
+    }
+
+    // A derived struct also accepts positional arrays. Only JSON objects
+    // represent files or commits on this endpoint.
+    struct Object<T>(T);
+    impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for Object<T> {
+        fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+            struct Visitor<T>(std::marker::PhantomData<T>);
+            impl<'de, T: serde::Deserialize<'de>> serde::de::Visitor<'de> for Visitor<T> {
+                type Value = Object<T>;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("an object")
+                }
+                fn visit_map<A: serde::de::MapAccess<'de>>(
+                    self,
+                    map: A,
+                ) -> Result<Self::Value, A::Error> {
+                    T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Object)
+                }
+            }
+            decoder.deserialize_map(Visitor(std::marker::PhantomData))
+        }
+    }
+    let Object(Commit { files, parents }) = match serde_json::from_slice(body) {
+        Ok(read) => read,
+        // Preserve a later valid row if a nonstandard provider mixes in
+        // invalid entries. The fallback also keeps last-key-wins parsing.
+        Err(error) if error.is_data() => {
+            let mut read: Value = serde_json::from_slice(body).ok()?;
+            read.get_mut("files")?
+                .as_array_mut()?
+                .retain(Value::is_object);
+            serde_json::from_value(read).ok()?
+        }
+        Err(_) => return None,
+    };
+    let Object(file) = files.into_iter().find(|Object(file)| {
+        file.filename == path
+            && matches!(file.status.as_str(), Some("renamed" | "added"))
+            && file.previous_filename.is_string()
     })?;
+    let previous_path = file.previous_filename;
+    let Value::String(previous_path) = previous_path else {
+        return None;
+    };
     Some(RenameEnd {
         commit: commit.to_owned(),
-        previous_path: file["previous_filename"].as_str()?.to_owned(),
-        parent: read["parents"][0]["sha"].as_str().map(str::to_owned),
+        previous_path,
+        parent: parents[0]["sha"].as_str().map(str::to_owned),
     })
 }
 
@@ -144,20 +213,61 @@ async fn list_pull_requests(
     context: &RequestContext,
 ) -> Result<HistoryPage, ProviderError> {
     let (o, r) = query::required_repo(query)?;
-    transport
-        .list_pull_requests(
-            &PullListRequest {
-                owner: o.into(),
-                repo: r.into(),
-                state: query.state(),
-                head: query.head().map(str::to_owned),
-                base: query.base().map(str::to_owned),
-                sort: gh_search_history_query::sort(query),
-                order: gh_search_history_query::order(query),
-                page,
-                per_page: per,
-            },
-            context,
-        )
-        .await
+    let request = PullListRequest {
+        owner: o.into(),
+        repo: r.into(),
+        state: query.state(),
+        head: query.head().map(str::to_owned),
+        base: query.base().map(str::to_owned),
+        sort: gh_search_history_query::sort(query),
+        order: gh_search_history_query::order(query),
+        page,
+        per_page: per,
+    };
+    if let super::GhSearchHistoryQuery::PullRequest(row) = &**query
+        && let Some(projection) = projection(&row.fields)
+        && let Some(result) = transport
+            .projected_pulls(
+                &request,
+                projection,
+                row.after.as_deref().map(String::as_str),
+                context,
+            )
+            .await?
+    {
+        return Ok(result);
+    }
+    transport.list_pull_requests(&request, context).await
 }
+
+fn projection(
+    fields: &[octocode_contract_types::GhSearchHistoryQueryPullRequestFieldsItem],
+) -> Option<octocode_github::PullProjection> {
+    use octocode_contract_types::GhSearchHistoryQueryPullRequestFieldsItem as Field;
+    use octocode_github::PullProjection;
+    // Body is already present for cross-field redaction. The list route
+    // handles state and ordering; search-only qualifiers never arrive here.
+    if fields.is_empty() {
+        return Some(PullProjection::SUMMARY);
+    }
+    let mut selected = PullProjection::default();
+    for field in fields {
+        match field {
+            Field::Number | Field::Title | Field::Repo | Field::Owner | Field::Body => {}
+            Field::State | Field::MergedAt => selected.lifecycle = true,
+            Field::CreatedAt => selected.created = true,
+            Field::UpdatedAt => selected.updated = true,
+            Field::Author => selected.author = true,
+            Field::BaseRef => selected.base = true,
+            Field::Labels
+            | Field::CommentsCount
+            | Field::ReactionCount
+            | Field::TotalCommentsCount
+            | Field::MergeCommitSha => return None,
+        }
+    }
+    Some(selected)
+}
+
+#[cfg(test)]
+mod tests;

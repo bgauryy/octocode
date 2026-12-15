@@ -37,7 +37,7 @@ use tree::*;
 /// listing whose ref is not already a full commit SHA.
 pub fn warm_target(query: &Value) -> Option<WarmTarget> {
     let GhStructureQuery::Tree(tree) =
-        serde_json::from_value::<GhStructureQuery>(query.clone()).ok()?
+        <GhStructureQuery as serde::Deserialize>::deserialize(query).ok()?
     else {
         return None;
     };
@@ -312,7 +312,7 @@ struct Traversal {
     /// Listed entries `testCode` left out.
     #[serde(default)]
     test_code_excluded: usize,
-    /// Every folder's real entry count (each entry below it at every depth)
+    /// Each listable folder's real count (each entry below it at every depth)
     /// as read, before the filters cut the listing: what a folder states
     /// ([`folder_counts`]) under `include`, `exclude` or `testCode`, never
     /// the matches left inside it. `None`: nothing filtered the entries.
@@ -381,14 +381,28 @@ impl Scope {
                 .is_some_and(|test_code| test_code != octocode_contract_types::TestCode::Include);
         if filters {
             traversal.real_counts = Some(real_counts(traversal));
+            self.filter_entries(traversal);
         }
+        fn parent(path: &str) -> &str {
+            path.rsplit_once('/').map_or("", |(dir, _)| dir)
+        }
+        traversal.entries.sort_by(|left, right| {
+            parent(&left.path)
+                .cmp(parent(&right.path))
+                .then_with(|| left.path.cmp(&right.path))
+        });
+    }
+
+    /// Earlier windows only contribute to totals and offsets. Apply the same
+    /// filters without sorting or computing folder counts for those windows.
+    fn filter_entries(&self, traversal: &mut Traversal) {
+        // These are only for folder counts. The current window already
+        // recorded them before filtering; earlier windows never show them.
+        traversal.deeper = Vec::new();
         if let Some(filter) = &self.filter {
             let kept = |path: &str, is_dir: bool| filter.matches(self.below(path), is_dir);
             traversal
                 .entries
-                .retain(|entry| kept(&entry.path, entry.kind == EntryKind::Dir));
-            traversal
-                .deeper
                 .retain(|entry| kept(&entry.path, entry.kind == EntryKind::Dir));
             for paths in traversal.omitted.values_mut() {
                 paths.retain(|path| kept(path, false));
@@ -398,7 +412,6 @@ impl Scope {
         let listed = traversal.entries.len();
         let unpruned = |entry: &TreeEntry| !self.pruned(&entry.path, entry.kind == EntryKind::Dir);
         traversal.entries.retain(unpruned);
-        traversal.deeper.retain(unpruned);
         for paths in traversal.omitted.values_mut() {
             paths.retain(|path| !self.pruned(path, false));
         }
@@ -408,15 +421,7 @@ impl Scope {
         let on_side =
             |entry: &TreeEntry| self.on_kept_side(&entry.path, entry.kind == EntryKind::Dir);
         traversal.entries.retain(on_side);
-        traversal.deeper.retain(on_side);
         traversal.test_code_excluded = listed - traversal.entries.len();
-        let entries = &mut traversal.entries;
-        let parent = |path: &str| path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
-        entries.sort_by(|left, right| {
-            parent(&left.path)
-                .cmp(&parent(&right.path))
-                .then_with(|| left.path.cmp(&right.path))
-        });
     }
 
     /// Whether the listing keeps `entry`, as [`Self::select`] judges it: the

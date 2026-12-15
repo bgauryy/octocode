@@ -22,13 +22,13 @@ Repositories hold the primary artifact a web claim is about: the code that imple
 
 ## Combine and deepen
 
-The web and GitHub answer different halves of a claim: the web holds studies, benchmarks, experience reports and comparisons; GitHub holds the artifact they describe. Each round of [step 7](../SKILL.md#steps) crosses them:
+The web and GitHub answer different halves of a claim: the web holds studies, benchmarks, experience reports and comparisons; GitHub holds the artifact they describe. Check each against the other when relevant.
 
 | A round found | Next round |
 |---|---|
 | A web claim about a project, version or benchmark | Read that repository: the code behind the mechanism, issues matching the failure, the release that changed it |
 | A GitHub issue, regression or limit in code | A web query for its postmortem, benchmark or "migrating away from" story, and whether a release fixed it |
-| A claim cited secondhand | The study or source it cites ([primary](verification.md#validated-sources)) |
+| A claim cited secondhand | The study or source it cites ([primary](source-verification.md#validated-sources)) |
 | Support only | The rival's best case and the failure query, on both surfaces |
 
-All rounds use the plan's claim ids, so `research-tree.mjs --plan <run>/plan.jsonl --verified <run>/ledgers/<worker>.verified.jsonl` shows unresolved verdicts and next actions. A round changing neither state nor verdict calls for a different query, method or POC when useful, not automatic closure. Stop at the [evidence bar](proof-bar.md#challenge-and-corroborate) or a named boundary; blocked claims remain unresolved ([validation loop](poc-loop.md)).
+Keep claim IDs stable across rounds. If a round leaves the decision unchanged, try another method only when it could resolve a gap. Stop at the [evidence bar](proof-bar.md#challenge-and-corroborate) or a named boundary. Blocked claims remain unresolved.

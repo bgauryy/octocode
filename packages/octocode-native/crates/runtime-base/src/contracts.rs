@@ -19,7 +19,7 @@ pub mod security;
 #[cfg(test)]
 pub(crate) mod undeclared;
 mod validate;
-pub use instructions::{compose_for_storage, compose_instructions, setting_instructions};
+pub use instructions::{compose_for_storage, compose_instructions};
 use octocode_contract_types::ErrorCode;
 pub use validate::{
     ContractValidationError, ValidationIssue, format_input_error, levenshtein, tool_error,
@@ -316,6 +316,26 @@ static PRESENTATION: std::sync::OnceLock<Result<serde_json::Value, String>> =
 static MCP_PRESENTATION: std::sync::OnceLock<Result<serde_json::Value, String>> =
     std::sync::OnceLock::new();
 
+/// The stable pre-discovery hint, without loading any schemas.
+pub fn research_routing(listed: &[&str]) -> String {
+    let mut hint = String::new();
+    for (name, text) in generated::ROUTING_HINTS {
+        if listed.contains(name) {
+            if hint.is_empty() {
+                hint.push_str(generated::ROUTING_LEAD);
+                hint.push(' ');
+            } else {
+                hint.push_str(", ");
+            }
+            hint.push_str(text);
+        }
+    }
+    if !hint.is_empty() {
+        hint.push('.');
+    }
+    hint
+}
+
 /// CLI discovery content (`schema` views, `<tool> --help` sections), parsed
 /// on first use. Built from the same contract; the build checks the fingerprint.
 pub fn cli_presentation() -> Result<&'static serde_json::Value, &'static str> {
@@ -337,33 +357,45 @@ pub fn mcp_presentation() -> Result<&'static serde_json::Value, &'static str> {
         return Ok(full);
     }
     MCP_PRESENTATION
-        .get_or_init(|| {
-            let text = generated::CLI_PRESENTATION_JSON;
-            let (inst_start, inst_end) = generated::CLI_PRESENTATION_INSTRUCTIONS_SPAN;
-            let instructions: serde_json::Value = text
-                .get(inst_start..inst_end)
-                .ok_or_else(|| "instructions span is outside CLI_PRESENTATION_JSON".to_owned())
-                .and_then(|slice| serde_json::from_str(slice).map_err(|error| error.to_string()))?;
-            let mut tools = Vec::with_capacity(generated::CLI_PRESENTATION_MCP_SPANS.len());
-            for &(name, start, end) in generated::CLI_PRESENTATION_MCP_SPANS {
-                let mcp: serde_json::Value = text
-                    .get(start..end)
-                    .ok_or_else(|| format!("{name} mcp span is outside CLI_PRESENTATION_JSON"))
-                    .and_then(|slice| {
-                        serde_json::from_str(slice).map_err(|error| error.to_string())
-                    })?;
-                let mut entry = serde_json::Map::with_capacity(2);
-                entry.insert("name".into(), serde_json::Value::String(name.into()));
-                entry.insert("mcp".into(), mcp);
-                tools.push(serde_json::Value::Object(entry));
-            }
-            let mut root = serde_json::Map::with_capacity(2);
-            root.insert("instructions".into(), instructions);
-            root.insert("tools".into(), serde_json::Value::Array(tools));
-            Ok(serde_json::Value::Object(root))
-        })
+        .get_or_init(|| mcp_presentation_for(|_| true).map_err(|error| error.to_string()))
         .as_ref()
         .map_err(String::as_str)
+}
+
+/// Parse only the definitions this session can list, even if a different
+/// session already opened the full catalog. The temporary document can be
+/// dropped as soon as the adapter has composed its listing.
+pub fn mcp_presentation_for(listed: impl Fn(&str) -> bool) -> std::io::Result<serde_json::Value> {
+    let text = generated::CLI_PRESENTATION_JSON;
+    let (inst_start, inst_end) = generated::CLI_PRESENTATION_INSTRUCTIONS_SPAN;
+    let instructions = text
+        .get(inst_start..inst_end)
+        .ok_or_else(|| std::io::Error::other("invalid instructions span"))?;
+    let instructions = serde_json::from_str(instructions)?;
+    let mut tools = Vec::new();
+    for &(name, start, end) in generated::CLI_PRESENTATION_MCP_SPANS {
+        if !listed(name) {
+            continue;
+        }
+        let slice = text
+            .get(start..end)
+            .ok_or_else(|| std::io::Error::other(format!("invalid {name} MCP span")))?;
+        let mcp = serde_json::from_str(slice)?;
+        let mut entry = serde_json::Map::with_capacity(2);
+        entry.insert("name".into(), serde_json::Value::String(name.into()));
+        entry.insert("mcp".into(), mcp);
+        tools.push(serde_json::Value::Object(entry));
+    }
+    let mut root = serde_json::Map::with_capacity(2);
+    root.insert("instructions".into(), instructions);
+    root.insert("tools".into(), serde_json::Value::Array(tools));
+    Ok(serde_json::Value::Object(root))
+}
+
+/// Resource discovery needs four descriptions, not the full CLI schema views.
+#[must_use]
+pub fn resource_description(name: &str) -> Option<&'static str> {
+    tool_text(generated::RESOURCE_DESCRIPTIONS, name)
 }
 
 /// The input schema `tool` publishes: its properties keep the order core
@@ -414,22 +446,29 @@ pub fn input_as_run(tool_name: &str, input: serde_json::Value) -> serde_json::Va
     input
 }
 
-/// The `<tool> --help` section of the CLI presentation tool `name`.
-#[must_use]
-pub fn cli_tool_help(name: &str) -> Option<&'static str> {
-    generated::CLI_TOOL_HELP
+fn tool_text(table: &[(&str, &'static str)], name: &str) -> Option<&'static str> {
+    table
         .iter()
         .find(|(tool, _)| *tool == name)
-        .map(|(_, help)| *help)
+        .map(|(_, text)| *text)
+}
+
+/// All examples and requirements for `<tool> --help`.
+#[must_use]
+pub fn cli_tool_help(name: &str) -> Option<&'static str> {
+    tool_text(generated::CLI_TOOL_HELP, name)
+}
+
+/// One example and the field reference for `<tool> -h`.
+#[must_use]
+pub fn cli_tool_short_help(name: &str) -> Option<&'static str> {
+    tool_text(generated::CLI_TOOL_SHORT_HELP, name)
 }
 
 /// When to use the tool `name`: the first sentence of its `<when>` text.
 #[must_use]
 pub fn cli_tool_trigger(name: &str) -> Option<&'static str> {
-    generated::CLI_TOOL_TRIGGERS
-        .iter()
-        .find(|(tool, _)| *tool == name)
-        .map(|(_, when)| *when)
+    tool_text(generated::CLI_TOOL_TRIGGERS, name)
 }
 
 #[cfg(test)]

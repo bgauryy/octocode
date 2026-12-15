@@ -4,7 +4,7 @@ use octocode_contract_types::GhSearchRepoQuery;
 use octocode_engine::num::saturating_u64;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::paging::push_warnings;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 /// Where one page of repositories stands.
 pub(super) struct RepoPage {
@@ -45,7 +45,16 @@ impl RepoPage {
             facts = facts.with_total(total);
         }
         let pagination = facts.out_of_range(self.past_end).to_value();
-        json!({"repositories": repositories, "pagination": pagination})
+        // The fitter already owns this slice. json! would serialize it
+        // into another tree, copying every string on each trial.
+        Value::Object(
+            [
+                ("repositories".to_owned(), Value::Array(repositories)),
+                ("pagination".to_owned(), pagination),
+            ]
+            .into_iter()
+            .collect(),
+        )
     }
 
     /// The provider's partial facts and the page's warnings: the rows a

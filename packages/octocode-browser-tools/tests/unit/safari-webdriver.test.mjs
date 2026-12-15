@@ -603,7 +603,7 @@ test('the WebDriver client explains Remote Automation, print support and alerts'
   try {
     await assert.rejects(
       webdriver.WebDriverSession.create(port, 5000),
-      /safaridriver --enable.*Allow Remote Automation/s
+      /safaridriver --enable.*Developer Settings.*Allow Remote Automation/s
     );
     const wd = new webdriver.WebDriverSession(port, 's');
     await assert.rejects(wd.printPage({}, 5000), /cannot print to PDF/);
@@ -906,7 +906,7 @@ test(
       assert.equal(r.status, 1, r.stdout);
       assert.match(
         JSON.parse(r.stdout).message,
-        /does not exist.*safaridriver --enable.*Allow Remote Automation/s
+        /does not exist.*safaridriver --enable.*Developer Settings.*Allow Remote Automation/s
       );
       assert.ok(cli);
     });
@@ -915,7 +915,10 @@ test(
       assert.equal(opened.ok, false, opened.raw);
       assert.match(opened.error ?? opened.raw, /Safari did not start/);
       assert.match(opened.error ?? opened.raw, /safaridriver --enable/);
-      assert.match(opened.error ?? opened.raw, /Allow Remote Automation/);
+      assert.match(
+        opened.error ?? opened.raw,
+        /Develop > Developer Settings > Allow Remote Automation/
+      );
       assert.equal(
         existsSync(join(stateDir, 'safari-session-9873.json')),
         false

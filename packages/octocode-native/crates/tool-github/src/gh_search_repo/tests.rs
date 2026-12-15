@@ -655,3 +655,87 @@ fn a_topic_repair_supplies_the_array_the_contract_requires() {
     let input = json!({"queries":[{"operation":"search","filters":{"topics": topics}}]});
     assert!(octocode_runtime_base::contracts::validate("ghSearchRepo", input).is_ok());
 }
+
+#[test]
+fn topic_rank_keys_keep_only_distinct_words_and_phrases() {
+    let query = serde_json::from_value(
+        json!({"operation":"search","keywords":["Rust","rust","Rust Analyzer"]}),
+    )
+    .expect("query");
+    let keys = super::rows::wanted_topics(&query);
+    assert_eq!(keys, ["analyzer", "rust", "rust-analyzer"]);
+}
+
+#[test]
+fn stop_pricing_rows_once_the_provider_walk_must_stop() {
+    use super::walk::Enough;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let item: RepositorySearchItem = serde_json::from_value(json!({
+        "full_name": "o/r", "name": "r",
+        "html_url": "https://example.org", "default_branch": "main"
+    }))
+    .expect("item");
+    let rows = (0..3)
+        .map(|place| Candidate {
+            place,
+            item: item.clone(),
+        })
+        .collect::<Vec<_>>();
+    let calls = AtomicUsize::new(0);
+    let price = |_: &RepositorySearchItem| {
+        calls.fetch_add(1, Ordering::Relaxed);
+        10
+    };
+    let mut limited = Window::new(100, Some(2), &price);
+    assert!(limited.holds(&rows));
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    let mut bounded = Window::new(10, None, &price);
+    assert!(!bounded.holds(&rows[..1]));
+    assert!(bounded.holds(&rows));
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn a_repository_page_takes_its_rows_without_reallocating_them() {
+    let page = RepoPage {
+        offset: 0,
+        next: None,
+        matched: 1,
+        total: Some(1),
+        incomplete: false,
+        sso_partial: Vec::new(),
+        archive_filtered: 0,
+        past_end: false,
+    };
+    let rows = vec![json!({"repo":"r"})];
+    let storage = rows.as_ptr();
+    let value = page.value(rows);
+    assert_eq!(
+        value["repositories"].as_array().expect("rows").as_ptr(),
+        storage
+    );
+}
+
+#[test]
+fn sparse_repository_license_and_shared_language_keep_only_stated_nulls() {
+    let row = |name: &str, license: Value| {
+        let item = serde_json::from_value(json!({
+            "full_name":format!("o/{name}"),"name":name,"html_url":"h","default_branch":"main",
+            "language":null,"license":license
+        }))
+        .unwrap();
+        repository_row(item, &[], &[]).unwrap()
+    };
+    let mut page = json!({"repositories":[
+        row("absent",json!({})),row("explicit",json!({"spdx_id":null})),row("known",json!({"spdx_id":"MIT"}))
+    ]});
+    hoist_marks(&mut page);
+    assert_eq!(page.get("language"), Some(&Value::Null));
+    assert!(page["repositories"][0].get("license").is_none());
+    assert_eq!(page["repositories"][1].get("license"), Some(&Value::Null));
+    assert_eq!(page["repositories"][2]["license"], "MIT");
+    octocode_runtime_base::test_support::assert_part_contract(
+        ToolId::GhSearchRepo,
+        &json!({"data":page}),
+    );
+}

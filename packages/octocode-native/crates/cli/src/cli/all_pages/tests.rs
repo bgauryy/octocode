@@ -193,3 +193,35 @@ fn a_walk_opened_inside_a_row_joins_nested_continuations_by_the_rows_coordinates
     before[1]["results"][0]["rowPart"]["continues"]["array"] = json!("/data/advisories/1/affected");
     assert!(join_pages("securityCheck", &before).is_err());
 }
+
+#[test]
+fn join_pages_satisfies_shared_row_part_conformance_fixture() {
+    let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../test-utils/conformance/row-part-join.json");
+    let raw = std::fs::read_to_string(&fixture_path)
+        .unwrap_or_else(|err| panic!("read {}: {err}", fixture_path.display()));
+    let fixture: serde_json::Value = serde_json::from_str(&raw).expect("valid conformance JSON");
+    let cases = fixture["cases"].as_array().expect("cases array");
+    assert!(!cases.is_empty(), "conformance fixture must contain cases");
+
+    for case in cases {
+        let id = case["id"].as_str().expect("case id");
+        let tool = case["tool"].as_str().expect("case tool");
+        let pages = case["pages"].as_array().expect("case pages");
+        let outcome = join_pages(tool, pages);
+        if let Some(expected_results) = case.get("expectedResults") {
+            let reply = outcome.unwrap_or_else(|err| panic!("case {id} failed: {err}"));
+            assert_eq!(&reply["results"], expected_results, "case {id}: {reply}");
+        } else {
+            let violation = &case["expectedViolation"];
+            let code = violation["code"].as_str().expect("violation code");
+            let pointer = violation["pointer"].as_str().expect("violation pointer");
+            let err = outcome.expect_err(&format!("case {id} expected {code} error"));
+            assert_eq!(code, "contextDisagrees", "case {id} unexpected code {code}");
+            assert!(
+                err.contains("disagrees") && err.contains(pointer),
+                "case {id}: expected disagreement at {pointer}, got: {err}"
+            );
+        }
+    }
+}

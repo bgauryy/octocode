@@ -53,7 +53,7 @@ import { errorMessage } from './lib.ts';
 import { graphCommand } from './invocation.ts';
 
 const usage =
-  () => `usage: ${graphCommand()} serve <file-or-directory> [--out <dir>] [--whole] [--lsp smart|all|off] [--jobs N] [--ingest-jobs N] [--exclude a,b]
+  () => `usage: ${graphCommand()} serve <file-or-directory> [--out <dir>] [--whole] [--scope <subdir> ...] [--max-files N] [--lsp smart|all|off] [--jobs N] [--ingest-jobs N] [--exclude a,b]
                  [--port N] [--no-open] [--exit-when-done]
        ${graphCommand()} serve --replay <result-dir> [--port N] [--no-open]
   Builds <root> chunk by chunk and streams every graph, LSP and AST page to the viewer as it arrives.

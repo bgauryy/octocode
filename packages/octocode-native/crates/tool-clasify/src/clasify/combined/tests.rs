@@ -236,3 +236,72 @@ fn parts_fall_in_the_documented_bands() {
     );
     assert_eq!(bands(&chosen).yes, vec![(1, 9)]);
 }
+
+#[test]
+fn combined_sections_keep_the_original_cells_in_stable_rank_order() {
+    let rows = super::super::rows::parse_rows(
+        &[json!({
+            "operation":"evaluate", "content":"input",
+            "questions":{"q":{"type":"noul","instructions":"Is it?"}}
+        })],
+        None,
+    );
+    let sections = [0.2, 0.9, 0.9]
+        .into_iter()
+        .enumerate()
+        .map(|(i, score)| {
+            let line = u64::try_from(i).unwrap() + 1;
+            section(line, line, vec![json!({"noul":score})])
+        })
+        .collect::<Vec<_>>();
+    let status = sections[1].cells[0].as_ref().unwrap()["status"]
+        .as_str()
+        .unwrap()
+        .as_ptr();
+    let output = answered(&rows[0], sections).unwrap();
+    let shown = output["sections"].as_array().unwrap();
+    assert_eq!(
+        shown
+            .iter()
+            .map(|part| part["target"]["lines"]["startLine"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [2, 3, 1]
+    );
+    assert_eq!(
+        shown[0]["answers"]["q"]["status"]
+            .as_str()
+            .unwrap()
+            .as_ptr(),
+        status
+    );
+}
+
+/// A row whose requests reused answers says so, and a fresh one stays silent.
+#[test]
+fn a_combined_row_that_reused_an_answer_warns() {
+    use crate::clasify::units::UnitSpend;
+    let finish = |reused_after| {
+        Combined {
+            output: json!({}),
+            spent: Some(Spent {
+                spends: vec![UnitSpend {
+                    identity: None,
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    calls: 0,
+                    request_ids: Vec::new(),
+                    reused_after,
+                }],
+                refused: 0,
+                price: None,
+            }),
+        }
+        .finish()
+    };
+    assert!(finish(None).get("warnings").is_none());
+    let reused = finish(Some(std::time::Duration::from_secs(3)));
+    assert!(
+        reused["warnings"].to_string().contains("reused"),
+        "{reused}"
+    );
+}

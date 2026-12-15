@@ -14,6 +14,11 @@ For an agent, add one stdio MCP server that runs `octocode-graph mcp`
 (`build_graph`, `query_graph`, `refresh_graph`, `diff_graph`, `check_graph`, `link_graph`). The engine's
 `graphBuild` and `graphQuery` are graph CLI commands only. `octocode-graph channel` adds the live viewer for Claude Code.
 
+Run `octocode-graph tools` to discover the same six commands locally. Use
+`octocode-graph query_graph --help --json` to inspect a command's flags, examples and result schema.
+The generated commands print the MCP `structuredContent` object with `--json`. Save the `result`
+from `build_graph` for later calls. [Shell and agent workflows](../packages/octocode-graph/README.md#use-the-same-tools-from-a-shell)
+
 Saved graphs go under `.octocode/octocode-graph/` in the project. Engine snapshots live under `.octocode/graph/`
 by default ([change the location](CONFIGURATION.md#all-settings-and-defaults)).
 

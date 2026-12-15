@@ -4,6 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { flags } from './lib.ts';
 import { computeMetrics } from './metrics.ts';
+import { rankedCommunities } from './community-ranking.ts';
 import { resolveModel } from './model.ts';
 import { graphCli, graphCommand, shellArg } from './invocation.ts';
 import { workspaceNote } from './workspace-scope.ts';
@@ -28,7 +29,7 @@ const top = (
   key: 'pagerank' | 'betweenness' | 'inWeight',
   n: number
 ) =>
-  [...D.files]
+  D.files
     .toSorted((a, b) => metricsOf(b)[key] - metricsOf(a)[key])
     .slice(0, n)
     .map(f => `${f.id} ${metricsOf(f)[key]}`)
@@ -56,22 +57,6 @@ function unansweredNote(cs: CallStats) {
   return `${withheld}; ${list.length} probes incomplete (${why})${partial}${hint}`;
 }
 
-// Communities (size > 1) ranked by the PageRank their members hold: label, size, summed PageRank, top member.
-function rankedCommunities(D: MeasuredGraph) {
-  const rank = new Map(D.files.map(f => [f.id, f.metrics?.pagerank ?? 0]));
-  const of = (m: string) => rank.get(m) ?? 0;
-  return D.metrics.communities
-    .filter(c => c.size > 1)
-    .map(c => {
-      const lead = c.members.reduce(
-        (a, m) => (of(m) > of(a) ? m : a),
-        c.members[0]
-      );
-      return { ...c, pagerank: c.members.reduce((s, m) => s + of(m), 0), lead };
-    })
-    .toSorted((a, b) => b.pagerank - a.pagerank);
-}
-
 const communityLine = (c: Community & { pagerank: number; lead: string }) =>
   `${c.label} (${c.size} files, PageRank ${Number(c.pagerank.toPrecision(3))}, ${Math.round(c.purity * 100)}% in ${c.chunk}, top ${c.lead})`;
 
@@ -97,6 +82,9 @@ function partialLines(D: GraphData) {
     ? `; chunks not built: ${missing.join(', ')}`
     : '';
   return [
+    ...(coverage.scopes
+      ? [`Selected directories: ${coverage.scopes.join(', ')}`]
+      : []),
     `COVERAGE PARTIAL: ${why}${chunks}. Counts and metrics cover observed evidence. Details: data.json coverage.partialChunks, coverage.notBuilt and snapshot.partialReasons.`,
   ];
 }
@@ -121,6 +109,7 @@ function linkLines(D: MeasuredGraph) {
 }
 
 function factLines(D: MeasuredGraph, n: number) {
+  const ranks = new Map(D.files.map(f => [f.id, f.metrics?.pagerank ?? 0]));
   const C = D.coverage,
     M = D.metrics,
     s = M.stats,
@@ -132,7 +121,13 @@ function factLines(D: MeasuredGraph, n: number) {
     ...(C.workspaceExternals ?? []).map(w => `SCOPE ${workspaceNote(w)}`),
     ...partialLines(D),
     `GRAPH ${s.nodes} nodes, ${s.edges} weighted production edges, total weight ${s.weight}; depth 0-${s.maxDepth}; max k-core ${s.maxCore}; modularity ${s.modularity} over ${s.communities} communities (+${s.isolated} isolated files)`,
-    `COMMUNITIES by summed PageRank: ${rankedCommunities(D).slice(0, n).map(communityLine).join('; ')}`,
+    `COMMUNITIES by summed PageRank: ${rankedCommunities(
+      M.communities,
+      id => ranks.get(id) ?? 0
+    )
+      .slice(0, n)
+      .map(communityLine)
+      .join('; ')}`,
     `PAGERANK (weighted, importance flows to dependencies): ${top(D, 'pagerank', n)}`,
     `BETWEENNESS (bridges on shortest dependency paths): ${top(D, 'betweenness', n)}`,
     `IN-WEIGHT (imports + evidence-weighted calls received): ${top(D, 'inWeight', n)}`,

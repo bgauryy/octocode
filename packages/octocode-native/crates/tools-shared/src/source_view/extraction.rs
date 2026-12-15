@@ -314,7 +314,7 @@ fn ranges_extract(
 }
 
 /// Sorted ranges with overlapping or adjacent ones merged.
-fn merge_ranges(ranges: Vec<LineRange>) -> Vec<LineRange> {
+pub(super) fn merge_ranges(ranges: Vec<LineRange>) -> Vec<LineRange> {
     crate::line_spans::merge_spans(ranges.into_iter().map(|range| (range.start, range.end)))
         .into_iter()
         .map(|(start, end)| LineRange { start, end })

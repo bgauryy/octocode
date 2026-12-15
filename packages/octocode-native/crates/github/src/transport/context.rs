@@ -1,7 +1,7 @@
 //! One request's context: its budget, its credential, and what it observed.
 use octocode_io::budget::RequestBudget;
 use std::{
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 use url::Url;
@@ -15,6 +15,9 @@ use crate::{ProviderError, ResolvedCredential};
 pub struct RequestContext {
     pub budget: RequestBudget,
     credential: Option<ResolvedCredential>,
+    /// Clones share one partition calculation. A transport at another
+    /// REST base must derive its own identity, even on the same host.
+    answer_scope: Arc<OnceLock<(Url, String)>>,
     /// What this request observed: what it saw, never a later one's.
     pub(super) journal: Arc<evidence::Journal>,
     /// Repositories GitHub answered for this request without a redirect.
@@ -48,6 +51,7 @@ impl RequestContext {
         Self {
             budget,
             credential,
+            answer_scope: Arc::default(),
             journal: Arc::default(),
             resolved: Arc::default(),
             proven: Arc::default(),
@@ -56,6 +60,25 @@ impl RequestContext {
             ref_memo: None,
             waits: Arc::default(),
             wait_bound: None,
+        }
+    }
+
+    pub(super) fn answer_scope(&self, origin: Url) -> String {
+        let identity = || {
+            crate::Partition::new(
+                origin.as_str(),
+                self.resolved_credential().map(ResolvedCredential::secret),
+            )
+            .identity()
+            .to_owned()
+        };
+        let (cached_origin, scope) = self
+            .answer_scope
+            .get_or_init(|| (origin.clone(), identity()));
+        if cached_origin == &origin {
+            scope.clone()
+        } else {
+            identity()
         }
     }
 
@@ -154,6 +177,17 @@ impl RequestContext {
     /// `observed_ms`, was reused unasked.
     pub(super) fn record_reused(&self, request: &str, observed_ms: u64) {
         self.journal.record_reused(request, observed_ms);
+    }
+
+    /// Opaque GraphQL positions belong to the listing's continuation,
+    /// never to the credential's reusable REST routing facts.
+    pub fn owner_position(&self, walk: &str, offset: usize) -> Option<String> {
+        self.journal.note(&format!("ownerPosition:{walk}:{offset}"))
+    }
+
+    pub fn record_owner_position(&self, walk: &str, offset: usize, cursor: String) {
+        self.journal
+            .set_note(format!("ownerPosition:{walk}:{offset}"), cursor);
     }
 
     /// The listing route this request found for `owner`'s repositories.

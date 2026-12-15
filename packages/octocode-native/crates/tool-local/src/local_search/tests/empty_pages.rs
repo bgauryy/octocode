@@ -116,3 +116,23 @@ fn missing_path_offers_an_executable_listing_of_the_nearest_parent() {
     let result = list_structure(listing["input"]["queries"][0].clone(), &policy, &security);
     assert!(result.contains("exists.rs"), "{result}");
 }
+
+/// A pattern the shell split at a space (`rg (a b src`) leaves a broken
+/// regex and a path that is the rest of it: the missing path says to quote
+/// the pattern. A missing path beside a valid pattern says nothing of it.
+#[test]
+fn a_missing_path_beside_a_broken_pattern_says_to_quote_it() {
+    let root = tempfile::tempdir().expect("fixture");
+    let (policy, security) = policy_for(root.path());
+    let hint = |pattern: &str| {
+        let q = ls_query(
+            serde_json::json!({"path": root.path().join("gone"), "matchString": [pattern], "regexEngine": "rust"}),
+            None,
+        );
+        let error = search_in(&q, &policy, &security, None).expect_err("missing");
+        assert_eq!(error.code, ErrorCode::NotFound);
+        error.hints.iter().any(|hint| hint.contains("quote"))
+    };
+    assert!(hint("(unclosed"));
+    assert!(!hint("closed"));
+}

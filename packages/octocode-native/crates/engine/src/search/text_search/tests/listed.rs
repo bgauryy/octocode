@@ -111,7 +111,10 @@ fn a_listed_pass_counts_what_the_walk_finds_for_each_alternate() {
 #[test]
 fn two_alternates_share_one_read_and_a_file_past_the_heap_is_streamed_for_each() {
     let root = TmpDir::new();
-    root.write("a.txt", "alpha\n");
+    // Past the first block, so the sparse tail added below is a cut text
+    // file's, not a binary header's.
+    let filler = "filler line\n".repeat(crate::text::SNIFF_BYTES / 12 + 1);
+    root.write("a.txt", format!("alpha\n{filler}"));
     let files = listed_files(&root);
     let case = probe(&root, "ALPHA", |o| o.case = CaseRule::Insensitive);
     let regex = probe(&root, "al.ha", |_| {});

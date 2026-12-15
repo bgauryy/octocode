@@ -8,6 +8,7 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import { describe, expect, it } from 'vitest';
 import {
   at,
+  list,
   tool as presented,
   type Json,
 } from './cli-presentation-fixture.ts';
@@ -45,11 +46,12 @@ describe.each(DIRECT_TOOL_DEFINITIONS.map(tool => [tool.name, tool] as const))(
       expect(schema).toEqual(core);
       const accepts = ajv.compile(core);
       const served = ajv.compile(schema);
-      const sample = JSON.parse(
-        tool.description.match(/Example: (.*)/)?.[1] ?? 'null'
-      );
+      // The presentation's first variant example: every tool has one, also
+      // the GitHub preset tools whose descriptions carry no Example line.
+      const variants = at(presented(name), 'views', 'variants').variants;
+      const row = at(list(variants)[0], 'example');
+      const sample = { queries: [row] };
       expect(accepts(sample), JSON.stringify(accepts.errors)).toBe(true);
-      const [row] = sample.queries;
       const probes = [
         sample,
         null,
@@ -71,13 +73,16 @@ describe.each(DIRECT_TOOL_DEFINITIONS.map(tool => [tool.name, tool] as const))(
       const cursor = { cursor: 'issued' };
       expect(served(cursor)).toBe(true);
       expect(served({ ...cursor, mainGoal: 'same question' })).toBe(true);
-      for (const bad of [
+      // Core leaves the cursor-versus-queries exclusion to native admission
+      // (core's schema test pins that the published input has no if/then/else),
+      // so these mean the same to both schemas; native refuses them.
+      for (const either of [
         {},
         { reasoning: 'missing batch' },
         { ...cursor, ...sample },
         { ...cursor, responseChars: 200 },
       ]) {
-        expect(served(bad), JSON.stringify(bad)).toBe(false);
+        expect(served(either), JSON.stringify(either)).toBe(accepts(either));
       }
     });
   }

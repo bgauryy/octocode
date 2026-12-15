@@ -4,7 +4,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { environment, mcpSession } from './harness.mjs';
+import { data, environment, mcpSession } from './harness.mjs';
 
 const exec = promisify(execFile);
 const TOKEN = `ghp_${'A'.repeat(36)}`;
@@ -216,10 +216,7 @@ export const securityCases = [
                   wire.result.content.find(part => part.type === 'text').text
                 )
               : wire;
-            return (
-              !raw.includes(TOKEN) &&
-              reply.results?.[0]?.data?.redacted === true
-            );
+            return !raw.includes(TOKEN) && data(reply)?.redacted === true;
           }
         );
         run.check(
@@ -441,7 +438,7 @@ export const securityCases = [
               !raw.includes(TOKEN) &&
               !raw.includes(repeatedSecret) &&
               !raw.includes('errorCode') &&
-              Object.keys(reply.results?.[0]?.data?.answers ?? {}).length ===
+              Object.keys(data(reply)?.answers ?? {}).length ===
                 Object.keys(cappedQuestions).length
             );
           }

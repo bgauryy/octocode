@@ -105,7 +105,7 @@ pub(super) fn walk_listing<Q: Listing>(
     if let Some(standing) = standing {
         standing.lead(&mut native.entries, &mut lines);
     }
-    let mut ranking = rows::Ranking::of(&native.entries, &lines, (root, security), &sort);
+    let ranking = rows::Ranking::of(&native.entries, &lines, (root, security), &sort);
     let paused = ranked.sorted() && native.time_cut.is_some();
     // Every row the walk ranked: its own entries follow the rows a standing
     // kept, which the standing's tally counts with the rest its paused windows

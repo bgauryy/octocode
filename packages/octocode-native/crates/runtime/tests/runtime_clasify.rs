@@ -216,6 +216,27 @@ fn content_row() -> Value {
     })
 }
 
+/// A rejected source option must identify the field before the row runs.
+async fn assert_source_rejected(
+    runtime: &octocode_native::runtime::ToolRuntime,
+    row: Value,
+    field: &str,
+    rule: &str,
+) {
+    let error = runtime
+        .run(
+            "clasify-test".into(),
+            "clasify".into(),
+            json!({"queries":[row]}),
+        )
+        .await
+        .expect_err("source option rejected at validation");
+    assert_eq!(error.code, octocode_contract_types::ErrorCode::InvalidInput);
+    let issues = error.validation_issues.expect("field issues");
+    assert_eq!(issues[0].rule_id, rule);
+    assert_eq!(issues[0].path, ["queries", "0", field]);
+}
+
 /// Run a classification batch and validate its structured result.
 pub(crate) async fn clasify(
     runtime: &octocode_native::runtime::ToolRuntime,

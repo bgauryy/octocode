@@ -199,6 +199,13 @@ pub(super) fn disclose_completeness(
         );
     }
     if let Some(warning) = octocode_github::sso_partial_warning(&data.sso_partial) {
+        // Authorization must change before repeating the search can help.
+        // Keep the warning without scheduling an incomplete-results retry.
+        mark_partial(
+            value,
+            octocode_runtime_base::response::paging::PartialReason::ProviderIncompleteResults,
+            &[],
+        );
         push_warning_front(value, warning);
     }
 }
@@ -300,7 +307,7 @@ pub(super) struct Part {
 /// and the page's `retry` ([`apply_partial`]) carry it; no sentence restates
 /// them.
 pub(super) fn disclose_incomplete(output: &mut ToolData, data: &SearchPage) {
-    if data.incomplete {
+    if data.incomplete || !data.sso_partial.is_empty() {
         output.diagnostics.partial(
             octocode_runtime_base::response::paging::PartialReason::ProviderIncompleteResults,
         );

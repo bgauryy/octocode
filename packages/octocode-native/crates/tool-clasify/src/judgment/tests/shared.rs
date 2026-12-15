@@ -1,6 +1,6 @@
 //! Request-owned dedupe: identity from the provider request payload, one
-//! request for identical evaluations, spend counted once, nothing kept past
-//! the request.
+//! request for identical evaluations, spend counted once, answers
+//! reused across calls only for the exact same request.
 use super::*;
 use crate::judgment::shared::Evaluations;
 use octocode_test_support::json_fixture;
@@ -133,26 +133,56 @@ async fn a_different_payload_is_a_different_evaluation() {
     }
 }
 
+/// A later call with the exact same request reuses the finished answer:
+/// disclosed, unbilled and without a provider request. Other evidence, a
+/// model of its own or another evaluator (its own store) reaches the provider.
 #[tokio::test]
-async fn a_later_request_reaches_the_provider_again() {
-    let server = server(2).await;
+async fn a_later_identical_request_reuses_the_answer_unbilled_and_disclosed() {
+    let server = server(4).await;
     let evaluator = evaluator(&server);
     let (budget, gate) = (evaluation_budget(&evaluator), evaluator.gate());
     let (state, questions) = (json!("x"), [question()]);
-    for _ in 0..2 {
-        let judged = evaluator
-            .evaluate_once(
-                &Evaluations::default(),
-                input(&state, &questions),
-                None,
-                &budget,
-                &gate,
-            )
+    let ask = |evaluator: &Evaluator, state: &Value, model: Option<&'static str>| {
+        let (evaluator, state) = (evaluator.clone(), state.clone());
+        let (budget, gate, questions) = (&budget, &gate, &questions);
+        async move {
+            evaluator
+                .evaluate_once(
+                    &Evaluations::default(),
+                    input(&state, questions),
+                    model,
+                    budget,
+                    gate,
+                )
+                .await
+                .0
+                .unwrap()
+        }
+    };
+    let first = ask(&evaluator, &state, None).await;
+    assert_eq!(first.provider_calls, 1);
+    assert!(first.reuse_notice().is_none());
+
+    let again = ask(&evaluator, &state, None).await;
+    assert_eq!((again.provider_calls, again.known_usage_calls), (0, 0));
+    assert_eq!(again.answers, first.answers);
+    assert_eq!((again.input_tokens, again.output_tokens), (0, 0));
+    assert!(again.reuse_notice().is_some());
+    let mut usage = stats::ClassificationUsage::default();
+    usage.add(&Ok(again));
+    assert_eq!(usage.calls, 0, "a reuse is never billed");
+
+    // Other evidence and another model are other evaluations.
+    assert_eq!(ask(&evaluator, &json!("y"), None).await.provider_calls, 1);
+    assert_eq!(
+        ask(&evaluator, &state, Some("jev-other"))
             .await
-            .0
-            .unwrap();
-        assert_eq!(judged.provider_calls, 1);
-    }
+            .provider_calls,
+        1
+    );
+    // Another evaluator keeps its own answers.
+    let other = self::evaluator(&server);
+    assert_eq!(ask(&other, &state, None).await.provider_calls, 1);
 }
 
 /// The gate remembers a refusal per endpoint and credential digest: a 401

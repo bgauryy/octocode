@@ -323,3 +323,48 @@ fn kept_bytes_count_against_the_budget() {
     assert_eq!(BUDGET.reserved(), 2 * 1024 * 1024);
     assert!(super::keep_in(&BUDGET, &KEPT, 4 * 1024 * 1024));
 }
+
+#[test]
+fn a_wait_for_a_second_ticket_on_the_holding_thread_is_seen_as_holding() {
+    use super::ByteAdmission;
+    static GATE: ByteAdmission = ByteAdmission::new(|| 64);
+
+    let held = GATE.acquire(64, &|| false).expect("first ticket");
+    // A second ticket on the same thread can never fit beside the first: the
+    // wait sees itself as holding, and stopping it returns no ticket.
+    let seen = std::cell::Cell::new(false);
+    let second = GATE.acquire(64, &|| {
+        seen.set(ByteAdmission::waiting_while_holding());
+        true
+    });
+    assert!(second.is_none());
+    assert!(seen.get(), "the wait did not see its own ticket");
+    assert!(
+        !ByteAdmission::waiting_while_holding(),
+        "the mark outlived the wait"
+    );
+    drop(held);
+
+    // A wait on a thread that holds nothing is not one.
+    let other = std::thread::scope(|scope| {
+        let blocker = GATE.acquire(64, &|| false).expect("blocker");
+        let seen = scope
+            .spawn(|| {
+                let seen = std::cell::Cell::new(true);
+                let ticket = GATE.acquire(64, &|| {
+                    seen.set(ByteAdmission::waiting_while_holding());
+                    true
+                });
+                assert!(ticket.is_none());
+                seen.get()
+            })
+            .join()
+            .expect("waiter");
+        drop(blocker);
+        seen
+    });
+    assert!(
+        !other,
+        "a wait behind another thread's ticket counted as holding"
+    );
+}

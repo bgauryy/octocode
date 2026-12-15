@@ -162,7 +162,12 @@ async fn github_image_resolves_the_commit_and_pins_its_capture() {
         out["results"][0]["data"]["assets"]["image_a"]["source"]["query"]["ref"], sha,
         "{out}"
     );
-    let again = clasify(&runtime, vec![query.clone()]).await;
+    // Its own wording: an identical evaluation is reused, never sent, and
+    // this repeat must reach the provider.
+    let mut reworded = query.clone();
+    reworded["questions"]["visible"]["instructions"] =
+        json!("Does image_a contain visible content, however small?");
+    let again = clasify(&runtime, vec![reworded]).await;
     assert!(again["results"][0]["data"].get("replayed").is_none());
     assert_eq!(
         again["results"][0]["data"]["assets"]["image_a"]["sourceDigest"],

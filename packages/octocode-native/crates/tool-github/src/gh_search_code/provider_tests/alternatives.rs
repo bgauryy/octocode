@@ -58,6 +58,58 @@ async fn each_alternative_is_one_search_with_every_keyword() {
     assert_eq!(searches, 2);
 }
 
+/// The excluded file appears on both sides of a refill. It contributes
+/// once to the filter disclosure and never advances the listed offset.
+#[tokio::test]
+async fn overlapping_alternatives_count_each_excluded_file_once() {
+    let server = MockServer::builder().start().await;
+    for (term, paths) in [
+        (" x", ["one.rs", "both.rs", "three.rs"]),
+        ("\"y z\"", ["both.rs", "two.rs", "one.rs"]),
+    ] {
+        Mock::given(method("GET"))
+            .and(path("/api/v3/search/code"))
+            .and(query_param_contains("q", term))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "total_count": paths.len(), "incomplete_results": false,
+                "items": paths.iter().map(|path| item(path)).collect::<Vec<_>>()
+            })))
+            .mount(&server)
+            .await;
+    }
+    let first = run_code(
+        &server,
+        json!({"owner":"a","repo":"b","keywords":["k"],"matchIn":["path"],
+               "matchString":["x","y z"],"exclude":["both.rs"],"limit":2}),
+    )
+    .await
+    .expect("first page");
+    let mut paths = paths_of(&first);
+    paths.sort();
+    assert_eq!(paths, ["one.rs", "two.rs"], "{}", first.data);
+    assert!(
+        first.data["warnings"]
+            .to_string()
+            .contains("exclude left out 1 file"),
+        "{}",
+        first.data
+    );
+    let next = next_page(&first);
+    assert_eq!(next.page.get(), 3);
+    let last = execute(
+        &one_shot_provider(&server),
+        &next,
+        &default_context(),
+        &Passthrough,
+        &octocode_runtime_base::policy::discovery::is_sensitive_repository_file,
+    )
+    .await
+    .expect("last page");
+    assert_eq!(paths_of(&last), ["three.rs"], "{}", last.data);
+    assert_eq!(last.data["pagination"]["offset"], 2);
+    assert_eq!(last.data["pagination"]["hasMore"], false);
+}
+
 /// A hit line holds a keyword or an alternative.
 #[tokio::test]
 async fn hit_lines_hold_a_keyword_or_an_alternative() {

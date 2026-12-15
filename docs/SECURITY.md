@@ -14,7 +14,7 @@ Octocode runs on your machine. The CLI and MCP server share one set of path, cre
 
 ### Preview an outbound query
 
-Set `preview: true` on a query row for `artifactSearch`, `securityCheck`, or a fresh `clasify` request. Its `data.preview` describes the recipients and selected data locally. Remote source contents are known only after a live fetch. Each row in a batch is independent. Set the flag on every row you want to preview. Run a fresh query without the flag to contact the providers.
+Set `preview: true` on a query row for `artifactSearch`, `securityCheck`, or a fresh `clasify` request. Its `data.preview` describes the recipients and selected data locally. Remote source contents are known only after a live fetch. Each row in a batch is independent. Set the flag on every row you want to preview. For `clasify evaluate`, the default preview summarizes local source captures. Keep `preview: true` and add `view: "details"` to inspect screened local text. Caller-supplied literal content stays visible in both views. Run a fresh query without the flag to contact the providers.
 
 ## Files and credentials
 

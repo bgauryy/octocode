@@ -344,6 +344,10 @@ pub async fn execute(
     };
     if let Some(matcher) = &query.matcher {
         matcher.result()?;
+        octocode_runtime_base::response::paging::push_warnings(
+            &mut output.data,
+            matcher.warnings(),
+        );
     }
     // The item's leads were built as it was fetched, under the name the
     // query gave: a repository renamed since is named as it is now, on the

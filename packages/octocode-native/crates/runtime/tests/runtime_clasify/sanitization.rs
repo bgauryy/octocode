@@ -195,16 +195,21 @@ async fn a_captured_source_names_its_workspace_path_to_the_provider() {
     let server = provider(2).await;
     let runtime = crate::support::clasify_runtime(&workspace, &server, &[]);
     let path = workspace.write("src/deep/notes.txt", "plain line\nsecond line\n");
-    for named in [
+    // Each spelling asks its own question: an identical evaluation is
+    // reused, never sent, and each spelling's request must reach the provider.
+    for (at, named) in [
         path.to_string_lossy().into_owned(),
         "src/deep/notes.txt".to_owned(),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let result = clasify(
             &runtime,
             vec![json!({
                 "operation":"evaluate",
                 "source":{"tool":"localFetch","query":{"path": named}},
-                "questions":{"a":noul("Is a credential set?")}
+                "questions":{"a":noul(&format!("Is a credential set? ({at})"))}
             })],
         )
         .await;

@@ -135,6 +135,7 @@ pub(crate) struct DomainDispatcher {
     pub security: Arc<ContentSecurity>,
     pub(super) github_services: Arc<OnceLock<Result<github::GitHubServices, ProviderError>>>,
     pub(super) provider_answers: Option<Arc<octocode_providers::saved_answers::KeptAnswers>>,
+    pub(super) provider_stats: octocode_io::stats::ProviderStats,
     pub(super) github_access: github::ResponseAccess,
     pub config: Arc<ConfigOutput>,
     /// Internal limits: the runtime's code constants.
@@ -177,6 +178,7 @@ impl DomainDispatcher {
                     &self.limits,
                     self.home.clone(),
                     self.provider_answers.clone(),
+                    self.provider_stats.github.clone(),
                 )
             })
             .as_ref()

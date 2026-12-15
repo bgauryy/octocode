@@ -360,6 +360,7 @@ impl ToolRuntime {
             security: Arc::new(security),
             github_services: Arc::new(std::sync::OnceLock::new()),
             provider_answers,
+            provider_stats: octocode_io::stats::ProviderStats::default(),
             owns_lsp_pool: lsp_pool.is_none(),
             lsp_pool: lsp_pool.unwrap_or_default(),
             page_replays,

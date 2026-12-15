@@ -50,6 +50,11 @@ impl LogText {
     }
 }
 
+/// Lookbehind bytes read before a tail slice so multi-line secrets (such as PEM
+/// private-key blocks) whose header precedes `from` are redacted across the
+/// slice boundary.
+const REDACT_LOOKBEHIND_BYTES: usize = 4 * 1024;
+
 /// `job`'s log, shown and redacted ([module docs](self)): read whole when it
 /// fits the body limit, else its last `limit` bytes.
 pub(super) async fn read(
@@ -62,6 +67,8 @@ pub(super) async fn read(
     let first = source
         .job_log_range(owner, repo, job, 0..FIRST_READ_BYTES.min(limit), context)
         .await?;
+    let cached_head =
+        (first.start == 0 && first.bytes.len() < first.total).then(|| first.bytes.clone());
     let served = if first.start == 0 && first.bytes.len() >= first.total {
         first
     } else {
@@ -76,14 +83,84 @@ pub(super) async fn read(
     } else {
         memchr::memchr(b'\n', &served.bytes).map_or(served.bytes.len(), |at| at + 1)
     };
+    let unread_bytes = served.start + skip;
     let raw = String::from_utf8_lossy(&served.bytes[skip..]);
     let mut shown = shown(&raw);
-    source.redact(&mut shown, SCAN_PATH)?;
+    if unread_bytes > 0 && !shown.is_empty() {
+        let prefix_shown = lookbehind_prefix(
+            source,
+            (owner, repo),
+            job,
+            served.start,
+            &served.bytes[..skip],
+            cached_head.as_deref(),
+            limit,
+            context,
+        )
+        .await?;
+        source.redact_tail(&prefix_shown, &mut shown, SCAN_PATH)?;
+    } else {
+        source.redact(&mut shown, SCAN_PATH)?;
+    }
     Ok(LogText {
         shown,
-        unread_bytes: served.start + skip,
+        unread_bytes,
         total_bytes: served.total,
     })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper threads job coordinates and cached head bytes"
+)]
+async fn lookbehind_prefix(
+    source: &Source<'_>,
+    (owner, repo): (&str, &str),
+    job: u64,
+    served_start: usize,
+    leading_skipped: &[u8],
+    cached_head: Option<&[u8]>,
+    limit: usize,
+    context: &RequestContext,
+) -> Result<String, ProviderError> {
+    let mut raw_prefix = Vec::new();
+    let want_before_served = REDACT_LOOKBEHIND_BYTES
+        .saturating_sub(leading_skipped.len())
+        .min(limit)
+        .min(served_start);
+    let look_from = served_start - want_before_served;
+    if want_before_served > 0 {
+        if let Some(head) = cached_head.and_then(|bytes| bytes.get(look_from..served_start)) {
+            raw_prefix.extend_from_slice(head);
+        } else {
+            let earlier = source
+                .job_log_range(owner, repo, job, look_from..served_start, context)
+                .await?;
+            if earlier.start <= look_from {
+                let offset = look_from - earlier.start;
+                let end = offset
+                    .saturating_add(want_before_served)
+                    .min(earlier.bytes.len());
+                if let Some(slice) = earlier.bytes.get(offset..end) {
+                    raw_prefix.extend_from_slice(slice);
+                }
+            } else {
+                raw_prefix.extend_from_slice(&earlier.bytes);
+            }
+        }
+    }
+    raw_prefix.extend_from_slice(leading_skipped);
+    // Align a mid-file lookbehind start to its first whole line so partial
+    // timestamps cannot obscure line-start key headers.
+    let aligned = if look_from > 0 {
+        match memchr::memchr(b'\n', &raw_prefix) {
+            Some(at) if at + 1 < raw_prefix.len() => &raw_prefix[at + 1..],
+            _ => raw_prefix.as_slice(),
+        }
+    } else {
+        raw_prefix.as_slice()
+    };
+    Ok(shown(&String::from_utf8_lossy(aligned)))
 }
 
 /// `raw` as a reader is shown it: a leading byte-order mark, each line's

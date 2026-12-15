@@ -4,15 +4,15 @@ use super::types::*;
 use octocode_engine::num::saturating_u32;
 use octocode_engine::types::SearchContext;
 
-/// The row a page shows for `matched`. `span_columns`: the view's rows are
+/// Move the materialized text of `matched` into its page row. `span_columns`: the view's rows are
 /// spans, each stating its column
 /// ([`shows_span_columns`](super::local_search_query::shows_span_columns)).
 pub(super) fn project_match(
-    matched: &octocode_engine::types::TextSearchMatch,
+    matched: &mut octocode_engine::types::TextSearchMatch,
     span_columns: bool,
 ) -> SearchMatch {
-    let (mut row, value) = project_shape(matched, span_columns);
-    row.value = value.to_owned();
+    let (mut row, _) = project_shape(matched, span_columns);
+    row.value = std::mem::take(&mut matched.value);
     row
 }
 
@@ -215,11 +215,12 @@ pub(super) fn merge_context_windows(
         // One number per window line, blank lines included (a window can end
         // on an empty line, which a split-based numberer would drop).
         let mut value = String::new();
+        let mut selected = block.match_lines.iter().copied().peekable();
         for (index, (line, number)) in block.lines.iter().zip(block.start..).enumerate() {
             if index > 0 {
                 value.push('\n');
             }
-            let mark = if own.contains(&number) || block.match_lines.contains(&number) {
+            let mark = if selected.next_if_eq(&number).is_some() || own.contains(&number) {
                 Mark::Selected
             } else {
                 Mark::Context

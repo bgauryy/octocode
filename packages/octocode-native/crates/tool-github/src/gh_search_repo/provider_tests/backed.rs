@@ -14,12 +14,14 @@ mod listing;
 #[tokio::test]
 async fn picked_rows_keep_the_repository_id() {
     let server = MockServer::builder().start().await;
+    let mut item = repo_item("r", false);
+    item["stargazers_count"] = json!(0);
     mount_json(
         &server,
         "/api/v3/search/repositories",
         200,
         json!({
-            "total_count":1,"incomplete_results":false,"items":[repo_item("r", false)]
+            "total_count":1,"incomplete_results":false,"items":[item]
         }),
     )
     .await;

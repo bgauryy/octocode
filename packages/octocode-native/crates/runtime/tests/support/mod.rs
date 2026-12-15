@@ -541,6 +541,7 @@ pub fn inventory_len(files: &Value) -> usize {
     files.as_array().map_or(0, |rows| {
         rows.iter()
             .map(|row| match row {
+                Value::Object(group) if group.contains_key("path") => 1,
                 Value::Object(group) => group
                     .values()
                     .filter_map(Value::as_array)

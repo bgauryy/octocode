@@ -77,16 +77,30 @@ fn context_windows(
                     .saturating_add(octocode_engine::num::saturating_usize(context.after))
                     .min(lines.len()),
             };
-            match regions
+            // All ranges containing this hit intersect at the hit. Their
+            // union is contiguous, so clip once without crossing a gap or
+            // borrowing context from a range that did not contain it.
+            if window.start == window.end || regions.is_empty() {
+                return window;
+            }
+            let mut containing = regions
                 .iter()
                 .map(|(range, _)| range)
-                .find(|range| (range.start..=range.end).contains(&line))
-            {
-                Some(region) => LineRange {
-                    start: window.start.max(region.start),
-                    end: window.end.min(region.end),
-                },
-                None => window,
+                .filter(|range| (range.start..=range.end).contains(&line));
+            let Some(first) = containing.next() else {
+                return window;
+            };
+            let (mut start, mut end) = (first.start, first.end);
+            while start > window.start || end < window.end {
+                let Some(range) = containing.next() else {
+                    break;
+                };
+                start = start.min(range.start);
+                end = end.max(range.end);
+            }
+            LineRange {
+                start: window.start.max(start),
+                end: window.end.min(end),
             }
         })
         .collect()

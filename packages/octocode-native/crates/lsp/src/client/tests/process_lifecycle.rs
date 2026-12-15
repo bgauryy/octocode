@@ -331,3 +331,65 @@ fn stop_ends_a_detached_daemon_after_a_graceful_exit() {
         "the detached daemon {daemon} outlived the server's stop"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn server_command_spawns_isolated_process_group_surviving_spawning_thread_exit() {
+    if !node_available() {
+        return;
+    }
+    let (_tmp, root, config) = configurable_server("octocode-engine-long-lived-spawn", &[], None);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+
+    // Spawn `server_command` on a dedicated OS thread that exits immediately,
+    // keeping its stdin pipe open on the caller thread so only a thread-bound
+    // `PR_SET_PDEATHSIG` could kill the server.
+    let (mut child, _stdin) = std::thread::spawn({
+        let config = config.clone();
+        move || {
+            let thread_rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("spawning thread runtime");
+            thread_rt.block_on(async move {
+                let mut command = crate::client::lifecycle::server_command(
+                    &config,
+                    None,
+                    crate::client::server_process::Launch::Asked,
+                )
+                .await
+                .expect("server_command");
+                let mut child = command.spawn().expect("spawn server");
+                let stdin = child.stdin.take().expect("piped stdin");
+                (child, stdin)
+            })
+        }
+    })
+    .join()
+    .expect("spawning OS thread joins");
+
+    std::thread::sleep(Duration::from_millis(100));
+
+    let pid = child.id().expect("live child pid");
+    let raw_pid = libc::pid_t::try_from(pid).expect("pid fits pid_t");
+    // SAFETY: `getpgid` reads `raw_pid`'s process group without side effects.
+    let pgid = unsafe { libc::getpgid(raw_pid) };
+    assert_eq!(
+        pgid, raw_pid,
+        "server_command must place the pooled server in its own process group"
+    );
+    assert!(
+        child.try_wait().expect("try_wait").is_none(),
+        "pooled LSP server must survive exit of the OS thread that spawned it"
+    );
+
+    runtime.block_on(async {
+        octocode_engine::process::kill_tree(pid);
+        let _ = child.wait().await;
+    });
+    assert!(wait_until_gone(raw_pid), "server process must be reaped");
+    let _ = std::fs::remove_dir_all(root);
+}

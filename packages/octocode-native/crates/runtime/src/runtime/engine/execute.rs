@@ -391,6 +391,7 @@ impl ToolRuntime {
             security: self.security.clone(),
             github_services: self.github_services.clone(),
             provider_answers: self.provider_answers.clone(),
+            provider_stats: self.provider_stats.clone(),
             github_access: super::super::github::ResponseAccess::default(),
             config: self.config.clone(),
             limits: self.limits,

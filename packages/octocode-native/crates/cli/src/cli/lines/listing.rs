@@ -26,22 +26,32 @@ pub(super) fn listing(data: &Map<String, Value>, out: &mut Vec<String>) -> Optio
     let groups = data.get("files")?.as_array()?;
     let mut lines = Vec::new();
     let headed = groups.iter().any(Value::is_object);
+    // The directory whose heading the last line printed was a flat row's: the
+    // next flat directory row of it adds its entry under that heading.
+    let mut open_heading: Option<String> = None;
     for group in groups {
         if let Some(row) = group.as_str() {
             // Beside groups a line ending in `/` is a heading, so a flat
             // directory row there keeps the form its group of one has.
             match flat_directory(row).filter(|_| headed) {
                 Some((dir, entry)) => {
-                    lines.push(match one_line(dir) {
-                        dir if dir.is_empty() => "./".to_owned(),
-                        dir => format!("{dir}/"),
-                    });
+                    if open_heading.as_deref() != Some(dir) {
+                        lines.push(match one_line(dir) {
+                            dir if dir.is_empty() => "./".to_owned(),
+                            dir => format!("{dir}/"),
+                        });
+                        open_heading = Some(dir.to_owned());
+                    }
                     lines.push(format!("  {}", one_line(entry)));
                 }
-                None => lines.push(one_line(row).into_owned()),
+                None => {
+                    open_heading = None;
+                    lines.push(one_line(row).into_owned());
+                }
             }
             continue;
         }
+        open_heading = None;
         let mut rest = group.as_object()?.clone();
         let dir = rest.shift_remove("dir")?;
         let dir = dir.as_str()?;

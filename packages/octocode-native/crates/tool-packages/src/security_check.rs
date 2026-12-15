@@ -68,6 +68,8 @@ pub struct SecurityCall<'a> {
     /// What the rows of this call share ([`crate::artifact::CallShare`]); `None`: the
     /// row shares with no other.
     pub share: Option<&'a crate::artifact::CallShare>,
+    /// Counts the requests sent and the answers reused; `None` counts none.
+    pub stats: Option<std::sync::Arc<octocode_io::stats::RequestStats>>,
 }
 
 /// The network a row runs on: one transport, budget and set of kept answers.
@@ -93,8 +95,11 @@ pub async fn execute(
     call: SecurityCall<'_>,
 ) -> Result<Value, ArtifactError> {
     let http = SystemArtifactHttp::shared().with_retries(call.max_retries);
-    let budget = RequestBudget::new(call.deadline, call.cancellation, PROVIDER_BODY_BYTES)
+    let mut budget = RequestBudget::new(call.deadline, call.cancellation, PROVIDER_BODY_BYTES)
         .with_stall(call.timeout);
+    if let Some(stats) = &call.stats {
+        budget = budget.with_stats(stats.clone());
+    }
     let reused = ReusedSince::default();
     let alone;
     let share = match call.share {
@@ -264,16 +269,16 @@ fn canonical_advisory_id(id: &str) -> String {
     }
 }
 
-/// One advisory by id, asked as given. Only when OSV has no such record is the
-/// canonical spelling asked, if it differs, and the row says it was. A GHSA id
-/// is also read on GitHub ([`advisories::ghsa`]): its global record, and with
-/// `repo` the repository's own, so an advisory OSV lacks is read whole there.
-async fn advisory(
+/// OSV's record of an advisory id as given; only when OSV has no such record
+/// is the canonical spelling asked, if it differs, and `retried` names it when
+/// that answered.
+async fn osv_advisory(
     id: &str,
-    repo: Option<(&str, &str)>,
-    view: SecurityCheckView,
     net: &Net<'_>,
-) -> Result<Value, ArtifactError> {
+) -> (
+    Result<Vec<source::SourceResult>, ArtifactError>,
+    Option<String>,
+) {
     let mut retried = None;
     let osv = match source::ask_all(&Target::Advisory(id.to_owned()), net).await {
         Err(missing) if missing.code == ErrorCode::NotFound => {
@@ -298,7 +303,26 @@ async fn advisory(
         }
         other => other,
     };
-    let github = advisories::ghsa(&canonical_advisory_id(id), repo, net).await;
+    (osv, retried)
+}
+
+/// One advisory by id, asked as given. Only when OSV has no such record is the
+/// canonical spelling asked, if it differs, and the row says it was. A GHSA id
+/// is also read on GitHub ([`advisories::ghsa`]): its global record, and with
+/// `repo` the repository's own, so an advisory OSV lacks is read whole there.
+async fn advisory(
+    id: &str,
+    repo: Option<(&str, &str)>,
+    view: SecurityCheckView,
+    net: &Net<'_>,
+) -> Result<Value, ArtifactError> {
+    // GitHub's record is read beside OSV's: it is asked by the canonical
+    // spelling whatever OSV answers.
+    let canonical = canonical_advisory_id(id);
+    let ((osv, retried), github) = tokio::join!(
+        osv_advisory(id, net),
+        advisories::ghsa(&canonical, repo, net)
+    );
     let mut osv_failed = None;
     let mut results = match osv {
         Ok(results) => results,

@@ -46,7 +46,8 @@ import {
   type ToolAnswerOptions,
 } from './tool-answer-delivery.ts';
 
-export const FORMATS = ['text', 'json', 'sarif'] as const;
+import { FORMATS } from './check-formats.ts';
+export { FORMATS };
 export type CheckFormat = (typeof FORMATS)[number];
 
 export interface CheckOptions {

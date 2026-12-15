@@ -16,7 +16,7 @@ mod page_scan;
 pub mod pagination;
 pub mod prepare;
 mod regex_read;
-pub use regex_read::{RegexFallback, StreamReading};
+pub use regex_read::{RegexFallback, StreamReading, regex_reading};
 pub mod retained;
 pub mod sections;
 pub mod types;

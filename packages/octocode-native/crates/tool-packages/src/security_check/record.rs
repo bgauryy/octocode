@@ -549,6 +549,16 @@ fn list(value: Option<&Value>) -> &[Value] {
     value.and_then(Value::as_array).map_or(&[], Vec::as_slice)
 }
 
+fn unique_items(items: &[Value]) -> Vec<Value> {
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        if !out.contains(item) {
+            out.push(item.clone());
+        }
+    }
+    out
+}
+
 fn texts(value: Option<&Value>) -> Vec<String> {
     list(value)
         .iter()
@@ -622,7 +632,7 @@ pub(super) fn advisory(
         also_affects: also_affects(&other),
         disputed_by: Vec::new(),
         affected: own.iter().map(|entry| affected_row(entry)).collect(),
-        references: list(fields.get("references")).to_vec(),
+        references: unique_items(list(fields.get("references"))),
         id,
     })
 }

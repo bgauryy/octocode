@@ -80,6 +80,7 @@ async fn one_requested_connection_and_its_header_use_one_graphql_request() {
         .await;
         let pr = &out.data["pullRequests"][0];
         assert_eq!(pr["headCommitSha"], HEAD, "{section}: {pr}");
+        assert_eq!(pr["baseCommitSha"], BASE, "{section}: {pr}");
         assert_eq!(
             pr[section].as_array().map(Vec::len),
             Some(1),
@@ -94,5 +95,45 @@ async fn one_requested_connection_and_its_header_use_one_graphql_request() {
             "{sent}"
         );
         assert!(sent["variables"].get("labels").is_none(), "{sent}");
+        let document = sent["query"].as_str().expect("document");
+        for needed in [
+            "number",
+            "title",
+            "state",
+            "author { login }",
+            "baseRefOid",
+            "headRefOid",
+            "mergedAt",
+            "mergeCommit { oid }",
+        ] {
+            assert!(
+                document.contains(needed),
+                "{section} lost {needed}: {document}"
+            );
+        }
+        for (field, requested) in [
+            ("changedFiles", "files"),
+            ("comments { totalCount }", "comments"),
+            ("commitsCount:", "commits"),
+        ] {
+            assert_eq!(
+                document.contains(field),
+                section == requested,
+                "{section}: {document}"
+            );
+        }
+        for unused in [
+            "reviewThreads",
+            "mergedBy",
+            "isDraft",
+            "baseRefName",
+            "headRefName",
+            "closedAt",
+        ] {
+            assert!(
+                !document.contains(unused),
+                "{section} sent {unused}: {document}"
+            );
+        }
     }
 }

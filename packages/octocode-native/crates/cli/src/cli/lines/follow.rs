@@ -169,21 +169,9 @@ pub(super) fn notes_of(calls: &[Call], row: Option<usize>) -> (Vec<String>, Vec<
 }
 
 /// Extract commands only from positions declared as calls by the output schema.
-#[cfg(test)]
 pub(super) fn separate_calls(
     tool: octocode_runtime_base::id::ToolId,
     structured: &Value,
-) -> Option<(Value, Vec<Call>)> {
-    separate_calls_as(tool, structured, false)
-}
-
-/// `separate_calls`, each call printed as a shell command with its reason
-/// after it, or (`as_json`) as the call object itself (`tool`, `input` and
-/// any `reason`, compact), which a client sends unchanged.
-pub(super) fn separate_calls_as(
-    tool: octocode_runtime_base::id::ToolId,
-    structured: &Value,
-    as_json: bool,
 ) -> Option<(Value, Vec<Call>)> {
     let mut calls = Vec::new();
     octocode_runtime_base::response::continuations::visit_calls(
@@ -223,18 +211,13 @@ pub(super) fn separate_calls_as(
                     label.push_str(part);
                 }
             }
-            let command = if as_json {
-                call.to_string()
-            } else {
-                let mut command = command(
-                    call["tool"].as_str().unwrap_or_default(),
-                    &call["input"].to_string(),
-                );
-                if let Some(reason) = call.get("reason").and_then(Value::as_str) {
-                    command.push_str(&format!("  # {reason}"));
-                }
-                command
-            };
+            let mut command = command(
+                call["tool"].as_str().unwrap_or_default(),
+                &call["input"].to_string(),
+            );
+            if let Some(reason) = call.get("reason").and_then(Value::as_str) {
+                command.push_str(&format!("  # {reason}"));
+            }
             Call {
                 row,
                 label,

@@ -84,3 +84,17 @@ async fn prepare_candidates_honors_cancellation() {
     };
     assert_eq!(err.code, octocode_contract_types::ErrorCode::Cancelled);
 }
+
+#[test]
+fn interleaved_names_distinguish_code_from_comments_and_strings() {
+    let names = ["second".to_owned(), "first".to_owned()];
+    let spots = compute_file_spots(
+        "mod.ts",
+        "first(); /* second */ second(); 'first'; first();",
+        &names,
+    );
+    assert_eq!(
+        spots.iter().map(|spot| spot.in_code).collect::<Vec<_>>(),
+        [true, false, true, false, true].map(Some)
+    );
+}

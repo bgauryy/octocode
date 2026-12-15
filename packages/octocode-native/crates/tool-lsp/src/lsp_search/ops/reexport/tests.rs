@@ -43,3 +43,22 @@ fn the_warning_names_each_import_row_and_is_absent_without_one() {
         "{text}"
     );
 }
+
+/// The warning names each import row as the listed rows do: relative to the
+/// workspace, never the host's absolute path.
+#[tokio::test(flavor = "current_thread")]
+async fn import_rows_are_named_relative_to_the_workspace() {
+    use octocode_runtime_base::test_support::{Fixture, workspace_policy};
+    let root = Fixture::new();
+    let file = root.write("src/a.rs", "pub use x::y;\n");
+    let paths = workspace_policy(&root.0);
+    let rows = vec![serde_json::json!({"path": file.to_string_lossy(), "line": 1})];
+    let found = import_rows(&mut SourceCache::new(&paths), &rows).await;
+    assert_eq!(found, ["src/a.rs:1"]);
+    let text = warning(&found).expect("warning");
+    assert!(text.contains("src/a.rs:1"), "{text}");
+    assert!(
+        !text.contains(&root.0.to_string_lossy().into_owned()),
+        "no absolute path: {text}"
+    );
+}

@@ -206,3 +206,28 @@ async fn a_block_read_serves_its_blocks_as_declaration_span_strings() {
         }
     }
 }
+
+/// Both ranges contain the hit, so each can contribute its side of the
+/// requested context. Reversing the ranges must not hide either side.
+#[tokio::test]
+async fn overlapping_match_ranges_preserve_both_sides_of_context() {
+    let source = "outside\none\ntwo\nneedle\nfour\nfive\noutside\n";
+    let (_server, provider) = holding("a.txt", source).await;
+    let left = json!({"startLine":2,"endLine":4});
+    let right = json!({"startLine":4,"endLine":6});
+    for ranges in [json!([left, right]), json!([right, left, right])] {
+        let read = run_default(
+            &provider,
+            json!({"owner":"a","repo":"b","path":"a.txt","ref":SHA,"matchString":["needle"],
+                "ranges":ranges,"contextLines":{"before":3,"after":3}}),
+        )
+        .await
+        .expect("read");
+        let data = numbered(&read.data);
+        assert_eq!(
+            data["content"], "2-one\n3-two\n4:needle\n5-four\n6-five\n",
+            "{data}"
+        );
+        assert_eq!(data["commitSha"], SHA);
+    }
+}

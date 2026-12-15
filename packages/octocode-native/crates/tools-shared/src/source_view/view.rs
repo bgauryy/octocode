@@ -11,7 +11,9 @@ use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::security::scan::ContentScan;
 
 mod compact;
+mod coverage;
 mod page;
+mod read_spans;
 mod select;
 mod warnings;
 
@@ -244,6 +246,15 @@ fn render(
         ..facts.clone()
     };
     let facts = &own;
+    // Only a complete remote source has an immutable commit for these reads.
+    let remote = !facts.local_file
+        && facts.byte_origin.is_none()
+        && local_fetch_query::read_progress(q).is_none();
+    let bounded = if remote {
+        coverage::bounded(q, source)
+    } else {
+        vec![]
+    };
     // The first cut takes the row's whole share; a row wider than its share
     // as published is cut again to the share less its measured skeleton,
     // until it fits or holds one line. Each cut is a complete page with its
@@ -266,6 +277,9 @@ fn render(
         }
         let counted = cut.counted;
         let mut result = page_result(cut, source, ext, view, source_path, facts);
+        if remote {
+            coverage::disclose(q, &mut result, &bounded);
+        }
         if lead.is_none() && overflows(&result) {
             lead = Some(Lead::of(q, view, ext, source, facts, true));
         }
@@ -331,6 +345,8 @@ struct Lead {
     /// An outline of the whole file ([`Self::overview`]): the page it leads
     /// leaves out the rows it shows whole ([`past_page`]).
     outline: bool,
+    /// The read of the declaration spans the `[hits]` index names.
+    read_spans: Vec<LocalFetchQuery>,
 }
 
 /// The marker line of a lead that is the file's outline, less the rows its
@@ -420,6 +436,7 @@ impl Lead {
                     notes: symbols.warning.into_iter().collect(),
                     symbols: None,
                     outline: true,
+                    read_spans: Vec::new(),
                 });
             }
         }
@@ -433,6 +450,7 @@ impl Lead {
             notes: Vec::new(),
             symbols: symbols_read(),
             outline: true,
+            read_spans: Vec::new(),
         })
     }
 
@@ -516,7 +534,7 @@ impl Lead {
         // A one-page read's body shows every hit as an `N:` row: its lead
         // names each declaration around them once, `S-E:name`, and lists no
         // hit line again; a paged read lists them, as later pages hold some.
-        let mut named: Vec<(usize, usize)> = Vec::new();
+        let mut named = std::collections::HashSet::new();
         for (span, lines) in &runs {
             let listed = || {
                 lines
@@ -535,10 +553,9 @@ impl Lead {
                     );
                 }
                 Some((line, end, name)) => {
-                    if named.contains(&(*line, *end)) {
+                    if !named.insert((*line, *end)) {
                         continue;
                     }
-                    named.push((*line, *end));
                     octocode_runtime_base::response::numbered::push_span(
                         &mut index, *line, *end, name,
                     );
@@ -552,8 +569,17 @@ impl Lead {
             }
             index.push('\n');
         }
-        (octocode_engine::json_size::string_body_units(&index) <= room).then(|| Self {
+        if octocode_engine::json_size::string_body_units(&index) > room {
+            return None;
+        }
+        let read_spans = if overflowing {
+            read_spans::read_spans(q, &runs)
+        } else {
+            Vec::new()
+        };
+        Some(Self {
             text: index,
+            read_spans,
             notes: overflowing
                 .then(|| Self::per_pattern(q, ext, source))
                 .flatten()
@@ -622,6 +648,16 @@ impl Lead {
         for note in &self.notes {
             if !page.warnings.contains(note) {
                 page.warnings.push(note.clone());
+            }
+        }
+        if !self.read_spans.is_empty() {
+            let next = page.next.get_or_insert_with(NextCalls::default);
+            if next.read_spans.is_empty() {
+                next.read_spans = self
+                    .read_spans
+                    .iter()
+                    .map(|read| FetchCall::needed(read.clone()))
+                    .collect();
             }
         }
         if let Some(symbols) = &self.symbols {

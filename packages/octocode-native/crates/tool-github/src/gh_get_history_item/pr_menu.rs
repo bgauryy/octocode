@@ -141,8 +141,8 @@ pub(super) struct ChangeSides<'a> {
     pub(super) old_ref: Option<&'a str>,
 }
 
-/// The selected files GitHub sent without a patch whose text is readable
-/// (`tooLarge` or `omitted`; not binary, not a pure rename). Only REST
+/// The selected files GitHub sent without a usable complete patch whose text is readable
+/// (`tooLarge`, `omitted`, or truncated; not binary, not a pure rename). Only REST
 /// entries (with a blob `sha`) say anything about patches.
 pub(super) fn unpatched(files: &[Value], selected: impl Fn(&Value) -> bool) -> Vec<&Value> {
     files
@@ -152,11 +152,11 @@ pub(super) fn unpatched(files: &[Value], selected: impl Fn(&Value) -> bool) -> V
 }
 
 /// `readAtCommit` and `readParent`: the source of every selected file GitHub
-/// sent without a patch (its change is in no response), read whole at each
+/// sent without a complete patch, read whole at each
 /// side the change has: the new side at `new_ref` (none for a removed file),
 /// the old side at `old_ref` under its pre-rename path (none for an added
 /// file). Each side's reads ride required continuations within one call's
-/// queries limit. A delivered patch is the evidence itself and leads to no
+/// queries limit. A complete delivered patch is the evidence itself and leads to no
 /// source read. Only files the read selected are candidates: `selected`
 /// names the files the page shows.
 pub(super) fn change_reads(

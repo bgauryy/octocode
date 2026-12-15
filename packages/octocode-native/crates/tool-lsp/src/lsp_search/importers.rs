@@ -333,19 +333,28 @@ pub(super) fn applies(language_id: Option<&str>, operation: &str) -> bool {
 /// `classify_occurrences` replaces wherever oxc parses the file.
 pub(super) fn occurrences(content: &str, symbol: &str) -> Vec<(u32, u32, bool)> {
     let mut found = Vec::new();
-    for (line_index, line) in content.lines().enumerate() {
-        let mut from = 0;
-        while let Some(offset) = line.get(from..).and_then(|tail| tail.find(symbol)) {
-            let start = from + offset;
+    if symbol.is_empty() {
+        return found;
+    }
+    // LSP hides the initial BOM. lines() consumes LF and CRLF, leaving lone CRs.
+    let text = content.strip_prefix('\u{feff}').unwrap_or(content);
+    for (line_index, line) in text.lines().flat_map(|line| line.split('\r')).enumerate() {
+        let mut previous = 0;
+        let mut column = 0;
+        for (start, _) in line.match_indices(symbol) {
             let end = start + symbol.len();
-            from = end;
             if !octocode_engine::text::is_whole_word(line.as_bytes(), start, end) {
                 continue;
             }
-            let (Ok(line_number), Ok(character)) = (
-                u32::try_from(line_index),
-                u32::try_from(line.get(..start).unwrap_or_default().encode_utf16().count()),
-            ) else {
+            // Count each prefix once, even on one long minified line.
+            let Some(prefix) = line.get(previous..start) else {
+                continue;
+            };
+            column += prefix.encode_utf16().count();
+            previous = start;
+            let (Ok(line_number), Ok(character)) =
+                (u32::try_from(line_index), u32::try_from(column))
+            else {
                 continue;
             };
             let is_call = line

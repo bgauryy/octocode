@@ -443,3 +443,21 @@ fn units_end_at_edges_and_only_an_outsize_block_is_cut() {
         vec![(0, 4), (5, 9)]
     );
 }
+
+#[test]
+fn a_choice_requires_evidence_in_its_own_part_even_when_another_part_scores_yes() {
+    let first = json!({"startLine":1, "endLine":10});
+    let second = json!({"startLine":11, "endLine":20});
+    let mut output = json!({
+        "answers":{"method":{"choice":"GET","lines":first},"decides":{"noul":0.98,"lines":second}},
+        "sections":[
+            {"target":{"lines":first},"answers":{"decides":{"status":"answered","answer":{"noul":0.02}}}},
+            {"target":{"lines":second},"answers":{"decides":{"status":"answered","answer":{"noul":0.98}}}}
+        ]
+    });
+    assert!(super::choice_without_support(&output));
+    output["answers"]["method"]["lines"] = second;
+    assert!(!super::choice_without_support(&output));
+    output["answers"]["decides"] = Value::Null;
+    assert!(!super::choice_without_support(&output));
+}

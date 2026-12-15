@@ -139,11 +139,13 @@ pub fn decode_content(
         ProviderError::new(ProviderErrorKind::Decode, "GitHub file content is missing")
     })?;
     let bytes = match encoding {
-        Some("base64") => STANDARD
-            .decode(content.replace(['\r', '\n'], ""))
-            .map_err(|_| {
+        Some("base64") => {
+            let mut encoded = content.into_bytes();
+            encoded.retain(|b| !matches!(*b, b'\r' | b'\n'));
+            STANDARD.decode(encoded).map_err(|_| {
                 ProviderError::new(ProviderErrorKind::Decode, "invalid base64 file content")
-            })?,
+            })?
+        }
         Some("utf-8") => content.into_bytes(),
         _ => {
             return Err(ProviderError::new(

@@ -599,3 +599,44 @@ async fn a_file_over_the_read_bound_is_partial_with_its_size_and_a_read_that_che
     assert_eq!(row["ref"], TREE_SHA, "{read}");
     assert_eq!(row["matchString"], json!(["#endif"]), "{read}");
 }
+
+#[tokio::test]
+async fn pinned_probe_serves_the_hit_without_fetching_the_file_twice() {
+    for fields in [json!(["matches"]), json!(["path"])] {
+        let server = MockServer::builder().start().await;
+        no_code_search(&server).await;
+        mount_ref(&server, "HEAD").await;
+        mount_read(&server, "src/lib.rs", "fn run() {}\n").await;
+        let out = search(
+            &server,
+            json!({"owner":"a","repo":"b","keywords":["run"],
+            "path":"src/lib.rs","ref":TREE_SHA,"fields":fields}),
+        )
+        .await;
+        let row = &out.data["files"][0];
+        assert_eq!(row["commitSha"], TREE_SHA, "{}", out.data);
+        if fields[0] == "matches" {
+            assert_eq!(
+                listing(row),
+                json!([octocode_runtime_base::response::numbered::fixture_rows(
+                    "1\tfn run() {}"
+                )])
+            );
+        }
+        let calls = server.received_requests().await.expect("requests");
+        assert!(
+            !calls
+                .iter()
+                .any(|call| call.url.path().ends_with("/commits/HEAD")),
+            "{calls:?}"
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| call.url.path().contains("/contents/"))
+                .count(),
+            1,
+            "{fields}: {calls:?}"
+        );
+    }
+}

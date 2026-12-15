@@ -145,6 +145,15 @@ pub(super) fn decode_unicode(bytes: &[u8]) -> Option<Cow<'_, str>> {
     }
 }
 
+/// Whether a file whose first NUL byte follows `prefix` is binary: the NUL
+/// lies in the first block [`sniff`] reads (ripgrep's rule that a NUL in the
+/// first buffer makes a file binary), or the bytes before it are binary by
+/// that sniff. A NUL past the first block cuts a text file, which a search
+/// reads up to the NUL. `prefix` holds the bytes before the NUL.
+pub fn is_binary_before_nul(prefix: &[u8]) -> bool {
+    prefix.len() < SNIFF_BYTES || sniff(prefix) == BinaryVerdict::Binary
+}
+
 /// Whole-source binary validation, including late NULs and malformed declared UTF-16.
 pub fn sniff_complete(bytes: &[u8]) -> BinaryVerdict {
     if has_utf16_bom(bytes) {

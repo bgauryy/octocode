@@ -1,16 +1,20 @@
 # Firefox (WebDriver BiDi) and Safari (W3C WebDriver)
 
-`open {browser: "firefox"}` launches an isolated Firefox over WebDriver BiDi, and `open {browser: "safari", headless: false}` launches macOS Safari through `/usr/bin/safaridriver` over W3C WebDriver. Neither engine speaks Chrome DevTools Protocol, so raw CDP domains stay Chrome-only. `chrome` is the default browser.
+Choose Firefox for headless checks or [Safari](#safari-macos-safaridriver) for a visible window on macOS. Chrome is the default and handles [CDP requests](#what-needs-chrome). Keep the same port for each command in a session.
 
-```bash
+## Try Firefox
+
+Run these commands with the installed CLI. Firefox starts in an isolated profile. Check the URL in the tab list, then close the session.
+
+```sh
 octocode-browser-tools /cli open --browser firefox --port 9222 --url https://example.com
-octocode-browser-tools /cli open --browser safari --headless false --port 9223 --url https://example.com
+octocode-browser-tools /cli tabs --port 9222
 octocode-browser-tools /cli cleanup --port 9222
 ```
 
 ## How Firefox is found
 
-1. `OCTOCODE_FIREFOX_PATH`: the firefox executable. A path that does not exist is an error, not a fallback.
+1. `OCTOCODE_FIREFOX_PATH`: the Firefox executable. On macOS the launcher resolves this path before starting Firefox. A missing file stops the launch.
 2. macOS: `/Applications/Firefox*.app` (then `~/Applications`). Linux: `firefox` (then `firefox-esr`) on `PATH`. Windows: `Mozilla Firefox\firefox.exe` under Program Files, Program Files (x86) or `%LOCALAPPDATA%`.
 3. Nothing found: the error names the variable and each location. No download and no npm dependency.
 
@@ -32,16 +36,30 @@ octocode-browser-tools /cli cleanup --port 9222
 
 ## Safari (macOS `safaridriver`)
 
-`open {browser: "safari"}` supervises `/usr/bin/safaridriver` (override via `OCTOCODE_SAFARIDRIVER_PATH`) on macOS:
+Safari runs in a **visible automation window**. It rejects `headless: true`. Browser Tools uses `/usr/bin/safaridriver` unless you set `OCTOCODE_SAFARIDRIVER_PATH`.
 
-- **Visible window only**: `safaridriver` has no headless mode (`headless: true` is refused upfront; enable `safaridriver --enable` / **Safari -> Settings -> Developer -> Allow Remote Automation** once).
-- **Supported surface**: `open` (`port`, `url`, `headless: false`), `tabs` (`list`), `wait`, `cleanup`, and `run` (`goto`, `reload`, `history`, `act` including `clear`/`upload`/`drag`/`dialog`/`preview`/`cache`, `wait`, `extract`, `evaluate`, `screenshot` viewport/selector PNG, `pdf` where print is supported, and `snapshot` with `SNAPSHOT_FIND`). Offline `flow` (`list`, `show`, `save`), `query`, and `schema` work normally.
+1. If Safari hides the Develop menu, open **Safari → Settings → Advanced** and select **Show features for web developers**.
+2. In **Develop → Developer Settings**, select **Allow remote automation**. This setting persists after cleanup. Apple's [WebDriver setup guide](https://developer.apple.com/documentation/safari-developer-tools/macos-enabling-webdriver) also covers the Terminal option.
+3. Run the commands below. Look for the example URL in the tab list. Run `cleanup` even if the tab check fails.
+4. If you enabled automation for this check alone, clear **Allow remote automation** when you finish.
+
+```sh
+octocode-browser-tools /cli open --browser safari --port 9223 --url https://example.com
+octocode-browser-tools /cli tabs --port 9223
+octocode-browser-tools /cli cleanup --port 9223
+```
+
+If Safari refuses the session, confirm the setting above and retry `open`. For a local form test, follow [live Safari verification](browser-verification.md#safari-on-macos).
+
+### Supported Safari operations
+
+- Use `open`, `tabs` (list only), `wait`, `run` and `cleanup`. Offline `flow` management (list, show, save), `query` and `schema` are also available.
+- In a plan, use `goto`, `reload`, `history`, `act`, `wait`, `extract`, `evaluate` and `snapshot` with `SNAPSHOT_FIND`. Input options include `clear`, `upload`, `drag`, dialog handling, preview and caching.
+- Capture a viewport or selected element as a PNG. Use `pdf` only when the installed driver supports printing.
 
 ## What needs Chrome
 
-Everything else fails immediately with one message listing what the selected engine supports:
-
-- **Chrome-only across both**: `cdp`, `protocol`, `script`, `proxy`, `webmcp`, `listen`, `waitEvent`, `readStream`, `wait` `networkIdle`, closed Shadow DOM / cross-origin OOPIF CDP attachment, `defaultBrowser`, `attach`, `remote`, `allowOrigins`, CDP `stealth`, and profiler/coverage/trace/heap `check` recipes.
+Choose Chrome for `cdp`, `protocol`, `script`, `proxy`, `webmcp`, `listen`, `waitEvent`, `readStream`, `wait` `networkIdle`, closed Shadow DOM / cross-origin OOPIF CDP attachment, `defaultBrowser`, `attach`, `remote`, `allowOrigins`, CDP `stealth`, and profiler/coverage/trace/heap `check` recipes.
 
 ## How Firefox BiDi relay works
 

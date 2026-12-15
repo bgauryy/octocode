@@ -53,6 +53,8 @@ fn window_rows_offer_one_read_per_file_with_one_range_per_clipped_line() {
     )
     .expect("fixture");
     fs::write(root.path().join("src/two.txt"), &line).expect("fixture");
+    // A file with only complete hits belongs in the answer, never the read.
+    fs::write(root.path().join("src/whole.txt"), "ordinary NEEDLE").expect("fixture");
     fs::write(root.path().join("outside.txt"), &line).expect("fixture");
     let (policy, security) = policy_for(root.path());
     let request = ls_query(
@@ -63,6 +65,14 @@ fn window_rows_offer_one_read_per_file_with_one_range_per_clipped_line() {
         .expect("search")
         .to_row()
         .expect("row");
+    assert!(
+        row["files"]
+            .as_array()
+            .expect("files")
+            .iter()
+            .any(|file| file["path"] == "src/whole.txt"),
+        "{row}"
+    );
     let hits = row["files"][0]["matches"].as_array().expect("hits");
     assert!(hits[0].get("column").is_none(), "{row}");
     assert!(

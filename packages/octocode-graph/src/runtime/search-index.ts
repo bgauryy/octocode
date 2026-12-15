@@ -46,7 +46,7 @@ export type SidecarSource = SearchSidecar | null | (() => SearchSidecar | null);
 
 const sources = new WeakMap<object, SidecarSource>();
 
-/** Gives `D` its sidecar: a value, or a call made once, on the first search. */
+/** Gives `D` its sidecar: a value, or a call made once, on first search or exact declaration lookup. */
 export function attachSearchIndex(D: QueryData, source: SidecarSource) {
   sources.set(D, source);
   indexes.delete(D);
@@ -268,6 +268,25 @@ function readSidecar(D: QueryData): {
       error: error instanceof Error ? error.message : String(error),
     };
   }
+}
+
+/** Resolve an exact search hit without building the text index just to open one id. */
+export function extraDeclaration(
+  D: QueryData,
+  file: string,
+  id: string
+): SearchSymbol | undefined {
+  const index = indexes.get(D);
+  if (!index) {
+    const { sidecar } = readSidecar(D);
+    if (sidecar) sources.set(D, sidecar);
+    return sidecar?.symbols.find(s => s.id === id && s.file === file);
+  }
+  for (const i of index.fileDocs[index.files.indexOf(file)] ?? []) {
+    const d = index.docs[i];
+    if (d.id === id && d.symbol && !d.called) return d;
+  }
+  return undefined;
 }
 
 // Every symbol data.json knows (declared rows, plus call endpoints it does not declare), then the sidecar's
@@ -544,6 +563,7 @@ export function searchIndexOf(D: QueryData): SearchIndex {
   if (!index) {
     index = buildIndex(D);
     indexes.set(D, index);
+    sources.delete(D); // the documents now live in the index
   }
   return index;
 }

@@ -45,6 +45,25 @@ version that serves them by default: their definitions would cost it tokens and 
 The first event of a Claude Code transcript lists the tools, servers, skills and folder the session got. Read it once per
 arm: it is the proof of isolation.
 
+## Check startup and discovery separately
+
+Before comparing token counts, run the same no-tool prompt in each setup, for example
+`Do not call any tools. Reply with the word OK.` Record input, cached input and output. Check the working
+directory and inherited instructions if the input size changes unexpectedly. A new folder under a checkout
+can inherit project context even when empty. Exclude these probes from the scored set.
+
+To isolate discovery, repeat one small read with and without the tool name. Compare the actual arguments
+and reply before attributing a difference to the host. Treat a routing hint or a loaded research skill as a
+separate experiment and include its tokens. Keep the ordinary server arm unchanged. For hosts whose input
+counter includes cached tokens, subtract cached input once and report output separately.
+
+For a paired test of native routing, freeze one binary and use its `schema --view routing` output with
+the same preset and environment as MCP. Start each question in a fresh directory outside the checkout.
+Only the routed directory gets that line as project instructions, for example in a temporary `AGENTS.md`
+if the host reads it. Keep the user question identical. Alternate which arm goes first and run one
+session at a time. Record any extra host instructions and check against a one-lookup control before
+interpreting the result. A change to MCP startup instructions is a separate experiment.
+
 ## When something looks wrong
 
 | You see | Likely cause |

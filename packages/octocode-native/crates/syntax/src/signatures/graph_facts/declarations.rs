@@ -63,6 +63,7 @@ pub(super) fn declaration_fact(
     line_index: &NodePositions<'_>,
     acc: &mut GraphAccumulator,
     active_decl: Option<&str>,
+    rust_test: bool,
 ) -> Option<GraphFactDeclaration> {
     let declared = declaration_in(node, ancestors, content)
         .or_else(|| {
@@ -80,6 +81,7 @@ pub(super) fn declaration_fact(
                 line_index,
                 acc,
                 active_decl,
+                rust_test,
             )
         })?;
     if acc.ext != "py" {
@@ -171,10 +173,17 @@ pub(super) fn named_declaration(
     line_index: &NodePositions<'_>,
     acc: &mut GraphAccumulator,
     active_decl: Option<&str>,
+    rust_test: bool,
 ) -> Option<GraphFactDeclaration> {
     let kind = method_kind(kind, node, active_decl);
-    let test =
-        super::test_adapter::test_identity(node, content, &acc.ext, name_token, &acc.test_context);
+    let test = super::test_adapter::test_identity(
+        node,
+        content,
+        &acc.ext,
+        name_token,
+        &acc.test_context,
+        rust_test,
+    );
     let name_token = test
         .as_ref()
         .map_or(name_token, |(_, selection)| *selection);

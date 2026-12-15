@@ -63,6 +63,9 @@ pub struct Spend {
     pub output_tokens: u64,
     pub calls: u64,
     pub request_ids: Vec<String>,
+    /// How long ago the identical evaluation this request's answer was reused
+    /// from was made; `None` for a request that went to the provider.
+    pub reused_after: Option<std::time::Duration>,
 }
 
 /// What a call's requests answered, unit by unit.
@@ -489,6 +492,7 @@ impl Evaluator {
                             output_tokens: answered.output_tokens,
                             calls: answered.provider_calls,
                             request_ids: answered.request_ids,
+                            reused_after: answered.reused_after,
                         });
                         answered.answers.into_iter().map(Ok).collect()
                     }
@@ -504,6 +508,7 @@ impl Evaluator {
                                 .map(str::to_owned)
                                 .into_iter()
                                 .collect(),
+                            reused_after: None,
                         });
                         (0..count).map(|_| Err(error.clone())).collect()
                     }
@@ -536,12 +541,18 @@ impl Evaluator {
                             )
                         }
                     };
+                let reused_after = outcomes
+                    .complete
+                    .as_ref()
+                    .ok()
+                    .and_then(|answered| answered.reused_after);
                 judged.spends.push(Spend {
                     identity,
                     input_tokens,
                     output_tokens,
                     calls,
                     request_ids,
+                    reused_after,
                 });
                 if judged.model.is_none() {
                     judged.model = outcomes.models.iter().next().cloned();

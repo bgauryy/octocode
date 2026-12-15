@@ -46,6 +46,25 @@ pub fn push_warning_front(value: &mut Value, warning: String) {
     }
 }
 
+/// States the time a call spent held by a GitHub limit before its sends, one
+/// warning per kind of wait: latency the limit caused, not the tool
+/// ([`octocode_github::RequestContext::client_waits`]). Routine spacing is
+/// no wait it names, and a call held by nothing adds nothing. Every GitHub
+/// tool's row passes through here once, from the runtime's one dispatch.
+pub fn disclose_client_waits(value: &mut Value, waits: &[octocode_github::ClientWait]) {
+    use octocode_github::ClientWaitKind;
+    for wait in waits.iter().rev() {
+        let cause = match wait.kind {
+            ClientWaitKind::QuotaPacing => "GitHub's rate-limit quota to reset",
+            ClientWaitKind::SecondaryLimit => "a GitHub secondary rate-limit cooldown to end",
+            ClientWaitKind::RetryAfter => "the retry-after GitHub sent",
+            ClientWaitKind::Spacing => continue,
+        };
+        let seconds = u64::try_from(wait.ms).unwrap_or_default().div_ceil(1000);
+        push_warning_front(value, format!("Waited {seconds}s for {cause}."));
+    }
+}
+
 /// The one `fields` path of the search tools: picks `value[rows]` (each row
 /// keeps its `id` keys) and names picked non-`id` keys no row carries. An
 /// `id` key is kept whenever a row has it, so a pick of one changes nothing,
@@ -69,15 +88,15 @@ pub fn pick_rows(value: &mut Value, rows: &str, id: &[&str], fields: &[String]) 
         *row = pick_fields(std::mem::take(row), id, fields);
     }
     // Picked `fields` no row carries (a value these rows lack): the call
-    // still answers, and the warning names the keys the rows do carry
-    // instead of leaving the missing key to read as an empty value.
+    // still answers, and the warning names the other keys the rows carry
+    // before the pick (not the ones returned: those are only the picked).
     if !listed.is_empty() && !absent.is_empty() {
         let absent = absent.join(", ");
         let warning = if carried.is_empty() {
             format!("No row has {absent}.")
         } else {
             format!(
-                "No row has {absent}; these rows have: {}.",
+                "No row has {absent}; other fields to pick: {}.",
                 carried.join(", ")
             )
         };
@@ -115,4 +134,38 @@ fn carried_keys(rows: &[Value], id: &[&str]) -> Vec<String> {
         }
     }
     keys
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::*;
+    use octocode_github::{ClientWait, ClientWaitKind};
+
+    fn waited(waits: &[ClientWait]) -> Value {
+        let mut data = json!({"files": []});
+        disclose_client_waits(&mut data, waits);
+        data
+    }
+
+    /// A wait a limit caused is a warning that names its cause and whole
+    /// seconds (rounded up); routine spacing and no wait add nothing.
+    #[test]
+    fn a_limit_wait_is_a_warning_and_spacing_or_none_adds_nothing() {
+        let quota = ClientWait {
+            kind: ClientWaitKind::QuotaPacing,
+            ms: 1_200,
+        };
+        let spacing = ClientWait {
+            kind: ClientWaitKind::Spacing,
+            ms: 9_000,
+        };
+        let data = waited(&[quota, spacing]);
+        let warnings = data["warnings"].as_array().expect("one warning");
+        assert_eq!(warnings.len(), 1, "{data}");
+        let text = warnings[0].as_str().expect("text");
+        assert!(text.starts_with("Waited 2s for "), "{text}");
+        assert!(text.contains("quota"), "{text}");
+        assert_eq!(waited(&[spacing]), json!({"files": []}));
+        assert_eq!(waited(&[]), json!({"files": []}));
+    }
 }

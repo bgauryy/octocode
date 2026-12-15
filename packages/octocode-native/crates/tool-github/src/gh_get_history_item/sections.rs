@@ -11,6 +11,7 @@ pub(crate) enum Section {
     Reviews,
     Commits,
     CommitFiles,
+    Stats,
 }
 impl Section {
     fn name(self) -> &'static str {
@@ -24,6 +25,7 @@ impl Section {
             Self::Reviews => "reviews",
             Self::Commits => "commits",
             Self::CommitFiles => "commitFiles",
+            Self::Stats => "stats",
         }
     }
 }
@@ -43,7 +45,7 @@ pub(crate) struct Sections(u16);
 
 impl Sections {
     /// Every section, in the published order.
-    const ORDER: [Section; 9] = [
+    const ORDER: [Section; 10] = [
         Section::Body,
         Section::Files,
         Section::Hunks,
@@ -53,6 +55,7 @@ impl Sections {
         Section::Reviews,
         Section::Commits,
         Section::CommitFiles,
+        Section::Stats,
     ];
 
     fn bit(section: Section) -> u16 {
@@ -94,6 +97,11 @@ impl Sections {
     }
     pub(crate) fn is_empty(self) -> bool {
         self.0 == 0
+    }
+    /// The read names no list section: a pull request's summary row, with
+    /// the counts and bot stats of `stats` beside it when named.
+    pub(crate) fn is_summary(self) -> bool {
+        self.0 & !Self::bit(Section::Stats) == 0
     }
     /// The read lists changed files: as an inventory, with each file's hunk
     /// headers, or with patches.

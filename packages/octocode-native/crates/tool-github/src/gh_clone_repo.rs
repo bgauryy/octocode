@@ -63,8 +63,8 @@ impl Sparse {
 
     /// Destination identity: the sorted path set ignores request order.
     pub(crate) fn key(&self) -> String {
-        let mut sorted = self.paths.clone();
-        sorted.sort();
+        let mut sorted: Vec<_> = self.paths.iter().map(String::as_str).collect();
+        sorted.sort_unstable();
         sorted.join("\n")
     }
 }
@@ -266,7 +266,7 @@ fn check_control(context: &GitContext<'_>) -> Result<(), GitError> {
 
 /// Movable ref `query` resolves before checking out a commit.
 pub fn warm_target(query: &serde_json::Value) -> Option<crate::gh_shared::WarmTarget> {
-    let query = serde_json::from_value::<GhCloneRepoQuery>(query.clone()).ok()?;
+    let query = <GhCloneRepoQuery as serde::Deserialize>::deserialize(query).ok()?;
     let target = crate::gh_shared::WarmTarget {
         owner: query.owner.to_string(),
         repo: query.repo.to_string(),

@@ -299,3 +299,65 @@ async fn a_missing_log_does_not_report_the_run_as_missing() {
         assert!(error.message.starts_with(expected), "{error:?}");
     }
 }
+
+/// Earlier successes cannot be placed until every failure has been seen.
+/// A full page of failures, though, is final as soon as it fills.
+#[tokio::test]
+async fn failed_job_prefix_skips_tail_but_later_pages_keep_global_order() {
+    assert_job_walk(4, 1).await;
+    // A next link contradicting the first total requires a full walk.
+    assert_job_walk(1, 2).await;
+}
+
+async fn assert_job_walk(reported_total: usize, first_page_requests: usize) {
+    use wiremock::matchers::query_param;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/o/r/actions/runs/5"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": 5})))
+        .mount(&server)
+        .await;
+    let jobs = "/api/v3/repos/o/r/actions/runs/5/jobs";
+    Mock::given(method("GET"))
+        .and(path(jobs))
+        .and(query_param("page", "1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header(
+                    "link",
+                    format!("<{}{jobs}?page=2>; rel=\"next\"", server.uri()),
+                )
+                .set_body_json(json!({
+                    "total_count": reported_total,
+                    "jobs":[{"id":1,"conclusion":"success"},{"id":2,"conclusion":"failure"}]
+                })),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(jobs))
+        .and(query_param("page", "2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "total_count":4,
+            "jobs":[{"id":3,"conclusion":"success"},{"id":4,"conclusion":"cancelled","steps":[{"conclusion":"failure"}]}]
+        })))
+        .mount(&server)
+        .await;
+    let mut row = run_row();
+    row["pageSize"] = json!(1);
+    for (i, id) in [2, 4, 1, 3].into_iter().enumerate() {
+        let data = read(&server, row, None, &Passthrough).await;
+        assert_eq!(data["jobCount"], 4);
+        assert_eq!(data["jobs"][0]["jobId"], id);
+        assert_eq!(data["jobs"][0]["next"]["log"].is_object(), i < 2);
+        if i == 0 {
+            let requests = server.received_requests().await.expect("recorded");
+            assert_eq!(
+                requests.iter().filter(|r| r.url.path() == jobs).count(),
+                first_page_requests
+            );
+        }
+        row = data["next"]["nextPage"]["input"]["queries"][0].clone();
+    }
+    assert!(row.is_null());
+}

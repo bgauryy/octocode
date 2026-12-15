@@ -467,3 +467,34 @@ async fn a_read_that_mentions_mutation_is_sent() {
             .expect(document);
     }
 }
+
+#[tokio::test]
+async fn projected_cursor_preserves_denied_access() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(
+        serde_json::json!({"data":{"repository":null},"errors":[{"message":"private message","extensions":{"type":"FORBIDDEN"}}]})
+    )).expect(1).mount(&server).await;
+    let transport = anonymous_transport(&mock_endpoint(&server));
+    let request = PullListRequest {
+        owner: "o".into(),
+        repo: "r".into(),
+        state: None,
+        head: None,
+        base: None,
+        sort: None,
+        order: None,
+        page: 2,
+        per_page: 1,
+    };
+    let error = transport
+        .projected_pulls(
+            &request,
+            PullProjection::default(),
+            Some("cursor"),
+            &with_token("t", Duration::from_secs(5), 1024),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, ProviderErrorKind::Permission);
+    assert!(!error.message.contains("private message"));
+}

@@ -36,7 +36,7 @@
   "tools": [
     {
       "name": "clasify",
-      "description": "Clasify (conditional: requires OCTOCODE_TYPESAFE_KEY)"
+      "description": "Scout unread evidence by meaning (conditional: requires OCTOCODE_TYPESAFE_KEY)"
     },
     {
       "name": "ghSearchRepo",

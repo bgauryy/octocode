@@ -6,8 +6,10 @@ mod shape;
 
 use octocode_contract_types::{ErrorCode, GhGetFileContentQuery};
 
+use octocode_tools_shared::page_memo::{Computed, PageMemo};
 use serde::Serialize;
 use serde_json::Value;
+use std::sync::Arc;
 
 use crate::gh_shared::{GhFailure, locate_path, missing_path};
 use octocode_github::{ContentRequest, GitHubProvider, ProviderError, RequestContext};
@@ -23,7 +25,7 @@ pub use crate::gh_shared::WarmTarget;
 /// the default branch. `None` for anything else (a path the policy withholds
 /// included), which the row handles itself.
 pub fn warm_target(query: &Value, withholds: impl Fn(&str) -> bool) -> Option<WarmTarget> {
-    let query: GhGetFileContentQuery = serde_json::from_value(query.clone()).ok()?;
+    let query: GhGetFileContentQuery = serde::Deserialize::deserialize(query).ok()?;
     if access::progress(&query).is_some_and(|progress| progress.offset != 0) {
         return None;
     }
@@ -135,7 +137,7 @@ pub async fn run_with<S: ContentScan + Clone + Send + Sync + 'static>(
     .await
     {
         Ok(Ok(result)) => {
-            return file_read(result)
+            return file_read(&result)
                 .map(Ok)
                 .map_err(|error| errors::failure(error, query, None, None));
         }
@@ -193,7 +195,8 @@ pub async fn run_with<S: ContentScan + Clone + Send + Sync + 'static>(
             query,
             &serde_json::json!({"path": path, "ref": at.reference}),
         )
-        && let Ok(Ok(read)) = execute_with(
+    {
+        match execute_with(
             provider,
             &query,
             request_context,
@@ -203,10 +206,23 @@ pub async fn run_with<S: ContentScan + Clone + Send + Sync + 'static>(
             &mut None,
         )
         .await
-        && let Ok(mut read) = file_read(read)
-    {
-        octocode_runtime_base::response::paging::push_warnings(&mut read.data, [said]);
-        return Ok(Ok(read));
+        {
+            Ok(Ok(read)) => {
+                let mut read = file_read(&read)
+                    .map_err(|error| errors::failure(error, &query, commit, None))?;
+                octocode_runtime_base::response::paging::push_warnings(&mut read.data, [said]);
+                return Ok(Ok(read));
+            }
+            // A quota or execution stop on the actual file supersedes the
+            // spelling miss. Keep the provider's retry and cancellation facts.
+            Err(error)
+                if error.kind == octocode_github::ProviderErrorKind::RateLimited
+                    || error.is_cancelled_or_timed_out() =>
+            {
+                return Err(errors::failure(error, &query, commit, None));
+            }
+            _ => {}
+        }
     }
     let named = found.is_some();
     let mut failure = errors::failure(error, query, commit, found);
@@ -254,12 +270,12 @@ fn resolved_at(
 }
 
 /// The read's status and source identity, including its resolved commit.
-fn file_read(result: GhGetFileContentResult) -> Result<ToolData, ProviderError> {
+fn file_read(result: &GhGetFileContentResult) -> Result<ToolData, ProviderError> {
     let status = result.file.content.status.row_status();
     // The row flattens the shared read's result, so its judged content
     // stands where a local read's does.
     let judged = result.file.content.judged_leaves();
-    let data = serde_json::to_value(&result).map_err(|error| {
+    let data = serde_json::to_value(result).map_err(|error| {
         ProviderError::new(
             octocode_github::ProviderErrorKind::Decode,
             error.to_string(),
@@ -292,6 +308,7 @@ pub(crate) async fn execute<S: ContentScan + Clone + Send + Sync + 'static>(
         read_commit,
     )
     .await
+    .map(|read| read.map(Arc::unwrap_or_clone))
 }
 
 async fn execute_with<S: ContentScan + Clone + Send + Sync + 'static>(
@@ -302,7 +319,7 @@ async fn execute_with<S: ContentScan + Clone + Send + Sync + 'static>(
     shaping: Shaping<S>,
     (withholds, fallback): (&(dyn Fn(&str) -> bool + Sync), &RegexFallback),
     read_commit: &mut Option<String>,
-) -> Result<Result<GhGetFileContentResult, String>, ProviderError> {
+) -> Result<Result<Arc<GhGetFileContentResult>, String>, ProviderError> {
     // Resolve the ref once, then read the body at
     // the immutable SHA.
     let sha = provider
@@ -318,7 +335,7 @@ async fn execute_with<S: ContentScan + Clone + Send + Sync + 'static>(
         owner: access::owner(query).to_owned(),
         repo: access::repo(query).to_owned(),
         path: access::path(query).to_owned(),
-        reference: Some(sha.clone()),
+        reference: Some(sha),
     };
     let (acquired, symlink_target) = match provider
         .get_file_bytes_following_links(&content_request, request_context, withholds)
@@ -350,31 +367,42 @@ async fn execute_with<S: ContentScan + Clone + Send + Sync + 'static>(
     // Plain and ranked reads both decode, scan and shape source text. Keep
     // that synchronous work off the async worker that serves other requests.
     let worker_query = query.clone();
-    let result = tokio::task::spawn_blocking(octocode_io::notice::carried(
-        move || -> Result<GhGetFileContentResult, ProviderError> {
-            let kept = shaped_key(&worker_query, &acquired, &fetched, &shaping.security);
-            if let Some((key, policy)) = &kept
-                && let Some(shaped) = SHAPED.get(key, policy, Clone::clone)
-            {
-                return Ok(shaped);
-            }
-            let weight = acquired.bytes.len().saturating_mul(2);
-            let shaped = shape(
+    let result = tokio::task::spawn_blocking(octocode_io::notice::carried(move || {
+        let kept = shaped_key(&worker_query, &acquired, &fetched, &shaping.security);
+        let weight = acquired
+            .bytes
+            .len()
+            .saturating_mul(2)
+            .max(std::mem::size_of::<GhGetFileContentResult>());
+        let prepare = || {
+            shape(
                 &worker_query,
                 acquired,
                 fetched,
                 &shaping.security,
                 &shaping.context,
-            )?;
-            // Work a deadline or cancellation may have cut is never kept.
-            if let Some((key, policy)) = kept
-                && shaping.context.check().is_ok()
-            {
-                SHAPED.put(key, policy, weight, shaped.clone());
-            }
-            Ok(shaped)
-        },
-    ))
+            )
+            .map(Arc::new)
+        };
+        let Some((key, policy)) = kept else {
+            return prepare();
+        };
+        let stopped = || shaping.context.check().is_err();
+        SHAPED.get_or_compute(key, &policy, &stopped, || {
+            let value = prepare();
+            // Never keep a failed, interrupted or deadline-limited read.
+            let keep = value.as_ref().ok().and_then(|result| {
+                let read = &result.file.content;
+                (read.status != octocode_tools_shared::source_view::ReadStatus::Error
+                    && read.error_code.is_none()
+                    && read.error.is_none()
+                    && read.is_partial != Some(true)
+                    && !stopped())
+                .then_some(weight)
+            });
+            Computed { value, keep }
+        })
+    }))
     .await
     .map_err(|_| {
         ProviderError::new(
@@ -389,13 +417,12 @@ async fn execute_with<S: ContentScan + Clone + Send + Sync + 'static>(
 }
 
 /// Reads as shaped, by everything shaping reads: the bytes (by digest), the
-/// commit and blob they were read at, the query, the response window and the
+/// commit they were read at, the query, the response window and the
 /// read's notes, under the scanner's limits. A repeated read of the same file
 /// (a saved answer served it) is answered as shaped before, not scanned and
 /// cut again. Only the process's own scanner's work is kept, and never a
 /// ranked read (its judge answers may differ).
-static SHAPED: octocode_tools_shared::page_memo::PageMemo<GhGetFileContentResult> =
-    octocode_tools_shared::page_memo::PageMemo::reusable();
+static SHAPED: PageMemo<Result<Arc<GhGetFileContentResult>, ProviderError>> = PageMemo::reusable();
 
 /// The [`SHAPED`] key and policy of this read; `None` when it is not kept.
 fn shaped_key(
@@ -405,20 +432,31 @@ fn shaped_key(
     security: &impl ContentScan,
 ) -> Option<(String, String)> {
     let scanner = security.kept()?;
-    let query = serde_json::to_string(query).ok()?;
-    let content_id = match acquired.blob.as_deref().filter(|oid| !oid.is_empty()) {
-        Some(oid) => format!("blob:{oid}:{}", acquired.bytes.len()),
-        None => octocode_engine::digest::sha256(&acquired.bytes),
+    // The transport can return the same file alone or inside different
+    // GraphQL batches. Neither the envelope length nor an asserted blob
+    // identifier proves which bytes the scanner actually judged. Frame the
+    // bytes before the selector and keep no raw query terms in the key.
+    let mut hash = octocode_engine::digest::HashWriter::default();
+    hash.update(acquired.bytes.len().to_le_bytes());
+    hash.update(&acquired.bytes);
+    let fallback = match &fetched.fallback {
+        RegexFallback::Off => ("off", None),
+        RegexFallback::Allowed => ("allowed", None),
+        RegexFallback::Read(entries) => ("read", Some(entries.as_ref())),
     };
-    let key = format!(
-        "{content_id}\n{}\n{}\n{query}\n{:?}\n{:?}\n{:?}\n{:?}",
-        acquired.resolved_ref,
-        acquired.raw_response_bytes,
-        fetched.window,
-        fetched.renamed_warning,
-        fetched.symlink_target,
-        fetched.fallback,
-    );
+    serde_json::to_writer(
+        &mut hash,
+        &(
+            &acquired.resolved_ref,
+            query,
+            fetched.window,
+            &fetched.renamed_warning,
+            &fetched.symlink_target,
+            fallback,
+        ),
+    )
+    .ok()?;
+    let key = hex::encode(hash.finalize());
     Some((key, format!("{:?}", scanner.limits())))
 }
 

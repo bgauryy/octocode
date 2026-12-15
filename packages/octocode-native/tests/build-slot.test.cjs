@@ -230,7 +230,8 @@ test('status names each holder with its lane and reads a dead owner\'s slot as f
 test('the CLI prints the status and takes no slot', t => {
   const tmp = mkdtempSync(path.join(tmpdir(), 'octocode-slot-test-'));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  const run = spawnSync(process.execPath, [SCRIPT, '--status'], { env: { ...process.env, TMPDIR: tmp, [HELD_ENV]: '' }, encoding: 'utf8' });
+  // The default count, whatever count the run that starts this test chose.
+  const run = spawnSync(process.execPath, [SCRIPT, '--status'], { env: { ...process.env, TMPDIR: tmp, [HELD_ENV]: '', [COUNT_ENV]: '' }, encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout, /2 machine-wide Rust build slots/);
   assert.deepEqual(slotFiles(path.join(tmp, 'octocode-build-slots')), []);

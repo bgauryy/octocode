@@ -80,9 +80,42 @@ pub fn failure(
     let mut label = None;
     let (hint, next): (Option<&str>, Option<Value>) =
         if error.reason == Some(ProviderErrorReason::BinaryFile) {
+            let parent = parent_dir(at.path);
+            let listing = RepoPath {
+                path: &parent,
+                ..at
+            };
+            let mut leads = serde_json::Map::new();
+            leads.insert("viewTree".to_owned(), tree_recovery(&listing, None));
+            if is_image_path(at.path) {
+                let mut source_query = json!({
+                    "owner": at.owner,
+                    "repo": at.repo,
+                    "path": at.path,
+                });
+                if let Some(reference) = at.reference {
+                    source_query["ref"] = json!(reference);
+                }
+                leads.insert(
+                    "clasify".to_owned(),
+                    Continuation::related(
+                        ToolId::Clasify,
+                        json!({
+                            "operation": "evaluate",
+                            "preview": true,
+                            "source": {
+                                "tool": ToolId::GhGetFileContent.as_str(),
+                                "query": source_query,
+                            },
+                            "predicates": ["Image shows the expected content."],
+                        }),
+                    )
+                    .build(),
+                );
+            }
             (
                 Some("Binary content cannot be returned as text. Check file metadata instead."),
-                None,
+                Some(Value::Object(leads)),
             )
         } else if error.kind == ProviderErrorKind::Validation
             && error.status.is_none()
@@ -142,6 +175,17 @@ fn too_large(at: &RepoPath<'_>) -> GhFailure {
         "clone": Continuation::related(ToolId::GhCloneRepo, clone).build()
     })));
     failure
+}
+
+fn is_image_path(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|ext| {
+            ["png", "jpg", "jpeg", "gif", "webp"]
+                .iter()
+                .any(|candidate| ext.eq_ignore_ascii_case(candidate))
+        })
 }
 
 /// The runtime may omit the clone lead when local tools are disabled.

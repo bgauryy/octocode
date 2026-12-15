@@ -176,6 +176,20 @@ pub(super) struct Prepared {
 }
 
 impl Prepared {
+    /// Avoid building a packed copy of the evidence for a scope-only preview.
+    pub(super) fn preview_selection(&self, row: &Row) -> serde_json::Value {
+        if row.details {
+            return self.sent(row).into_owned();
+        }
+        if let Some(scouted) = &self.scouted {
+            return scouted.preview_scope();
+        }
+        let lines = self.state["text"]
+            .as_str()
+            .map_or(0, |text| text.lines().count());
+        serde_json::json!({"lines": lines})
+    }
+
     /// The judged state with the row's task context: a source judged in
     /// units, as one packed request holds them.
     pub(super) fn sent<'a>(&'a self, row: &Row) -> std::borrow::Cow<'a, serde_json::Value> {

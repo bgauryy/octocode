@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { rebuiltScorecards } from './e2e/scorecard.mjs';
 import {
   Run,
   differences,
@@ -280,4 +281,39 @@ test('Core checks raw graph replies before transport normalization', async () =>
     Object.values(run.cases[0].checks).map(check => check.ok),
     [true, false]
   );
+});
+
+test('a batch row rebuilds its Scorecard from the facts stated once for its scoredAt', () => {
+  const stated = { score: 7.5, scoredAt: 'd', checks: { 'Code-Review': 7 } };
+  const own = { scoredAt: 'd', checks: { 'Code-Review': 3 } };
+  const rebuilt = rebuiltScorecards([
+    { scorecard: stated },
+    { scorecard: { scoredAt: 'd' } },
+    { advisoryCount: 0 },
+    { scorecard: own },
+    { scorecard: { scoredAt: 'other' } },
+  ]);
+  assert.deepEqual(rebuilt[1], stated, 'an omitted fact is the last stated');
+  assert.equal(rebuilt[2], undefined, 'a row without a Scorecard takes none');
+  assert.deepEqual(rebuilt[3], { ...own, score: 7.5 }, 'its own facts win');
+  assert.deepEqual(
+    rebuilt[4],
+    { scoredAt: 'other' },
+    'another scoredAt shares nothing'
+  );
+});
+
+test('release verification peels only the exact upstream tag', async () => {
+  const { tagCommit } = await import('./e2e/releases.mjs');
+  const ref = 'refs/tags/v1.0.0';
+  const commit = '1'.repeat(40);
+  const object = '2'.repeat(40);
+  const neighbor = `${object}\t${ref}-rc1^{}\n`;
+  assert.equal(tagCommit(`${commit}\t${ref}\n${neighbor}`, ref), commit);
+  assert.equal(
+    tagCommit(`${object}\t${ref}\n${commit}\t${ref}^{}\n${neighbor}`, ref),
+    commit
+  );
+  assert.throws(() => tagCommit(neighbor, ref), /Missing Git ref/);
+  assert.throws(() => tagCommit(`invalid\t${ref}`, ref), /Missing Git ref/);
 });

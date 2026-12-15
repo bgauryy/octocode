@@ -73,7 +73,7 @@ type FailedResult = {
 };
 // Engine stderr opens with the sandbox banner and Node warnings; the cause is a later line.
 const NOISE =
-  /sandboxed \(node |ExperimentalWarning|--trace-warnings|^\[CDP_SANDBOX\]|^\[CDP_RUNNER\] (Using |.*\btarget\b)|^\[CDP_CLI\] No port given:|^\[BROWSER\] Launching Chrome:/;
+  /sandboxed \(node |ExperimentalWarning|--trace-warnings|^\[CDP_SANDBOX\]|^\[CDP_RUNNER\] (Using |.*\btarget\b)|^\[CDP_CLI\] No port given:|^\[BROWSER\] (Launching Chrome:|Visible isolated profile\b)/;
 const CAUSE_MARK =
   /\[POLICY\]|FATAL|Refusing|blocked|Ambiguous|not found|No Chrome|Error:/i;
 // A [FINDING]/[ERROR] line that opens with an UPPER_SNAKE code (SOURCEMAP_POSITION_INVALID ...) names the cause exactly.

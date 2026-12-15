@@ -336,7 +336,7 @@ async fn page_of(
     context: &RequestContext,
 ) -> Option<(Value, Vec<String>)> {
     let page = transport
-        .execute_graphql(document, variables.clone(), context)
+        .execute_live_graphql(document, variables.clone(), context)
         .await
         .ok()?;
     let errored = page

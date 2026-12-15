@@ -20,14 +20,14 @@ import { basename, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { atomicTempPath, writeFileAtomicSync } from './out-lock.ts';
 import { CHUNK_DATA } from './section.ts';
-import { planChunks } from './plan.ts';
+import { planBuild, selectedScopes } from './build-plan.ts';
 import { chunkFreshness } from './verify.ts';
 import { engineRootFor, pool, prepareGraphRun, withEngineRoot } from './lib.ts';
 import {
   buildChunk,
   defaults,
   finishRun,
-  listFiles,
+  listSelection,
   manifestName,
   readEvents,
   reportTools,
@@ -64,7 +64,7 @@ type PlannedRow = Pick<
   'id' | 'path' | 'files' | 'loose' | 'exclude' | 'package'
 > & { built?: boolean };
 
-/** Everything the last build left in <out>, and the graph grammars of the engine that refreshes it. */
+/** Everything the last build left in <out>. */
 interface RefreshState {
   D: GraphData;
   chunks: Chunk[];
@@ -72,7 +72,6 @@ interface RefreshState {
   options: RunOptions;
   keep: (path: string) => boolean;
   files: string[];
-  extensions?: Set<string>;
 }
 
 /** What changed since the last build: the new listing, its added and removed files, the chunks holding a change. */
@@ -81,11 +80,8 @@ interface Changes {
   added: string[];
   removed: string[];
   changed: Map<string, string[]>;
-  plan: string[];
+  manifestsChanged: boolean;
   editedFiles: string[];
-  /** Chunks rebuilt for a reason no file names (a config change): any of their files may resolve differently. */
-  rebuiltWhole: string[];
-  targets?: Chunk[];
   rebuilt?: string[];
 }
 
@@ -140,6 +136,21 @@ function loadResult(out: string, opts: Partial<RunOptions>): RefreshState {
       `no data.json in ${out}: build the result before refreshing it`
     );
   const D: GraphData = readJson(join(out, 'data.json'));
+  const { plan, ...state } = savedPlan(out, D, opts);
+  const datas = new Map<string, SectionData>();
+  for (const c of plan.filter(x => x.built !== false)) {
+    const file = join(out, 'chunks', c.id, CHUNK_DATA);
+    if (existsSync(file))
+      datas.set(
+        c.id,
+        JSON.parse(gunzipSync(readFileSync(file)).toString('utf8'))
+      );
+  }
+  return { D, datas, ...state };
+}
+
+// Shared inventory and scope. Read-only checks need no decompressed chunk exports.
+function savedPlan(out: string, D: GraphData, opts: Partial<RunOptions>) {
   const events = existsSync(join(out, 'events.jsonl'))
     ? readEvents(out, { rows: false })
     : [];
@@ -162,44 +173,49 @@ function loadResult(out: string, opts: Partial<RunOptions>): RefreshState {
       package: pkg,
     }))
   );
-  const datas = new Map<string, SectionData>();
-  for (const c of plan.filter(x => x.built !== false)) {
-    const file = join(out, 'chunks', c.id, CHUNK_DATA);
-    if (existsSync(file))
-      datas.set(
-        c.id,
-        JSON.parse(gunzipSync(readFileSync(file)).toString('utf8'))
-      );
-  }
   const keep = excludedBy(new Set(options.exclude));
   return {
-    D,
+    plan,
     chunks,
-    datas,
     options,
     keep,
     files: previousListing(out, events, keep),
   };
 }
 
+type CheckState = Omit<RefreshState, 'D' | 'datas'> & {
+  datas: Parameters<typeof chunkFreshness>[1];
+};
+
 // Which chunks hold a change: their snapshot's stale files, plus listed files added or removed inside them.
 async function detect(
-  state: RefreshState,
+  state: CheckState,
   {
     root,
     emit,
     jobs,
     graphBatch,
-  }: { root: string; emit: Emit; jobs: number; graphBatch: number }
+    extensions,
+    signal,
+  }: {
+    root: string;
+    emit: Emit;
+    jobs: number;
+    graphBatch: number;
+    extensions: ReadonlySet<string>;
+    signal?: AbortSignal;
+  }
 ): Promise<Changes> {
   // The listing's own pages stay out of the stream; a fallback note still reaches the viewer.
   const files = (
-    await listFiles(
+    await listSelection(
       root,
       e => {
         if (e.type !== 'skeleton') emit(e);
       },
-      state.options.file
+      state.options,
+      extensions,
+      signal
     )
   ).filter(state.keep);
   const before = new Set(state.files),
@@ -209,13 +225,11 @@ async function detect(
   const built = state.chunks.filter(c => state.datas.has(c.id));
   const stale = await chunkFreshness(built, state.datas, { jobs, graphBatch });
   const changed = new Map<string, string[]>();
-  const rebuiltWhole: string[] = [];
   const mark = (c: Chunk | null, file?: string) => {
-    if (c)
-      changed.set(c.id, [
-        ...(changed.get(c.id) ?? []),
-        ...(file ? [file] : []),
-      ]);
+    if (!c) return;
+    const paths = changed.get(c.id) ?? [];
+    if (file) paths.push(file);
+    changed.set(c.id, paths);
   };
   built.forEach(c => {
     // chunkFreshness answers every built chunk.
@@ -223,7 +237,6 @@ async function detect(
     for (const s of staleFiles) mark(c, s.file);
     if (reason) {
       mark(c);
-      rebuiltWhole.push(c.id);
       emit({
         type: 'note',
         level: 'warn',
@@ -231,25 +244,15 @@ async function detect(
       });
     }
   });
-  for (const p of [...added, ...removed]) mark(chunkOf(p, state.chunks), p);
-  const changes = [...added, ...removed];
-  const plan = changes.filter(p => MANIFESTS.has(basename(p)));
-  if (changes.length && !plan.length) {
-    const boundaries = (listing: string[]) =>
-      planChunks(listing, {
-        whole: true,
-        extensions: state.extensions,
-      }).map(c => [c.path, c.exclude]);
-    if (
-      JSON.stringify(boundaries(state.files).sort()) !==
-      JSON.stringify(boundaries(files).sort())
-    )
-      plan.push(...changes);
-  }
+  // Without its saved section there is no native snapshot to check for edits.
+  for (const c of state.chunks) if (!state.datas.has(c.id)) mark(c);
+  const changes = new Set([...added, ...removed]);
+  for (const p of changes) mark(chunkOf(p, state.chunks), p);
+  const manifestsChanged = [...changes].some(p => MANIFESTS.has(basename(p)));
   const editedFiles = [...new Set([...changed.values()].flat())].filter(
-    p => !added.includes(p) && !removed.includes(p)
+    p => !changes.has(p)
   );
-  return { files, added, removed, changed, plan, editedFiles, rebuiltWhole };
+  return { files, added, removed, changed, manifestsChanged, editedFiles };
 }
 
 // Files the viewer drops before a chunk's rows arrive again: its graph files, and its listed files that are gone.
@@ -321,6 +324,7 @@ export interface RefreshOptions {
 // A changed plan: the viewer drops every chunk, the whole root runs again, and its listing is kept for the next refresh.
 async function rerun(
   state: RefreshState,
+  listed: string[],
   {
     root,
     out,
@@ -338,7 +342,6 @@ async function rerun(
   });
   for (const c of state.chunks)
     emit({ type: 'chunk-reset', id: c.id, files: resetFiles(c, state, []) });
-  const listed: string[] = [];
   const staged = stagePrevious(out);
   let D: GraphData;
   try {
@@ -350,21 +353,13 @@ async function rerun(
       signal,
       publish,
       cache,
-      emit: e => {
-        if (e.type === 'skeleton') listed.push(...(e as SkeletonEvent).files);
-        emit(e);
-      },
+      listed,
+      emit,
     });
     staged.commit();
   } finally {
     staged.cleanup();
   }
-  writeFileAtomicSync(
-    join(out, LISTING),
-    JSON.stringify(
-      [...new Set(listed)].filter(p => !p.startsWith('..')).filter(state.keep)
-    )
-  );
   return D;
 }
 
@@ -388,6 +383,9 @@ async function unchanged(
     JSON.stringify([docs.links, docs.unresolved]) !==
     JSON.stringify([state.D.links ?? [], state.D.unresolvedLinks ?? []]);
   if (!found.added.length && !found.removed.length && !linksChanged) {
+    // The first refresh makes a one-directory diff possible. Later no-ops
+    // must preserve the last graph that was actually replaced.
+    if (!existsSync(join(out, 'previous.json'))) keepPrevious(out);
     const now = new Date();
     utimesSync(join(out, 'data.json'), now, now);
     return state.D;
@@ -439,7 +437,11 @@ async function restitch(
   const whole = new Set(found.rebuilt);
   const carried = carriedProbes(
     state.D,
-    file => edited.has(file) || whole.has(chunkOf(file, state.chunks)?.id ?? '')
+    // A declaration in a sibling scope can change resolution in an unchanged file.
+    file =>
+      Boolean(opts.scopes) ||
+      edited.has(file) ||
+      whole.has(chunkOf(file, state.chunks)?.id ?? '')
   );
   const lsp: LspPlan =
     opts.lsp !== 'off'
@@ -476,14 +478,13 @@ function stagePrevious(out: string) {
       throw error;
     copyFileSync(current, temp);
   }
-  let committed = false;
   return {
     commit() {
       renameSync(temp, previous);
-      committed = true;
     },
     cleanup() {
-      if (!committed) rmSync(temp, { force: true });
+      // Renaming two links to the same inode succeeds without moving either.
+      rmSync(temp, { force: true });
     },
   };
 }
@@ -516,6 +517,65 @@ function recordedWorkspace(out: string) {
   return typeof workspace === 'string' ? workspace : null;
 }
 
+/** Reuse the refresh detector without publishing, refreshing or registering the input. */
+export function captureCheck(out: string, D: GraphData, root: string) {
+  const state = savedPlan(out, D, {});
+  const datas = new Map<string, Pick<SectionData, 'snapshot' | 'frozen'>>();
+  for (const chunk of D.chunks ?? []) {
+    if (!chunk.built || !chunk.native?.graph || !chunk.native.path)
+      throw new Error(
+        'Capture needs a native snapshot for every selected chunk. Rebuild the graph.'
+      );
+    datas.set(chunk.id, {
+      frozen: false,
+      snapshot: {
+        root: chunk.native.path,
+        id: chunk.native.graph,
+        isPartial: false,
+      },
+    });
+  }
+  if (!datas.size)
+    throw new Error(
+      'Capture needs a saved build with retained native snapshots.'
+    );
+  state.options.scopes = selectedScopes(root, state.options);
+  return async (phase: string) => {
+    const engineRoot = await engineRootFor(root, recordedWorkspace(out));
+    await withEngineRoot(engineRoot, async () => {
+      const { graphBatch, extensions } = await prepareGraphRun();
+      let warning: string | undefined;
+      const changes = await detect(
+        { ...state, datas },
+        {
+          root,
+          graphBatch,
+          extensions,
+          jobs: state.options.jobs,
+          emit: event => {
+            if (event.type === 'note' && typeof event.text === 'string')
+              warning ??= event.text;
+          },
+        }
+      );
+      if (
+        changes.changed.size ||
+        changes.added.length ||
+        changes.removed.length
+      ) {
+        const file =
+          changes.editedFiles[0] ?? changes.added[0] ?? changes.removed[0];
+        const why = file
+          ? `sources changed (${file})`
+          : 'freshness could not be verified';
+        throw new Error(
+          `Capture stopped ${phase} because ${why}. Refresh the saved graph and retry.${warning ? ` ${warning}` : ''}`
+        );
+      }
+    });
+  };
+}
+
 async function refreshResult({
   root,
   out,
@@ -527,33 +587,50 @@ async function refreshResult({
 }: RefreshOptions) {
   const t0 = Date.now();
   // The per-user registry finds this result for `query <root>` wherever it lives (registry.ts).
-  recordRun(root, out, text => emit({ type: 'note', level: 'warn', text }));
   const contract = await prepareGraphRun();
   const state = loadResult(out, opts);
-  state.extensions = contract.extensions;
   const options = state.options;
+  options.scopes = selectedScopes(root, options);
+  if (!options.scopes)
+    recordRun(root, out, text => emit({ type: 'note', level: 'warn', text }));
   const detected = await detect(state, {
     root,
     emit,
     jobs: options.jobs,
     graphBatch: contract.graphBatch,
+    extensions: contract.extensions,
+    signal,
   });
   const summary = {
     changed: detected.editedFiles,
     added: detected.added,
     removed: detected.removed,
   };
-  const hasTreeChange = Boolean(
-    detected.plan.length ||
-    detected.changed.size ||
-    detected.added.length ||
-    detected.removed.length
-  );
-  if (
-    detected.plan.length ||
-    (hasTreeChange && state.D.coverage.bindingScope !== 'repository')
-  ) {
-    const D = await rerun(state, {
+  const hasTreeChange =
+    detected.changed.size || detected.added.length || detected.removed.length;
+  // An explicit selection has stable semantic roots until native has to split one.
+  const scoped =
+    options.scopes &&
+    options.scopes.length === state.chunks.length &&
+    state.chunks.every(
+      (c, i) => !c.exclude?.length && c.path === options.scopes?.[i]
+    );
+  const replan =
+    detected.manifestsChanged ||
+    (hasTreeChange &&
+      !scoped &&
+      state.D.coverage.bindingScope !== 'repository');
+  const plan =
+    !replan && detected.changed.size
+      ? planBuild(detected.files, {
+          whole: options.whole,
+          scopes: options.scopes,
+          maxFiles: options.maxFiles,
+          extensions: contract.extensions,
+        })
+      : undefined;
+  if (replan || (plan && !plan.snapshots.length)) {
+    const D = await rerun(state, detected.files, {
       root,
       out,
       opts: options,
@@ -574,7 +651,7 @@ async function refreshResult({
   const found: Targeted = Object.assign(detected, {
     targets: state.chunks.filter(c => detected.changed.has(c.id)),
   });
-  if (!found.targets.length) {
+  if (!plan) {
     const D = await unchanged(state, found, out, root);
     emit({ type: 'refreshed', ms: Date.now() - t0, chunks: [], ...summary });
     return D;
@@ -596,6 +673,10 @@ async function refreshResult({
   const changed = [
     ...new Set([...found.editedFiles, ...found.added, ...found.removed]),
   ];
+  // Keep each native scope's identity and update only its own source count.
+  const { snapshots, partitions, selected } = plan;
+  const counts = new Map(snapshots.map(c => [c.path, c.files]));
+  for (const c of found.targets) c.files = counts.get(c.path)!;
   const ctx: RunContext = {
     root,
     out,
@@ -605,10 +686,8 @@ async function refreshResult({
     publish,
     contract,
     files: found.files,
-    partitions: planChunks(found.files, {
-      whole: options.whole,
-      extensions: state.extensions,
-    }),
+    partitions,
+    selected,
     chunks: state.chunks,
     datas: state.datas,
     used: new Set(ids(state.chunks)),

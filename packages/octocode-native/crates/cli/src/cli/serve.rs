@@ -10,9 +10,12 @@
 //!   server's own process, [`PROCESS_ENV`], and [`NETWORK_ENV`], and the
 //!   process's OS sandbox, `sandbox::current`: none of which a call can
 //!   bring) and the config files the client was denied (`config_access`),
-//!   so any change of them reaches a fresh server and no secret appears in
-//!   a name. A client in a sandbox the OS cannot identify
-//!   (`sandbox::identifiable`) uses no server. The denied files split
+//!   `call_identity`), so any change of them reaches a fresh server and no
+//!   secret appears in a name. A client in a sandbox whose rules the OS cannot
+//!   identify (`!sandbox::identifiable`: macOS Seatbelt where `sandbox_check != 0`,
+//!   or Linux `NoNewPrivs != "0"` such as Landlock/bubblewrap) never keys or
+//!   contacts a warm server — `unix/client.rs` bypasses warm routing and runs
+//!   the call in process under the caller's own sandbox. The denied files split
 //!   servers by socket name alone, not by a check in the server: a server
 //!   that reads a file a client was denied resolves another
 //!   `call_identity`, so `Daemon::runtime_for` refuses the call. The
@@ -35,7 +38,7 @@
 //!   other threads; the client prints its own configuration warnings. An MCP
 //!   server (`Remote`, `mcp_server/warm.rs`) is answered as an MCP result
 //!   from `mcp_server/reply.rs`, so its text is the in-process server's
-//!   bytes in either `output.mcpResult` format; its
+//!   JSON bytes. Its
 //!   notices stay on the server, and its prewarm is a request the server
 //!   answers once the runtime exists.
 //!   The call's progress lines (quota waits, language-server start) are

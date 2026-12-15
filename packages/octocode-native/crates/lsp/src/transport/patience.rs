@@ -108,6 +108,15 @@ impl WaitBudget {
         Self::under_caller(base_ms, created, true)
     }
 
+    /// An optional report may outlast its base only while work continues.
+    /// Keep the normal background ceiling even under a long or unbounded
+    /// caller, and always honor a shorter caller deadline.
+    pub(crate) fn optional(base_ms: u32, created: Instant) -> Self {
+        let mut budget = Self::new(base_ms, created);
+        budget.ceiling = Some(budget.capped(created + budget.base * CEILING_FACTOR));
+        budget
+    }
+
     /// A budget for work its callers wait on but no caller's scope reaches:
     /// a server's start, which runs in a supervisor task so that a caller's
     /// cancel cannot strand the process. `base_ms` per attempt, ending at the

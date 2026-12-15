@@ -3,7 +3,7 @@ use super::*;
 use octocode_test_support::json_fixture;
 
 /// A file GitHub sent without a readable patch (tooLarge, omitted)
-/// is read at both sides, whole; a delivered patch, a binary file or a
+/// is read at both sides, whole. A complete patch, a binary file or a
 /// GraphQL node (no blob sha) never is.
 #[test]
 fn change_reads_prefer_unpatched_text_files() {
@@ -19,8 +19,11 @@ fn change_reads_prefer_unpatched_text_files() {
         }
         file
     };
+    // A complete large patch must account for every reported addition.
+    let added = 900;
+    let complete = format!("@@ -1 +1,{} @@\n x\n{}", added + 1, "+y\n".repeat(added));
     let files = [
-        file("src/big.rs", 900, Some("@@ -1,1 +1,2 @@\n x\n+y")),
+        file("src/big.rs", added as u64, Some(&complete)),
         file("assets/logo.png", 0, None),
         file("src/huge.rs", 70_000, None),
     ];

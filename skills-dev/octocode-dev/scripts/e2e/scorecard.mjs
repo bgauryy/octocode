@@ -1,7 +1,7 @@
 // GitHub tier, OpenSSF Scorecard: securityCheck's `scorecard` against deps.dev's own JSON for the same project
 // (GET https://api.deps.dev/v3/projects/{projectKey}), fetched in the case, so a rescan moves both sides together.
 import { tapedFetch } from '../providers/tape.mjs';
-import { data } from './harness.mjs';
+import { data, differences, rows } from './harness.mjs';
 
 const SCORED = { owner: 'BurntSushi', repo: 'ripgrep' };
 /**
@@ -65,7 +65,77 @@ const repository = (target, extra) => ({
   queries: [{ operation: 'repository', ...target, ...extra }],
 });
 
+/**
+ * The Scorecards of a batch's rows as each row reads alone. A batch states a Scorecard fact once per `scoredAt`
+ * (`batchStatedOnce`): a later row whose `scoredAt` an earlier row stated omits each fact equal to the one last stated,
+ * and `scoredAt` stays on every row. Row order matters; a row with no Scorecard takes none.
+ */
+export function rebuiltScorecards(batch) {
+  const facts = ['score', 'checks', 'leftOut', 'version', 'docs', 'metadata'];
+  const stated = new Map();
+  return batch.map(row => {
+    const card = row?.scorecard;
+    if (!card?.scoredAt) return card;
+    const last = stated.get(card.scoredAt) ?? {};
+    const whole = { ...card };
+    for (const fact of facts) {
+      if (card[fact] === undefined) {
+        if (last[fact] !== undefined) whole[fact] = last[fact];
+      } else {
+        last[fact] = card[fact];
+      }
+    }
+    stated.set(card.scoredAt, last);
+    return whole;
+  });
+}
+
 export const scorecardCases = [
+  [
+    'securityCheck',
+    'a batch states an equal Scorecard once and each row rebuilds whole',
+    async run => {
+      const alone = data(
+        await run.call('securityCheck', repository(SCORED), {
+          label: 'repository alone',
+        })
+      );
+      if (!alone.scorecard) {
+        run.unverified(
+          'batched Scorecard',
+          `deps.dev holds no Scorecard for github.com/${SCORED.owner}/${SCORED.repo}`
+        );
+        return;
+      }
+      const batch = rows(
+        await run.call(
+          'securityCheck',
+          {
+            queries: [
+              { operation: 'repository', ...SCORED },
+              { operation: 'repository', ...SCORED, view: 'summary' },
+            ],
+          },
+          { label: 'the same repository twice' }
+        )
+      );
+      const rebuilt = rebuiltScorecards(batch);
+      run.check(
+        'every row of the batch rebuilds to the Scorecard stated alone',
+        rebuilt.length === 2 &&
+          rebuilt.every(
+            card => differences(card, alone.scorecard).length === 0
+          ),
+        { alone: alone.scorecard, rebuilt }
+      );
+      run.check(
+        'the batch states the Scorecard facts once, scoredAt on every row',
+        batch.every(row => row.scorecard?.scoredAt) &&
+          text(batch).split('"Code-Review"').length <= 2,
+        batch.map(row => row.scorecard)
+      );
+    },
+  ],
   [
     'securityCheck',
     'repository Scorecard equals deps.dev',

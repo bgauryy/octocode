@@ -594,23 +594,25 @@ impl GitHubTransport {
         let mut segments = vec!["repos", owner, repo, "git", "ref", namespace];
         segments.extend(name.split('/'));
         let spec = RequestSpec::get(self.endpoint().rest(&segments)?);
-        let kept = keep_absent.is_some() && self.answers_unasked(&spec, context);
-        match self.execute(spec.clone(), context).await {
+        let remember = keep_absent
+            .filter(|_| !self.answers_unasked(&spec, context))
+            .map(|lifetime| (spec.clone(), lifetime));
+        match self.execute(spec, context).await {
             Ok(response) => {
                 let value: serde_json::Value =
                     serde_json::from_slice(&response.body).map_err(|_| {
                         ProviderError::new(ProviderErrorKind::Decode, "invalid GitHub ref response")
                     })?;
-                let field = |name: &str| {
-                    value
-                        .pointer(&format!("/object/{name}"))
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_owned)
-                };
-                Ok(field("sha").map(|sha| (sha, field("type").unwrap_or_default())))
+                let object = &value["object"];
+                Ok(object["sha"].as_str().map(|sha| {
+                    (
+                        sha.to_owned(),
+                        object["type"].as_str().unwrap_or_default().to_owned(),
+                    )
+                }))
             }
             Err(error) if error.status == Some(404) => {
-                if let Some(lifetime) = keep_absent.filter(|_| !kept) {
+                if let Some((spec, lifetime)) = remember {
                     self.keep_absent(&spec, &error, lifetime, context);
                 }
                 Ok(None)

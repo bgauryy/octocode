@@ -16,7 +16,9 @@
 //!
 //! - the distribution behind a value (`probabilities`, `confidence`) and the
 //!   `legend`, which restates the request's criteria; a choice whose sections
-//!   disagreed keeps each label's share;
+//!   disagreed keeps each label's share, and a `box` keeps a stated `confidence`,
+//!   the only weight its edges carry (they are drawn even for an absent
+//!   object);
 //! - the answering `model`;
 //! - image provenance, except the pixel sizes a `box` maps to;
 //! - a section's `id`, `kind`, `name`, `context` and byte range, and the
@@ -136,7 +138,15 @@ fn answer(answer: &mut Value, sectioned: bool) {
             .get("choice")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        // A box's edges are drawn even where nothing matches: its confidence
+        // is what acting on them is weighed by.
+        // A provider that states none leaves nothing to weigh.
+        let weighed_box =
+            fields.contains_key("box") && fields.get("confidence").is_some_and(Value::is_number);
         for field in ANSWER_DETAIL {
+            if field == "confidence" && weighed_box {
+                continue;
+            }
             if field == "probabilities" {
                 if split {
                     continue;

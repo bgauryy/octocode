@@ -1,6 +1,6 @@
 use super::leads::{hits_read, unlisted_read};
 use super::{GhSearchCodeQuery, GhSearchCodeQueryMatchInItem, Withholds};
-use octocode_contract_types::GhGetFileContentQuery;
+use octocode_contract_types::{GhGetFileContentQuery, GhSearchCodeFieldsItem};
 use octocode_github::{CodeSearchItem, ProviderError};
 use octocode_runtime_base::security::scan::ContentScan;
 use serde_json::{Value, json};
@@ -12,8 +12,8 @@ mod index_ref;
 mod line_plan;
 
 pub(super) use empty_scope::{
-    empty_hints, empty_scope, owner_exists, path_mode_given_code, qualifier_keyword_hints,
-    unsearched_ref,
+    empty_hints, empty_scope, file_scope, owner_exists, path_mode_given_code,
+    qualifier_keyword_hints, unsearched_ref,
 };
 pub(super) use hit_commits::{
     index_commits, line_commit, plan_lines, requested_ref, row_repo, verify_at_ref,
@@ -59,7 +59,7 @@ fn reads_lines(query: &GhSearchCodeQuery) -> bool {
     query
         .match_in
         .contains(&GhSearchCodeQueryMatchInItem::Content)
-        && (query.fields.is_empty() || picks(query, "matches") || picks(query, "matchedLines"))
+        && (lists_rows(query) || query.fields.contains(&GhSearchCodeFieldsItem::MatchedLines))
 }
 
 /// Whether this row's file stays unread, its lines and fragments unshown:
@@ -71,12 +71,9 @@ fn withheld_row(withholds: Withholds<'_>, row: &Value) -> bool {
         .is_some_and(withholds)
 }
 
-/// A `fields` pick names `field`.
-fn picks(query: &GhSearchCodeQuery, field: &str) -> bool {
-    query
-        .fields
-        .iter()
-        .any(|picked| picked.to_string() == field)
+/// A path-only or line-number-only selection needs no declaration rows.
+fn lists_rows(query: &GhSearchCodeQuery) -> bool {
+    query.fields.is_empty() || query.fields.contains(&GhSearchCodeFieldsItem::Matches)
 }
 
 /// A resolved listing as the row's `matches`: each listed line a numbered
@@ -109,11 +106,9 @@ pub(super) fn declared_rows(declared: &[super::lines::Declared], lines: &[String
 pub(super) fn distinct_declarations(
     declared: &[super::lines::Declared],
 ) -> Vec<(&super::lines::Declared, bool)> {
-    let key =
-        |own: &super::lines::Declared| (own.line, own.end_line, own.kind.clone(), own.name.clone());
     let mut distinct = declared.iter().collect::<Vec<_>>();
-    distinct.sort_unstable_by_key(|own| key(own));
-    distinct.dedup_by_key(|own| key(own));
+    distinct.sort_unstable_by_key(|own| own.key());
+    distinct.dedup_by_key(|own| own.key());
     (0..distinct.len())
         .map(|at| {
             let line = distinct[at].line;
@@ -162,6 +157,8 @@ pub(super) fn shape_files(
     let mut unanchored = 0;
     let mut unverified_at_ref = 0;
     let reads_lines = reads_lines(query);
+    let lists_rows = lists_rows(query);
+    let lists_numbers = query.fields.contains(&GhSearchCodeFieldsItem::MatchedLines);
     // Each row's path is judged once; shaping never changes a path.
     let unread = items
         .iter()
@@ -196,6 +193,7 @@ pub(super) fn shape_files(
             if !sha.is_empty() {
                 row.insert("commitSha".into(), json!(sha));
             }
+            let hits = hits.as_ref();
             match hits {
                 super::lines::FileHits::Lines {
                     lines,
@@ -211,15 +209,14 @@ pub(super) fn shape_files(
                     // delivers a declaration on its hit's part or an earlier
                     // one. They qualify listed lines, so a pick without
                     // `matches` lists none.
-                    if !declared.is_empty() && (query.fields.is_empty() || picks(query, "matches"))
-                    {
+                    if !declared.is_empty() && lists_rows {
                         row.insert(
                             "declarations".into(),
                             Value::Array(declared_rows(declared, lines)),
                         );
                     }
                     row.insert("matches".into(), Value::Array(numbered_matches(lines)));
-                    let unlisted = resolution.unlisted.get(at).cloned().flatten();
+                    let unlisted = resolution.unlisted.get(at).and_then(Option::as_ref);
                     // Every hit's line number is stated once, with no call
                     // (stored sessions followed 0 of 314 reads): a listed
                     // hit by its `N:` mark (`N-` is its context), each hit a
@@ -227,9 +224,8 @@ pub(super) fn shape_files(
                     // holds only the hits no listed row carries. A
                     // `matchedLines` pick without `matches` lists none, so
                     // it states them all. Their count is the rows' and these.
-                    let lists_rows = query.fields.is_empty() || picks(query, "matches");
                     let shown = |hit: &u32| lists_rows && matched.binary_search(hit).is_ok();
-                    let unshown = match &unlisted {
+                    let unshown = match unlisted {
                         Some(unlisted) => Some(
                             unlisted
                                 .hits()
@@ -238,7 +234,7 @@ pub(super) fn shape_files(
                                 .filter(|hit| !shown(hit))
                                 .collect::<Vec<_>>(),
                         ),
-                        None if picks(query, "matchedLines") => Some(
+                        None if lists_numbers => Some(
                             matched
                                 .iter()
                                 .copied()
@@ -250,9 +246,8 @@ pub(super) fn shape_files(
                     if let Some(unshown) = unshown.filter(|hits| !hits.is_empty()) {
                         row.insert("matchedLines".into(), json!(unshown));
                     }
-                    if let Some(read) = unlisted
-                        .as_ref()
-                        .and_then(|unlisted| unlisted_read(query, row, sha, unlisted))
+                    if let Some(read) =
+                        unlisted.and_then(|unlisted| unlisted_read(query, row, sha, unlisted))
                     {
                         hit_reads.push(read);
                         read_rows.push(at);
@@ -346,80 +341,86 @@ fn name_read_calls(items: &mut [Value], read_rows: &[usize]) {
     }
 }
 
-/// Rows whose listed evidence (everything but `path`) is identical, such as
-/// the same README in several packages, are listed once: the first keeps the
-/// evidence and names every other path in `alsoAt`, in page order. Identical
-/// evidence needs identical `matches`, so a row's evidence is rendered only
-/// once an earlier row lists the same `matches`, and a kept row's as it was
-/// first listed, before any `alsoAt`.
+/// Only consecutive rows with the same evidence can share an `alsoAt`
+/// list without changing file order. Compare before appending paths so
+/// every later row in the run still sees the original evidence.
 pub(super) fn merge_identical(items: &mut Vec<Value>) {
-    // The rows that may take others' paths: each one's index in `kept`, and
-    // its evidence once rendered.
-    let mut takers: Vec<(usize, Option<String>)> = Vec::new();
-    let mut kept: Vec<Value> = Vec::with_capacity(items.len());
-    for item in items.drain(..) {
-        let listed = item
+    if items.len() < 2 {
+        return;
+    }
+    let mut run = None;
+    let mut duplicates = Vec::new();
+    for (at, item) in items.iter().enumerate() {
+        let Some(row) = item
             .as_object()
-            .is_some_and(|row| row.contains_key("matches") && row.contains_key("path"));
-        if !listed {
-            kept.push(item);
+            .filter(|row| row.contains_key("path") && row.contains_key("matches"))
+        else {
+            run = None;
             continue;
-        }
-        let mut own = None;
-        let mut taker = None;
-        for (index, theirs) in &mut takers {
-            if kept[*index].get("matches") != item.get("matches") {
-                continue;
-            }
-            let theirs = theirs.get_or_insert_with(|| evidence(&kept[*index]).unwrap_or_default());
-            let own = own.get_or_insert_with(|| evidence(&item));
-            if own.as_deref() == Some(theirs.as_str()) {
-                taker = Some(*index);
-                break;
-            }
-        }
-        match taker {
-            Some(index) => {
-                let row: &mut Value = &mut kept[index];
-                let path = item["path"].clone();
-                match row.get_mut("alsoAt").and_then(Value::as_array_mut) {
-                    Some(paths) => paths.push(path),
-                    None => {
-                        if let Value::Object(fields) = row {
-                            let mut rest = std::mem::take(fields);
-                            let own = rest.shift_remove("path");
-                            fields.extend(own.map(|own| ("path".to_owned(), own)));
-                            fields.insert("alsoAt".into(), json!([path]));
-                            fields.extend(rest);
-                        }
-                    }
-                }
-            }
-            None => {
-                // A row whose evidence does not render takes no other.
-                if own.as_ref().is_none_or(Option::is_some) {
-                    takers.push((kept.len(), own.flatten()));
-                }
-                kept.push(item);
-            }
+        };
+        let evidence = Evidence(row);
+        if let Some((original, first)) = &run
+            && *first == evidence
+        {
+            duplicates.push((at, *original));
+        } else {
+            run = Some((at, evidence));
         }
     }
-    *items = kept;
+    if duplicates.is_empty() {
+        return;
+    }
+    for &(at, original) in &duplicates {
+        let path = items[at]["path"].take();
+        let row = &mut items[original];
+        if let Some(paths) = row.get_mut("alsoAt").and_then(Value::as_array_mut) {
+            paths.push(path);
+        } else if let Value::Object(fields) = row {
+            let mut rest = std::mem::take(fields);
+            let own = rest.shift_remove("path");
+            fields.extend(own.map(|own| ("path".to_owned(), own)));
+            fields.insert("alsoAt".into(), Value::Array(vec![path]));
+            fields.extend(rest);
+        }
+    }
+    let mut duplicates = duplicates.into_iter().peekable();
+    let mut at = 0;
+    items.retain(|_| {
+        let duplicate = duplicates.next_if(|&(index, _)| index == at).is_some();
+        at += 1;
+        !duplicate
+    });
 }
 
-/// A listed row's evidence, rendered ([`Evidence`]).
-fn evidence(row: &Value) -> Option<String> {
-    row.as_object()
-        .and_then(|row| serde_json::to_string(&Evidence(row)).ok())
-}
-
-/// A row's listed evidence: its fields but `path`, rendered exactly as the
-/// row would be without that entry, so no copy of the row is made.
+/// Compare all evidence, including repository, commit and read leads,
+/// preserving field order even within declarations without serializing rows.
 struct Evidence<'a>(&'a serde_json::Map<String, Value>);
 
-impl serde::Serialize for Evidence<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_map(self.0.iter().filter(|(key, _)| *key != "path"))
+impl Evidence<'_> {
+    fn fields(&self) -> impl Iterator<Item = (&String, &Value)> {
+        self.0.iter().filter(|(key, _)| *key != "path")
+    }
+}
+
+impl PartialEq for Evidence<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        fn same(a: &Value, b: &Value) -> bool {
+            match (a, b) {
+                (Value::Object(a), Value::Object(b)) => {
+                    a.len() == b.len()
+                        && a.iter().zip(b).all(|((k, x), (l, y))| k == l && same(x, y))
+                }
+                (Value::Array(a), Value::Array(b)) => {
+                    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same(x, y))
+                }
+                _ => a == b,
+            }
+        }
+        self.0.len() == other.0.len()
+            && self
+                .fields()
+                .zip(other.fields())
+                .all(|((k, x), (l, y))| k == l && same(x, y))
     }
 }
 
@@ -432,51 +433,46 @@ pub(super) fn files(
         .match_in
         .contains(&GhSearchCodeQueryMatchInItem::Content);
     let terms = super::ranking::terms(
-        &super::query::wanted(query)
+        super::query::wanted(query)
             .into_iter()
-            .chain(super::query::alternatives(query))
-            .map(str::to_owned)
-            .collect::<Vec<_>>(),
+            .chain(super::query::alternatives(query)),
     )?;
-    let mut groups: Vec<super::ranking::Group> = Vec::new();
+    let mut groups: Vec<super::ranking::Group<'_>> = Vec::new();
     let mut group_indices = HashMap::new();
     for item in items {
-        let group_index = *group_indices
-            .entry(item.repository.full_name.clone())
-            .or_insert_with(|| {
-                groups.push(super::ranking::Group {
-                    id: item.repository.full_name.clone(),
-                    matches: Vec::new(),
-                });
-                groups.len() - 1
+        let id = item.repository.full_name.as_str();
+        let group_index = *group_indices.entry(id).or_insert_with(|| {
+            groups.push(super::ranking::Group {
+                id,
+                matches: Vec::new(),
             });
-        let mut scores = Vec::new();
+            groups.len() - 1
+        });
+        let matches = &mut groups[group_index].matches;
+        let path = item.path.as_str();
+        let before = matches.len();
         if !path_only {
             for fragment in &item.text_matches {
-                scores.extend(super::fragments::score(
-                    fragment, &item.path, &terms, security,
-                )?);
+                if let Some(score) = super::fragments::score(fragment, path, &terms, security)? {
+                    matches.push(super::ranking::Match { path, score });
+                }
             }
         }
-        if scores.is_empty() {
-            scores.push(super::ranking::score(&item.path, "", &terms));
-        }
-        for score in scores {
-            groups[group_index].matches.push(super::ranking::Match {
-                path: item.path.clone(),
-                score,
+        if matches.len() == before {
+            matches.push(super::ranking::Match {
+                path,
+                score: super::ranking::score(path, "", &terms),
             });
         }
     }
     super::ranking::sort(&mut groups);
     let mut files: Vec<Value> = Vec::new();
-    let mut listed = std::collections::HashSet::new();
     for group in groups {
-        let (owner, repo) = group.id.split_once('/').unwrap_or(("", &group.id));
+        let mut listed = std::collections::HashSet::new();
+        let (owner, repo) = group.id.split_once('/').unwrap_or(("", group.id));
         for matched in group.matches {
             // One row per file, at its best-scoring match's rank.
-            let key = (group.id.clone(), matched.path.clone());
-            if listed.insert(key) {
+            if listed.insert(matched.path) {
                 files.push(json!({"owner":owner,"repo":repo,"path":matched.path}));
             }
         }

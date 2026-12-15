@@ -82,7 +82,7 @@ fn path_projection_distinguishes_unverified_paths_from_absent_paths() {
             FileHits::Unavailable,
         ]
         .into_iter()
-        .map(|hits| (commit.clone(), hits))
+        .map(|hits| (commit.clone(), hits.into()))
         .collect(),
         unlisted: Vec::new(),
     };
@@ -120,7 +120,7 @@ fn unresolved_code_rows_keep_required_reads_without_inventing_commits() {
         let resolution = planned.then(|| Resolution {
             sha: None,
             reference: None,
-            hits: vec![(String::new(), FileHits::Unavailable); items.len()],
+            hits: vec![(String::new(), FileHits::Unavailable.into()); items.len()],
             unlisted: Vec::new(),
         });
         let reads = shape_files(
@@ -202,7 +202,8 @@ fn shaped_files_retain_repository_and_commit_identity() {
                                 line_count: 1,
                                 declared: Vec::new(),
                                 redacted: 0,
-                            },
+                            }
+                            .into(),
                         )
                     })
                     .collect(),
@@ -239,12 +240,16 @@ fn unsearched_ref_guidance_distinguishes_named_files_and_scopes() {
     // named file at that ref is read there.
     assert_eq!(
         empty_hints(&query, None),
-        ["Code search indexes only the default branch; `dev` was not searched."]
+        [
+            "GitHub indexes only the default branch; `dev` was not searched. Keep ref. Read known files, skip index retries."
+        ]
     );
     // Known, the default branch is named; a ref naming it was searched.
     assert_eq!(
         empty_hints(&query, Some("main")),
-        ["Code search indexes only the default branch `main`; `dev` was not searched."]
+        [
+            "GitHub indexes only the default branch `main`; `dev` was not searched. Keep ref. Read known files, skip index retries."
+        ]
     );
     assert!(empty_hints(&query, Some("dev")).is_empty());
     assert_eq!(unsearched_ref(&query, Some("dev")), None);
@@ -268,7 +273,9 @@ fn unsearched_ref_guidance_distinguishes_named_files_and_scopes() {
     both.path = Some("crates/x".parse().expect("path"));
     assert_eq!(
         empty_hints(&both, None),
-        ["Code search indexes only the default branch; `dev` was not searched."]
+        [
+            "GitHub indexes only the default branch; `dev` was not searched. Keep ref. Read known files, skip index retries."
+        ]
     );
     let clone = unsearched_ref_clone(&both, None).expect("clone at ref");
     assert_eq!(clone["tool"], "ghCloneRepo", "{clone}");
@@ -284,13 +291,14 @@ fn unsearched_ref_guidance_distinguishes_named_files_and_scopes() {
     );
 }
 
-/// Files whose listed evidence is identical are listed once, naming
-/// every path that shares it; path-only rows and differing rows stay.
+/// Only adjacent files with identical evidence can share a row without
+/// reordering the paths when a reader expands each group.
 #[test]
-fn identical_files_are_listed_once_with_every_path() {
+fn identical_files_preserve_rank_across_runs() {
     let header = json_fixture(r##"[{"line": 1, "value": "# Octocode"}]"##);
     let mut items = vec![
         json!({"path": "a/README.md", "matches": header}),
+        json!({"path": "a2/README.md", "matches": header}),
         json_fixture(
             r#"{
                 "path": "src/x.rs",
@@ -307,14 +315,16 @@ fn identical_files_are_listed_once_with_every_path() {
     assert_eq!(
         items,
         vec![
-            json!({"path": "a/README.md", "alsoAt": ["b/README.md", "d/README.md"], "matches": header}),
+            json!({"path": "a/README.md", "alsoAt": ["a2/README.md"], "matches": header}),
             json_fixture(
                 r#"{
                     "path": "src/x.rs",
                     "matches": [{"line": 3, "value": "fn octocode()"}]
                 }"#
             ),
+            json!({"path": "b/README.md", "matches": header}),
             json!({"path": "c/README.md", "matches": header, "matchCount": 40}),
+            json!({"path": "d/README.md", "matches": header}),
             json_fixture(r#"{"path": "p1"}"#),
             json_fixture(r#"{"path": "p2"}"#),
         ]
@@ -344,4 +354,35 @@ fn identical_evidence_ignores_only_the_path_entry() {
             json!({"matches": lines, "matchCount": 1}),
         ]
     );
+}
+
+#[test]
+fn unsearched_commit_hint_leaves_the_full_pin_in_the_action() {
+    let pin = "a".repeat(40);
+    let query: GhSearchCodeQuery = serde_json::from_value(json!({
+        "owner":"o","repo":"r","keywords":["x"],"path":"src","ref":pin
+    }))
+    .unwrap();
+    let hints = empty_hints(&query, Some("main"));
+    assert_eq!(hints.len(), 1);
+    let hint = &hints[0];
+    assert!(hint.contains("main") && hint.contains("not searched") && hint.contains("Keep ref"));
+    assert!(!hint.contains(&pin), "{hint}");
+    let action = unsearched_ref_clone(&query, None).expect("scoped clone");
+    assert_eq!(action["input"]["queries"][0]["ref"], pin);
+}
+
+#[test]
+fn identical_lines_do_not_merge_different_commits_or_nested_evidence_order() {
+    let mut items = vec![
+        json!({"path":"a","matches":["1:fn main()"],"commitSha":"A","declarations":[{"line":1,"kind":"fn"}]}),
+        json!({"path":"b","matches":["1:fn main()"],"commitSha":"B","declarations":[{"line":1,"kind":"fn"}]}),
+        json!({"path":"c","matches":["1:fn main()"],"commitSha":"A","declarations":[{"kind":"fn","line":1}]}),
+        json!({"path":"d","matches":["1:fn main()"],"commitSha":"A","declarations":[{"line":1,"kind":"fn"}]}),
+    ];
+    let expected = items.clone();
+    let capacity = items.as_ptr();
+    merge_identical(&mut items);
+    assert_eq!(items.as_ptr(), capacity, "compact in the input allocation");
+    assert_eq!(items, expected);
 }

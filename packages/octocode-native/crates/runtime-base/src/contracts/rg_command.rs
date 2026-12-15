@@ -63,15 +63,51 @@ pub(crate) fn readings(command: &str) -> Option<Readings> {
 
 /// Another search program's command (`grep -w x src`) as rg's: the same
 /// words after rg, when they read as rg's flags, pattern and path; written
-/// as [`encode`] states that search. `None` for an rg command or one whose
-/// words rg does not read.
+/// as [`encode`] states that search; a grep's recursion flags are dropped
+/// ([`recursive_dropped`]). `None` for an rg command or one whose words rg
+/// does not read.
 pub(crate) fn mended(command: &str) -> Option<String> {
     let words = words::split(command).ok()?;
     let (program, rest) = words.split_first()?;
     if !SEARCHERS.contains(&program.as_str()) {
         return None;
     }
-    encode(&flags::read(rest).ok()?.into_row().ok()?).ok()
+    let rest = recursive_dropped(program, rest);
+    encode(&flags::read(&rest).ok()?.into_row().ok()?).ok()
+}
+
+/// `words` without the recursion flags of a grep (`-r`, `-R`, `--recursive`,
+/// `--dereference-recursive`, alone or inside a cluster such as `-rn`):
+/// rg walks directories by default, and its own `-r` is `--replace`. Another
+/// program's words stay as they are, as does a cluster that holds a flag
+/// taking a value (`-e`, `-A`, ...), whose letters may be that value.
+fn recursive_dropped(program: &str, words: &[String]) -> Vec<String> {
+    if !matches!(program, "grep" | "egrep" | "fgrep") {
+        return words.to_vec();
+    }
+    const TAKES_VALUE: &str = "efmABCdD";
+    words
+        .iter()
+        .filter_map(|word| {
+            if matches!(word.as_str(), "--recursive" | "--dereference-recursive") {
+                return None;
+            }
+            let cluster = word.strip_prefix('-').filter(|rest| {
+                !rest.starts_with('-')
+                    && !rest.is_empty()
+                    && rest.chars().all(|letter| letter.is_ascii_alphabetic())
+                    && !rest.contains(|letter| TAKES_VALUE.contains(letter))
+            });
+            let Some(cluster) = cluster else {
+                return Some(word.clone());
+            };
+            let kept: String = cluster
+                .chars()
+                .filter(|l| !matches!(l, 'r' | 'R'))
+                .collect();
+            (!kept.is_empty()).then(|| format!("-{kept}"))
+        })
+        .collect()
 }
 
 /// Whether `command`, which reads as one search, can run over no path: a

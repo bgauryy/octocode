@@ -1042,3 +1042,25 @@ fn a_twin_record_states_only_the_references_its_text_holder_lacks() {
         rows[2]
     );
 }
+
+#[test]
+fn duplicate_references_in_one_record_are_stated_once() {
+    let record = json!({
+        "id": "RUSTSEC-2025-0001",
+        "references": [
+            {"type": "WEB", "url": "https://github.com/sfackler/rust-openssl/pull/2360"},
+            {"type": "ADVISORY", "url": "https://github.com/sfackler/rust-openssl/pull/2360"},
+            {"type": "WEB", "url": "https://github.com/sfackler/rust-openssl/pull/2360"},
+            {"type": "WEB", "url": "https://rustsec.org/advisories/RUSTSEC-2025-0001.html"}
+        ]
+    });
+    let item = advisory(&record, &Selection::All).expect("record");
+    assert_eq!(
+        item.references,
+        vec![
+            json!({"type": "WEB", "url": "https://github.com/sfackler/rust-openssl/pull/2360"}),
+            json!({"type": "ADVISORY", "url": "https://github.com/sfackler/rust-openssl/pull/2360"}),
+            json!({"type": "WEB", "url": "https://rustsec.org/advisories/RUSTSEC-2025-0001.html"}),
+        ]
+    );
+}

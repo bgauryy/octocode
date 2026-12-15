@@ -36,7 +36,7 @@ pub(super) fn error_envelope(code: ErrorCode, message: &str, details: &[&str]) -
 /// How a parse error is reported: as JSON for `--json` anywhere; as text on
 /// stderr otherwise.
 pub(super) fn parse_error_mode(argv: &[std::ffi::OsString]) -> OutputMode {
-    OutputMode::from(argv.iter().any(|arg| arg == "--json"))
+    OutputMode::from(argv.iter().any(|arg| arg == "--json" || arg == "--lean"))
 }
 
 /// Clap's diagnostic without its "to pass '-L' as a value, use '-- -L'" tip:
@@ -301,15 +301,16 @@ pub(super) fn help_command(package: ToolPackage) -> clap::Command {
             hide_unavailable_tools(package_command(package)),
             |command, tool| {
                 let name = tool.as_str();
-                match octocode_runtime_base::contracts::cli_tool_help(name) {
-                    Some(help) => command.mut_subcommand(name, |sub| {
-                        sub.after_help(format!(
-                            "{help}\nOutput fields: {}",
-                            super::schema::output_command(name)
-                        ))
-                    }),
-                    None => command,
-                }
+                use octocode_runtime_base::contracts::{cli_tool_help, cli_tool_short_help};
+                let (Some(short), Some(full)) = (cli_tool_short_help(name), cli_tool_help(name))
+                else {
+                    return command;
+                };
+                let output = super::schema::output_command(name);
+                command.mut_subcommand(name, |sub| {
+                    sub.after_help(format!("{short}\nOutput fields: {output}"))
+                        .after_long_help(format!("{full}\nOutput fields: {output}"))
+                })
             },
         );
     if package == ToolPackage::Graph {

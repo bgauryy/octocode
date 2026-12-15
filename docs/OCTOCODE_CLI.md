@@ -17,6 +17,8 @@ GitHub code search and private repositories need a GitHub sign-in: `npx -y @octo
 | Task | Command |
 |---|---|
 | List research tools | `octocode-mcp schema` |
+| See one example, query types and key JSON result fields | `octocode-mcp localSearch -h` |
+| See all examples and required fields by form | `octocode-mcp localSearch --help` |
 | Choose a tool for a question | `octocode-mcp schema --view flow` |
 | See a tool's operations and an example | `octocode-mcp schema localFetch --view variants` |
 | Show every query field, or narrow to one operation | `octocode-mcp schema localFetch` or `octocode-mcp schema ghStructure --select operation=tree` |
@@ -31,9 +33,13 @@ The CLI lists 13 tools by default, including clone and security tools. A classif
 
 ## Output
 
+The `-h` result preview lists fields that at least one response form requires. For example, a `localSearch` row can return a count, a list of files or an error. Use `octocode-mcp schema localSearch --view output` for field meanings and paging details.
+
 The default text view shows paths, hits and source lines. When paths share a directory, `# root` names it. Progress notes go to stderr. Use `--json` for exact values in a script.
 
 If the output ends with a `# next:` command, run it to read the next page, or pass `--all-pages` to follow every top-level `next` automatically and print one joined reply. [Read tool results](TOOL_DATA_CONTRACT.md#executable-continuations)
+
+To count provider requests, add `--stats` to a tool command: it prints one JSON line to stderr after the reply, `{"stats":{"github":{"requests":N,"reused":N},"packages":{"requests":N,"reused":N}}}`. `requests` are HTTP requests sent (retries and revalidations included); `reused` are reads answered from a saved answer with nothing sent. The reply is unchanged and the MCP server does not change. `--stats` runs the call in this process, not on the warm server, so its latency differs from a server call; saved answers live on disk and are shared, so `reused` stays meaningful across calls. git clones and language servers are not counted.
 
 ### Exit codes
 
@@ -88,7 +94,7 @@ octocode-mcp skill remove octocode-research --platform codex --project-dir .
 octocode-mcp skill check --json
 ```
 
-The 19 bundled skills ship inside the binary (`octocode-graph` ships separately in `@octocodeai/octocode-graph`). `skill install` links each one into the chosen agent's skills directory (`--mode symlink` is the default). Add `--global` for every project, and `--dry-run` to preview. `skill install --help` lists platforms, copy mode and `--upgrade`. [Skill catalog](../skills/README.md)
+The binary includes 18 active skills and a compatibility notice for the retired `octocode-agentic-simulator` (`octocode-graph` ships separately in `@octocodeai/octocode-graph`). `skill install` links each one into the chosen agent's skills directory (`--mode symlink` is the default). Add `--global` for every project, and `--dry-run` to preview. `skill install --help` lists platforms, copy mode and `--upgrade`. [Skill catalog](../skills/README.md)
 
 ## Clear tool caches
 

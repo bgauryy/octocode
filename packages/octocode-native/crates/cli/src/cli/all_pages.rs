@@ -78,7 +78,7 @@ async fn walk(
             && ToolId::from_name(&call_tool).is_some_and(super::serve::runs_on_server)
         {
             remote
-                .call_cli(&call_tool, &call_input, true, warn_now)
+                .call_cli(&call_tool, &call_input, true.into(), warn_now)
                 .await
         } else {
             let _ = warn_now;
@@ -101,7 +101,7 @@ async fn walk(
                 let Some(runtime) = in_process.as_ref() else {
                     return 5;
                 };
-                answer(runtime, &call_tool, call_input.clone(), true).await
+                answer(runtime, &call_tool, call_input.clone(), true.into()).await
             }
         };
         let printed = match answered {

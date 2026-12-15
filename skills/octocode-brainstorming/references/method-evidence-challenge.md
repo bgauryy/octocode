@@ -24,7 +24,7 @@ A premortem reduced plan confidence more than other methods, measured by the met
 
 ## Competing hypotheses
 
-`competing-hypotheses` · **supported** · rule: [hypotheses](critical-thinking.md#hypotheses-before-targeted-search)
+`competing-hypotheses` · **supported** · rule: [challenge the ranking](critical-thinking.md#challenge-the-ranking)
 
 Analysis of Competing Hypotheses, run as a full matrix procedure, did not reliably reduce confirmation bias in controlled studies and may add inconsistency. The skill keeps its core question, diagnosticity, as a check on evidence, and gets debiasing from searching against each claim.
 

@@ -48,6 +48,7 @@ import type {
   UseEdge,
 } from './types.ts';
 import { fileOf } from '../ids.ts';
+import { isCallableKind } from '../graph-model.ts';
 
 /** A `find` (kind file) row: a file node, as the contract states node evidence. */
 export type FileRow = OutputGraphNodeEvidence &
@@ -332,7 +333,7 @@ export function externalsOf(importEdges: GraphEdge[]) {
   return [...externals.values()].toSorted((a, b) => b.count - a.count);
 }
 
-// Declarations of every file (stitching binds calls between chunks to them); symbols are those in a call.
+// Stitching needs every declaration. Keep all callables and any other bound endpoints in the saved query index.
 export function symbolRows(
   symbolNodes: SymbolRow[],
   fileIds: Set<string>,
@@ -358,7 +359,8 @@ export function symbolRows(
       ...(x.returns !== undefined && { returns: x.returns }),
     };
     declarations.push(d);
-    if (inCalls.has(x.id)) symbols.set(x.id, { ...d, calls: 0 });
+    if (inCalls.has(x.id) || isCallableKind(x.kind))
+      symbols.set(x.id, { ...d, calls: 0 });
   }
   // A split always has a last part.
   for (const id of inCalls)
@@ -397,7 +399,6 @@ async function batchedWalk(
 
 interface GapScope {
   files: readonly string[];
-  crossPackages: Set<string> | null;
   jobs: number;
   maxTargets?: number;
   graphBatch: number;
@@ -412,8 +413,7 @@ type UnresolvedReason = NonNullable<
 >[number];
 
 // The unresolved-call reasons whose rows can name another chunk's declaration by their spelling (stitch.ts
-// bindCalls: a bare name, `Type::member`, a crate path). Left out: `member-unknown-receiver-in-repo` (a call on a
-// receiver, `x.read()`, which no name lookup can bind without its type), `ambiguous` (the caller's own chunk
+// bindCalls: a bare name, `Type::member`, a crate path). Left out: `ambiguous` (the caller's own chunk
 // declares the name more than once), `local-binding` (a closure or local the caller declares), the parse-recovery
 // reasons and the argument reasons (passes edges, not calls).
 export const CROSS_CHUNK_REASONS: UnresolvedReason[] = [
@@ -424,12 +424,11 @@ export const CROSS_CHUNK_REASONS: UnresolvedReason[] = [
   'constructor-target-unavailable',
 ];
 
-// With no other chunk (`crossPackages` null) there is nothing to bind.
 async function crossCallGaps(
   walk: Walk,
-  { files, crossPackages, jobs, maxTargets, graphBatch }: GapScope
+  { files, jobs, maxTargets, graphBatch }: GapScope
 ): Promise<UnresolvedCall[]> {
-  if (!crossPackages || !files.length) return [];
+  if (!files.length) return [];
   const max = maxTargets ?? (await prepareGraphRun()).maxTargets;
   const groups = [];
   for (let i = 0; i < files.length; i += max)
@@ -438,7 +437,11 @@ async function crossCallGaps(
     operation: 'unresolved',
     target,
     edges: ['calls'],
-    reasons: CROSS_CHUNK_REASONS,
+    // A Rust module path can receive the unknown-receiver reason when a
+    // local method shares its leaf name. Keep native filtering for other languages.
+    reasons: target.some(f => f.endsWith('.rs'))
+      ? [...CROSS_CHUNK_REASONS, 'member-unknown-receiver-in-repo']
+      : CROSS_CHUNK_REASONS,
     limit: 1000,
   }));
   // Every answer is an `unresolved` one.
@@ -452,6 +455,13 @@ async function crossCallGaps(
     .flatMap(p => p.rows)
     .filter((u): u is UnresolvedRow & { targetName: string } =>
       Boolean(u.targetName)
+    )
+    .filter(
+      u =>
+        u.reason !== 'member-unknown-receiver-in-repo' ||
+        ((u.path ?? fileOf(u.from)).endsWith('.rs') &&
+          u.targetName.includes('::') &&
+          !u.targetName.includes('.'))
     )
     .map(u => ({
       from: u.from,
@@ -618,16 +628,18 @@ export interface SectionOptions {
   jobs?: number;
   exclude?: string[];
   emit?: SectionEmit;
-  crossPackages?: Set<string> | null;
+  cross?: boolean;
   graphBatch?: number;
   maxTargets?: number;
   fileGroup?: number;
-  partitions?: readonly (readonly string[])[];
+  partitions?: () => readonly (readonly string[])[];
+  /** Consult the cache only after native ingest has identified the exact snapshot. */
+  restore?: (snap: BuiltGraph) => Promise<SectionData | null>;
 }
 
 // emit(kind, rows, page): kind is `files`, `witnesses` or `symbols` (rows keep the graph's own fields), `build` (one
 // graphBuild progress line in page.line) or `snapshot`.
-// crossPackages: package keys of the other chunks (null when this section is the only chunk).
+// cross: read the native gaps needed to bind calls across sections.
 export async function buildSection(
   section: string,
   {
@@ -635,11 +647,12 @@ export async function buildSection(
     jobs = 8,
     exclude = [],
     emit = () => {},
-    crossPackages = null,
+    cross = false,
     graphBatch = 1,
     maxTargets,
     fileGroup,
     partitions,
+    restore,
   }: SectionOptions
 ): Promise<SectionData> {
   // Kept: the lossless native pages behind every row (tmp/ holds only the frozen copy a build removes).
@@ -657,6 +670,17 @@ export async function buildSection(
   let frozenCommitted = false;
   try {
     const ingestMs = Date.now() - t0;
+    emit('snapshot', [], {
+      id: snap.graph,
+      ingestMs,
+      frozen,
+      counts: snap.counts,
+      linkage: snap.linkage?.ratio,
+    });
+    if (!frozen && restore) {
+      const cached = await restore(snap);
+      if (cached) return cached;
+    }
     // A published snapshot names its root.
     const queryRoot = statSync(path).isFile()
       ? dirname(snap.root!)
@@ -690,19 +714,12 @@ export async function buildSection(
         },
       });
     };
-    emit('snapshot', [], {
-      id: snap.graph,
-      ingestMs,
-      frozen,
-      counts: snap.counts,
-      linkage: snap.linkage?.ratio,
-    });
     const { pages, groups } = await readSectionRows({
       counts: snap.counts,
       jobs,
       graphBatch,
       fileGroup,
-      partitions,
+      partitions: partitions?.(),
       walk,
     });
     // readSectionRows answers its fields in order: find (files), diagnostics, cycles, issues, witnesses, symbols.
@@ -741,13 +758,20 @@ export async function buildSection(
         e => fileIds.has(fileOf(e.source)) && fileIds.has(fileOf(e.target))
       )
       .map((e): CallEdge => ({ ...e, via: 'graph' }));
-    const unresolvedCalls = await crossCallGaps(walk, {
-      files: files.map(f => f.id),
-      crossPackages,
-      jobs,
-      graphBatch,
-      maxTargets,
-    });
+    // Native sites include excluded external calls. A rounded ratio of 1
+    // alone cannot prove there are no cross-scope candidates.
+    const allLinked =
+      snap.linkage?.sites !== undefined &&
+      snap.linkage.sites === snap.linkage.linked;
+    const unresolvedCalls =
+      cross && !allLinked
+        ? await crossCallGaps(walk, {
+            files: files.map(f => f.id),
+            jobs,
+            graphBatch,
+            maxTargets,
+          })
+        : [];
     const { declarations, symbols } = symbolRows(sym.rows, fileIds, calls);
     const linked = new Set(imports.flatMap(e => [e.source, e.target]));
     const partialReasons = found.graph?.partialReasons ?? [];

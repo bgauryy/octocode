@@ -44,6 +44,7 @@ pub use types::{
     Advisory, ArtifactError, ArtifactItem, ArtifactProviderPage, ArtifactProviderState,
     RepositoryStatus, ResolvedNpmRegistry, TagAbsence, TerminalLimit,
 };
+pub(crate) use util::npm_placeholder;
 pub use util::release_ref_in;
 pub use util::{github_repository, github_slug};
 

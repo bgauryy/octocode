@@ -38,8 +38,6 @@ pub(super) enum Bound {
 /// The visibilities that bound a declaration: its own and its container's.
 pub(super) struct Declared {
     visibilities: Vec<Written>,
-    /// The narrowest as written (`pub(super)`), for the reader.
-    pub(super) written: String,
 }
 
 impl Declared {
@@ -81,7 +79,7 @@ pub(super) fn declared(
         return None;
     }
     let own = header(content, declaration)?;
-    let mut found = vec![(written(own), own)];
+    let mut found = vec![written(own)];
     let parent = declaration
         .parent
         .as_deref()
@@ -100,20 +98,13 @@ pub(super) fn declared(
                 .find(|item| item.name == block.name && TYPE_KINDS.contains(&item.kind.as_str()))
                 .and_then(|item| header(content, item))
             {
-                found.push((written(text), text));
+                found.push(written(text));
             }
         }
         _ => {}
     }
-    let shown = found
-        .iter()
-        .map(|(_, text)| visibility_text(text))
-        .collect::<Vec<_>>()
-        .join(" (on a ")
-        + if found.len() > 1 { " type)" } else { "" };
     Some(Declared {
-        visibilities: found.into_iter().map(|(written, _)| written).collect(),
-        written: shown,
+        visibilities: found,
     })
 }
 
@@ -166,20 +157,6 @@ fn code(header: &str) -> &str {
         } else {
             return rest;
         }
-    }
-}
-
-/// The visibility `header` writes, in its canonical spelling
-/// (`pub(super)`), or `private`.
-fn visibility_text(header: &str) -> String {
-    match written(header) {
-        Written::Module if code(header).starts_with("pub") => "pub(self)".to_owned(),
-        Written::Module => "private".to_owned(),
-        Written::Up(1) => "pub(super)".to_owned(),
-        Written::Up(steps) => format!("pub(in {})", vec!["super"; steps].join("::")),
-        Written::Named(segments) => format!("pub(in crate::{})", segments.join("::")),
-        Written::Crate => "pub(crate)".to_owned(),
-        Written::Public => "pub".to_owned(),
     }
 }
 

@@ -159,6 +159,7 @@ async fn gh_search_picked_repositories_are_contract_valid() {
                         "full_name": "o/r",
                         "name": "r",
                         "html_url": "https://x",
+                        "stargazers_count": 0,
                         "default_branch": "main"
                     }
                 ]

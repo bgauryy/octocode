@@ -114,7 +114,7 @@ it('shows the title beside the description and lists annotation hints', () => {
   const weatherHelp = commandHelp(spec, weather);
   expect(weatherHelp.startsWith('Get current weather information for a location')).toBe(true);
   expect(weatherHelp).toContain('Weather Information Provider');
-  expect(weatherHelp).toContain('OUTPUT\n      json');
+  expect(weatherHelp).toContain('OUTPUT\n      string');
   expect(weatherHelp).toContain('HINTS\n  read-only\n  open-world');
   expect(defaultOutput(defineCli({ name: 'issues', instructions, commands: [weather] }))).toContain(
     'get_weather:  Weather Information Provider — Get current weather information for a location',
@@ -202,4 +202,93 @@ it('documents a Zod field JSON Schema cannot express as the partial JSON flag it
   const help = stripAnsi(commandHelp(dated, when));
   for (const flag of when.flags) expect(help).toContain(`--${flag.name}`);
   expect(commandHelpJson(dated, when).flags.map(flag => flag.name)).toEqual(when.flags.map(flag => flag.name));
+});
+
+it('uses routing prose for discovery and preserves the source in JSON', () => {
+  const routing = '<when>Find e.g. a module. Read the source next.</when>\nUse the exact name.';
+  const find = defineCommand({ name: 'find', description: routing, schema: z.object({}), run: () => '' });
+  const cli = defineCli({ name: 'code', instructions: '', commands: [find] });
+  expect(defaultOutput(cli)).toContain('find:  Find e.g. a module.');
+  expect(defaultOutput(cli)).not.toContain('Read the source');
+  expect(commandHelp(cli, find)).toContain('Find e.g. a module. Read the source next.\nUse the exact name.');
+  expect(commandHelpJson(cli, find).description).toBe(routing);
+});
+
+it('shows the Zod output shape, including required defaults, without CLI switches', () => {
+  const outputSchema = z.object({
+    rows: z.array(z.object({ score: z.number().min(0).max(1).describe('Confidence') })),
+    cached: z.boolean().default(false),
+  });
+  const find = defineCommand({ name: 'find', description, schema: z.object({}), outputSchema, run: () => ({ rows: [] }) });
+  const help = commandHelp(spec, find);
+  expect(commandHelpJson(spec, find).outputSchema).toEqual(z.toJSONSchema(outputSchema));
+  expect(help).toContain('score number');
+  expect(help).toContain('Confidence');
+  expect(help).toContain('0..1');
+  expect(help).toMatch(/cached boolean\s+\(required\) \(default false\)/);
+  expect(help).not.toContain('repeat or JSON array');
+});
+
+it('prints validated inputs before flags, never transformed values or implicit defaults', () => {
+  const find = defineCommand({
+    name: 'find', description, schema: z.object({
+      term: z.string().meta({ examples: ['--help'] }).transform(s => s.length),
+      limit: z.int().min(1).max(12).default(5),
+    }), run: input => input,
+  });
+  const help = commandHelp(spec, find);
+  expect(help).toContain('$ issues find --term=--help\n');
+  expect(help.indexOf('EXAMPLES')).toBeLessThan(help.indexOf('FLAGS'));
+  expect(help).toContain('1..12');
+});
+
+it('uses schema prose when a tool has no description, and retains intersection fields', () => {
+  const lookup = defineCommand({
+    name: 'lookup', description: '', schema: z.object({}).describe('Read a record.'),
+    outputSchema: z.intersection(z.object({ name: z.string() }), z.object({ age: z.int() })),
+    run: () => ({ name: 'Pat', age: 26 }),
+  });
+  const help = commandHelp(spec, lookup);
+  expect(help.startsWith('Read a record.')).toBe(true);
+  expect(help).toContain('name string');
+  expect(help).toContain('age int');
+  expect(commandHelpJson(spec, lookup).description).toBe('');
+});
+
+it('wraps long human usage between flags and keeps JSON usage on one line', () => {
+  const usage = commandHelp(spec, command).split('USAGE\n')[1]?.split('\n\n')[0];
+  expect(usage?.split('\n').every(line => line.length <= 88)).toBe(true);
+  expect(usage?.replace(/\s+/g, ' ').trim()).toBe(commandHelpJson(spec, command).usage);
+});
+
+it('turns explicit description examples into validated flags and leaves other prose alone', () => {
+  const commandFor = (example: string) => defineCommand({
+    name: 'find', description: `Find code.\nExample: ${example}\nRead the hit.`,
+    inputSchema: {
+      type: 'object', properties: { queries: { type: 'array', items: { type: 'object' } } },
+      required: ['queries'], additionalProperties: false,
+    }, run: input => input,
+  });
+  const payload = '{"queries":[{"path":"src"}]}';
+  const find = commandFor(payload);
+  const help = commandHelp(spec, find);
+  expect(help).toContain(`$ issues find --queries '[{"path":"src"}]'`);
+  expect(help).toContain('Find code.\nRead the hit.');
+  expect(commandHelpJson(spec, find).description).toContain(payload);
+  for (const text of ['see docs', '{"queries":false}', '{"queries":[],"other":1}']) {
+    expect(commandHelp(spec, commandFor(text))).toContain(`Example: ${text}`);
+  }
+});
+
+it('uses a real command in root examples and omits examples for an empty catalog', () => {
+  expect(rootHelp(spec)).toContain('$ issues search --help');
+  expect(rootHelp({ ...spec, commands: [] })).not.toContain('EXAMPLES');
+});
+
+it('quotes each launcher word independently without changing the protocol name', () => {
+  const cli = defineCli({ ...spec, invocation: ['node', 'path to/cli.js'] });
+  expect(cli.name).toBe('issues');
+  expect(rootHelp(cli)).toContain('$ node "path to/cli.js" search --help');
+  expect(commandHelp(cli, command)).toContain('$ node "path to/cli.js" search --query');
+  expect(commandHelpJson(cli, command).usage).toMatch(/^node "path to\/cli.js" search /);
 });

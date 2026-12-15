@@ -9,7 +9,8 @@ Load when evidence moves between local code, packages and GitHub, or a route has
 | Lockfile or installed `package.json` | `ecosystem`, `packageName`, `version` | `securityCheck` package | `affected`, `upgradeTo` and CVE ids at that version (the `answer` sentence lists up to five; every advisory's `cves` is in the details, `advisories[].cves`) |
 | Resolved `ref` | `ref` | `ghStructure`, then `ghGetFileContent` | Source of that exact release |
 | Two resolved versions | `baseRef`, `headRef` | `ghGetHistoryItem` compare | What changed between releases |
-| Commit SHA + paths | `ref`, `include`, `materialize:true` | `ghStructure` | `location.path` for local tools |
+| Snapshot of named paths | `ref`, `include`, `materialize:true` | `ghStructure` | `location.path` for local tools |
+| Git checkout, even for one directory | `ref`, `paths` for a sparse checkout | `ghCloneRepo` | `path` and `commitSha` |
 | Local path + git remote | `owner`, `repo`, `path` | `ghSearchHistory` commit | Commits that touched it, then their PRs |
 | A line in local code | `<start>,<end>:<path>`; else `path` | `git log -L` when a shell is available; else `ghSearchHistory` commit, then `ghGetHistoryItem` patches with `include` | The commit, then its PR |
 | History `files` row | path + commit as `ref` | `ghGetFileContent` | The code at that revision |

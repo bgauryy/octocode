@@ -18,7 +18,7 @@ pub(super) struct Listing {
 }
 
 /// The tool names the catalog marks available, in catalog order.
-fn available(catalog: &Value) -> Vec<&str> {
+pub(super) fn available(catalog: &Value) -> Vec<&str> {
     catalog["tools"]
         .as_array()
         .into_iter()
@@ -62,7 +62,7 @@ fn entry(
     }
     let mut entry = serde_json::Map::new();
     entry.insert("name".into(), name.into());
-    entry.insert("title".into(), mcp["title"].clone());
+    // No `title`: the tool name is the label, and a title is catalog tokens every request re-reads.
     entry.insert("description".into(), description);
     entry.insert("inputSchema".into(), input_schema);
     if name == "ghStructure" && materialize_listed {
@@ -85,7 +85,7 @@ fn entry(
 pub(super) fn build(presentation: &Value, catalog: &Value) -> Result<Listing, String> {
     let names = available(catalog);
     if names.is_empty() {
-        return Err("No tools are available: this server's settings turn every tool off; check TOOLS_TO_RUN and DISABLE_TOOLS, or choose a tool set with OCTOCODE_TOOLS_PRESET (full, local, github).".into());
+        return Err("No tools are available: this server's settings turn every tool off; check TOOLS_TO_RUN and DISABLE_TOOLS, or choose a tool set with OCTOCODE_TOOLS_PRESET (full, local, github, githubcode, githubhistory).".into());
     }
     // Materialize needs its reader to read what it downloads and persistent
     // storage to write it; a catalog that states no storage keeps it.

@@ -158,6 +158,40 @@ fn contain_spawns_isolated_process_group_signals_and_reaps_cleanly() {
     assert!(process_gone(child_pid), "contained child must be gone");
 }
 
+#[test]
+fn contain_long_lived_isolates_process_group_and_survives_spawning_thread_exit() {
+    let mut child = std::thread::spawn(|| {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", "sleep 60"]);
+        crate::process::contain_long_lived(&mut cmd);
+        cmd.spawn().expect("spawn long-lived contained child")
+    })
+    .join()
+    .expect("spawning thread joins");
+
+    // Give the kernel time to deliver any thread-bound death signal if one had
+    // been armed on the exiting spawning thread.
+    std::thread::sleep(Duration::from_millis(100));
+
+    let child_pid = child.id();
+    let raw_pid = libc::pid_t::try_from(child_pid).expect("pid fits pid_t");
+    // SAFETY: `getpgid` reads the process group ID of `raw_pid` without side effects.
+    let pgid = unsafe { libc::getpgid(raw_pid) };
+    assert_eq!(
+        pgid, raw_pid,
+        "contain_long_lived() must place the child in its own process group"
+    );
+    assert!(
+        child.try_wait().expect("try_wait").is_none(),
+        "long-lived child must remain alive after its spawning OS thread exits"
+    );
+
+    kill_tree(child_pid);
+    let status = child.wait().expect("reap long-lived child");
+    assert!(!status.success(), "killed child should not exit 0");
+    assert!(process_gone(child_pid), "long-lived child must be gone");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn contained_child_terminates_when_middle_parent_receives_sigkill() {

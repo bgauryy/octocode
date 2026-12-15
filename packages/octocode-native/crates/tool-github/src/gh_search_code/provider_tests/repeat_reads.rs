@@ -508,6 +508,99 @@ static HUNDRED_FILES: std::sync::LazyLock<Vec<(&'static str, &'static str)>> =
             .collect()
     });
 
+/// In the second window (20 rows), ten already cached files must
+/// leave ten slots for new hits. The last hit then needs no network
+/// request when the agent follows it to the pinned source.
+#[tokio::test]
+async fn a_partially_cached_page_reserves_graphql_slots_for_cold_hits() {
+    let server = MockServer::builder().start().await;
+    let count = octocode_github::FILES_PER_REQUEST;
+    let files = &HUNDRED_FILES[..3 * count];
+    let items = files
+        .iter()
+        .map(|(file, text)| {
+            json!({"name": file, "path": file, "sha": oid(text),
+               "html_url": format!("https://github.com/a/b/blob/{SHA}/{file}"),
+               "repository": {"full_name": "a/b", "html_url": "https://x", "url": "https://x"}})
+        })
+        .collect::<Vec<_>>();
+    Mock::given(method("GET"))
+        .and(path("/api/v3/search/code"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"total_count": items.len(), "incomplete_results": false, "items": items}),
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(graphql_files(files))
+        .mount(&server)
+        .await;
+    let provider = keeping_provider(&server);
+    let paths = files[..2 * count]
+        .iter()
+        .map(|(file, _)| (*file).to_owned())
+        .collect::<Vec<_>>();
+    let group = octocode_github::FilesAtCommit {
+        owner: "a",
+        repo: "b",
+        commit: SHA,
+        paths: &paths,
+    };
+    assert!(
+        provider
+            .warm_files_at_commits(&[group], &default_context())
+            .await
+            .is_none()
+    );
+    let before = server.received_requests().await.expect("recorded").len();
+    let query = serde_json::from_value(
+        json!({"owner": "a", "repo": "b", "keywords": ["alpha"], "limit": files.len()}),
+    )
+    .expect("query");
+    let out = super::super::run(
+        &provider,
+        &query,
+        Ok(&default_context()),
+        &Passthrough,
+        &octocode_runtime_base::policy::discovery::is_sensitive_repository_file,
+        Some(400_000),
+    )
+    .await
+    .expect("search");
+    let rows = out.data["files"].as_array().expect("files");
+    assert_eq!(rows.len(), files.len());
+    for (row, (path, text)) in rows.iter().zip(files) {
+        assert_eq!(row["path"], *path);
+        assert!(
+            row["matches"][0]
+                .as_str()
+                .is_some_and(|line| line.contains(text.trim_end())),
+            "{row}"
+        );
+    }
+    let (file, text) = files.last().expect("last file");
+    let read = provider
+        .get_file_bytes(
+            &octocode_github::ContentRequest {
+                owner: "a".into(),
+                repo: "b".into(),
+                path: (*file).into(),
+                reference: Some(SHA.into()),
+            },
+            &default_context(),
+        )
+        .await
+        .expect("pinned read");
+    assert_eq!(read.bytes.as_ref(), text.as_bytes());
+    let requests = server.received_requests().await.expect("recorded");
+    let routes = requests[before..]
+        .iter()
+        .map(|request| request.url.path())
+        .collect::<Vec<_>>();
+    assert_eq!(routes, ["/api/v3/search/code", "/api/graphql"]);
+}
+
 /// A REST contents answer of [`HUNDRED`] by path, after `delay`, recording
 /// when each request arrived.
 struct TimedContents {
@@ -847,4 +940,36 @@ async fn a_file_graphql_does_not_serve_gets_the_reply_rest_gives() {
     let (by_rest, _) = file_path_search(text, true, Graphql::Down).await;
     let (out, _) = file_path_search(text, true, Graphql::Blob).await;
     assert_eq!(out.data, by_rest.data);
+}
+
+#[tokio::test]
+async fn pinned_probe_authentication_refusal_stops_before_rest_reads() {
+    let server = MockServer::builder().start().await;
+    mount_hit(&server, "alpha", SHA).await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(
+            ResponseTemplate::new(401).set_body_json(json!({"message":"Bad credentials"})),
+        )
+        .mount(&server)
+        .await;
+    let query = serde_json::from_value(json!({"owner":"a","repo":"b","keywords":["alpha"]}))
+        .expect("query");
+    let result = execute(
+        &keeping_provider(&server),
+        &query,
+        &default_context(),
+        &Passthrough,
+        &|_| false,
+    )
+    .await;
+    let Err(error) = result else {
+        panic!("authentication refusal must propagate")
+    };
+    assert_eq!(
+        error.kind,
+        octocode_github::ProviderErrorKind::Authentication
+    );
+    let calls = server.received_requests().await.expect("requests");
+    assert_eq!(calls.len(), 2, "only search and GraphQL: {calls:?}");
 }

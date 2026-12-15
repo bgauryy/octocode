@@ -14,6 +14,7 @@ import { ROOT } from './lib/workspaces.mjs';
 export const CLI = path.join(ROOT, 'packages', 'octocode-mcp', 'dist', 'index.js');
 
 const HELP = `Usage: node skills-dev/octocode-dev/scripts/walk.mjs <tool> '<json>' [--bin <octocode-mcp binary>] [--max-pages N] [--out <file>]
+       node skills-dev/octocode-dev/scripts/walk.mjs --self-test
 
 Runs \`node packages/octocode-mcp/dist/index.js <tool> <json> --json\` (or \`<bin> <tool> <json> --json\`, e.g. a
 \`dev pin\` path), then sends each reply's top-level next.input to next.tool until a reply has none. Row parts
@@ -47,6 +48,7 @@ Prints {ok, tool, pages, replyChars, rows, partial, rowErrors, violations}:
     missingIndex, unexpectedIndex   a query index with no row, or a row for no query
   --max-pages N  stop after N pages (default: none; repeats end the walk)
   --out <file>   also write the rebuilt reply {tool, input, results} (one entry per slice) to <file>
+  --self-test    verify the rowPart merger against test-utils/conformance/row-part-join.json
 
 Errors print {ok:false,error:{code,message}}: invalidInput (the first call is refused as correctInput, or bad
 arguments), noCli (the CLI is not built: run \`dev build:dev\`).
@@ -437,10 +439,62 @@ function parse(argv) {
   return { tool, input, maxPages, bin: options.bin && path.resolve(options.bin), out: options.out && path.resolve(options.out) };
 }
 
+/** Verifies `walk.mjs`'s `rowPart` merger against `test-utils/conformance/row-part-join.json`. */
+export function runSelfTest() {
+  const fixtureRel = path.join('test-utils', 'conformance', 'row-part-join.json');
+  const fixture = JSON.parse(fs.readFileSync(path.join(ROOT, fixtureRel), 'utf8'));
+  const contract = JSON.parse(fs.readFileSync(path.join(ROOT, 'packages', 'octocode-config', 'contract', 'tool-contract.json'), 'utf8'));
+  const schemas = new Map(contract.tools.map(entry => [entry.name, { collectionPaths: entry.collectionPaths ?? [], collectionRefs: entry.collectionRefs ?? [] }]));
+  const failures = [];
+  for (const item of fixture.cases) {
+    const schema = schemas.get(item.tool);
+    if (!schema) {
+      failures.push({ id: item.id, message: `unknown tool ${item.tool} in tool-contract.json` });
+      continue;
+    }
+    const replies = new Map();
+    let callInput = item.input;
+    for (const page of item.pages) {
+      replies.set(JSON.stringify(callInput), page);
+      callInput = page.next?.input;
+    }
+    const run = ([, rawInput]) => {
+      const reply = replies.get(rawInput);
+      return reply === undefined
+        ? { status: 2, stdout: JSON.stringify({ error: `unexpected input ${rawInput}`, errorCode: 'invalidInput' }), stderr: '' }
+        : { status: 0, stdout: JSON.stringify(reply), stderr: '' };
+    };
+    const result = walk({ tool: item.tool, input: item.input, run, schema });
+    if (item.expectedResults) {
+      if (!result.ok || result.violations.length > 0) {
+        failures.push({ id: item.id, message: `expected clean join, got violations: ${JSON.stringify(result.violations)}` });
+      } else if (!isDeepStrictEqual(result.results, item.expectedResults)) {
+        failures.push({ id: item.id, message: `joined results mismatch: got ${JSON.stringify(result.results)}, want ${JSON.stringify(item.expectedResults)}` });
+      }
+    } else if (item.expectedViolation) {
+      const { code, pointer } = item.expectedViolation;
+      const matched = !result.ok && result.violations.some(v => v.code === code && (!pointer || v.message.includes(pointer)));
+      if (!matched) {
+        failures.push({ id: item.id, message: `expected violation ${code} at ${pointer}, got ${JSON.stringify(result.violations)}` });
+      }
+    }
+  }
+  return { ok: failures.length === 0, fixture: fixtureRel, cases: fixture.cases.length, failures };
+}
+
 function main(argv) {
   if (argv.includes('--help') || argv.includes('-h')) {
     console.log(HELP);
     return 0;
+  }
+  if (argv.includes('--self-test')) {
+    if (argv.length !== 1) {
+      console.log(JSON.stringify({ ok: false, error: { code: 'invalidInput', message: '--self-test takes no other arguments' } }));
+      return 2;
+    }
+    const report = runSelfTest();
+    console.log(JSON.stringify(report, null, 2));
+    return report.ok ? 0 : 1;
   }
   try {
     const { tool, input, maxPages, bin, out } = parse(argv);

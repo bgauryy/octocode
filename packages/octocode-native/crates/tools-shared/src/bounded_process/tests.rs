@@ -220,3 +220,19 @@ fn cancellation_stops_before_spawn() {
     .expect("cancelled");
     assert_eq!(error, BoundedError::Cancelled("cancelled".into()));
 }
+
+#[test]
+fn poll_backoff_doubles_from_the_first_pause_and_stops_at_the_bound() {
+    let mut pause = first_pause();
+    assert!(pause > Duration::ZERO && pause < POLL);
+    let mut steps = 0;
+    while pause < POLL {
+        let next = next_pause(pause);
+        assert!(next > pause && next <= (pause * 2).min(POLL));
+        pause = next;
+        steps += 1;
+        assert!(steps < 64, "the backoff reaches its bound");
+    }
+    assert_eq!(pause, POLL);
+    assert_eq!(next_pause(POLL), POLL, "the bound holds");
+}

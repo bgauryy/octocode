@@ -245,9 +245,11 @@ fn default_rows_share_the_full_commit_graph() {
 }
 
 /// A second tip can traverse the same objects without cutting the first
-/// checkout's ancestry. A branch or tag is available before its own checkout.
+/// checkout's ancestry. A row fetches only its pinned commit (with its whole
+/// ancestry), never the remote's other branches and tags: a commit the store
+/// lacks is fetched the first time a row pins it, and once.
 #[test]
-fn rows_share_one_store_and_keep_each_tips_ancestry() {
+fn rows_share_one_store_fetch_only_their_pin_and_keep_each_tips_ancestry() {
     let fixture = Fixture::new();
     let (root, home) = home_root();
     let policy = test_support::workspace_policy(&root.0);
@@ -258,17 +260,25 @@ fn rows_share_one_store_and_keep_each_tips_ancestry() {
     fixture.push_commit("two.txt");
     let third = fixture.push_commit("three.txt");
     let fourth = fixture.push_commit("four.txt");
+    let refs = |checkout: &str| -> Vec<String> {
+        git_output(
+            Path::new(checkout),
+            &["for-each-ref", "--format=%(refname)"],
+        )
+        .lines()
+        .map(str::to_owned)
+        .collect()
+    };
 
     let first = clone_pinned(&fixture, &at(&third), &context).expect("C3");
-    assert_eq!(
-        git_output(
-            Path::new(&first.location.path),
-            &["rev-parse", "refs/octocode/tags/v1^{commit}"]
-        )
-        .trim(),
-        fixture.first_commit
-    );
     assert_eq!(history(&first.location.path), 3);
+    assert_eq!(
+        refs(&first.location.path),
+        [format!("refs/octocode/pins/{third}")],
+        "the remote's branches and tags were fetched"
+    );
+    assert_eq!(steps(&runner, "fetch requested commit"), 1);
+
     let second = clone_pinned(&fixture, &at(&fourth), &context).expect("C4");
     assert_eq!(history(&second.location.path), 4);
     assert_eq!(
@@ -277,15 +287,18 @@ fn rows_share_one_store_and_keep_each_tips_ancestry() {
         "a descendant's fetch shortened an earlier row"
     );
     assert_eq!(store_dirs(&home).len(), 1, "{:?}", store_dirs(&home));
-    assert_eq!(steps(&runner, "fetch requested commit"), 1);
-    assert_eq!(
-        git_output(
-            Path::new(&first.location.path),
-            &["rev-parse", "refs/remotes/origin/main"]
-        )
-        .trim(),
-        fourth
-    );
+    assert_eq!(steps(&runner, "fetch requested commit"), 2);
+    let mut pins = [
+        format!("refs/octocode/pins/{fourth}"),
+        format!("refs/octocode/pins/{third}"),
+    ];
+    pins.sort();
+    assert_eq!(refs(&second.location.path), pins);
+
+    // Both pins are held: neither row fetches again.
+    clone_pinned(&fixture, &at(&third), &context).expect("C3 again");
+    clone_pinned(&fixture, &at(&fourth), &context).expect("C4 again");
+    assert_eq!(steps(&runner, "fetch requested commit"), 2);
 }
 
 #[test]

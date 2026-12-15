@@ -119,7 +119,7 @@ async fn an_empty_repo_wide_search_offers_no_root_listing() {
     assert_eq!(
         out.data["hints"],
         json_fixture(
-            r#"["Code search indexes only the default branch `main`; `v1` was not searched."]"#
+            r#"["GitHub indexes only the default branch `main`; `v1` was not searched. Keep ref. Read known files, skip index retries."]"#
         ),
         "{}",
         out.data

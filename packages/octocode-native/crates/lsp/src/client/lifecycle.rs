@@ -357,7 +357,12 @@ pub(super) async fn server_command(
     )]
     let mut command =
         tokio::process::Command::from(octocode_engine::process::command(&command_program));
-    octocode_engine::process::contain(command.as_std_mut());
+    // Pooled LSP servers outlive transient Tokio worker / blocking threads that
+    // spawn them. Linux's `PR_SET_PDEATHSIG` is bound to the spawning OS thread
+    // rather than the process, so use `contain_long_lived` (`process_group(0)`
+    // without `PR_SET_PDEATHSIG`) and rely on stdin pipe EOF plus explicit
+    // process-group `SIGKILL` teardown (`server_process::end_child` / `Drop`).
+    octocode_engine::process::contain_long_lived(command.as_std_mut());
     command
         .args(command_args)
         .current_dir(&config.workspace_root)

@@ -12,7 +12,7 @@ node <skill-folder>/scripts/verify-claims.mjs --ledger <skill-folder>/references
 
 ## Independent passes
 
-`independent-passes` · **supported** for product and research ideation · rule: [step 3](../SKILL.md#steps), [diverger brief](briefs.md#diverger-brief)
+`independent-passes` · **supported** for product and research ideation · rule: [exploration](phases.md#understand-and-diverge), [diverger brief](briefs.md#diverger-brief)
 
 Apply isolation only when the host provides fresh contexts that do not see other outputs. Same-context passes are separate perspectives; neither fresh contexts nor multiple workers guarantee independent errors or remove shared model/source bias.
 
@@ -26,7 +26,7 @@ An LLM's option set clusters: unprompted GPT-4 idea pools are less diverse than 
 
 ## Generate alone first
 
-`generate-alone-first` · **supported** for face-to-face human groups · rule: [step 3](../SKILL.md#steps), [independence](judging.md#independence-and-incentives)
+`generate-alone-first` · **supported** for face-to-face human groups · rule: [exploration](phases.md#understand-and-diverge), [independence](judging.md#independence-and-incentives)
 
 People who generate alone and then pool produce more and better ideas than groups brainstorming together, and pick their best ideas better.
 

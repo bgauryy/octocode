@@ -18,6 +18,22 @@ const GITHUB = [
 ];
 const text = value => JSON.stringify(value);
 
+/** Compare the native hint with Core on the real, permission-filtered list. */
+async function checkRouting(run, env, listed) {
+  const { researchToolRouting } = await import('@octocodeai/octocode-core/mcp');
+  const result = spawnSync(run.bin, ['schema', '--view', 'routing'], {
+    cwd: run.cwd,
+    env,
+    encoding: 'utf8',
+  });
+  const expected = researchToolRouting(listed);
+  run.check(
+    `routing matches MCP availability (${listed.length} tools)`,
+    result.status === 0 && result.stdout.trim() === expected,
+    { expected, actual: result.stdout, error: result.stderr }
+  );
+}
+
 /** The tools an MCP session lists, and its instructions, under `extra` settings. */
 async function listing(run, extra, checkEmpty = false) {
   const env = {
@@ -31,6 +47,7 @@ async function listing(run, extra, checkEmpty = false) {
   const session = await mcpSession(run.bin, { env, cwd: run.cwd });
   try {
     const listed = (await session.request('tools/list', {})).result.tools;
+    await checkRouting(run, env, listed);
     if (extra.TOOLS_TO_RUN === 'localFetch') {
       const { result } = await session.request('tools/call', {
         name: 'localFetch',
@@ -109,6 +126,16 @@ export const surfaceCases = [
     'surface',
     'presets and enable flags',
     async run => {
+      await checkRouting(
+        run,
+        {
+          ...run.env,
+          OCTOCODE_TOOLS_PRESET: 'default',
+          TOOLS_TO_RUN: 'localFetch',
+          DISABLE_TOOLS: 'localFetch',
+        },
+        []
+      );
       const local = await listing(run, { OCTOCODE_TOOLS_PRESET: 'local' });
       run.check(
         'preset local lists the four local tools',
@@ -145,6 +172,52 @@ export const surfaceCases = [
           enabled.tools.includes('localSearch'),
         enabled.tools
       );
+      const memoryEnv = {
+        ...run.env,
+        OCTOCODE_TOOLS_PRESET: 'full',
+        OCTOCODE_ENABLE_LOCAL: 'true',
+        OCTOCODE_ENABLE_CLONE: 'true',
+        OCTOCODE_STORAGE_MODE: 'memory',
+        GITHUB_API_URL: 'http://127.0.0.1:1/api/v3',
+      };
+      const memorySession = await mcpSession(run.bin, {
+        env: memoryEnv,
+        cwd: run.cwd,
+      });
+      try {
+        const memoryTools = (await memorySession.request('tools/list', {}))
+          .result.tools;
+        await checkRouting(run, memoryEnv, memoryTools);
+        const memoryNames = memoryTools.map(tool => tool.name).sort();
+        run.check(
+          'memory storage mode omits ghCloneRepo from tools/list even when clone is enabled',
+          !memoryNames.includes('ghCloneRepo') &&
+            memoryNames.includes('ghStructure'),
+          memoryNames
+        );
+        const materializeCall = await memorySession.request('tools/call', {
+          name: 'ghStructure',
+          arguments: {
+            queries: [
+              { owner: 'bgauryy', repo: 'octocode', materialize: true },
+            ],
+          },
+        });
+        const materializeReply = JSON.parse(
+          materializeCall.result?.content?.[0]?.text ?? '{}'
+        );
+        const materializeRow = data(materializeReply);
+        run.check(
+          'memory storage mode refuses ghStructure materialize: true cleanly without network',
+          materializeRow.errorCode === 'persistentStorageDisabled' &&
+            typeof materializeRow.error === 'string' &&
+            materializeRow.error.includes('storage.mode is memory') &&
+            materializeRow.error.includes('OCTOCODE_STORAGE_MODE=persistent'),
+          materializeReply
+        );
+      } finally {
+        await memorySession.close();
+      }
       for (const [name, session] of Object.entries({
         local,
         github,
@@ -348,8 +421,8 @@ export const surfaceCases = [
           const reply = await call(example);
           run.check(
             `${mode}: the advertised clasify example previews without billing`,
-            reply.results?.[0]?.data?.preview?.requestsPlanned === 1 &&
-              reply.results[0].data.preview.requestsCeiling === 1 &&
+            reply.data?.preview?.requestsPlanned === 1 &&
+              reply.data.preview.requestsCeiling === 1 &&
               !/"usage"|"costUsd"|"billed"/.test(text(reply)),
             text(reply).slice(0, 300)
           );
@@ -368,6 +441,21 @@ export const surfaceCases = [
             const plan = async maxRequests =>
               data(await call({ queries: [{ ...row, maxRequests }] })).preview;
             const normal = await plan(undefined);
+            const inspected = data(
+              await call({ queries: [{ ...row, view: 'details' }] })
+            ).preview;
+            run.check(
+              'summary shows scope without bodies and details shows both captures',
+              normal?.selection?.scope?.first?.lines > 0 &&
+                normal.selection.scope.second?.lines > 0 &&
+                !normal.selection.captured &&
+                !!inspected?.selection?.captured?.first &&
+                !!inspected.selection.captured.second &&
+                normal.requestsPlanned === inspected.requestsPlanned &&
+                normal.requestsCeiling === inspected.requestsCeiling &&
+                normal.inputTokensAtMost === inspected.inputTokensAtMost,
+              [normal?.selection?.scope, inspected?.requestsPlanned]
+            );
             const tight = await plan(1);
             const loose = await plan(40);
             run.check(

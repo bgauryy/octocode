@@ -83,8 +83,22 @@ export function splitCliOverride(override: string): string[] {
   );
 }
 
+/**
+ * The `OCTOCODE_CLI` override, or undefined when unset or when it names the Octocode Coding Agent bundle, which the
+ * agent's own shell exports and which is not an `octocode-mcp` engine.
+ */
+export function octocodeCliOverride(
+  env: NodeJS.ProcessEnv = process.env
+): string | undefined {
+  const raw = env.OCTOCODE_CLI;
+  if (!raw) return undefined;
+  if (env.OCTOCODE_CODING_AGENT && /(?:^|[\\/])coding-agent[\\/]/.test(raw))
+    return undefined;
+  return raw;
+}
+
 async function resolveCli() {
-  const override = process.env.OCTOCODE_CLI;
+  const override = octocodeCliOverride();
   if (override) return splitCliOverride(override);
   const { resolveNativeBin } = await import('@octocodeai/octocode-mcp/native');
   const result = await resolveNativeBin();
@@ -366,12 +380,6 @@ function parseOutput(stdout: string | undefined): PrintedAnswer | undefined {
   }
 }
 
-// Whether stdout is an answer: exit 0, exit 1 (empty), or any exit status from a batch envelope (`results`).
-const answered = (err: ExecFileException | null, stdout: string) =>
-  !err ||
-  err.code === 1 ||
-  (Number.isInteger(err.code) && Array.isArray(parseOutput(stdout)?.results));
-
 interface CallOutput {
   err: ExecFileException | null;
   stdout: string;
@@ -388,8 +396,14 @@ function settle(
   partial: boolean,
   { err, stdout, stderr }: CallOutput
 ): { value?: unknown; error?: string } {
-  const value = answered(err, stdout) ? parseOutput(stdout) : undefined;
-  if (!value)
+  // A failed batch can still carry every row. Decode that envelope once.
+  const value = parseOutput(stdout);
+  if (
+    !value ||
+    (err &&
+      err.code !== 1 &&
+      !(Number.isInteger(err.code) && Array.isArray(value.results)))
+  )
     return {
       error: `octocode-mcp ${args.slice(0, 2).join(' ')}: ${stderr || stdout || err?.message || 'no output'}`,
     };
@@ -856,7 +870,7 @@ export async function octocode(
   const rooted = engineRoots.getStore();
 
   const useStdio =
-    (!process.env.OCTOCODE_CLI || process.env.OCTOCODE_GRAPH_STDIO === '1') &&
+    (!octocodeCliOverride() || process.env.OCTOCODE_GRAPH_STDIO === '1') &&
     process.env.OCTOCODE_GRAPH_STDIO !== '0' &&
     !onStderr;
   const parsedStdio = useStdio ? parseStdioToolCall(args) : undefined;

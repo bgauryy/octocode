@@ -64,7 +64,7 @@ fn a_file_that_moved_after_opening_has_no_digest() {
 #[test]
 fn a_binary_cut_file_digest_covers_the_whole_file() {
     let t = TmpDir::new();
-    let mut bytes = b"needle before the cut\n".repeat(50);
+    let mut bytes = b"needle before the cut\n".repeat(500);
     bytes.push(0);
     bytes.extend(b"after the cut needle\n".repeat(10_000));
     let path = t.0.join("mixed.log");
@@ -73,7 +73,7 @@ fn a_binary_cut_file_digest_covers_the_whole_file() {
     options.values = SourceValues::Hashed;
     let result = search(options).expect("search");
     assert_eq!(result.files.len(), 1);
-    assert_eq!(result.files[0].matches.len(), 50);
+    assert_eq!(result.files[0].matches.len(), 500);
     let source = result.files[0].source.expect("digest");
     assert_eq!(source.digest, file_digest(&path));
     assert_eq!(source.size, bytes.len() as u64);

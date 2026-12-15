@@ -295,11 +295,95 @@ async fn a_search_row_carries_owner_and_repo() {
     let row = &row_listed[0];
     assert_eq!(
         row,
-        &json_fixture(r#"{"owner": "o", "repo": "r", "stars": 0}"#),
+        &json_fixture(r#"{"owner": "o", "repo": "r"}"#),
         "{}",
         out.data
     );
     for echo in ["keywords", "rowOffset", "sort"] {
         assert!(out.data.get(echo).is_none(), "{echo}: {}", out.data);
+    }
+}
+
+#[tokio::test]
+async fn sparse_repository_metadata_survives_get_list_and_search() {
+    let absent = json!({"full_name":"o/a","name":"a","html_url":"h","default_branch":"main"});
+    let stated = json!({"full_name":"o/b","name":"b","html_url":"h","default_branch":"main",
+        "stargazers_count":0,"forks_count":0,"fork":false,"archived":false,"topics":[],
+        "description":null,"language":null,"license":null});
+    let fields = json!([
+        "stars",
+        "forks",
+        "fork",
+        "archived",
+        "topics",
+        "description",
+        "language",
+        "license"
+    ]);
+    let server = MockServer::builder().start().await;
+    mount_json(&server, "/api/v3/repos/o/a", 200, absent.clone()).await;
+    mount_json(&server, "/api/v3/repos/o/b", 200, stated.clone()).await;
+    mount_json(
+        &server,
+        "/api/v3/orgs/o/repos",
+        200,
+        json!([absent, stated]),
+    )
+    .await;
+    mount_json(
+        &server,
+        "/api/v3/search/repositories",
+        200,
+        page(vec![absent, stated]),
+    )
+    .await;
+    let missing = json!({"owner":"o","repo":"a"});
+    let known = json!({"owner":"o","repo":"b","stars":0,"forks":0,"fork":false,"archived":false,
+        "topics":[],"description":null,"language":null,"license":null});
+    for (query, expected) in [
+        (
+            json!({"operation":"get","owner":"o","repo":"a"}),
+            json!([missing]),
+        ),
+        (
+            json!({"operation":"get","owner":"o","repo":"b"}),
+            json!([known]),
+        ),
+        (
+            json!({"operation":"list","owner":"o","filters":{"archive":"include"}}),
+            json!([missing, known]),
+        ),
+        (
+            json!({"operation":"search","keywords":["x"]}),
+            json!([missing, known]),
+        ),
+    ] {
+        let mut query = query;
+        query["fields"] = fields.clone();
+        let out = run(&server, query.clone()).await;
+        assert_eq!(listed(&out.data), expected, "{query}");
+        assert_eq!(
+            out.data.get("warnings").is_some(),
+            query["repo"] == "a",
+            "{query}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn sparse_repository_archive_filter_requires_a_known_status() {
+    let server = MockServer::builder().start().await;
+    let sparse = json!({"full_name":"o/a","name":"a","html_url":"h","default_branch":"main"});
+    mount_json(&server, "/api/v3/orgs/o/repos", 200, json!([sparse])).await;
+    for archive in ["exclude", "only"] {
+        let provider = one_shot_provider(&server);
+        let query = serde_json::from_value(json!({
+            "operation":"list","owner":"o","filters":{"archive":archive}
+        }))
+        .expect("query");
+        let result = execute(&provider, &query, &default_context(), None).await;
+        assert!(
+            matches!(result, Err(error) if error.kind == octocode_github::ProviderErrorKind::Decode)
+        );
     }
 }

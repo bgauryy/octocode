@@ -16,9 +16,11 @@ import { basename, dirname, join, resolve } from 'node:path';
  * A saved run's header, the first line of its events.jsonl, read without the rest of the log; null for a directory that
  * is no saved run or has no readable header.
  */
-export function runHeader(
-  dir: string
-): { root?: unknown; workspace?: unknown } | null {
+export function runHeader(dir: string): {
+  root?: unknown;
+  workspace?: unknown;
+  options?: { scopes?: string[]; exclude?: string[]; maxFiles?: number };
+} | null {
   let fd: number | undefined;
   try {
     fd = openSync(join(dir, 'events.jsonl'), 'r');

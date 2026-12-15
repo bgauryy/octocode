@@ -36,6 +36,7 @@ use octocode_runtime_base::id::ToolId;
 use serde_json::{Map, Value, json};
 
 mod hits;
+mod reads;
 
 /// The fields of a row that list its child rows: hits and symbols of a
 /// file, lines of a remote file, entries of a directory, changed files and
@@ -75,7 +76,8 @@ struct Unit {
 
 /// The text of each unit one page of `data` makes (a unit with none states
 /// `null`), in the order the walk judges them: what a preview shows.
-pub(super) fn page_unit_states(data: &Value, query: &Value) -> Vec<Value> {
+#[cfg(test)]
+fn page_unit_states(data: &Value, query: &Value) -> Vec<Value> {
     page_units(data, query)
         .into_iter()
         .map(|unit| unit.state.unwrap_or(Value::Null))
@@ -377,7 +379,8 @@ fn line_key(key: &str) -> bool {
 
 /// Every unit key of a units row, in the order it lists them: its files'
 /// hits (`path:line`), then its other units.
-pub(super) fn unit_keys(output: &Value) -> Vec<String> {
+#[cfg(test)]
+fn unit_keys(output: &Value) -> Vec<String> {
     let files = output["files"]
         .as_object()
         .into_iter()
@@ -451,9 +454,9 @@ pub(super) fn judge_source(
         Err(over) => return RowOutcome::OverBudget(over),
     };
     source_warnings(&mut judged.output, name, &data, page_rows);
-    // Deciding hits in rank order: the order their units are listed.
-    let ranked = rank_deciding(&judged);
-    reads(&mut judged.output, tool, query, &data, &ranked, can_resume);
+    judged
+        .reads
+        .attach(&mut judged.output, tool, query, &data, can_resume);
     if tool == ToolId::GhSearchRepo {
         repository_reads(&mut judged.output, &data, query);
     }
@@ -645,23 +648,6 @@ fn repository(output: &mut Value, tool: ToolId, query: &Value, data: &Value) {
     if let Some(sha) = sha {
         output["commitSha"] = json!(sha);
     }
-}
-
-/// The deciding hits in the order the row lists their units (highest
-/// `noul` first).
-fn rank_deciding(judged: &UnitsOutcome) -> Vec<(String, u64, u64)> {
-    let order = unit_keys(&judged.output);
-    let mut ranked = judged.deciding.clone();
-    let rank = |(path, line, _): &(String, u64, u64)| {
-        let key = format!("{path}:{line}");
-        let twin = format!("{key}#");
-        order
-            .iter()
-            .position(|known| *known == key || known.starts_with(&twin))
-            .unwrap_or(usize::MAX)
-    };
-    ranked.sort_by_key(rank);
-    ranked
 }
 
 /// The first of `tool`'s private progress fields (its x-cursor fields) in
@@ -1037,6 +1023,7 @@ fn learn_prompt_first(
             output_tokens: judged.output_tokens,
             calls: judged.provider_calls,
             request_ids: judged.request_ids,
+            reused_after: judged.reused_after,
         },
         Err(error) => UnitSpend {
             identity: None,
@@ -1044,6 +1031,7 @@ fn learn_prompt_first(
             output_tokens: 0,
             calls: error.provider_calls,
             request_ids: error.request_id().map(str::to_owned).into_iter().collect(),
+            reused_after: None,
         },
     })
 }
@@ -1135,16 +1123,39 @@ fn admission_plan(
 /// What a units row over the rows of one tool page would plan, priced as
 /// the live row prices it but with no request sent, not even the one that
 /// learns the prompt.
-pub(super) fn preview_price(
+pub(super) fn preview_page(
     evaluator: &Evaluator,
     row: &Row,
     data: &Value,
     query: &Value,
+    selection: &mut Map<String, Value>,
 ) -> reply::Price {
-    price_units(evaluator, row, page_units(data, query))
+    let units = page_units(data, query);
+    selection.insert("units".into(), json!(units.len()));
+    let bare = units
+        .iter()
+        .filter(|unit| {
+            unit.scoped
+                && unit
+                    .state
+                    .as_ref()
+                    .is_some_and(|state| state.get("lines").is_none())
+        })
+        .count();
+    if bare > 0 {
+        selection.insert("hitsWithoutContext".into(), json!(bare));
+    }
+    if row.details {
+        let states = units
+            .iter()
+            .map(|unit| unit.state.as_ref())
+            .collect::<Vec<_>>();
+        selection.insert("captured".into(), json!(states));
+    }
+    price_units(evaluator, row, units)
 }
 
-/// [`preview_price`] for the items of a `content` array.
+/// [`preview_page`] for the items of a `content` array.
 pub(super) fn preview_items_price(
     evaluator: &Evaluator,
     row: &Row,
@@ -1162,7 +1173,7 @@ pub(super) fn empty_kinds_error() -> ClassificationError {
     )
 }
 
-/// [`preview_price`] for the collapsed line kinds of a whole file or text.
+/// [`preview_page`] for the collapsed line kinds of a whole file or text.
 pub(super) fn preview_kinds_price(
     evaluator: &Evaluator,
     row: &Row,
@@ -1205,6 +1216,9 @@ pub struct UnitSpend {
     pub output_tokens: u64,
     pub calls: u64,
     pub request_ids: Vec<String>,
+    /// How long ago the identical evaluation this request's answer was reused
+    /// from was made; `None` for a request that went to the provider.
+    pub reused_after: Option<std::time::Duration>,
 }
 
 /// A units row: its data (the spend is stated by [`UnitsOutcome::finish`]),
@@ -1214,9 +1228,7 @@ pub struct UnitsOutcome {
     pub output: Value,
     pub spends: Vec<UnitSpend>,
     pub refused: u64,
-    /// The search hits that decide an answer, by path: the lines a read
-    /// cites them from ([`reads`]).
-    pub deciding: Vec<(String, u64, u64)>,
+    reads: reads::HitReads,
     /// What the row's requests were planned at.
     pub price: reply::Price,
     /// The units left unanswered, which `next.retry` (then `next.retry2`,
@@ -1360,6 +1372,10 @@ impl UnitsOutcome {
             &request_ids,
         );
         let sent = self.walk_spend.map_or(calls, |spend| spend.page);
+        reply::disclose_reuse(
+            &mut output,
+            self.spends.iter().filter_map(|spend| spend.reused_after),
+        );
         reply::priced_with_sends(&mut output, Some(self.price), sent);
         if let Some(spend) = self.walk_spend {
             // A walk that sent nothing yet states no walk total.
@@ -1405,8 +1421,8 @@ fn shape(row: &Row, units: Vec<Unit>, judged: UnitAnswers) -> UnitsOutcome {
     let total = units.len();
     let (mut answered, mut quiet, mut failed, mut unassessed, mut withheld) = (0, 0, 0, 0, 0);
     // Each shown unit's key, cells and, for a search hit, its path.
-    let mut shown: Vec<(String, Value, Option<String>)> = Vec::new();
-    let mut deciding = Vec::new();
+    let mut shown = Vec::new();
+    let mut reads = reads::HitReads::default();
     let any_noul = row
         .questions
         .iter()
@@ -1416,12 +1432,6 @@ fn shape(row: &Row, units: Vec<Unit>, judged: UnitAnswers) -> UnitsOutcome {
             withheld += 1;
             continue;
         };
-        if unit.scoped
-            && let Some(span) = unit.state.as_ref().and_then(hit_span)
-            && answers.iter().any(|answer| decides(answer, any_noul))
-        {
-            deciding.push(span);
-        }
         let cells = row
             .keys
             .iter()
@@ -1438,12 +1448,11 @@ fn shape(row: &Row, units: Vec<Unit>, judged: UnitAnswers) -> UnitsOutcome {
         }
         let cells = Value::Object(cells);
         quiet += usize::from(is_quiet(&cells));
-        let path = unit
+        let hit = unit
             .scoped
-            .then(|| unit.state.as_ref().and_then(|state| state["path"].as_str()))
-            .flatten()
-            .map(str::to_owned);
-        shown.push((unit.key, cells, path));
+            .then(|| unit.state.as_ref().and_then(reads::hit_span))
+            .flatten();
+        shown.push((unit.key, cells, hit));
     }
     // Highest yes first; units with no noul answer keep page order.
     shown.sort_by(|a, b| top_noul(&b.1).total_cmp(&top_noul(&a.1)));
@@ -1451,15 +1460,17 @@ fn shape(row: &Row, units: Vec<Unit>, judged: UnitAnswers) -> UnitsOutcome {
     // their best hit.
     let mut files = Map::new();
     let mut others = Map::new();
-    for (key, cells, path) in shown {
-        let line = path.as_deref().and_then(|path| {
+    for (key, cells, hit) in shown {
+        let path = hit.as_ref().map(|(path, _, _)| path.as_str());
+        let line = path.and_then(|path| {
             key.strip_prefix(path)?
                 .strip_prefix(':')
                 .filter(|line| line_key(line))
         });
-        match (path.as_deref(), line) {
-            (Some(path), Some(line)) => {
-                let lines = files.entry(path.to_owned()).or_insert_with(|| json!({}));
+        match (hit, line) {
+            (Some(span), Some(line)) => {
+                let lines = files.entry(span.0.clone()).or_insert_with(|| json!({}));
+                reads.record(span, &cells, any_noul);
                 lines[line] = cells;
             }
             _ => {
@@ -1499,13 +1510,14 @@ fn shape(row: &Row, units: Vec<Unit>, judged: UnitAnswers) -> UnitsOutcome {
             output_tokens: spend.output_tokens,
             calls: spend.calls,
             request_ids: spend.request_ids,
+            reused_after: spend.reused_after,
         })
         .collect();
     UnitsOutcome {
         output,
         spends,
         refused: judged.refused,
-        deciding,
+        reads,
         price: reply::Price {
             planned: 0,
             ceiling: Some(0),
@@ -1514,128 +1526,6 @@ fn shape(row: &Row, units: Vec<Unit>, judged: UnitAnswers) -> UnitsOutcome {
         },
         retries: Vec::new(),
         walk_spend: None,
-    }
-}
-
-/// A hit's path and its first and last line.
-fn hit_span(state: &Value) -> Option<(String, u64, u64)> {
-    let path = state["path"].as_str()?;
-    let line = state["target"]["line"].as_u64()?;
-    let last = state["target"]["lastLine"]
-        .as_u64()
-        .unwrap_or(line)
-        .max(line);
-    Some((path.to_owned(), line, last))
-}
-
-/// Whether an answer is worth citing: a `noul` yes; on a row that asks no
-/// `noul`, any choice that did not abstain and any score above its lowest
-/// level.
-fn decides(answer: &Result<Value, ClassificationError>, any_noul: bool) -> bool {
-    let Ok(answer) = answer else {
-        return false;
-    };
-    if let Some(noul) = answer["noul"].as_f64() {
-        return noul >= super::combined::YES;
-    }
-    !any_noul
-        && (answer["choice"]
-            .as_str()
-            .is_some_and(|label| !super::combined::abstains(label))
-            || answer["score"].as_f64().is_some_and(|score| score > 0.0))
-}
-
-/// Lines either side of a deciding hit a read adds, and the gap below which
-/// two ranges of one file read as one.
-const READ_REACH: u64 = 2;
-
-/// One read per file holding a deciding hit, of those hits' lines (each
-/// with [`READ_REACH`] lines either side, overlapping or near ranges
-/// merged): `next.read`, `next.read2`, … in the order the files' first
-/// deciding hits rank. A GitHub code page's file is read at the commit the
-/// page names; a local one rereads its path. Other tools' units have no
-/// file to read.
-fn reads(
-    output: &mut Value,
-    tool: ToolId,
-    query: &Value,
-    data: &Value,
-    deciding: &[(String, u64, u64)],
-    can_resume: bool,
-) {
-    let reader = match tool {
-        ToolId::GhSearchCode => ToolId::GhGetFileContent,
-        // A structureSearch listing (tree, files) names files, no lines.
-        ToolId::StructureSearch
-            if matches!(query["operation"].as_str(), Some("tree" | "files")) =>
-        {
-            return;
-        }
-        ToolId::LocalSearch | ToolId::StructureSearch | ToolId::LspSearch => ToolId::LocalFetch,
-        _ => return,
-    };
-    let mut files: Vec<(&str, Vec<(u64, u64)>)> = Vec::new();
-    for (path, line, last) in deciding {
-        let span = (
-            line.saturating_sub(READ_REACH).max(1),
-            last.saturating_add(READ_REACH),
-        );
-        match files.iter_mut().find(|(known, _)| known == path) {
-            Some((_, spans)) => spans.push(span),
-            None => files.push((path, vec![span])),
-        }
-    }
-    let mut calls = Map::new();
-    for (path, mut spans) in files {
-        spans.sort_unstable();
-        let mut ranges: Vec<(u64, u64)> = Vec::new();
-        for (start, end) in spans {
-            match ranges.last_mut() {
-                Some(last) if start <= last.1.saturating_add(READ_REACH + 1) => {
-                    last.1 = last.1.max(end);
-                }
-                _ => ranges.push((start, end)),
-            }
-        }
-        let mut row = json!({"path": path});
-        if reader == ToolId::GhGetFileContent {
-            // The file's own repository and commit, else the page's.
-            let file = page_row(data, path);
-            let field = |name: &str| {
-                file.and_then(|file| file[name].as_str())
-                    .or_else(|| data[name].as_str())
-                    .or_else(|| query[name].as_str())
-            };
-            let (Some(owner), Some(repo)) = (field("owner"), field("repo")) else {
-                continue;
-            };
-            row["owner"] = json!(owner);
-            row["repo"] = json!(repo);
-            if let Some(sha) = file
-                .and_then(|file| file["commitSha"].as_str())
-                .or_else(|| data["commitSha"].as_str())
-            {
-                row["ref"] = json!(sha);
-            }
-        }
-        row["ranges"] = ranges
-            .iter()
-            .map(|(start, end)| json!({"startLine": start, "endLine": end}))
-            .collect();
-        let call = if can_resume {
-            octocode_runtime_base::response::result::Continuation::continued(reader, row)
-        } else {
-            // The read that cites the answers: the row needs it.
-            octocode_runtime_base::response::result::Continuation::related(reader, row).required()
-        };
-        let name = match calls.len() {
-            0 => "read".to_owned(),
-            at => format!("read{}", at + 1),
-        };
-        calls.insert(name, call.build());
-    }
-    if !calls.is_empty() {
-        octocode_runtime_base::response::result::attach_calls(output, Value::Object(calls));
     }
 }
 

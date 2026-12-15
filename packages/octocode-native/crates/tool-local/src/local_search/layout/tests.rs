@@ -84,7 +84,7 @@ fn published_row(row: &impl serde::Serialize) -> usize {
     }
 }
 
-/// A row is priced from its borrowed value exactly as the copy the page
+/// A row is priced from its borrowed value exactly as the row the page
 /// shows is published, with `column` only where the response keeps it.
 #[test]
 fn row_chars_price_the_row_as_shown() {
@@ -92,7 +92,7 @@ fn row_chars_price_the_row_as_shown() {
     matched.value = "quote \" tab \t é 😀 needle".into();
     matched.column = 4;
     for span_columns in [false, true] {
-        let row = project_match(&matched, span_columns);
+        let row = project_match(&mut matched.clone(), span_columns);
         assert_eq!(row.column.is_some(), span_columns);
         assert_eq!(
             row_chars(&matched, span_columns),
@@ -103,7 +103,7 @@ fn row_chars_price_the_row_as_shown() {
     // A window of a long line states its column in a view of any shape.
     matched.window_start = Some(2);
     for span_columns in [false, true] {
-        let row = project_match(&matched, span_columns);
+        let row = project_match(&mut matched.clone(), span_columns);
         assert_eq!(row.column, Some(5));
         assert_eq!(
             row_chars(&matched, span_columns),
@@ -164,7 +164,7 @@ fn priced_and_sent(
         matches: Some(
             file.matches[page]
                 .iter()
-                .map(|matched| project_match(matched, false))
+                .map(|matched| project_match(&mut matched.clone(), false))
                 .collect(),
         ),
         total_occurrences: None,
@@ -744,4 +744,13 @@ fn a_file_given_in_frames_holds_a_page_where_the_whole_file_does() {
             "{frame}: {held} of {whole}"
         );
     }
+}
+
+#[test]
+fn displaying_a_hit_reuses_its_materialized_text() {
+    let mut matched = hit(1);
+    matched.value = "needle".repeat(4096);
+    let original = matched.value.as_ptr();
+    let row = project_match(&mut matched, false);
+    assert_eq!(row.value.as_ptr(), original);
 }

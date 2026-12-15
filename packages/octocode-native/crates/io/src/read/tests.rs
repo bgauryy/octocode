@@ -57,6 +57,24 @@ fn bounded_file_and_string_readers_enforce_limit_and_regular_file() {
         Some("hello".to_owned())
     );
     assert_eq!(read_string_limited(&path, 4).unwrap(), None);
+    assert_eq!(read_file_limited(dir.path(), 64).unwrap(), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn writerless_fifo_returns_none_without_blocking_in_open() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("unopened.fifo");
+    let c_fifo = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `c_fifo` is a valid NUL-terminated path inside `dir`.
+    let rc = unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) };
+    assert_eq!(rc, 0, "mkfifo failed: {}", std::io::Error::last_os_error());
+
+    assert_eq!(read_file_limited(&fifo, 64).unwrap(), None);
+    assert_eq!(read_string_limited(&fifo, 64).unwrap(), None);
 }
 
 fn octocode_io_test_write(path: &std::path::Path, bytes: &[u8]) {

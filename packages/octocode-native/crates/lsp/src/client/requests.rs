@@ -178,6 +178,21 @@ impl NativeLspClient {
         Ok(Arc::unwrap_or_clone(full))
     }
 
+    /// The first diagnostic pull attached to an answer the server has
+    /// already given. Allow a busy server up to twice the base window,
+    /// subject to the caller deadline. A quiet server gets only the base.
+    pub async fn get_opening_diagnostics(
+        &self,
+        file_path: String,
+        base_ms: u32,
+    ) -> Result<Option<Value>> {
+        self.connection_handle()
+            .await?
+            .wait_for_optional(base_ms, self.get_diagnostics(file_path))
+            .await
+            .transpose()
+    }
+
     /// Return the latest complete `textDocument/publishDiagnostics` payload for
     /// a file, waiting when the server has not published one yet: for as long
     /// as it works, until `timeout_ms` (1.5 s by default) pass with no sign of

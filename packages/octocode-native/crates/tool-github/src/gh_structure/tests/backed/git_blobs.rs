@@ -976,7 +976,7 @@ fn symlinks_and_submodules_are_not_files_and_directories_carry_no_blob_id() {
     let listing = crate::gh_structure::Listing {
         owner: "octo",
         repo: "demo",
-        branch: "main",
+        commit_sha: "main",
         root: "",
         max_depth: 5,
     };

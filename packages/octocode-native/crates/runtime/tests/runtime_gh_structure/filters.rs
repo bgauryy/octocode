@@ -97,3 +97,68 @@ async fn exclude_and_test_code_keep_what_structure_search_keeps() {
     }
     runtime.close().await;
 }
+
+/// Follow the advertised repair rather than accepting a valid but empty query.
+#[tokio::test]
+async fn shallow_folder_repair_lists_verified_children_only() {
+    let workspace = Workspace::new();
+    let server = MockServer::builder().start().await;
+    mount_head_at_sha(&server).await;
+    GitRepository::new()
+        .file("src/lib/core.ts", "export {}")
+        .file("src/lib/core.test.ts", "test")
+        .file("src/other.ts", "other")
+        .mount_trees(&server, "a", "b", SHA)
+        .await;
+    let runtime = github(&workspace, &server);
+    let base = json!({"owner":"a","repo":"b","operation":"tree","path":"src",
+        "maxDepth":1,"testCode":"exclude","include":["src/lib/**"]});
+    for glob in ["src/lib/**", "lib/**", "/src/lib/**"] {
+        let mut row = base.clone();
+        row["include"] = json!([glob]);
+        let empty = call(&runtime, "ghStructure", row).await.expect("tree");
+        let data = row_data(&empty);
+        let repair = &data["related"][0]["input"]["queries"][0];
+        assert_eq!(repair["path"], "src/lib", "{data}");
+        assert_eq!(repair["ref"], SHA);
+        assert_eq!(repair["maxDepth"], 1);
+        assert_eq!(repair["testCode"], "exclude");
+        assert!(repair.get("include").is_none() && repair.get("materialize").is_none());
+        let next = call(&runtime, "ghStructure", repair.clone())
+            .await
+            .expect("pinned child");
+        assert_eq!(
+            listed(row_data(&next)),
+            BTreeSet::from(["src/lib/core.ts".to_owned()])
+        );
+    }
+    for glob in ["missing/**", "other.ts/**"] {
+        let mut row = base.clone();
+        row["include"] = json!([glob]);
+        let result = call(&runtime, "ghStructure", row).await.expect("tree");
+        assert!(
+            row_data(&result).get("related").is_none(),
+            "{}",
+            row_data(&result)
+        );
+    }
+    let mut folder = base.clone();
+    folder["include"] = json!(["lib/"]);
+    let result = call(&runtime, "ghStructure", folder).await.expect("folder");
+    assert!(
+        row_data(&result)["warnings"]
+            .to_string()
+            .contains("maxDepth"),
+        "{}",
+        row_data(&result)
+    );
+    for exclude in ["lib", "lib/core.ts"] {
+        let mut row = base.clone();
+        row["exclude"] = json!([exclude]);
+        let empty = call(&runtime, "ghStructure", row).await.expect("tree");
+        let data = row_data(&empty);
+        assert!(data.get("related").is_none(), "{data}");
+        assert!(data["hints"].is_array(), "{data}");
+    }
+    runtime.close().await;
+}

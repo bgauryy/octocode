@@ -1,5 +1,6 @@
 // Where safaridriver lives: OCTOCODE_SAFARIDRIVER_PATH (any OS, so a stand-in WebDriver server works anywhere), then
 // the macOS system locations.
+import { REMOTE_AUTOMATION_HELP } from './webdriver.mjs';
 import { existsSync } from 'node:fs';
 import { platform } from 'node:os';
 
@@ -10,7 +11,7 @@ const MAC_CANDIDATES = [
 ];
 
 export const safariNotFoundMessage = () =>
-  `Safari WebDriver needs macOS Safari: safaridriver ships with macOS (run 'safaridriver --enable' once in Terminal, or turn on Safari > Develop > Allow Remote Automation). On another OS, or for a different driver, set ${SAFARIDRIVER_PATH_ENV} to a W3C WebDriver executable that accepts -p <port>.`;
+  `Safari includes safaridriver on macOS. ${REMOTE_AUTOMATION_HELP} On another OS, or for a different driver, set ${SAFARIDRIVER_PATH_ENV} to a W3C WebDriver executable that accepts -p <port>.`;
 
 /** The safaridriver executable, or an error naming every place that was checked. */
 export function findSafariDriver(): string {

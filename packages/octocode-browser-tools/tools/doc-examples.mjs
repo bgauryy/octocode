@@ -1,7 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { z } from 'zod';
 import { spec, runCli } from '../dist/runtime.js';
 
 const { defineCommand, parseCommandInput } =
@@ -28,19 +27,16 @@ const native = (() => {
   const presentation = JSON.parse(readFileSync(presentationFile, 'utf8'));
   return new Map(
     (presentation.tools ?? []).map(tool => {
-      const inputJson = (tool.selection ?? tool).mcp.inputSchema;
-      return [
-        tool.name,
-        {
-          command: defineCommand({
-            name: tool.name,
-            description: tool.title ?? tool.name,
-            inputSchema: inputJson,
-            run: () => {},
-          }),
-          inputValidator: z.fromJSONSchema(inputJson),
-        },
-      ];
+      const command = defineCommand({
+        name: tool.name,
+        description: tool.title ?? tool.name,
+        inputSchema: (tool.selection ?? tool).mcp.inputSchema,
+        run: () => {},
+      });
+      // The examples supply complete JSON, not CLI flags. Validate with the
+      // command's JSON Schema engine without injecting flag defaults such as
+      // responseChars, which is forbidden alongside a continuation cursor.
+      return [tool.name, { ...command, flags: [] }];
     })
   );
 })();
@@ -152,15 +148,19 @@ export function shellWords(line) {
 
 function validateNative(name, input) {
   if (!native) return;
-  const entry = native.get(name);
-  if (!entry) throw Error(`Unknown native tool ${name}`);
-  entry.inputValidator.parse(input);
-  parseCommandInput(
-    entry.command,
-    entry.command.flags.some(flag => flag.property === 'input')
-      ? { input }
-      : input
-  );
+  const command = native.get(name);
+  if (!command) throw Error(`Unknown native tool ${name}`);
+  parseCommandInput(command, input);
+  // MCP tool inputSchema flattens top-level unions for provider compatibility;
+  // enforce the wire envelope rule: either `{cursor}` alone or `{queries, …}`.
+  if (!input || typeof input !== 'object' || Array.isArray(input))
+    throw Error(`${name}: request must be a JSON object`);
+  if ('cursor' in input) {
+    if (Object.keys(input).length !== 1)
+      throw Error(`${name}: a cursor request carries only cursor`);
+  } else if (!Array.isArray(input.queries)) {
+    throw Error(`${name}: request requires queries or cursor`);
+  }
 }
 
 function validateChrome(name, input) {

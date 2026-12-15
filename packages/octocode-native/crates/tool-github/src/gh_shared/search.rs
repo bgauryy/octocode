@@ -8,6 +8,40 @@ use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::query_row;
 use serde_json::{Value, json};
 
+/// Keep the largest fitting page, building each candidate only once.
+/// Try the whole request first: the last page saves its continuation,
+/// and a caller's limit may already fit. Always return at least one row
+/// when available, even if the response pager must split it.
+pub(crate) fn fit_rows<T>(
+    candidates: usize,
+    window: usize,
+    mut build: impl FnMut(usize) -> T,
+    measure: impl Fn(&T) -> usize,
+) -> T {
+    {
+        let full = build(candidates);
+        if candidates <= 1 || measure(&full) <= window {
+            return full;
+        }
+    }
+    let mut best = build(1);
+    if candidates == 2 || measure(&best) > window {
+        return best;
+    }
+    let (mut low, mut high) = (1, candidates - 1);
+    while low < high {
+        let middle = low + (high - low).div_ceil(2);
+        let page = build(middle);
+        if measure(&page) <= window {
+            best = page;
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    best
+}
+
 /// Results GitHub search reaches for one query, however many match.
 pub(crate) const SEARCH_RESULT_CAP: usize = octocode_github::SEARCH_RESULT_CAP;
 

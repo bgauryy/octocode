@@ -1,5 +1,7 @@
 // The graph query language over one data.json (pure functions; the server, the channel, this CLI and the offline
 // viewer's worker share it).
+//   evidence <file>                 measured file observations from attached traces, coverage and profiles
+//   overview [n|all]               coverage and ranked multi-file communities with their leading files
 //   search <text> [--files|--symbols] [--all] [--kind|--lang|--role|--path <v>] [--exported] [--param|--returns <type>]
 //          [--provider]   files and symbols: name matches first, then BM25F over their documents
 //   context <file|symbol...> [--tokens N] [--from K]   what surrounds them, by personalized PageRank, cut to a budget
@@ -39,6 +41,7 @@ import { nearest, readQuery } from './query-forgiving.ts';
 import { hopsText, reach, why, type Hop } from './query-reach.ts';
 import { hubs } from './query-hubs.ts';
 import { bundle } from './bundle.ts';
+import { evidence } from './query-evidence.ts';
 import { hot } from './profile.ts';
 import { formatBytes, grouped, isGroupRow } from './query-group.ts';
 import type { NextCalls, Op, OpResult, QueryArgs, Row } from './query-ops.ts';
@@ -50,6 +53,8 @@ export type { QueryData } from './query-index.ts';
 export type { OpResult, Row } from './query-ops.ts';
 
 export const OPS: Record<string, Op> = {
+  overview: ops.overview,
+  evidence,
   search,
   about,
   context,
@@ -75,7 +80,7 @@ export const OPS: Record<string, Op> = {
   hot,
 };
 export const HINT =
-  'search <text> [--files|--symbols] [--all] [--kind|--lang|--role|--path <value>] [--exported] [--param|--returns <type>] [--unsigned] [--provider] · about <file|symbol> · context <file|symbol...> [--tokens N] [--from K] · critical functions|points [n|all] · critical path [<file>] [--up] · region <entry> <outcome> · files <file...> · impact <file...> [depth N] · deps|dependents <file...> [depth N] · path <a> <b> [--hops] [--avoid <file|dir>...] · cycle [<file>] · order <file> · trace <file|file#symbol> <pattern> · community <file|id> · callers|callees <file#symbol|name> · top <metric> [n|all] · links [<file>] [--unresolved|--stale] [--rule md-link|md-path|md-cite|md-symbol|manifest|tsconfig|contract|md-contract|agent] · reach <entry...> [--eager] [--forbid <file|dir|pkg:name>...] · why <entry> <file|pkg:name> [--eager] · hubs [n|all] [<dir>] · hubs <file> · path <a> <b> --all [n] · bundle [<output>] [--diff] · hot [files|functions] [n|all] [--from <file>] [--heap] · --runtime · --eager · --count · --group dir|dir:N|chunk|package|depth · --tests · --imports · --weak';
+  'overview [n|all] · evidence <file> · search <text> [--files|--symbols] [--all] [--kind|--lang|--role|--path <value>] [--exported] [--param|--returns <type>] [--unsigned] [--provider] · about <file|symbol> · context <file|symbol...> [--tokens N] [--from K] · critical functions|points [n|all] · critical path [<file>] [--up] · region <entry> <outcome> · files <file...> · impact <file...> [depth N] · deps|dependents <file...> [depth N] · path <a> <b> [--hops] [--avoid <file|dir>...] · cycle [<file>] · order <file> · trace <file|file#symbol> <pattern> · community <file|id> · callers|callees <file#symbol|name> · top <metric> [n|all] · links [<file>] [--unresolved|--stale] [--rule md-link|md-path|md-cite|md-symbol|manifest|tsconfig|contract|md-contract|agent] · reach <entry...> [--eager] [--forbid <file|dir|pkg:name>...] · why <entry> <file|pkg:name> [--eager] · hubs [n|all] [<dir>] · hubs <file> · path <a> <b> --all [n] · bundle [<output>] [--diff] · hot [files|functions|paths] [n|all] [--from <file>] [--cpu|--heap] [--workload NAME] · --runtime · --eager · --count · --group dir|dir:N|chunk|package|depth · --tests · --imports · --weak';
 
 const SPACE = /\s/;
 
@@ -203,6 +208,7 @@ function candidateRows(tokens: string[], error: QueryError): Candidate[] {
 
 /** What the answer covers: the export root, its snapshot and the coverage it recorded. */
 export interface QueryScope {
+  scopes?: string[];
   root: string | null;
   snapshot: string | null;
   isPartial: boolean | null;
@@ -241,6 +247,7 @@ export function runQuery(D: QueryData, text: unknown): QueryResult {
   const q = textOf(text).trim();
   const coverage = D.coverage ?? D.snapshot;
   const scope: QueryScope = {
+    ...(D.coverage?.scopes && { scopes: D.coverage.scopes }),
     root: D.section ?? null,
     snapshot: D.snapshot?.id ?? null,
     isPartial: coverage?.isPartial ?? null,
@@ -376,7 +383,9 @@ export function runQuery(D: QueryData, text: unknown): QueryResult {
     if (!(error instanceof QueryError)) throw error;
     // An unknown name nothing contains may be misspelled: one near name is read in its place, several are offered.
     const near =
-      !error.candidates.length && error.arg ? nearNames(D, error.arg) : [];
+      op !== 'evidence' && !error.candidates.length && error.arg
+        ? nearNames(D, error.arg)
+        : [];
     if (near.length === 1 && error.arg) {
       const words = tokens.map(t => (t === error.arg ? near[0] : t));
       try {
@@ -471,6 +480,7 @@ function rowLine(r: Row) {
     : null;
   const tags = [
     r.role ?? null,
+    r.relation && typeof r.query === 'string' ? `→ ${r.query}` : null,
     r.component != null ? `group ${r.component + 1}` : null,
     r.depth != null ? `d${r.depth}` : null,
     r.rank != null ? `#${r.rank}` : null,
@@ -491,6 +501,9 @@ function rowLine(r: Row) {
       ? `${r.callers} caller${r.callers === 1 ? '' : 's'} in ${r.callerFiles ?? '?'} file${r.callerFiles === 1 ? '' : 's'}, ${r.transitiveCallers ?? '?'} transitive`
       : null,
     r.parts ? `cuts off ${r.value}, parts ${r.parts.join('/')}` : null,
+    r.nextCall
+      ? `→ ${r.nextCall.target}  ${r.nextCall.via} ${r.nextCall.confidence}${r.nextCall.lines.length ? ` at ${r.nextCall.lines.join(',')}` : ''}`
+      : null,
     r.fromEntry != null
       ? `${r.mustPass ? 'must pass  ' : ''}+${r.fromEntry}/−${r.toOutcome}`
       : null,
@@ -498,7 +511,7 @@ function rowLine(r: Row) {
     r.bytes !== undefined ? formatBytes(r.bytes as number | null) : null,
     typeof r.cost === 'string' ? r.cost : null,
     typeof r.importers === 'number'
-      ? `${r.importers} importer${r.importers === 1 ? '' : 's'} × ${r.closureBytes != null ? `${formatBytes(Number(r.closureBytes))} (${String(r.closureFiles)} files) = ${formatBytes(Number(r.value))} loaded across importers` : `${String(r.closureFiles)} files (sizes missing)`}`
+      ? `${r.importers} importer${r.importers === 1 ? '' : 's'} × ${r.closureBytes != null ? `${formatBytes(Number(r.closureBytes))} (${String(r.closureFiles)} files) = ${formatBytes(Number(r.value))} modeled across importers` : `${String(r.closureFiles)} files (sizes missing)`}`
       : null,
     typeof r.verdict === 'string' ? r.verdict : null,
     Array.isArray(r.names) && r.names.length
@@ -641,13 +654,15 @@ export function formatResult(r: QueryResult) {
     lines.unshift(`read as: ${r.readAs.query}  (${r.readAs.notes.join('; ')})`);
   if (r.scope?.isPartial)
     lines.push(
-      `Partial graph coverage. ${r.scope.partialReasons.join(', ')}`.trim()
+      `Partial graph coverage. ${r.scope.partialReasons.join(', ')}${r.scope.scopes ? ` in ${r.scope.scopes.join(', ')}` : ''}`.trim()
     );
   if (r.lspStatus === 'pending') lines.push('LSP confirmation pending.');
   const freshness = r.freshness as { status?: string } | undefined;
   if (freshness?.status === 'unverified')
     lines.push(
-      'Source freshness unverified; refresh before relying on current code.'
+      r.scope?.revision
+        ? 'Saved observations apply to the recorded revision. Source freshness is unverified.'
+        : 'Source freshness unverified; refresh before relying on current code.'
     );
   if (freshness?.status === 'stale')
     lines.push(
@@ -659,10 +674,15 @@ export function formatResult(r: QueryResult) {
     lines.push(
       `read: octocode-mcp localFetch '${JSON.stringify(next.read.input)}'`
     );
+  if (next?.countercheck)
+    lines.push(`Check for a bypass: ${next.countercheck}`);
   if (next?.confirm)
     lines.push(
+      'Confirm against current source. References may be registrations. Check the binding before counting a call.',
       `confirm: octocode-mcp lspSearch '${JSON.stringify(next.confirm.input)}'`
     );
+  if (next?.importers)
+    lines.push(`importers (file leads only): ${next.importers}`);
   if (next?.query) lines.push(`more: ${next.query}`);
   if (r.pagination) {
     // A delivery page can contain only nodes, edges or operation-specific metadata. Print each evidence value

@@ -20,8 +20,8 @@ Ask about services only when a relevant product decision remains open. Skip excl
 
 ## Approve
 
-Use the [requirements readiness check](requirements.md#ready-and-complete). Show the PRD and any split documents, then summarize outcomes, chosen base, design, commands, effects and unresolved questions. Reuse authorization already covering this scope, including instructions to implement once the plan is concrete.
+Use the [requirements readiness check](requirements.md#ready-and-complete). Show the PRD and any split documents, then summarize outcomes, chosen base, design, commands, effects and unresolved questions. Reuse authorization already covering this scope, including a request to build or implement the project.
 
-If approval is still missing, offer approval or a targeted correction to product/design/stack. Follow the host's option limit; do not require all correction categories in one question. Record approval in the PRD and mark it `Accepted`; project creation begins only when authorized.
+If approval is still missing, offer approval or a targeted correction to product/design/stack. Follow the host's option limit; do not require all correction categories in one question. Record the authorized scope in the PRD and mark it `Accepted`; project creation begins when authorized.
 
 A correction reopens its dependent decisions and checks. Update their owner sections, rerun only affected research and seek approval only for changed scope/effects not already covered. A new document layout alone needs no renewed approval.

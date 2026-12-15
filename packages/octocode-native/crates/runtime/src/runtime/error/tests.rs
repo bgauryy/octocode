@@ -224,3 +224,24 @@ fn errors_are_secret_scrubbed_in_envelope_and_text() {
         assert!(printed.contains("[REDACTED-"), "{printed}");
     }
 }
+
+#[test]
+fn mcp_formats_only_the_safe_envelope_and_only_for_live_requests() {
+    for code in [ErrorCode::Cancelled, ErrorCode::Closed] {
+        let ended = mcp_rejection("localFetch", RuntimeError::new(code, "gone"), |_| {
+            panic!("a closed request must not render")
+        });
+        assert_eq!(ended.unwrap_err().code, code);
+    }
+    for tool in ["localFetch", "ghGetFileContent"] {
+        let error = invalid(tool, json!({"queries":[{}]}));
+        let expected = tool_error_result(tool, &error);
+        let answer = mcp_rejection(tool, error, |envelope| {
+            assert_eq!(envelope, &expected.envelope);
+            String::from("rendered")
+        })
+        .unwrap();
+        assert!(answer.is_error);
+        assert_eq!(answer.text, "rendered");
+    }
+}

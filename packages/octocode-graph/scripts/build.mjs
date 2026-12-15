@@ -94,6 +94,10 @@ if (!check) {
     };
     const node = build({
       ...common,
+      // Bundle the private workspace. Published commands need no sibling checkout.
+      alias: {
+        '@octocodeai/mcp-to-cli': join(root, '../mcp-to-cli/src/index.ts'),
+      },
       platform: 'node',
       target: 'node24',
       entryPoints: {

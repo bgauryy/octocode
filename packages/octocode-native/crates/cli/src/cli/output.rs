@@ -44,23 +44,28 @@ impl Printed {
     pub(super) fn finish(
         tool: &str,
         result: Result<ToolOutcome, RuntimeError>,
-        json_out: bool,
+        mode: impl Into<super::OutputMode>,
         query: &Value,
         cwd: Option<&std::path::Path>,
     ) -> Self {
+        let mode = mode.into();
+        let json_out = mode.json;
         match result {
-            Ok(outcome) => {
-                let structured = &outcome.structured_content;
+            Ok(mut outcome) => {
+                let exit = exit_code(outcome.exit_class());
+                if mode.lean && outcome.failure.is_none() && !outcome.is_error() {
+                    super::lean::project(
+                        tool,
+                        query,
+                        outcome.continued.as_ref(),
+                        &mut outcome.structured_content,
+                    );
+                }
                 let query = outcome.continued.as_ref().unwrap_or(query);
-                let mut printed = Self::reply(
-                    tool,
-                    structured,
-                    exit_code(outcome.exit_class()),
-                    json_out,
-                    query,
-                    cwd,
-                    || wire_json(structured),
-                );
+                let structured = &outcome.structured_content;
+                let mut printed = Self::reply(tool, structured, exit, json_out, query, cwd, || {
+                    wire_json(structured)
+                });
                 if printed.json {
                     printed.continued.clone_from(&outcome.continued);
                 }

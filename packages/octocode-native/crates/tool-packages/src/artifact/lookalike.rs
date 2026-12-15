@@ -15,7 +15,7 @@ use super::{ArtifactError, ArtifactProviderContext, ResolvedNpmRegistry};
 use futures_util::future::try_join_all;
 use octocode_contract_types::ArtifactType;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// npm's bulk downloads API answers at most this many names in one request
 /// (<https://github.com/npm/registry/blob/main/docs/download-counts.md>).
@@ -91,8 +91,8 @@ pub async fn near_names(
     }
 }
 
-/// The name a crate is known by: crates.io matches names case-insensitively
-/// and with `-` and `_` alike.
+/// Registration identity excludes edits that can only name the original crate.
+/// The bulk lookup itself needs the exact spelling of each other candidate.
 fn crate_identity(name: &str) -> String {
     name.to_ascii_lowercase().replace('_', "-")
 }
@@ -116,6 +116,7 @@ fn near(name: &str, mut counts: BTreeMap<String, u64>, measure: &'static str) ->
 pub(crate) fn edits(name: &str, separators: &[char], identity: fn(&str) -> String) -> Vec<String> {
     let chars = name.chars().collect::<Vec<_>>();
     let own = identity(name);
+    let mut seen = HashSet::new();
     let mut out: Vec<String> = Vec::new();
     let mut push = |candidate: Vec<char>| {
         let text = candidate.iter().collect::<String>();
@@ -125,7 +126,7 @@ pub(crate) fn edits(name: &str, separators: &[char], identity: fn(&str) -> Strin
             .is_some_and(|(first, last)| {
                 first.is_ascii_alphanumeric() && last.is_ascii_alphanumeric()
             });
-        if bounded && identity(&text) != own && !out.contains(&text) {
+        if bounded && identity(&text) != own && seen.insert(text.clone()) {
             out.push(text);
         }
     };
@@ -174,15 +175,15 @@ async fn npm_counts(
     candidates: &[String],
     client: &RegistryClient<'_>,
 ) -> Result<BTreeMap<String, u64>, ArtifactError> {
-    let names = std::iter::once(name.to_owned())
-        .chain(candidates.iter().cloned())
+    let names = std::iter::once(name)
+        .chain(candidates.iter().map(String::as_str))
         .collect::<Vec<_>>();
     if names.len() < 2 {
         return Ok(BTreeMap::new());
     }
     let mut chunks = names
         .chunks(NPM_BULK_NAMES)
-        .map(<[String]>::to_vec)
+        .map(<[&str]>::to_vec)
         .collect::<Vec<_>>();
     if let [.., before, last] = chunks.as_mut_slice()
         && last.len() == 1
@@ -220,15 +221,16 @@ async fn crates_counts(
     candidates: &[String],
     client: &RegistryClient<'_>,
 ) -> Result<BTreeMap<String, u64>, ArtifactError> {
-    let names = std::iter::once(name.to_owned())
-        .chain(candidates.iter().cloned())
+    let names = std::iter::once(name)
+        .chain(candidates.iter().map(String::as_str))
         .collect::<Vec<_>>();
     let reads = names.chunks(CRATES_PAGE).map(|chunk| async move {
         let mut params = vec![("per_page", Some(CRATES_PAGE.to_string()))];
-        params.extend(chunk.iter().map(|name| ("ids[]", Some(name.clone()))));
+        params.extend(chunk.iter().map(|name| ("ids[]", Some((*name).to_owned()))));
         let url = endpoint("https://crates.io/api/v1/crates", &params)?;
         let answer = client.counts(ArtifactType::Crates, url).await?;
         let mut counts = BTreeMap::new();
+        let requested = chunk.iter().copied().collect::<HashSet<_>>();
         let listed = answer
             .as_ref()
             .and_then(|answer| answer.get("crates"))
@@ -240,16 +242,13 @@ async fn crates_counts(
                 .get("name")
                 .or_else(|| row.get("id"))
                 .and_then(Value::as_str);
-            // The name the request spelled: crates.io answers by identity.
-            let asked = found.and_then(|found| {
-                chunk
-                    .iter()
-                    .find(|asked| crate_identity(asked) == crate_identity(found))
-            });
+            // ids[] uses exact names. The registered spelling is what a
+            // caller needs to look up the result again.
+            let asked = found.filter(|name| requested.contains(name));
             if let (Some(asked), Some(downloads)) =
                 (asked, row.get("recent_downloads").and_then(Value::as_u64))
             {
-                counts.insert(asked.clone(), downloads);
+                counts.insert(asked.to_owned(), downloads);
             }
         }
         Ok::<_, ArtifactError>(counts)

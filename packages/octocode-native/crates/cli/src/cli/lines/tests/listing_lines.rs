@@ -836,33 +836,30 @@ fn entry_lines(lines: &Lines) -> (Option<&str>, Vec<&str>) {
 /// the result spells it, from the root the lines state (`listed` when they
 /// state none), so the printed root, `/` and the line are the entry's path
 /// from `listed`'s parent, and no line carries a prefix (`./`) the row does
-/// not have. Both text forms print the same entries.
+/// not have.
 fn assert_one_line_each(tool: ToolId, query: &Value, data: Value, rows: &[&str], listed: &str) {
     let structured = listing_of(json!(rows), data);
-    let terminal = render(tool, &structured, query, None).expect("terminal");
-    let mcp = render_as(tool, &structured, query, None, Form::MCP).expect("mcp");
+    let text = render(tool, &structured, query, None).expect("terminal");
     let join = |dir: &str, entry: &str| match dir {
         "" | "." => entry.to_owned(),
         dir => format!("{dir}/{entry}"),
     };
-    for text in [&terminal, &mcp] {
-        let (root, entries) = entry_lines(text);
-        assert_eq!(entries.len(), rows.len(), "one line a row: {}", text.out);
-        for (line, row) in entries.iter().zip(rows) {
-            assert_eq!(
-                join(root.unwrap_or_default(), line),
-                join(listed, row),
-                "{}",
-                text.out
-            );
-            assert!(!line.starts_with("./"), "no prefix of its own: {line}");
-        }
-        // A root is stated only where it shortens the lines, and lies at or
-        // under the listed path.
-        if let Some(root) = root {
-            assert!(rows.len() > 1, "{}", text.out);
-            assert!(join(root, "").starts_with(&join(listed, "")), "{root}");
-        }
+    let (root, entries) = entry_lines(&text);
+    assert_eq!(entries.len(), rows.len(), "one line a row: {}", text.out);
+    for (line, row) in entries.iter().zip(rows) {
+        assert_eq!(
+            join(root.unwrap_or_default(), line),
+            join(listed, row),
+            "{}",
+            text.out
+        );
+        assert!(!line.starts_with("./"), "no prefix of its own: {line}");
+    }
+    // A root is stated only where it shortens the lines, and lies at or
+    // under the listed path.
+    if let Some(root) = root {
+        assert!(rows.len() > 1, "{}", text.out);
+        assert!(join(root, "").starts_with(&join(listed, "")), "{root}");
     }
 }
 
@@ -961,6 +958,50 @@ fn a_ranked_local_listing_prints_one_line_per_row_under_one_root() {
     for (line, row) in entries.iter().zip(outside) {
         assert_eq!(format!("{root}/{line}"), format!("/clones/o/r/{row}"));
     }
+}
+
+/// Consecutive flat directory rows of one directory beside groups share one
+/// heading, and a row of another directory or any other line ends it: every
+/// row still recovers its path from the heading above it.
+#[test]
+fn consecutive_flat_directory_rows_of_one_directory_share_a_heading() {
+    let query = json!({"queries": [{"operation": "tree", "owner": "o", "repo": "r"}]});
+    let mixed = json!([
+        {"dir": "pkg", "files": ["a.rs (1)", "b.rs (2)"]},
+        "arch/",
+        "block/",
+        "README (3)",
+        "certs/",
+        "pkg/x/",
+        "pkg/y/",
+    ]);
+    let lines = render(
+        ToolId::GhStructure,
+        &listing_of(mixed, json!({"ref": "main"})),
+        &query,
+        None,
+    )
+    .expect("lines");
+    let (_, entries) = entry_lines(&lines);
+    assert_eq!(
+        entries,
+        [
+            "pkg/",
+            "  a.rs (1)",
+            "  b.rs (2)",
+            "./",
+            "  arch/",
+            "  block/",
+            "README (3)",
+            "./",
+            "  certs/",
+            "pkg/",
+            "  x/",
+            "  y/",
+        ],
+        "{}",
+        lines.out
+    );
 }
 
 /// A `ghStructure` page mixes groups with flat rows (a directory listing

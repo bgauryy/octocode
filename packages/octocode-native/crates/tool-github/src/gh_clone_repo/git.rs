@@ -191,7 +191,9 @@ fn no_local_refs(context: &GitContext<'_>, directory: &Path) -> Result<bool, Git
         None,
     )?;
     Ok(refs.stdout.lines().all(|name| {
-        name.starts_with("refs/remotes/origin/") || name.starts_with("refs/octocode/tags/")
+        name.starts_with(PINS_NAMESPACE)
+            || name.starts_with("refs/remotes/origin/")
+            || name.starts_with("refs/octocode/tags/")
     }))
 }
 
@@ -561,6 +563,9 @@ fn init_store(
     storage::mark_ready(store)
 }
 
+/// The refs a store keeps its fetched pins under, one per commit.
+const PINS_NAMESPACE: &str = "refs/octocode/pins/";
+
 /// What a row asks of its store ([`ensure_commit`]).
 #[derive(Clone, Copy)]
 struct Fetch<'a> {
@@ -575,8 +580,8 @@ struct Fetch<'a> {
 /// no credential-named blob in scope is stored. Returns the credential-named
 /// files in scope, which a checkout leaves out, and the tree's symlinks.
 ///
-/// One filtered fetch imports remote branches, tags and the exact pin. Later
-/// worktrees can resolve any of those commits without another history fetch.
+/// One filtered fetch imports the exact pin and its whole history. A later
+/// row pinning a commit the store lacks fetches it the first time.
 /// `None` when a store that existed before this call holds a credential-named
 /// blob in scope (the caller makes a clean one); a store `created` by this
 /// call can only have it from a remote that ignored the filter.
@@ -631,9 +636,8 @@ fn ensure_commit(
     Ok(Some(staged))
 }
 
-/// Fetch `commit` into `store`: one filtered fetch of the remote's branches,
-/// tags and the exact pin, with every commit and tree of their history and
-/// no blob. Every checkout is a partial one: blobs arrive only when a
+/// Fetch `commit` into `store`: one filtered fetch of the exact pin, with
+/// every commit and tree of its history and no blob. Every checkout is a partial one: blobs arrive only when a
 /// checkout needs them, so a credential-named file left out is never
 /// fetched. The fetch carries `--filter`, and a filtered fetch registers the
 /// remote as a promisor with that filter itself (`remote.origin.promisor`,
@@ -644,26 +648,24 @@ fn fetch_commit(
     repository_url: &str,
     commit: &str,
 ) -> Result<(), GitError> {
-    let mut fetch = scoped(
+    // The pin alone, with its whole ancestry: the remote's other branches
+    // and tags are not fetched. The pin is kept under its own ref, so the
+    // store never prunes it, and every row that pins another commit fetches
+    // that commit the first time ([`holds_commit`]).
+    let pin_ref = format!("{PINS_NAMESPACE}{commit}");
+    let fetch = scoped(
         store,
         &[
             "fetch",
             "--atomic",
-            "--prune",
             "--no-tags",
             "--filter",
             "blob:none",
             "--",
             "origin",
-            commit,
+            &format!("+{commit}:{pin_ref}"),
         ],
     );
-    // Separate managed tags from local tags: pruning a remote ref must
-    // never delete a tag the user created in a linked worktree.
-    fetch.extend([
-        "+refs/heads/*:refs/remotes/origin/*".into(),
-        "+refs/tags/*:refs/octocode/tags/*".into(),
-    ]);
     storage::begin_history_fetch(store)?;
     let fetched = run(
         context,

@@ -340,25 +340,14 @@ pub(in super::super) const ANCHOR_LINE_ERROR:
 /// shape, see `ops::diagnostic_items`) covers its one-based anchor `line`:
 /// the warning names the first such error and counts the rest. The context
 /// assessment attaches a diagnostic follow-up preserving the effective query.
-pub(in super::super) fn mark_anchor_line_errors(row: &mut Value, diagnostics: &Value, line: u32) {
-    if row.get("status").and_then(Value::as_str) != Some("empty") {
-        return;
-    }
-    let line = u64::from(line);
-    let errors = super::super::render::items(diagnostics)
-        .iter()
-        .filter(|item| item.get("severity").and_then(Value::as_str) == Some("error"))
-        .filter(|item| {
-            let start = item.get("line").and_then(Value::as_u64);
-            let end = super::super::locations::place_last_line(item);
-            matches!((start, end), (Some(start), Some(end)) if start <= line && line <= end)
-        })
-        .collect::<Vec<_>>();
-    let Some(first) = errors.first() else {
-        return;
-    };
+pub(in super::super) fn mark_anchor_line_errors(
+    row: &mut Value,
+    first: &Value,
+    line: u32,
+    additional: usize,
+) {
     // A diagnostic's first line is its claim; later lines are notes and
-    // stay in the full list behind `next.diagnostics`.
+    // stay in the full list behind the related diagnostic call.
     let message = first
         .get("message")
         .and_then(Value::as_str)
@@ -369,7 +358,7 @@ pub(in super::super) fn mark_anchor_line_errors(row: &mut Value, diagnostics: &V
         .and_then(Value::as_str)
         .map(|source| format!(" ({source})"))
         .unwrap_or_default();
-    let more = match errors.len() - 1 {
+    let more = match additional {
         0 => String::new(),
         1 => ", plus 1 more error".to_owned(),
         n => format!(", plus {n} more errors"),

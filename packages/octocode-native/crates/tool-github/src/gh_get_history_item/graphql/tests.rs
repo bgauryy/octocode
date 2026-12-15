@@ -193,6 +193,45 @@ fn undefined_selections(document: &str) -> Vec<String> {
     missing
 }
 
+/// `stats` beside any list section reads the same header a `stats`-only
+/// read does: the document selects every field the stats row is built from,
+/// whichever lists ride with it.
+#[test]
+fn stats_beside_a_list_section_selects_the_stats_header() {
+    const STATS_FIELDS: [&str; 15] = [
+        "isDraft",
+        "createdAt",
+        "updatedAt",
+        "closedAt",
+        "mergedBy",
+        "baseRefName",
+        "headRefName",
+        "additions",
+        "deletions",
+        "labels(",
+        "reviewThreads",
+        "comments { totalCount }",
+        "commitsCount",
+        "changedFiles",
+        " body",
+    ];
+    for list in ["files", "comments", "reviews", "commits"] {
+        let read = HistoryItemRequest::from_row(json!({
+            "operation": "pullRequest", "owner": "a", "repo": "b", "number": 1,
+            "sections": [list, "stats"]
+        }))
+        .expect("GitHub history test data should be valid");
+        let (document, _) = pull_request_document(&GraphqlWants::of(&read));
+        for field in STATS_FIELDS {
+            assert!(
+                document.contains(field),
+                "{list}+stats lacks {field}: {document}"
+            );
+        }
+        assert_eq!(undefined_selections(&document), Vec::<String>::new());
+    }
+}
+
 /// The outgoing documents select only fields and arguments GitHub's
 /// schema defines; an undefined field fails the whole request.
 #[test]
@@ -211,7 +250,7 @@ fn outgoing_documents_validate_against_the_github_schema() {
     assert_eq!(
         wants,
         GraphqlWants {
-            body: true,
+            sections: every.sections(),
             files: true,
             discussion: true,
             reviews: true,
@@ -222,7 +261,12 @@ fn outgoing_documents_validate_against_the_github_schema() {
     // The PR's own body is selected only when the read uses it.
     assert!(document.contains("totalCount } body "), "{document}");
     let (without_body, _) = pull_request_document(&GraphqlWants {
-        body: false,
+        sections: crate::gh_get_history_item::Sections::of([
+            Section::Files,
+            Section::Comments,
+            Section::Reviews,
+            Section::Commits,
+        ]),
         ..wants
     });
     assert!(

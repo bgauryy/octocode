@@ -79,13 +79,19 @@ pub(super) fn wanted(query: &GhSearchCodeQuery) -> Vec<&str> {
 /// (live 2026-12-04: `a OR b` answered as `a AND b`), so each is its own
 /// search beside every keyword ([`scopes`]).
 pub(super) fn alternatives(query: &GhSearchCodeQuery) -> Vec<&str> {
-    query
+    let mut unique = Vec::new();
+    for term in query
         .match_string
         .iter()
         .flat_map(|terms| terms.iter())
         .map(|term| term.as_str())
         .filter(|term| !term.trim().is_empty())
-        .collect()
+    {
+        if !unique.contains(&term) {
+            unique.push(term);
+        }
+    }
+    unique
 }
 
 /// How a page is asked of GitHub.
@@ -115,7 +121,11 @@ pub(super) fn scopes(query: &GhSearchCodeQuery, ask: Ask) -> Vec<(Option<&str>, 
         _ => vec![None],
     };
     let alternatives = alternatives(query);
-    let by_alternative: Vec<Option<&str>> = if alternatives.is_empty() {
+    // A AND (A OR B) is A. Retain the alternatives in the line
+    // matcher so a hit still shows B beside the required evidence.
+    let implied =
+        !alternatives.is_empty() && wanted(query).iter().any(|term| alternatives.contains(term));
+    let by_alternative: Vec<Option<&str>> = if alternatives.is_empty() || implied {
         vec![None]
     } else {
         alternatives.into_iter().map(Some).collect()

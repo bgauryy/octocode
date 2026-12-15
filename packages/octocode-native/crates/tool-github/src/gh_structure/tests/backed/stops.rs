@@ -22,7 +22,7 @@ async fn stopped_tree_reads_preserve_timeout_and_cancellation() {
     let listing = Listing {
         owner: "a",
         repo: "b",
-        branch: TREE_SHA,
+        commit_sha: TREE_SHA,
         root: "",
         max_depth: 2,
     };
@@ -52,7 +52,7 @@ async fn cancelled_child_directory_does_not_return_partial_success() {
     let listing = Listing {
         owner: "a",
         repo: "b",
-        branch: TREE_SHA,
+        commit_sha: TREE_SHA,
         root: "",
         max_depth: 2,
     };

@@ -177,8 +177,8 @@ impl Scope {
     /// The files the answer does not cover that lie outside the anchor
     /// declaration's reach: the scanned ones that spell the name (`files`),
     /// and apart from them every listed one a bounded scan left unread
-    /// (`unsearched`, [`Self::text_files_in_reach`]), with that reach as a
-    /// reader checks it; `None` when there are none or no bound is known.
+    /// (`unsearched`, [`Self::text_files_in_reach`]); `None` when there are
+    /// none or no bound is known.
     pub(in super::super) fn out_of_reach(&self, symbol: &str) -> Option<OutOfReach> {
         let files = self
             .unanswered(symbol)?
@@ -186,12 +186,9 @@ impl Scope {
             .filter(|file| self.code_use(symbol, file) == Use::OutOfReach)
             .count();
         let unsearched = self.unsearched(symbol);
-        let reach = self.reach_of(symbol, &|| false)?;
-        (files + unsearched > 0).then(|| OutOfReach {
-            files,
-            unsearched,
-            bound: reach.describe(&self.root),
-        })
+        // No bound known: nothing is out of reach.
+        self.reach_of(symbol, &|| false)?;
+        (files + unsearched > 0).then_some(OutOfReach { files, unsearched })
     }
 
     /// The listed files the bounded scan of `symbol` left unread; empty for
@@ -417,8 +414,6 @@ pub(in super::super) struct OutOfReach {
     /// Listed files a bounded scan did not read: outside the reach, so
     /// unread, and counted apart from `files`.
     pub(in super::super) unsearched: usize,
-    /// The reach as a reader checks it (`pub(super) reaches only module …`).
-    pub(in super::super) bound: String,
 }
 
 fn classify(

@@ -1,7 +1,7 @@
 //! One window over a file page's patch stream: where it ends and the
 //! rows it shows.
 use crate::gh_get_history_item::inventory::{
-    WITHHELD, file_metadata, missing_patch_reason, source_readable_without_patch,
+    WITHHELD, file_metadata, missing_patch_reason, patch_gap, source_readable_without_patch,
 };
 use crate::gh_get_history_item::util::{clean_char_cut, str_at};
 use octocode_runtime_base::response::result::remove_nulls;
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 /// One window over a file page's patch stream.
 pub(super) struct PatchStream<'a> {
-    pub(super) views: &'a [Option<String>],
+    pub(super) views: Vec<Option<String>>,
     /// The earlier file each repeated view names (`samePatchAs`).
     pub(super) same_as: &'a [Option<usize>],
     /// Whole-patch sizes of `matchString` views narrowed to hit hunks.
@@ -32,7 +32,7 @@ impl PatchStream<'_> {
         reason = "one caller destructures the three parts of a window together"
     )]
     pub(super) fn rows(
-        &self,
+        self,
         files: &[Value],
     ) -> (Vec<Value>, Vec<String>, Vec<(String, Vec<(usize, usize)>)>) {
         let (offset, end) = (self.offset, self.end);
@@ -43,6 +43,7 @@ impl PatchStream<'_> {
         for (i, (file, view)) in files.iter().zip(self.views).enumerate() {
             let (start, len) = (self.starts[i], self.lengths[i]);
             let mut row = file_metadata(file);
+            let mut starts_view = true;
             match view {
                 // Binary or oversized files have no patch: nothing to window, so
                 // they are reported once, on the first window.
@@ -86,28 +87,17 @@ impl PatchStream<'_> {
                     if local_end <= local_start {
                         continue;
                     }
-                    if let Some(full) = self.narrowed[i] {
-                        row["fullPatchChars"] = json!(full);
-                    }
-                    // Every hit of the file, on the window that starts its
-                    // patch: a cut window still tells its reader how many
-                    // hits the walk holds, and a continuing one restates none.
-                    if let Some(hits) = self.hits[i].as_ref().filter(|_| local_start == 0) {
-                        row["matchCount"] = json!(hits.len());
-                    }
-                    if local_start == 0 && !self.clipped[i].is_empty() {
-                        row["contextClipped"] = json!(true);
-                        clipped.push((
-                            str_at(file, "/filename").unwrap_or("").to_owned(),
-                            self.clipped[i].clone(),
-                        ));
-                    }
-                    let text = view
-                        .chars()
-                        .skip(local_start)
-                        .take(local_end - local_start)
-                        .collect::<String>();
-                    row["patch"] = json!(text);
+                    starts_view = local_start == 0;
+                    // The common whole-file case already owns the exact
+                    // UTF-8 buffer. Only cut windows need a new allocation.
+                    row["patch"] = Value::String(if local_start == 0 && local_end == len {
+                        view
+                    } else {
+                        view.chars()
+                            .skip(local_start)
+                            .take(local_end - local_start)
+                            .collect()
+                    });
                     let cut = local_end < len;
                     if cut || local_start > 0 {
                         // Per-file coordinates only, without a window's
@@ -122,6 +112,29 @@ impl PatchStream<'_> {
                             )
                             .to_value();
                     }
+                }
+            }
+            // Only the text is shared. Equal excerpts can have different
+            // full lengths and each file needs its own recovery windows.
+            if let Some(full) = self.narrowed[i] {
+                row["fullPatchChars"] = json!(full);
+            }
+            if starts_view && let Some(reason) = patch_gap(file) {
+                mark_patchless(&mut row, file, reason);
+            }
+            if starts_view {
+                // Every hit of the file, on the window that starts its
+                // patch: a cut window still tells its reader how many
+                // hits the walk holds, and a continuing one restates none.
+                if let Some(hits) = &self.hits[i] {
+                    row["matchCount"] = json!(hits.len());
+                }
+                if !self.clipped[i].is_empty() {
+                    row["contextClipped"] = json!(true);
+                    clipped.push((
+                        str_at(file, "/filename").unwrap_or("").to_owned(),
+                        self.clipped[i].clone(),
+                    ));
                 }
             }
             remove_nulls(&mut row);

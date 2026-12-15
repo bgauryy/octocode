@@ -301,3 +301,40 @@ fn the_unread_whole_count_note_is_one_short_sentence() {
         "{note}"
     );
 }
+
+/// The fit lists the most rows whose page fits: a page that holds every
+/// row left is one page, else the largest that fits beside its next
+/// call, at least one.
+#[test]
+fn a_fit_lists_the_most_rows_that_fit() {
+    // Each row costs 10 chars, the page 100 more, the next call 50 more.
+    let fit = |candidates, rest, window| {
+        search::fit_rows(
+            candidates,
+            window,
+            |shown| shown,
+            |&shown| 100 + 10 * shown + if shown < rest { 50 } else { 0 },
+        )
+    };
+    assert_eq!(fit(40, 40, 500), 40);
+    assert_eq!(fit(40, 40, 499), 34);
+    assert_eq!(fit(20, 100, 10_000), 20);
+    assert_eq!(fit(5, 5, 10), 1);
+    assert_eq!(fit(0, 0, 10), 0);
+}
+
+#[test]
+fn a_fitting_limit_builds_only_the_requested_page() {
+    let mut builds = Vec::new();
+    let shown = search::fit_rows(
+        20,
+        10_000,
+        |shown| {
+            builds.push(shown);
+            shown
+        },
+        |shown| shown * 10,
+    );
+    assert_eq!(shown, 20);
+    assert_eq!(builds, [20]);
+}

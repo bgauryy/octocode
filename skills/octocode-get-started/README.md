@@ -100,7 +100,7 @@ Add `--scope workspace` to `install` for a project entry where the client suppor
   "mcpServers": {
     "octocode": {
       "command": "npx",
-      "args": ["-y", "octocode-mcp"],
+      "args": ["-y", "@octocodeai/octocode-mcp"],
       "env": {"OCTOCODE_ENABLE_LOCAL": "true"}
     }
   }

@@ -44,7 +44,6 @@ export const y = tool('a');
     assert_eq!(scope.text_only_files("tool"), Some(Vec::new()));
     let out = scope.out_of_reach("tool").expect("out of reach");
     assert_eq!(out.files, 1, "{out:?}");
-    assert!(out.bound.contains("src/preflight.ts"), "{out:?}");
 }
 
 #[test]

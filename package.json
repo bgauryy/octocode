@@ -23,6 +23,7 @@
     "packages/*",
     "skills/common",
     "skills/octocode-brainstorming",
+    "skills/octocode-hypothesis",
     "skills/octocode-scraping"
   ],
   "resolutions": {

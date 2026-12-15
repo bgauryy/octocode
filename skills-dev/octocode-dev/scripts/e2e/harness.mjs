@@ -8,6 +8,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { isDeepStrictEqual } from 'node:util';
 import { directToolOutputSchema } from '@octocodeai/config/schema';
+import { evidence } from './mcp-evidence.mjs';
 import { walk } from '../walk.mjs';
 import { ROOT } from '../lib/workspaces.mjs';
 
@@ -44,7 +45,7 @@ export function differences(a, b, at = '', out = [], limit = 8) {
 
 /** The first row's data of a reply (or the reply itself when it is a top-level refusal). */
 export const data = reply =>
-  reply?.results?.[0]?.data ?? reply?.results?.[0] ?? reply;
+  reply?.data ?? reply?.results?.[0]?.data ?? reply?.results?.[0] ?? reply;
 /** Every row's data. */
 export const rows = reply => (reply?.results ?? []).map(row => row.data ?? row);
 /** A reply's error text at either level, or undefined. */
@@ -289,6 +290,7 @@ export class Run {
     } catch {
       reply = { unparsed: text.slice(0, 2000) };
     }
+    if (message.result) reply = evidence(tool, reply, input);
     // Protocol errors are outside the tool output contract.
     if (
       message.result &&

@@ -117,37 +117,68 @@ fn failing(job: &Value) -> bool {
                 .any(|step| step.get("conclusion").and_then(Value::as_str) == Some("failure")))
 }
 
-/// Every job of the run's latest attempt, failed ones first, each group in
-/// GitHub's order, and GitHub's count of them.
-async fn all_jobs(
+/// Failures are stable in provider order. Later failures can only push a
+/// passing job farther back, so retain just the passing prefix that could
+/// still reach this page. Never allocate from a caller-supplied offset.
+async fn job_page(
     source: &Source<'_>,
     q: &GhGetHistoryItemQueryWorkflowRun,
     context: &RequestContext,
-) -> Result<(Vec<Value>, usize), ProviderError> {
-    let per = octocode_github::MAX_PER_PAGE;
-    let (mut listed, mut total, mut page) = (Vec::new(), None, 1);
+    first: usize,
+    per: usize,
+) -> Result<(Vec<Value>, usize, bool), ProviderError> {
+    let end = first.saturating_add(per);
+    let (mut rows, mut rest) = (Vec::new(), Vec::new());
+    let (mut seen, mut failures) = (0usize, 0usize);
+    let (mut total, mut page) = (None, 1);
     loop {
         let batch = source
             .workflow_jobs(
                 (q.owner.as_str(), q.repo.as_str()),
                 q.run_id.get(),
                 page,
-                per,
+                octocode_github::MAX_PER_PAGE,
                 context,
             )
             .await?;
         total = total.or(batch.total_count);
         let more = batch.has_more && !batch.items.is_empty();
-        listed.extend(batch.items);
+        seen = seen.saturating_add(batch.items.len());
+        for job in batch.items {
+            if failures >= end {
+                break;
+            }
+            if failing(&job) {
+                if failures >= first {
+                    rows.push(job_row(job, Some(q)));
+                }
+                failures += 1;
+                // One new failure can displace only the last passing job.
+                if rest.len() > end - failures {
+                    rest.pop();
+                }
+            } else if rest.len() < end - failures {
+                rest.push(job);
+            }
+        }
         if !more {
             break;
         }
+        // Stop only when failures fill the requested window and the count agrees
+        // with GitHub's next link. Otherwise finish the walk for the total.
+        if failures == end
+            && let Some(count) = total.filter(|count| *count > seen)
+        {
+            return Ok((rows, count, true));
+        }
         page += 1;
     }
-    let (mut failed, rest): (Vec<_>, Vec<_>) = listed.into_iter().partition(failing);
-    failed.extend(rest);
-    let total = total.unwrap_or(failed.len()).max(failed.len());
-    Ok((failed, total))
+    rows.extend(
+        rest.into_iter()
+            .skip(first.saturating_sub(failures))
+            .map(|job| job_row(job, None)),
+    );
+    Ok((rows, total.unwrap_or(seen).max(seen), seen > end))
 }
 
 /// One page of the run's jobs, failed ones first, each with its steps; each
@@ -168,31 +199,15 @@ async fn jobs(
             octocode_engine::num::saturating_usize(size.get())
         })
         .clamp(1, octocode_github::MAX_PER_PAGE);
-    let (all, total) = all_jobs(source, q, context).await?;
     let first = page.saturating_sub(1).saturating_mul(per);
-    let shown = all.iter().skip(first).take(per).collect::<Vec<_>>();
-    let has_more = first.saturating_add(shown.len()) < all.len();
-    let mut rows = Vec::with_capacity(shown.len());
-    for job in &shown {
-        let mut row = job_row(job);
-        if failing(job)
-            && let Some(id) = job.get("id").and_then(Value::as_u64)
-        {
-            octocode_runtime_base::response::collection::relocate_walk(
-                &mut row,
-                ToolId::GhGetHistoryItem,
-                "log",
-                Continuation::continued(ToolId::GhGetHistoryItem, log_read(q, id, None)).build(),
-            );
-        }
-        rows.push(row);
-    }
+    let (rows, total, has_more) = job_page(source, q, context, first, per).await?;
+    let shown = rows.len();
     data["jobCount"] = json!(total);
     data["jobs"] = Value::Array(rows);
     if has_more || page > 1 {
         data["pagination"] = octocode_runtime_base::response::pages::PageFacts::open(
             octocode_runtime_base::response::pages::PageFacts::start_of(page, per),
-            shown.len(),
+            shown,
             has_more,
         )
         .with_total(total)
@@ -214,10 +229,13 @@ async fn jobs(
 
 /// A job as its row states it: identity, outcome, timing, and its steps as
 /// `"<number> <conclusion or status> <seconds>s <name>"`.
-fn job_row(job: &Value) -> Value {
-    let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+fn job_row(mut job: Value, failed: Option<&GhGetHistoryItemQueryWorkflowRun>) -> Value {
+    fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+        value.get(key).and_then(Value::as_str)
+    }
     let mut row = Map::new();
-    if let Some(id) = job.get("id").and_then(Value::as_u64) {
+    let id = job.get("id").and_then(Value::as_u64);
+    if let Some(id) = id {
         row.insert("jobId".into(), json!(id));
     }
     for (key, from) in [
@@ -227,8 +245,8 @@ fn job_row(job: &Value) -> Value {
         ("startedAt", "started_at"),
         ("completedAt", "completed_at"),
     ] {
-        if let Some(value) = text(job, from) {
-            row.insert(key.into(), json!(value));
+        if let Some(value) = job.get_mut(from).filter(|value| value.is_string()) {
+            row.insert(key.into(), value.take());
         }
     }
     let steps = job
@@ -240,23 +258,29 @@ fn job_row(job: &Value) -> Value {
             let outcome = text(step, "conclusion")
                 .or_else(|| text(step, "status"))
                 .unwrap_or_default();
-            let seconds = seconds_between(
-                text(step, "started_at").as_deref(),
-                text(step, "completed_at").as_deref(),
-            )
-            .map(|seconds| format!(" {seconds}s"))
-            .unwrap_or_default();
-            format!(
+            let seconds = seconds_between(text(step, "started_at"), text(step, "completed_at"))
+                .map(|seconds| format!(" {seconds}s"))
+                .unwrap_or_default();
+            Value::String(format!(
                 "{} {outcome}{seconds} {}",
                 step.get("number").and_then(Value::as_u64).unwrap_or(0),
                 text(step, "name").unwrap_or_default()
-            )
+            ))
         })
         .collect::<Vec<_>>();
     if !steps.is_empty() {
-        row.insert("steps".into(), json!(steps));
+        row.insert("steps".into(), Value::Array(steps));
     }
-    Value::Object(row)
+    let mut row = Value::Object(row);
+    if let (Some(q), Some(id)) = (failed, id) {
+        octocode_runtime_base::response::collection::relocate_walk(
+            &mut row,
+            ToolId::GhGetHistoryItem,
+            "log",
+            Continuation::continued(ToolId::GhGetHistoryItem, log_read(q, id, None)).build(),
+        );
+    }
+    row
 }
 
 /// Whole seconds from `start` to `end` (RFC 3339), when both are known.

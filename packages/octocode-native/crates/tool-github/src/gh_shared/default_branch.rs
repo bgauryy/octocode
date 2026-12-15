@@ -174,7 +174,7 @@ pub async fn with_default_branch(
         return failure;
     }
     let row = octocode_runtime_base::response::result::query_row(query, &[]);
-    if let Some(spelling) = tag_spelling_retry(provider, tool, &row, context).await {
+    if let Some(spelling) = tag_spelling_retry(provider, tool, &row, &["ref"], context).await {
         spelling.apply(&mut failure);
     }
     let lookup = looks_up_the_ref(tool, &row);
@@ -193,23 +193,46 @@ fn looks_up_the_ref(tool: ToolId, row: &Value) -> bool {
     tool == ToolId::GhStructure && row.get("operation").and_then(Value::as_str) == Some("refs")
 }
 
-/// A `ref` that exists under the other spelling of a version tag: with or
-/// without the `v` prefix (`v1.2.0` / `1.2.0`).
+/// Refs (field, spelling) that exist under the other spelling of a version
+/// tag: with or without the `v` prefix (`v1.2.0` / `1.2.0`).
 pub struct TagSpellingRetry {
-    reference: String,
+    spelled: Vec<String>,
     lead: Value,
 }
 
 impl TagSpellingRetry {
+    /// `message` and the spelling that resolves: `…; "v1.2.0" exists`.
+    pub fn message(&self, message: &str) -> String {
+        let named = self
+            .spelled
+            .iter()
+            .map(|reference| format!("\"{reference}\""))
+            .collect::<Vec<_>>()
+            .join(" and ");
+        let verb = if self.spelled.len() == 1 {
+            "exists"
+        } else {
+            "exist"
+        };
+        format!("{message}; {named} {verb}")
+    }
+
+    /// The `atSpelledRef` lead: the same call with each missing ref at the
+    /// spelling that resolves.
+    pub fn lead(self) -> (&'static str, Value) {
+        ("atSpelledRef", self.lead)
+    }
+
     /// The failure's message names the spelling that resolves and its
     /// recovery leads with the same call at it.
     fn apply(self, failure: &mut GhFailure) {
-        failure.message = format!("{}; \"{}\" exists", failure.message, self.reference);
+        failure.message = self.message(&failure.message);
+        let (name, lead) = self.lead();
         let next = failure.calls.get_or_insert_with(|| Box::new(Value::Null));
         if !next.is_object() {
             **next = serde_json::json!({});
         }
-        next["atSpelledRef"] = self.lead;
+        next[name] = lead;
     }
 }
 
@@ -225,31 +248,41 @@ fn other_tag_spelling(reference: &str) -> Option<String> {
     }
 }
 
-/// The same call at the other spelling of its version tag, when that ref
-/// resolves in `owner/repo` (one request). `None` for a non-version ref, a
-/// full SHA, or an alternate that does not resolve.
+/// The same call with each ref in `fields` (names in `row`) at the other
+/// spelling of its version tag, when every one of them resolves in
+/// `owner/repo` (one request each). `None` for no field, a non-version ref,
+/// a full SHA, or an alternate that does not resolve.
 pub async fn tag_spelling_retry(
     provider: &GitHubProvider,
     tool: ToolId,
     row: &Value,
+    fields: &[&str],
     context: &RequestContext,
 ) -> Option<TagSpellingRetry> {
     let text = |name: &str| row.get(name).and_then(Value::as_str);
-    let (owner, repo, reference) = (text("owner")?, text("repo")?, text("ref")?);
-    if octocode_github::is_full_sha(reference) {
+    let (owner, repo) = (text("owner")?, text("repo")?);
+    if fields.is_empty() {
         return None;
     }
-    let other = other_tag_spelling(reference)?;
-    provider
-        .transport
-        .commit_sha(owner, repo, &other, context)
-        .await
-        .ok()?;
-    let mut row = row.clone();
-    row["ref"] = Value::from(other.clone());
+    let mut retry = row.clone();
+    let mut spelled = Vec::new();
+    for field in fields {
+        let reference = text(field)?;
+        if octocode_github::is_full_sha(reference) {
+            return None;
+        }
+        let other = other_tag_spelling(reference)?;
+        provider
+            .transport
+            .commit_sha(owner, repo, &other, context)
+            .await
+            .ok()?;
+        retry[*field] = Value::from(other.clone());
+        spelled.push(other);
+    }
     Some(TagSpellingRetry {
-        lead: restart_query(tool, &row),
-        reference: other,
+        lead: restart_query(tool, &retry),
+        spelled,
     })
 }
 

@@ -140,7 +140,13 @@ async fn target_keeper() -> MockServer {
                             .map_or("", |(_, text)| text),
                         None => state["target"]["text"].as_str().unwrap_or_default(),
                     };
-                    let noul = if hit.contains(KEEP) { 0.94 } else { 0.03 };
+                    let noul = if hit.contains(KEEP) {
+                        0.94
+                    } else if hit.contains("MAYBE") {
+                        0.3
+                    } else {
+                        0.03
+                    };
                     (id.clone(), json!({"type":"noul","noul":noul}))
                 })
                 .collect::<serde_json::Map<_, _>>();
@@ -238,7 +244,11 @@ async fn the_hits_of_a_file_share_one_request_and_only_the_passing_ones_return_u
 
     // details lists every unit, quiet ones too, each answered cell its
     // answer, and states the one request the row billed and its plan.
-    let out = clasify(&runtime, vec![rows_row("localSearch", query, "details")]).await;
+    // Worded differently than the summary's: an identical evaluation is
+    // reused, never sent, and this row must bill its own request.
+    let mut details = rows_row("localSearch", query, "details");
+    details["questions"] = json!({"keep": noul("The entry is marked to keep, in so many words.")});
+    let out = clasify(&runtime, vec![details]).await;
     let data = &out["results"][0]["data"];
     assert_eq!(unit_keys(data).len(), 6, "{out}");
     assert_eq!(
@@ -685,13 +695,17 @@ async fn items_shared_across_rows_are_billed_once_to_the_first_row() {
     let server = reporting().await;
     let workspace = Workspace::new();
     let runtime = clasify_runtime(&workspace, &server, &[]);
-    for _ in 0..5 {
-        let out = clasify(&runtime, vec![item_row(&["x", "y"]), item_row(&["x", "y"])]).await;
+    for run in 0..5 {
+        // Items of their own each run: an identical evaluation is reused,
+        // never billed again, and every run must reach the provider.
+        let (x, y) = (format!("x{run}"), format!("y{run}"));
+        let items = [x.as_str(), y.as_str()];
+        let out = clasify(&runtime, vec![item_row(&items), item_row(&items)]).await;
         let (first, second) = (spend(&out["results"][0]), spend(&out["results"][1]));
         assert!(first.0 >= 1, "{out}");
         assert_eq!(second, (0, 0, 0), "{out}");
     }
-    // Five runs, each billed once: evaluate never reuses an earlier call.
+    // Five runs of their own items, each billed once.
     let run = sent(&server).await.len();
     assert!(run >= 5 && run % 5 == 0, "{run}");
     runtime.close().await;
@@ -1002,12 +1016,45 @@ async fn a_collapsed_log_answers_per_kind_of_line_by_line_number() {
     ] {
         let row = json!({"operation":"evaluate","collapse":true,"maxRequests":4,"source":source,
             "questions":{"keep":{"type":"noul","instructions":"The line reports a crash."}}});
-        let refused = clasify(&runtime, vec![row]).await;
-        assert_eq!(
-            refused["results"][0]["data"]["errorCode"], "invalidClassificationContext",
-            "{refused}"
-        );
+        super::assert_source_rejected(&runtime, row, "collapse", "clasify.collapse-whole-file")
+            .await;
     }
     assert_eq!(sent(&server).await.len(), requests, "nothing more was sent");
+    runtime.close().await;
+}
+
+#[tokio::test]
+async fn scout_uncertain_hits_offer_unbilled_reads_and_stay_separate_from_yes() {
+    let server = target_keeper().await;
+    let workspace = Workspace::new();
+    workspace.write(
+        "hits.txt",
+        "needle MAYBE\nneedle skip\n.\n.\n.\n.\n.\n.\n.\nneedle KEEP\n",
+    );
+    let runtime = clasify_runtime(&workspace, &server, &[]);
+    for (term, primary, secondary) in [
+        ("MAYBE", true, false),
+        ("needle", true, true),
+        ("skip", false, false),
+    ] {
+        let query = json!({"rgCommand":format!("rg {term} hits.txt")});
+        let out = clasify(&runtime, vec![rows_row("localSearch", query, "summary")]).await;
+        let data = &out["results"][0]["data"];
+        assert_eq!(
+            data["next"]["read"]["tool"] == "localFetch",
+            primary,
+            "{out}"
+        );
+        assert_eq!(
+            data["next"]["readUnsettled"]["tool"] == "localFetch",
+            secondary,
+            "{out}"
+        );
+        assert_eq!(data["usage"]["calls"], 1, "{out}");
+        if primary {
+            assert!(out.to_string().contains("unsettled"), "{out}");
+        }
+    }
+    assert_eq!(sent(&server).await.len(), 3);
     runtime.close().await;
 }

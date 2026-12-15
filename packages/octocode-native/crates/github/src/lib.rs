@@ -22,6 +22,7 @@ mod error;
 mod history;
 mod history_item;
 mod partition;
+mod projection;
 mod query_syntax;
 mod ref_memo;
 mod refs;
@@ -51,6 +52,7 @@ pub use error::{ProviderError, ProviderErrorKind, ProviderErrorReason, RateLimit
 pub use history::{CommitListRequest, HistoryPage, HistoryRequest, PullListRequest};
 pub use octocode_io::credentials::{CredentialSource, ResolvedCredential};
 pub use partition::Partition;
+pub use projection::PullProjection;
 pub use query_syntax::{
     canonical_terms, qualifier_value, quote_search_keyword, respelled_terms, search_phrase,
     unquoted_search_keyword, validate_person_name,
@@ -58,9 +60,9 @@ pub use query_syntax::{
 pub use ref_memo::{RefMemo, SettleOnDrop};
 pub use refs::{NamedRef, RefKind, RefMatch, RefPage, TagObject, TagRef};
 pub use search::{
-    CodeSearchItem, CodeSearchPage, CodeSearchRequest, RepositoryMetadata, RepositorySearchItem,
-    RepositorySearchPage, RepositorySearchRequest, SEARCH_RESULT_CAP, SearchRepository, Spelling,
-    TextMatch, TreeEntry, TreeRequest, TreeResponse,
+    CodeSearchItem, CodeSearchPage, CodeSearchRequest, Nullable, RepositoryMetadata,
+    RepositorySearchItem, RepositorySearchPage, RepositorySearchRequest, SEARCH_RESULT_CAP,
+    SearchRepository, Spelling, TextMatch, TreeEntry, TreeRequest, TreeResponse,
 };
 pub use security::{
     AdvisoryCredit, AdvisoryCvss, AdvisoryCwe, AdvisoryEpss, AdvisoryPackage, AdvisoryPage,

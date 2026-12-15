@@ -140,10 +140,30 @@ impl Search {
             ..Walk::default()
         };
         let mut slowest = Duration::ZERO;
+        // A resolved SHA may itself have come from cache. Prove current Git access
+        // with a real blob transfer before consulting any counts on this page.
+        let mut previous = None;
+        let scope = count_scope(setup, history, q);
         loop {
             let started = Instant::now();
             if ends.is_some_and(|ends| started + slowest >= ends) && walk.waves > 0 {
                 break;
+            }
+            let position = walk.position();
+            let wave = scope.and_then(|scope| wave_key(scope, path, walk.offset));
+            // A fresh page still lists its first wave and proves access.
+            // Replaying later waves skips the Git step that polls cancellation.
+            if previous.is_some()
+                && let Some(hit) = wave.and_then(|key| UNCHANGED.get(&key))
+                && let Some(counted) = COUNTED.get(&hit.value.counts_key)
+            {
+                setup
+                    .cancellation
+                    .check()
+                    .map_err(|reason| GitError::new(ErrorCode::Cancelled, reason))?;
+                walk.advance_unchanged(&hit.value);
+                previous = Some(counted.value);
+                continue;
             }
             let window = list_wave(setup, history, path, walk.offset).await?;
             if window.is_empty() {
@@ -151,10 +171,34 @@ impl Search {
                 break;
             }
             let ended = window.len() < WAVE_COMMITS;
-            let counts = count_blobs(&session, &window, setup, &self.counter).await?;
+            let Counted {
+                counts,
+                verified,
+                cached,
+            } = count_blobs(
+                &session,
+                &window,
+                setup,
+                &self.counter,
+                scope,
+                previous.as_deref(),
+            )
+            .await?;
             walk.take(window, &counts, &|path| {
                 setup.path_policy.withholds_repository_file(path)
             });
+            if let Some(key) = wave
+                && let Some(counts_key) = cached
+                && let Some(unchanged) = walk.unchanged(position, counts_key)
+            {
+                UNCHANGED.insert(
+                    key,
+                    unchanged,
+                    std::mem::size_of_val(&key) + std::mem::size_of::<Unchanged>(),
+                    Some(octocode_engine::memory::IDLE),
+                );
+            }
+            previous = verified.then_some(counts);
             walk.waves += 1;
             slowest = slowest.max(started.elapsed());
             if walk.rows.len() >= walk.limit {
@@ -194,6 +238,7 @@ struct Counter {
 }
 
 enum Term {
+    Ascii(Box<memchr::memmem::Finder<'static>>),
     Literal(String),
     Regex(Box<LocalFetchQuery>),
 }
@@ -216,7 +261,15 @@ impl Counter {
                 q.regex_engine,
                 None | Some(octocode_contract_types::RegexEngine::Literal)
             ) {
-                queries.push((index, Term::Literal(term.as_str().to_owned())));
+                // Compile once per query. A nonempty ASCII match cannot
+                // straddle or match a replacement inserted by UTF-8 repair.
+                let needle = term.as_str();
+                let matcher = if needle.is_ascii() && !needle.is_empty() {
+                    Term::Ascii(Box::new(memchr::memmem::Finder::new(needle).into_owned()))
+                } else {
+                    Term::Literal(needle.to_owned())
+                };
+                queries.push((index, matcher));
                 continue;
             }
             let query: LocalFetchQuery = serde_json::from_value(json!({
@@ -238,7 +291,8 @@ impl Counter {
         if memchr::memchr(0, &bytes[..bytes.len().min(BINARY_PROBE)]).is_some() {
             return Count::Binary;
         }
-        let text = String::from_utf8_lossy(bytes);
+        let decoded = std::cell::OnceCell::new();
+        let text = || decoded.get_or_init(|| String::from_utf8_lossy(bytes));
         // One total would cancel a removal against an equally frequent
         // replacement. Keep the original slots, skipping repeated terms.
         let mut counts = Vec::with_capacity(self.queries.len());
@@ -246,9 +300,10 @@ impl Counter {
             let count = match query {
                 // The same non-overlapping matches as sensitive_ranges,
                 // without allocating a byte range for every occurrence.
-                Term::Literal(term) => text.matches(term.as_str()).count(),
+                Term::Ascii(finder) => finder.find_iter(bytes).count(),
+                Term::Literal(term) => text().matches(term.as_str()).count(),
                 Term::Regex(query) => {
-                    match octocode_tools_shared::source_view::match_spans(query, &text) {
+                    match octocode_tools_shared::source_view::match_spans(query, text()) {
                         Ok(found) if !found.truncated => found.spans.len(),
                         Ok(_) => return Count::MatchLimit,
                         Err(_) => return Count::Unread,
@@ -367,10 +422,9 @@ fn list(
 fn parse_log(stdout: &str) -> Vec<Listed> {
     let mut listed = Vec::new();
     let mut current: Option<Listed> = None;
-    let mut fields = stdout
-        .split('\0')
-        .map(|field| field.trim_start_matches('\n'));
+    let mut fields = stdout.split('\0');
     while let Some(field) = fields.next() {
+        let field = field.trim_start_matches('\n');
         if let Some(header) = field.strip_prefix('\u{1e}') {
             listed.extend(current.take());
             let mut parts = header.splitn(5, '\u{1f}');
@@ -388,22 +442,138 @@ fn parse_log(stdout: &str) -> Vec<Listed> {
                 changes: Vec::new(),
             });
         } else if let Some(raw) = field.strip_prefix(':') {
-            let path = fields.next().unwrap_or_default().to_owned();
-            let parts = raw.split(' ').collect::<Vec<_>>();
-            if let ([old_mode, new_mode, old, new, ..], Some(commit)) =
-                (parts.as_slice(), current.as_mut())
-            {
+            let path = fields.next().unwrap_or_default();
+            let mut parts = raw.split(' ');
+            if let (Some(commit), Some(old_mode), Some(new_mode), Some(old), Some(new)) = (
+                current.as_mut(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+            ) {
                 commit.changes.push(Change {
-                    old: (*old).to_owned(),
-                    new: (*new).to_owned(),
-                    path,
-                    submodule: *old_mode == "160000" || *new_mode == "160000",
+                    old: old.to_owned(),
+                    new: new.to_owned(),
+                    path: path.to_owned(),
+                    submodule: old_mode == "160000" || new_mode == "160000",
                 });
             }
         }
     }
     listed.extend(current);
     listed
+}
+
+type Counts = HashMap<String, Count>;
+
+/// Keep only immutable blob IDs and their counts in the shared memory budget.
+/// The key hashes the exact credential partition, repository, pin, matching
+/// semantics and ordered IDs allowed by the current path policy.
+static COUNTED: octocode_io::memo::Memo<[u8; 32], Counts, usize> =
+    octocode_io::memo::Memo::new(&octocode_engine::memory::MEMORY).reusable();
+
+fn count_scope(
+    setup: &GitSetup,
+    history: &PinnedHistory,
+    query: &GhSearchHistoryQueryDiff,
+) -> Option<[u8; 32]> {
+    let origin = setup.endpoint.rest(&[]).ok()?;
+    let partition = octocode_github::Partition::new(
+        origin.as_str(),
+        setup
+            .credential
+            .as_ref()
+            .map(octocode_github::ResolvedCredential::secret),
+    );
+    octocode_engine::digest::json_sha256(&(
+        partition.identity(),
+        &history.owner,
+        &history.repo,
+        &history.commit,
+        &query.match_string,
+        &query.regex_engine,
+    ))
+}
+
+/// Charge the table, its control bytes, owned object IDs and per-term counts.
+/// A partial or failed scan must have the opportunity to succeed next time.
+fn retained_counts(counts: &Counts) -> Option<usize> {
+    let mut bytes = std::mem::size_of::<usize>()
+        + std::mem::size_of::<Counts>()
+        + std::mem::size_of::<[u8; 32]>()
+        + counts.capacity().next_power_of_two() * (std::mem::size_of::<(String, Count)>() + 1);
+    for (oid, count) in counts {
+        bytes += oid.capacity();
+        match count {
+            Count::Text(values) => bytes += values.capacity() * std::mem::size_of::<usize>(),
+            Count::Binary => {}
+            _ => return None,
+        }
+    }
+    Some(bytes)
+}
+
+/// A new page has a fresh, empty Git object store. Require a real read
+/// from this repository before using any saved counts. The index selects
+/// only from the current policy-filtered list, never a cached path or URL.
+async fn prove_access(
+    session: &crate::gh_git::blobs::BlobSession,
+    oid: &str,
+) -> Result<bool, GitError> {
+    let mut proved = false;
+    session
+        .stream_wave(vec![oid.to_owned()], BLOB_LIMIT, |_, frame| {
+            proved = proves_object(&frame, oid);
+            Ok(())
+        })
+        .await?;
+    Ok(proved)
+}
+
+fn proves_object(frame: &Frame, requested: &str) -> bool {
+    matches!(frame, Frame::Blob {oid, bytes} if oid == requested && !bytes.is_empty())
+}
+
+/// Keep first-seen order for both the digest and the proof index. A hit
+/// only needs to own the one ID passed to Git for access verification.
+fn wave_oids(window: &[Listed], withholds: impl Fn(&str) -> bool) -> Vec<&str> {
+    let mut oids = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for change in window.iter().flat_map(|commit| &commit.changes) {
+        if change.submodule || withholds(&change.path) {
+            continue;
+        }
+        for oid in [&change.old, &change.new] {
+            if oid.as_str() != ABSENT && seen.insert(oid.as_str()) {
+                oids.push(oid.as_str());
+            }
+        }
+    }
+    oids
+}
+
+/// Adjacent commits often share one side of their diffs. Reuse just the
+/// previous verified wave on this page, never a history-sized object table.
+/// Start from the current policy-filtered IDs and retry every incomplete read.
+fn pending_blobs(oids: &[&str], previous: Option<&Counts>) -> (Counts, Vec<String>) {
+    let mut counts = HashMap::with_capacity(oids.len());
+    let mut pending = Vec::with_capacity(oids.len());
+    for &oid in oids {
+        match previous.and_then(|counts| counts.get(oid)) {
+            Some(count @ (Count::Text(_) | Count::Binary)) => {
+                counts.insert(oid.to_owned(), count.clone());
+            }
+            _ => pending.push(oid.to_owned()),
+        }
+    }
+    (counts, pending)
+}
+
+struct Counted {
+    counts: Arc<Counts>,
+    verified: bool,
+    /// Only a complete count table can back an unchanged-wave shortcut.
+    cached: Option<[u8; 32]>,
 }
 
 /// The counts of every blob `window` changed in scope that the policy lets
@@ -413,24 +583,42 @@ async fn count_blobs(
     window: &[Listed],
     setup: &GitSetup,
     counter: &Counter,
-) -> Result<HashMap<String, Count>, GitError> {
-    let mut oids = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for change in window.iter().flat_map(|commit| &commit.changes) {
-        if change.submodule || setup.path_policy.withholds_repository_file(&change.path) {
-            continue;
-        }
-        for oid in [&change.old, &change.new] {
-            if oid.as_str() != ABSENT && seen.insert(oid.clone()) {
-                oids.push(oid.clone());
-            }
-        }
+    scope: Option<[u8; 32]>,
+    previous: Option<&Counts>,
+) -> Result<Counted, GitError> {
+    let oids = wave_oids(window, |path| {
+        setup.path_policy.withholds_repository_file(path)
+    });
+    let expected = oids.len();
+    let key = scope
+        .filter(|_| !oids.is_empty())
+        .and_then(|scope| octocode_engine::digest::json_sha256(&(scope, &oids)));
+    if let Some(key) = key
+        && let Some(hit) = COUNTED.get(&key)
+        && let Some(&oid) = oids.get(hit.meta)
+        && (previous.is_some() || prove_access(session, oid).await?)
+    {
+        return Ok(Counted {
+            counts: hit.value,
+            verified: true,
+            cached: Some(key),
+        });
     }
-    let mut counts = HashMap::with_capacity(oids.len());
+    // Retain an index, not blob contents. On a cold walk there is no
+    // additional transfer. Empty objects alone cannot serve as proof.
+    let mut smallest = None;
+    let (mut counts, pending) = pending_blobs(&oids, previous);
     session
-        .stream_wave(oids, BLOB_LIMIT, |_, frame| {
+        .stream_wave(pending, BLOB_LIMIT, |_, frame| {
             let (oid, count) = match frame {
                 Frame::Blob { oid, bytes } => {
+                    if !bytes.is_empty()
+                        && smallest
+                            .as_ref()
+                            .is_none_or(|(size, _)| bytes.len() < *size)
+                    {
+                        smallest = Some((bytes.len(), oid.clone()));
+                    }
                     let count = counter.count(&bytes);
                     (oid, count)
                 }
@@ -441,7 +629,64 @@ async fn count_blobs(
             Ok(())
         })
         .await?;
-    Ok(counts)
+    let counts = Arc::new(counts);
+    let proof = smallest.and_then(|(_, oid)| proof_index(&oids, &oid));
+    let cached = if let Some(key) = key
+        && let Some(index) = proof
+        && counts.len() == expected
+        && let Some(bytes) = retained_counts(&counts)
+    {
+        let (_, kept) = COUNTED.insert_full(
+            key,
+            counts.clone(),
+            index,
+            bytes,
+            Some(octocode_engine::memory::IDLE),
+            Instant::now(),
+        );
+        kept.then_some(key)
+    } else {
+        None
+    };
+    Ok(Counted {
+        counts,
+        verified: previous.is_some() || proof.is_some(),
+        cached,
+    })
+}
+
+/// A filtered fetch index is not an index in the full, ordered cache key.
+/// A blob outside the requested set cannot establish access for this page.
+fn proof_index(oids: &[&str], proof: &str) -> Option<usize> {
+    oids.iter().position(|&oid| oid == proof)
+}
+
+/// A complete wave that emitted no row. Reuse requires the original counts
+/// to still be available, so the following wave has the same boundary IDs.
+/// No paths, commit messages, author names or blob bytes are stored here.
+struct Unchanged {
+    counts_key: [u8; 32],
+    withheld: usize,
+    binary: usize,
+}
+
+static UNCHANGED: octocode_io::memo::Memo<[u8; 32], Unchanged> =
+    octocode_io::memo::Memo::new(&octocode_engine::memory::MEMORY).reusable();
+
+/// The scope already pins the origin, credential, repository, commit and
+/// search semantics. The repository-file denylist is process-invariant.
+/// Unlike blob counts, the absence of a match depends on the exact path
+/// and walk position. A full wave with no matches is independent of limit.
+fn wave_key(scope: [u8; 32], path: Option<&str>, offset: usize) -> Option<[u8; 32]> {
+    octocode_engine::digest::json_sha256(&(scope, path, offset))
+}
+
+#[derive(Clone, Copy)]
+struct Position {
+    offset: usize,
+    rows: usize,
+    withheld: usize,
+    binary: usize,
 }
 
 /// One page's walk: the matched commits, and what it read and skipped.
@@ -468,6 +713,32 @@ struct Walk {
 }
 
 impl Walk {
+    fn position(&self) -> Position {
+        Position {
+            offset: self.offset,
+            rows: self.rows.len(),
+            withheld: self.withheld,
+            binary: self.binary,
+        }
+    }
+
+    fn unchanged(&self, start: Position, counts_key: [u8; 32]) -> Option<Unchanged> {
+        (self.rows.len() == start.rows && self.offset - start.offset == WAVE_COMMITS).then(|| {
+            Unchanged {
+                counts_key,
+                withheld: self.withheld - start.withheld,
+                binary: self.binary - start.binary,
+            }
+        })
+    }
+
+    fn advance_unchanged(&mut self, wave: &Unchanged) {
+        self.offset += WAVE_COMMITS;
+        self.waves += 1;
+        self.withheld += wave.withheld;
+        self.binary += wave.binary;
+    }
+
     /// Walks `window` in order until the page holds `limit` rows; a change
     /// to a file `withholds` names is never searched.
     fn take(

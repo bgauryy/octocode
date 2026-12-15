@@ -1,7 +1,5 @@
-# Octocode Agentic Simulator skill
+# Octocode Agentic Simulator (retired)
 
-Use this skill to build or assess simulator flows, interpret virtual-time results, and decide whether a real harness behavior is represented well enough to test. It emphasizes explicit assumptions, fixed acceptance obligations, boundary scenarios, and clear limits on what synthetic evidence means.
+The old skill name remains available so existing references explain the retirement. This entry has no runtime, settings, dependencies or simulation output. Upgrading the skill will not restore the simulator.
 
-The simulator is an offline discrete-event model. A passing graph can establish that the declared tasks, costs, limits, and symbolic evidence behaved as modeled. Message nodes can declare required acknowledgements or replies, but the model does not cover live recipient resolution, transport retries, duplicate delivery, atomic ack storage, or byte limits. It cannot inspect arbitrary source or judge whether an LLM answer is true. Always pair an important simulator result with the real harness check that decides the production claim.
-
-From the Octocode repository, the package is `packages/octocode-agentic-simulator`. Start with its README and schema for current fields and bounds. The skill's run commands assume the package directory is the working directory.
+For previous reports, see [Interpreting historical results](references/harness-calibration.md). For new work, use `octocode-agentic` to evaluate real agent behavior or `octocode-workflows` to design a process. Neither runs the retired simulator.

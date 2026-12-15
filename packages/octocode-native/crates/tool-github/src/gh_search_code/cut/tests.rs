@@ -343,3 +343,64 @@ fn a_ranked_cut_lists_every_term_hits_first_and_its_read_the_rest_once() {
         }
     }
 }
+
+#[test]
+fn indexed_segments_match_per_hit_membership_for_every_layout() {
+    for total in 1..=8 {
+        let matched: Vec<u32> = (1..=total).collect();
+        for mask in 0..(1 << total) {
+            let partial = matched
+                .iter()
+                .copied()
+                .filter(|&line| mask & (1 << (line - 1)) != 0)
+                .collect::<Vec<_>>();
+            let index = HitRuns::new(&matched, &partial);
+            for &anchor in &matched {
+                let ranked = Ranked::new(&matched, &partial, anchor);
+                for count in 1..=matched.len() {
+                    let cut = ranked.cut(count);
+                    let expected = matched
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(at, line)| {
+                            let inside = (cut.start..cut.end).contains(&at);
+                            let every = !partial.contains(line);
+                            match cut.keep {
+                                Keep::Run => inside,
+                                Keep::Every => inside && every,
+                                Keep::EveryAnd => inside || every,
+                            }
+                            .then_some(at)
+                        })
+                        .collect::<Vec<_>>();
+                    let actual = index.segments(cut).expect("at most four runs");
+                    assert!(actual.windows(2).all(|pair| pair[0].end < pair[1].start));
+                    assert_eq!(actual.into_iter().flatten().collect::<Vec<_>>(), expected);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn fragmented_candidates_exceeding_the_read_contract_are_skipped_whole() {
+    let end = 2 * MAX_RANGES + 3;
+    let index = HitRuns((0..end).step_by(2).map(|hit| hit..hit + 1).collect());
+    assert!(
+        index
+            .segments(Cut {
+                start: 0,
+                end,
+                keep: Keep::Every
+            })
+            .is_none()
+    );
+    assert_eq!(
+        index.segments(Cut {
+            start: 1,
+            end: end - 1,
+            keep: Keep::EveryAnd
+        }),
+        Some(std::iter::once(0..end).collect())
+    );
+}

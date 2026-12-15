@@ -168,7 +168,7 @@ async fn a_merged_summary_states_merged_at_and_its_counts() {
     mount_pr(&server, true).await;
     let out = read(
         &server,
-        json!({"operation":"pullRequest","owner":"o","repo":"r","number":1}),
+        json!({"operation":"pullRequest","owner":"o","repo":"r","number":1,"sections":["stats"]}),
     )
     .await;
     let pr = &out["pullRequests"][0];

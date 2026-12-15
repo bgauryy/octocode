@@ -34,4 +34,4 @@ Write `None.` under a required section that does not apply.
 
 ## Presentation
 
-Use the [shared format guide](references/report-output.md#choose-the-format), and load its Mermaid or widget reference only for that syntax. After delivery, follow the [HTML offer](references/presentation.md#html-delivery). Use the [report commands](references/report-output.md#render-and-retrieve) for accepted rendering and for `--manifest` discovery.
+[Validate the final report](references/report-output.md#render-and-retrieve). Use [HTML](references/presentation.md#html-delivery) on request or acceptance.

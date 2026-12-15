@@ -148,7 +148,7 @@ else if (a[0] === 'graphBuild') {
   const before = existsSync(snapFile(row.graph)) ? JSON.parse(readFileSync(snapFile(row.graph), 'utf8')) : {}, now = hashes(row.path);
   const rows = [...Object.keys(before).filter((p) => now[p] !== before[p]).map((p) => ({ path: p, status: now[p] ? 'changed' : 'missing' })), ...Object.keys(now).filter((p) => !before[p]).map((p) => ({ path: p, status: 'added' }))];
   for (const entry of rows) entry.path = relative(root, join(row.path, entry.path));
-  out({ graph: { id: row.graph }, rows, freshness: { fresh: rows.length === 0, analysisCurrent: true } });
+  out({ graph: { id: row.graph }, rows, fresh: rows.length === 0, analysisCurrent: true });
 } else {
   const g = graph(row.path);
   if (row.operation === 'find') page(g.files.map((id) => ({ id, kind: 'file', language: 'typescript' })));

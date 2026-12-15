@@ -76,8 +76,9 @@ pub(super) fn test_identity<'t>(
     extension: &str,
     name: Node<'t>,
     context: &TestContext,
+    rust_test: bool,
 ) -> Option<(GraphTestIdentity, Node<'t>)> {
-    if extension == "rs" && kind_of(node) == "function_item" && has_test_attribute(node, source) {
+    if rust_test && extension == "rs" && kind_of(node) == "function_item" {
         return Some((
             GraphTestIdentity::Rust {
                 name: node_text(name, source)?.to_owned(),
@@ -136,28 +137,4 @@ pub(super) fn test_identity<'t>(
         },
         test,
     ))
-}
-
-fn has_test_attribute(node: Node<'_>, source: &str) -> bool {
-    let mut previous = node.prev_named_sibling();
-    while let Some(attribute) = previous {
-        match kind_of(attribute) {
-            "attribute_item" => {
-                let mut cursor = attribute.walk();
-                if attribute.named_children(&mut cursor).any(|inner| {
-                    kind_of(inner) == "attribute"
-                        && inner.named_child_count() == 1
-                        && inner.named_child(0).is_some_and(|name| {
-                            kind_of(name) == "identifier" && node_text(name, source) == Some("test")
-                        })
-                }) {
-                    return true;
-                }
-            }
-            "line_comment" | "block_comment" => {}
-            _ => break,
-        }
-        previous = attribute.prev_named_sibling();
-    }
-    false
 }

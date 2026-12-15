@@ -32,6 +32,12 @@ pub struct ClassificationUsage {
     pub requests_planned: Option<u64>,
     #[serde(default)]
     pub requests_ceiling: Option<u64>,
+    /// Evaluations answered from an identical earlier one ([`super::reuse`]),
+    /// and the age in seconds of the oldest: billed nothing.
+    #[serde(default)]
+    pub reused: u64,
+    #[serde(default)]
+    pub reused_oldest_secs: u64,
 }
 
 impl ClassificationUsage {
@@ -112,6 +118,11 @@ impl ClassificationUsage {
         })
     }
 
+    /// What the call says of the answers it reused; `None` when it reused none.
+    pub fn reuse_notice(&self) -> Option<String> {
+        super::reuse::notice(self.reused, self.reused_oldest_secs)
+    }
+
     /// Count `judged` among the long-context retries when it was one.
     pub fn add_retry(&mut self, judged: &super::Judged) {
         let Some(retry) = judged.long_context_retry else {
@@ -137,6 +148,10 @@ impl ClassificationUsage {
             Ok(judged) => {
                 self.models.insert(judged.model.clone());
                 self.add_retry(judged);
+                if let Some(age) = judged.reused_after {
+                    self.reused = self.reused.saturating_add(1);
+                    self.reused_oldest_secs = self.reused_oldest_secs.max(age.as_secs());
+                }
                 if judged.provider_calls > 0 {
                     self.add_usage(
                         judged.provider_calls,

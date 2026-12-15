@@ -55,7 +55,16 @@ pub(super) fn collect_node_facts(
             rust,
         );
     }
-    let decl = declaration_fact(node, ancestors, content, line_index, acc, active_decl);
+    let rust_test = rust.is_some_and(|state| state.context.attributes.test_marker);
+    let decl = declaration_fact(
+        node,
+        ancestors,
+        content,
+        line_index,
+        acc,
+        active_decl,
+        rust_test,
+    );
 
     // Keep the new declaration id alive for the entire child traversal so we
     // can pass it as &str without any per-child heap allocation.
@@ -72,6 +81,7 @@ pub(super) fn collect_node_facts(
                 line_index,
                 acc,
                 active_decl,
+                false,
             ) {
                 push_declaration(node, content, line_index, acc, declaration);
             }

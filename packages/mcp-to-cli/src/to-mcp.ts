@@ -72,7 +72,7 @@ function plainObject(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-function toolMessage(result: unknown): {
+function toolMessage(result: unknown, hasOutputSchema: boolean): {
   content: Array<{ type: 'text'; text: string }>;
   structuredContent?: Record<string, unknown>;
   isError?: boolean;
@@ -91,7 +91,11 @@ function toolMessage(result: unknown): {
       }
     }
   }
-  return { content: [{ type: 'text', text: toolText(result) }] };
+  const structured = hasOutputSchema && !isCliView(result) ? plainObject(result) : undefined;
+  return {
+    content: [{ type: 'text', text: toolText(result) }],
+    ...(structured ? { structuredContent: structured } : {}),
+  };
 }
 
 export function registerOn(server: ToolRegistrar, spec: CliSpec): void {
@@ -119,7 +123,8 @@ export function registerOn(server: ToolRegistrar, spec: CliSpec): void {
           return toolMessage(
             await command.run(args ?? {}, {
               signal: context?.signal ?? context?.mcpReq?.signal,
-            })
+            }),
+            Boolean(outputSchema)
           );
         } catch (error) {
           const structured =

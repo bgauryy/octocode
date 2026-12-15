@@ -182,59 +182,19 @@ fn presentation_mcp_spans(
     Ok(out.join(", "))
 }
 
-/// The CLI presentation parts every command line reads, so a CLI process
-/// never parses the whole presentation (its `schema` views) to build its
-/// flags: each tool's `name`, `cli` and `selection.cli` as compact JSON, and
-/// each tool's `help` as `("name", "help")` Rust tuples.
-fn cli_tool_help(presentation: &Value) -> Result<String, Box<dyn Error>> {
-    let tools = presentation
-        .get("tools")
-        .and_then(Value::as_array)
+/// Project the generated strings into static tables. Even short help can run
+/// without parsing the catalog or inspecting a schema at startup.
+fn cli_tool_text(presentation: &Value, key: &str) -> Result<String, Box<dyn Error>> {
+    let tools = presentation["tools"]
+        .as_array()
         .ok_or_else(|| invalid("cli presentation has no tools[]"))?;
-    let mut help = Vec::new();
-    for (index, tool) in tools.iter().enumerate() {
-        let name = string(
-            tool.get("name")
-                .ok_or_else(|| invalid(format!("cli presentation tools[{index}] has no name")))?,
-            "cli presentation tool name",
-        )?;
-        if let Some(text) = tool.get("help").and_then(Value::as_str) {
-            help.push(format!("({name:?}, {text:?})"));
-        }
-    }
-    Ok(help.join(", "))
-}
-
-/// Each tool's trigger as `("name", "when")` Rust tuples: the first sentence
-/// of its `<when>` text, for the list a CLI agent chooses a tool from.
-fn cli_tool_triggers(presentation: &Value) -> Result<String, Box<dyn Error>> {
-    let tools = presentation
-        .get("tools")
-        .and_then(Value::as_array)
-        .ok_or_else(|| invalid("cli presentation has no tools[]"))?;
-    let mut triggers = Vec::new();
+    let mut rows = Vec::with_capacity(tools.len());
     for tool in tools {
-        let (Some(name), Some(description)) = (
-            tool.get("name").and_then(Value::as_str),
-            tool.pointer("/mcp/description").and_then(Value::as_str),
-        ) else {
-            return Err(invalid(
-                "cli presentation tool lacks name or mcp.description",
-            ));
-        };
-        let when = description
-            .strip_prefix("<when>")
-            .and_then(|rest| rest.split("</when>").next())
-            .unwrap_or(description);
-        // A sentence ends at ". " before a word that starts a sentence, so an
-        // abbreviation such as "e.g. a body" stays inside it.
-        let sentence = when
-            .match_indices(". ")
-            .find(|(at, _)| !when[at + 2..].trim_start().starts_with(char::is_lowercase))
-            .map_or_else(|| when.trim_end_matches('.'), |(at, _)| &when[..at]);
-        triggers.push(format!("({name:?}, {sentence:?})"));
+        let name = string(&tool["name"], "cli presentation tool name")?;
+        let text = string(&tool[key], &format!("cli presentation {name}.{key}"))?;
+        rows.push(format!("({name:?}, {text:?})"));
     }
-    Ok(triggers.join(", "))
+    Ok(rows.join(", "))
 }
 
 /// Embeds the tool contract that `@octocodeai/config` generates (its
@@ -330,8 +290,30 @@ pub(super) fn embed_tool_contract() -> Result<BTreeSet<String>, Box<dyn Error>> 
         "cli presentation",
     )?;
     let mcp_spans = presentation_mcp_spans(&presentation_text, &presentation)?;
-    let cli_help = cli_tool_help(&presentation)?;
-    let cli_triggers = cli_tool_triggers(&presentation)?;
+    let routing = &presentation["researchRouting"];
+    let lead = string(&routing["lead"], "routing lead")?;
+    let routes = routing["routes"]
+        .as_array()
+        .ok_or_else(|| invalid("missing research routes"))?;
+    let mut hints = Vec::with_capacity(routes.len());
+    for route in routes {
+        let name = string(&route["name"], "route name")?;
+        let text = string(&route["text"], "route text")?;
+        hints.push(format!("({name:?}, {text:?})"));
+    }
+    let hints = hints.join(", ");
+    let resources = presentation["agentText"]["resources"]
+        .as_object()
+        .ok_or_else(|| invalid("missing agentText.resources"))?;
+    let mut descriptions = Vec::with_capacity(resources.len());
+    for (name, value) in resources {
+        let description = string(value, "resource description")?;
+        descriptions.push(format!("({name:?}, {description:?})"));
+    }
+    let descriptions = descriptions.join(", ");
+    let cli_help = cli_tool_text(&presentation, "help")?;
+    let short_help = cli_tool_text(&presentation, "shortHelp")?;
+    let cli_triggers = cli_tool_text(&presentation, "summary")?;
     let out_dir = PathBuf::from(env::var("OUT_DIR")?);
     fs::write(out_dir.join("tool_ids.rs"), render_tool_ids(&contract)?)?;
     fs::write(
@@ -368,8 +350,13 @@ pub(super) fn embed_tool_contract() -> Result<BTreeSet<String>, Box<dyn Error>> 
          pub const CLI_PRESENTATION_INSTRUCTIONS_SPAN: (usize, usize) = ({inst_start}, {inst_end});\n\
          /// `(name, start, end)` byte span of each presentation tool's `mcp` object in `CLI_PRESENTATION_JSON`.\n\
          pub const CLI_PRESENTATION_MCP_SPANS: &[(&str, usize, usize)] = &[{mcp_spans}];\n\
+         pub const ROUTING_LEAD: &str = {lead:?};\n\
+         pub const ROUTING_HINTS: &[(&str, &str)] = &[{hints}];\n\
+         pub const RESOURCE_DESCRIPTIONS: &[(&str, &str)] = &[{descriptions}];\n\
          /// Each presentation tool's `<tool> --help` section, by name.\n\
          pub const CLI_TOOL_HELP: &[(&str, &str)] = &[{}];\n\
+         /// Quick reference for each tool's -h.\n\
+         pub const CLI_TOOL_SHORT_HELP: &[(&str, &str)] = &[{short_help}];\n\
          /// When to use each presentation tool, by name.\n\
          pub const CLI_TOOL_TRIGGERS: &[(&str, &str)] = &[{cli_triggers}];\n\
          // Read only by tests: contract-ownership and fixture-replay checks\n\

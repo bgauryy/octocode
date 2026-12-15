@@ -357,6 +357,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@octocodeai/config@workspace:packages/octocode-config"
   dependencies:
+    "@octocodeai/mcp-to-cli": "workspace:*"
     "@octocodeai/octocode-core": "npm:21.9.0"
     "@types/node": "npm:^24.19.2"
     "@vitest/coverage-v8": "npm:^5.1.2"
@@ -422,10 +423,10 @@ __metadata:
 
 "@octocodeai/octocode-core@file:../octocode-mcp-host/packages/octocode-core::locator=octocode-monorepo%40workspace%3A.":
   version: 21.9.0
-  resolution: "@octocodeai/octocode-core@file:../octocode-mcp-host/packages/octocode-core#../octocode-mcp-host/packages/octocode-core::hash=527920&locator=octocode-monorepo%40workspace%3A."
+  resolution: "@octocodeai/octocode-core@file:../octocode-mcp-host/packages/octocode-core#../octocode-mcp-host/packages/octocode-core::hash=0281f8&locator=octocode-monorepo%40workspace%3A."
   dependencies:
     zod: "npm:^4.6.2"
-  checksum: 10c0/10d1d9fe7b7e7104f7bb449b9fc9e3c48d892a7a91ffc96e22bcbc5693cc8a11f8d51ca7a7c1124840bbb1c91e3a8d316a9424a6beca5847cd872fbff9bd9069
+  checksum: 10c0/fc0aa8a76db8ee4e174fc8def0d9b87430ad38f88336450ca431f5cef29789a1c7f5b06aecc3c92b61143b8d5a9202e82657526df847a2f9639b0f337b043af4
   languageName: node
   linkType: hard
 
@@ -435,6 +436,7 @@ __metadata:
   dependencies:
     3d-force-graph: "npm:1.80.1"
     "@octocodeai/config": "workspace:*"
+    "@octocodeai/mcp-to-cli": "workspace:*"
     "@octocodeai/octocode-mcp": "npm:^20.0.0"
     "@types/d3": "npm:^7.4.3"
     "@types/node": "npm:^24.19.2"
@@ -562,6 +564,15 @@ __metadata:
 "@octocodeai/skill-brainstorming@workspace:skills/octocode-brainstorming":
   version: 0.0.0-use.local
   resolution: "@octocodeai/skill-brainstorming@workspace:skills/octocode-brainstorming"
+  dependencies:
+    "@octocodeai/config": "workspace:*"
+    esbuild: "npm:^0.28.2"
+  languageName: unknown
+  linkType: soft
+
+"@octocodeai/skill-hypothesis@workspace:skills/octocode-hypothesis":
+  version: 0.0.0-use.local
+  resolution: "@octocodeai/skill-hypothesis@workspace:skills/octocode-hypothesis"
   dependencies:
     "@octocodeai/config": "workspace:*"
     esbuild: "npm:^0.28.2"

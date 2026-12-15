@@ -12,6 +12,9 @@ pub(super) fn basic_credential(token: &str) -> String {
 /// `text` without the token, its HTTP Basic form, any authorization header
 /// a checkout stage or the shared object store under `home`.
 pub(super) fn scrub(text: &str, token: Option<&str>, home: &Path) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
     let mut result = text.to_owned();
     if let Some(token) = token {
         // The base64 header value git builds first: it does not contain the
@@ -23,12 +26,18 @@ pub(super) fn scrub(text: &str, token: Option<&str>, home: &Path) -> String {
     // A checkout stage and the object store are internal paths under the
     // Octocode home (git names a linked worktree's common directory); the
     // error names what failed, not where it was staged or stored.
-    let homes = [Some(home.to_path_buf()), home.canonicalize().ok()];
+    let homes = [
+        Some(home.to_path_buf()),
+        home.canonicalize().ok().filter(|path| path != home),
+    ];
     for home in homes.into_iter().flatten() {
         for (internal, name) in [
             (crate::gh_git::stage_root(&home), "<checkout>"),
             (crate::gh_git::store_root(&home), "<store>"),
         ] {
+            if !result.contains(internal.to_string_lossy().as_ref()) {
+                continue;
+            }
             let pattern = format!(r"{}[^\s'\x22]*", regex::escape(&internal.to_string_lossy()));
             if let Ok(internal) = regex::Regex::new(&pattern) {
                 result = internal.replace_all(&result, name).into_owned();

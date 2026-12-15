@@ -819,16 +819,24 @@ fn walk_candidates<'a>(
             hand_out(&mut ahead, &mut batch, work);
             let ahead = committed
                 .wait_while(ahead, |commit| {
-                    !state.stopped() && commit.handed >= commit.next + commit.window
+                    // Refill in batches while the queue still feeds workers.
+                    // An empty queue needs only one free slot to resume.
+                    let refill = if commit.queue.is_empty() {
+                        1
+                    } else {
+                        (commit.window / 2).clamp(1, HAND_OUT)
+                    };
+                    !state.stopped()
+                        && (commit.next + commit.window).saturating_sub(commit.handed) < refill
                 })
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if state.stopped() {
                 return feeder;
             }
-            // While workers wait for candidates, one goes out at once; while
-            // the queue holds some, a few walk before the next hand-out.
+            // Start the first file immediately, then share the next walk
+            // across a batch even if workers drained the queue during a wait.
             let room = ahead.next + ahead.window - ahead.handed;
-            if ahead.queue.is_empty() {
+            if ahead.handed == ahead.start {
                 1
             } else {
                 room.min(HAND_OUT)
@@ -931,6 +939,10 @@ fn next_candidate(
             return None;
         }
         if let Some(candidate) = ahead.queue.pop_front() {
+            if ahead.queue.is_empty() && ahead.handed < ahead.next + ahead.window {
+                // Release a partial refill even if this last file is slow.
+                committed.notify_one();
+            }
             return Some(candidate);
         }
         if ahead.walk_ended {

@@ -127,7 +127,9 @@ pub(super) async fn import_rows(sources: &mut SourceCache<'_>, rows: &[Value]) -
             continue;
         };
         if is_import_site(path, &source, octocode_engine::num::saturating_usize(line)) {
-            found.push(format!("{path}:{line}"));
+            // As the listed rows name the file: relative to the workspace.
+            let shown = octocode_runtime_base::response::paths::shown_path(sources.policy(), path);
+            found.push(format!("{shown}:{line}"));
         }
     }
     found

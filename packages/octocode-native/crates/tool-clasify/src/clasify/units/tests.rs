@@ -608,6 +608,7 @@ fn only_file_readers_are_not_row_tools() {
 
 mod preview;
 pub(in crate::clasify) mod retry;
+mod reuse;
 mod source_progress;
 
 /// Each file holding a deciding hit gets one read of those hits' lines, two
@@ -624,13 +625,14 @@ fn deciding_hits_are_read_once_per_file_at_their_lines() {
         ("docs/b.md".to_owned(), 44, 45),
         ("docs/b.md".to_owned(), 90, 90),
     ];
-    super::reads(
+    super::reads::reads(
         &mut output,
         ToolId::GhSearchCode,
         &query,
         &data,
         &deciding,
         true,
+        "read",
     );
     let read = &output["next"]["read"];
     assert_eq!(read["tool"], "ghGetFileContent", "{output}");
@@ -645,37 +647,40 @@ fn deciding_hits_are_read_once_per_file_at_their_lines() {
     );
     // A local search's file rereads its path; a listing has no file to read.
     let mut local = json!({});
-    super::reads(
+    super::reads::reads(
         &mut local,
         ToolId::LocalSearch,
         &json!({}),
         &json!({}),
         &deciding[1..2],
         true,
+        "read",
     );
     assert_eq!(
         local["next"]["read"]["input"]["queries"][0],
         json!({"path":"docs/a.md","ranges":[{"startLine":8,"endLine":12}]})
     );
     let mut listing = json!({});
-    super::reads(
+    super::reads::reads(
         &mut listing,
         ToolId::StructureSearch,
         &json!({"operation": "files"}),
         &json!({}),
         &deciding,
         true,
+        "read",
     );
     assert!(listing.get("next").is_none());
     // A structureSearch match's file rereads its path at its lines.
     let mut matched = json!({});
-    super::reads(
+    super::reads::reads(
         &mut matched,
         ToolId::StructureSearch,
         &json!({"operation": "match"}),
         &json!({}),
         &deciding[1..2],
         true,
+        "read",
     );
     assert_eq!(
         matched["next"]["read"]["input"]["queries"][0],
@@ -801,13 +806,14 @@ fn a_github_page_states_its_repository_and_the_commit_its_files_share() {
     super::repository(&mut out, ToolId::GhSearchCode, &query, &mixed);
     assert!(out.get("commitSha").is_none(), "{out}");
     let mut read = json!({});
-    super::reads(
+    super::reads::reads(
         &mut read,
         ToolId::GhSearchCode,
         &query,
         &mixed,
         &[("b.md".to_owned(), 5, 5)],
         true,
+        "read",
     );
     assert_eq!(
         read["next"]["read"]["input"]["queries"][0]["ref"], "s2",
@@ -883,4 +889,32 @@ fn rows_spelled_as_lines_are_units_named_by_their_lead() {
             .iter()
             .all(|unit| unit.state.as_ref().is_some_and(Value::is_string))
     );
+}
+
+#[test]
+fn scout_reads_split_at_the_reader_limit_and_keep_the_revision() {
+    let mut bands = reads::HitReads::default();
+    let limit = octocode_runtime_base::id::MAX_INPUT_ARRAY_ITEMS;
+    let hit = |line| ("source.js".to_owned(), line, line);
+    bands.record(hit(1), &json!({"q":{"noul":0.7}}), true);
+    for n in 1..=limit + 1 {
+        bands.record(
+            hit(u64::try_from(n).unwrap() * 10),
+            &json!({"q":{"noul":0.69}}),
+            true,
+        );
+    }
+    let mut output = json!({});
+    bands.attach(
+        &mut output,
+        ToolId::GhSearchCode,
+        &json!({"owner":"o","repo":"r"}),
+        &json!({"commitSha":"s1"}),
+        true,
+    );
+    for (key, count) in [("read", 1), ("readUnsettled", limit), ("readUnsettled2", 1)] {
+        let row = &output["next"][key]["input"]["queries"][0];
+        assert_eq!(row["ranges"].as_array().unwrap().len(), count);
+        assert_eq!(row["ref"], "s1");
+    }
 }

@@ -168,7 +168,7 @@ pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, A
     // npm's security placeholder names npm's holding repository, not the
     // package's source: no repository trust is read for it, and the row
     // says why.
-    let placeholder = super::malware::npm_placeholder(
+    let placeholder = crate::artifact::npm_placeholder(
         &confirmed.ecosystem.to_string(),
         confirmed.version.as_deref(),
     )
@@ -261,39 +261,25 @@ pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, A
         }
         None => {}
     }
-    // A version whose repository GitHub lacks is read where its latest
-    // release says the project lives.
-    if let (Some(trust), Some(latest)) = (&mut notes.trust, &notes.latest) {
-        trust.follow(latest, &confirmed, net).await;
-    }
-    // A failed by-name ask leaves the empty answer not covered, and says why.
-    let probe_failed = match release_named(&confirmed, &results, net).await {
-        // Not asked again: OSV just failed.
-        _ if osv_failed.is_some() => None,
-        Ok(named) => {
-            notes.release_named = named;
-            None
-        }
-        Err(error) => Some(error.message),
-    };
     let finished = results.iter().all(|result| result.resume.is_none());
-    // The source repository's Scorecard, once the repository the row states
-    // is known: a fact of the first page, as the repository's other facts.
-    // Read beside OSV already unless the repository was followed.
-    let scored = match early_card {
-        Some(_) => None,
-        None => notes.trust.as_ref().and_then(Trust::scorecard_of),
-    };
     let early_stands = early_global
         .as_ref()
         .is_some_and(|asked| asked.answers(&confirmed));
-    // Each of these reads OSV's answer and none reads another's: the upgrade
-    // probes, the aliases set against the list, GitHub's database (compared
-    // with OSV's whole list only) and, on the last page of a resumed walk, the
-    // source repository (the first page could not compare its advisories with
-    // a walk that was not whole; this page holds all of OSV's records). The
-    // Scorecard reads none of them.
-    let (upgrade, disputes, mut github, (), scorecard) = tokio::join!(
+    // The first page's trust and its latest release move out of `notes` while
+    // the reads below run: the repository branch owns them, and the last
+    // page of a resumed walk writes `notes` beside it.
+    let mut first_trust = notes.trust.take();
+    let latest = notes.latest.take();
+    // Each of these reads OSV's answer or the registry's and none reads
+    // another's: the upgrade probes, the aliases set against the list,
+    // GitHub's database (compared with OSV's whole list only), the by-name
+    // ask of a release OSV lists no advisory for, the repository (a version
+    // whose repository GitHub lacks is read where its latest release says
+    // the project lives, and then scored) and, on the last page of a resumed
+    // walk, the source repository (the first page could not compare its
+    // advisories with a walk that was not whole; this page holds all of
+    // OSV's records).
+    let (upgrade, disputes, mut github, (), named, scorecard) = tokio::join!(
         async {
             match osv_failed {
                 // No upgrade stands on OSV's list when OSV did not answer.
@@ -315,13 +301,41 @@ pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, A
             }
         },
         async {
-            match (&scored, early_card) {
-                (_, Some(card)) => Some(card),
-                (Some(facts), None) => Some(super::scorecard::read(facts, net).await),
-                (None, None) => None,
+            match osv_failed {
+                // Not asked again: OSV just failed.
+                Some(_) => None,
+                None => Some(release_named(&confirmed, &results, net).await),
+            }
+        },
+        async {
+            if let (Some(trust), Some(latest)) = (&mut first_trust, &latest) {
+                trust.follow(latest, &confirmed, net).await;
+            }
+            // The source repository's Scorecard, once the repository the row
+            // states is known: a fact of the first page, as the repository's
+            // other facts. Read beside OSV already unless the repository was
+            // followed.
+            match early_card {
+                Some(card) => Some(card),
+                None => match first_trust.as_ref().and_then(Trust::scorecard_of) {
+                    Some(facts) => Some(super::scorecard::read(&facts, net).await),
+                    None => None,
+                },
             }
         },
     );
+    // The last page of a resumed walk reads its own trust: it stands.
+    notes.trust = notes.trust.take().or(first_trust);
+    notes.latest = latest;
+    // A failed by-name ask leaves the empty answer not covered, and says why.
+    let probe_failed = match named {
+        Some(Ok(named)) => {
+            notes.release_named = named;
+            None
+        }
+        Some(Err(error)) => Some(error.message),
+        None => None,
+    };
     if let (Some(trust), Some(scorecard)) = (&mut notes.trust, scorecard) {
         trust.scored(scorecard);
     }
@@ -582,7 +596,7 @@ fn malware_caution(
         data,
         &reports,
         confirmed.version.is_some(),
-        super::malware::npm_placeholder(
+        crate::artifact::npm_placeholder(
             &confirmed.ecosystem.to_string(),
             confirmed.version.as_deref(),
         ),

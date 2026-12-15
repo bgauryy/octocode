@@ -171,8 +171,8 @@ pub(super) fn goal_terms<L: LoweredLines + ?Sized>(
     terms.retain(|term| {
         (0..lowered.len())
             .filter(|&index| lowered.line(index).contains(term.as_str()))
-            .count()
-            <= common
+            .nth(common)
+            .is_none()
     });
     terms
 }

@@ -195,3 +195,144 @@ fn a_rename_with_an_unchanged_total_still_reports_each_changed_term() {
         );
     }
 }
+
+#[test]
+fn a_cached_wave_requires_the_requested_nonempty_object_and_complete_counts() {
+    let blob = Frame::Blob {
+        oid: A.into(),
+        bytes: vec![1],
+    };
+    assert!(proves_object(&blob, A));
+    assert!(!proves_object(&blob, B));
+    assert!(!proves_object(&Frame::Missing { oid: A.into() }, A));
+    assert!(!proves_object(
+        &Frame::Oversized {
+            oid: A.into(),
+            size: u64::MAX
+        },
+        A
+    ));
+    assert!(!proves_object(
+        &Frame::Blob {
+            oid: A.into(),
+            bytes: vec![]
+        },
+        A
+    ));
+
+    let mut counts = Counts::from([(A.into(), Count::Binary), (B.into(), Count::Text(vec![1]))]);
+    assert!(retained_counts(&counts).is_some());
+    for failure in [Count::Unread, Count::MatchLimit, Count::TooLarge] {
+        counts.insert(B.into(), failure);
+        assert!(retained_counts(&counts).is_none());
+    }
+}
+
+/// Only record separators from Git may be discarded. A path can start with
+/// a newline, and the policy and the final citation must see the same name.
+#[test]
+fn raw_paths_reach_policy_verbatim_and_only_unique_allowed_oids_enter_the_key() {
+    let log = format!(
+        "\u{1e}c1\u{1f}a@b\u{1f}A\u{1f}2026-12-01T00:00:00Z\u{1f}test\0\n\
+         :100644 100644 {C} {B} M\0\nprivate\0\
+         :100644 100644 {B} {A} M\0visible\0\
+         :100644 000000 {A} {ABSENT} D\0gone\0\
+         :000000 160000 {ABSENT} {C} A\0submodule\0"
+    );
+    let window = parse_log(&log);
+    assert_eq!(window[0].changes[0].path, "\nprivate");
+    let ids = wave_oids(&window, |path| path == "\nprivate");
+    assert_eq!(ids, [B, A]);
+    assert!(std::ptr::eq(ids[0], window[0].changes[1].old.as_str()));
+    let scope = [42_u8; 32];
+    let expected = vec![B.to_owned(), A.to_owned()];
+    assert_eq!(
+        octocode_engine::digest::json_sha256(&(scope, &ids)),
+        octocode_engine::digest::json_sha256(&(scope, &expected))
+    );
+}
+
+/// ASCII can be searched in arbitrary bytes. A replacement character in a
+/// Unicode query must still match the lossy rendering of malformed UTF-8.
+#[test]
+fn byte_search_matches_lossy_non_overlapping_semantics_with_duplicate_slots() {
+    let ascii = counter(&["aa", "aa", "a"], "literal");
+    let mixed = counter(&["aa", "\u{fffd}", "é"], "literal");
+    let source = b"aaa\xffaa\xc3\xa9";
+    assert_eq!(ascii.count(source), Count::Text(vec![2, 0, 5]));
+    assert_eq!(mixed.count(source), Count::Text(vec![2, 1, 1]));
+    assert_eq!(ascii.count(b"aa\0a"), Count::Binary);
+}
+
+/// A second window can reuse the shared boundary version, but must fetch
+/// incomplete versions again and cannot inherit paths absent from this window.
+#[test]
+fn only_complete_in_scope_boundary_counts_skip_the_next_git_read() {
+    let mut previous = Counts::from([
+        (A.into(), Count::Text(vec![2, 0, 1])),
+        (B.into(), Count::Binary),
+        (C.into(), Count::Unread),
+    ]);
+    let ids = [A, C];
+    for failure in [Count::Unread, Count::MatchLimit, Count::TooLarge] {
+        previous.insert(C.into(), failure);
+        let (counts, pending) = pending_blobs(&ids, Some(&previous));
+        assert_eq!(pending, [C]);
+        assert_eq!(proof_index(&ids, &pending[0]), Some(1));
+        assert_eq!(proof_index(&ids, B), None);
+        assert_eq!(counts.len(), 1);
+        assert_eq!(counts.get(A), previous.get(A));
+    }
+    let (counts, pending) = pending_blobs(&[B, A], Some(&previous));
+    assert!(pending.is_empty());
+    assert_eq!(counts.get(B), Some(&Count::Binary));
+    let (counts, pending) = pending_blobs(&ids, None);
+    assert!(counts.is_empty());
+    assert_eq!(pending, ids);
+}
+
+/// Only a complete wave with no changes to report may skip listing the
+/// pinned commits on the next walk. Its disclosures are part of the answer.
+#[test]
+fn unchanged_waves_replay_only_their_own_disclosures() {
+    let mut walk = Walk {
+        offset: 9,
+        limit: 2,
+        rows: vec![json!("prior")],
+        withheld: 3,
+        binary: 1,
+        ..Walk::default()
+    };
+    let start = walk.position();
+    let counts_key = [1; 32];
+    assert!(walk.unchanged(start, counts_key).is_none());
+    walk.offset += WAVE_COMMITS;
+    walk.withheld += 3;
+    walk.binary += 2;
+    let unchanged = walk
+        .unchanged(start, counts_key)
+        .expect("full unchanged wave");
+    assert_eq!(unchanged.counts_key, counts_key);
+    let mut replay = Walk {
+        offset: 9,
+        ..Walk::default()
+    };
+    replay.advance_unchanged(&unchanged);
+    assert_eq!(replay.offset, walk.offset);
+    assert_eq!((replay.withheld, replay.binary), (3, 2));
+    assert_eq!(replay.waves, 1);
+    assert!(!replay.ended && replay.rows.is_empty());
+    walk.rows.push(json!("match"));
+    assert!(walk.unchanged(start, counts_key).is_none());
+}
+
+#[test]
+fn unchanged_waves_do_not_cross_paths_pins_or_offsets() {
+    let scope = [4; 32];
+    let key = wave_key(scope, Some("src"), 100);
+    assert!(key.is_some());
+    assert_ne!(key, wave_key(scope, Some("src"), 0));
+    assert_ne!(key, wave_key(scope, None, 100));
+    assert_ne!(key, wave_key(scope, Some("SRC"), 100));
+    assert_ne!(key, wave_key([5; 32], Some("src"), 100));
+}

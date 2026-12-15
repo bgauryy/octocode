@@ -7,6 +7,7 @@
 //! no single token spells (a language or homepage with a space) stays the
 //! object: the line is a lossless spelling of the row.
 use serde_json::Value;
+use std::fmt::Write;
 
 /// Whether `text` is one token's value: no whitespace, and not ending in
 /// `:` (which would read as the description's separator).
@@ -14,22 +15,25 @@ fn token_value(text: &str) -> bool {
     !text.chars().any(char::is_whitespace) && !text.ends_with(':')
 }
 
-/// One field's value as its token's text, when one token spells it.
-fn value_text(value: &Value) -> Option<String> {
-    let text = match value {
-        Value::String(text) => text.clone(),
-        Value::Number(number) => number.to_string(),
-        Value::Bool(flag) => flag.to_string(),
+/// Append directly to the candidate line. On failure the caller falls
+/// back to the intact object, without retaining the partial line.
+fn push_value(line: &mut String, value: &Value) -> Option<()> {
+    let start = line.len();
+    match value {
+        Value::String(text) => line.push_str(text),
+        Value::Number(number) => write!(line, "{number}").ok()?,
+        Value::Bool(flag) => line.push_str(if *flag { "true" } else { "false" }),
         Value::Array(items) => {
-            let items = items
-                .iter()
-                .map(|item| item.as_str().filter(|item| !item.contains(',')))
-                .collect::<Option<Vec<_>>>()?;
-            items.join(",")
+            for (at, item) in items.iter().enumerate() {
+                if at != 0 {
+                    line.push(',');
+                }
+                line.push_str(item.as_str().filter(|item| !item.contains(','))?);
+            }
         }
         Value::Null | Value::Object(_) => return None,
-    };
-    token_value(&text).then_some(text)
+    }
+    token_value(line.get(start..)?).then_some(())
 }
 
 /// `row` as its line, or the row itself when a line cannot spell it whole.
@@ -58,10 +62,22 @@ fn line(row: &Value, page_owner: Option<&str>) -> Option<String> {
         line.push(' ');
         line.push_str(key);
         line.push('=');
-        line.push_str(&value_text(value)?);
+        // A literal "null" for a nullable token needs the typed object.
+        // Description text always follows ": ", so it never collides.
+        if matches!(key.as_str(), "language" | "license") {
+            if value.is_null() {
+                line.push_str("null");
+                continue;
+            }
+            if value == "null" {
+                return None;
+            }
+        }
+        push_value(&mut line, value)?;
     }
     match fields.get("description") {
         None => {}
+        Some(Value::Null) => line.push_str(" description=null"),
         Some(Value::String(description)) => {
             line.push_str(": ");
             line.push_str(description);
@@ -92,16 +108,20 @@ fn one_owner_once(value: &mut Value) {
     let Some(rows) = value["repositories"].as_array() else {
         return;
     };
-    let owner_of = |row: &Value| row.get("owner").and_then(Value::as_str).map(str::to_owned);
-    let Some(Some(owner)) = rows.first().map(owner_of) else {
+    let Some(owner) = rows
+        .first()
+        .and_then(|row| row.get("owner"))
+        .and_then(Value::as_str)
+    else {
         return;
     };
     if !rows
         .iter()
-        .all(|row| owner_of(row).as_deref() == Some(&owner))
+        .all(|row| row.get("owner").and_then(Value::as_str) == Some(owner))
     {
         return;
     }
+    let owner = owner.to_owned();
     for row in value["repositories"]
         .as_array_mut()
         .into_iter()
@@ -115,7 +135,7 @@ fn one_owner_once(value: &mut Value) {
 
 /// The row a line states (`page_owner` naming a row without one), for tests
 /// that read a page's rows: a line's tokens back as fields (numbers and
-/// booleans typed back, `topics` split), an object row as it is.
+/// booleans typed back, `topics` split), the same owner inheritance for object rows.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn rows(data: &Value) -> Vec<Value> {
     let page_owner = data.get("owner").and_then(Value::as_str);
@@ -125,7 +145,15 @@ pub(crate) fn rows(data: &Value) -> Vec<Value> {
         .flatten()
         .map(|row| match row.as_str() {
             Some(line) => parse(line, page_owner),
-            None => row.clone(),
+            None => {
+                let mut row = row.clone();
+                if let Some(owner) = page_owner
+                    && let Some(fields) = row.as_object_mut()
+                {
+                    fields.entry("owner").or_insert_with(|| Value::from(owner));
+                }
+                row
+            }
         })
         .collect()
 }
@@ -156,18 +184,19 @@ fn parse(line: &str, page_owner: Option<&str>) -> Value {
             continue;
         };
         let value = match key {
+            "description" | "language" | "license" if text == "null" => Value::Null,
             "topics" => Value::from(
                 text.split(',')
                     .filter(|topic| !topic.is_empty())
                     .collect::<Vec<_>>(),
             ),
-            _ => match text {
-                "true" => Value::Bool(true),
-                "false" => Value::Bool(false),
-                _ => text
-                    .parse::<u64>()
-                    .map_or_else(|_| Value::from(text), Value::from),
-            },
+            "archived" | "fork" => text
+                .parse::<bool>()
+                .map_or_else(|_| Value::from(text), Value::from),
+            "stars" | "forks" | "openIssuesCount" | "sizeKiB" => text
+                .parse::<u64>()
+                .map_or_else(|_| Value::from(text), Value::from),
+            _ => Value::from(text),
         };
         row.insert(key.into(), value);
     }
@@ -175,4 +204,45 @@ fn parse(line: &str, page_owner: Option<&str>) -> Value {
         row.insert("description".into(), Value::from(description));
     }
     Value::Object(row)
+}
+
+#[test]
+fn projected_line_round_trips_tokens_or_preserves_the_whole_object() {
+    use serde_json::json;
+    let mut row = json!({
+        "owner":"owner","repo":"repo","stars":12,"archived":false,
+        "topics":["one","two"],"description":"text: α"
+    });
+    let line = repository_line(row.clone(), None);
+    assert_eq!(parse(line.as_str().expect("packed row"), None), row);
+    for topics in [
+        json!(["one,two"]),
+        json!(["has space"]),
+        json!(["end:"]),
+        json!([true]),
+    ] {
+        row["topics"] = topics;
+        assert_eq!(repository_line(row.clone(), None), row);
+    }
+}
+
+#[test]
+fn repository_lines_restore_text_and_shared_owner_in_mixed_rows() {
+    use serde_json::json;
+    let expected = vec![
+        json!({"owner":"o","repo":"a","defaultBranch":"001","stars":1}),
+        json!({"owner":"o","repo":"b","defaultBranch":"false","fork":false}),
+        json!({"owner":"o","repo":"c","language":"Visual Basic"}),
+        json!({"owner":"o","repo":"d","description":null,"license":null,"language":null}),
+        json!({"owner":"o","repo":"e","language":"null","license":"null"}),
+        json!({"owner":"o","repo":"f","defaultBranch":"null","description":"null"}),
+    ];
+    let mut page = json!({"repositories":expected});
+    as_lines(&mut page);
+    assert_eq!(
+        page["repositories"][3],
+        "d license=null language=null description=null"
+    );
+    assert!(page["repositories"][4].is_object());
+    assert_eq!(rows(&page), expected);
 }

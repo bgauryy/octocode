@@ -28,6 +28,11 @@ test('standalone HTML embeds complete evidence, worker and assets and publishes 
       expected
     );
   }
+  assert.ok(
+    !/<link\b[^>]*\brel=["']stylesheet["']/i.test(html),
+    'all viewer styles must travel with the export'
+  );
+  assert.match(html.slice(0, html.indexOf('</head>')), /<style>[^<]+/);
   assert.match(html, /type="importmap"/);
   assert.match(html, /id="saved-worker"/);
   assert.doesNotMatch(html, /<script[^>]+src=/i);

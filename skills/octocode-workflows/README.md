@@ -2,7 +2,7 @@
 
 Pick or define a multi-stage process before work starts. The agent finds the matching pattern in a catalog (for example a bounded execution, a single-actor audit or parallel write lanes), lists the participants, orders the dependencies, and specifies each handoff's inputs, outputs, owner and recovery. For a consequential run it keeps one coverage ledger and checks every stage against a stated acceptance check.
 
-This skill defines the process. Running assigned workers against it, integration and replanning go to `octocode-orchestrator`. When a domain skill can finish the request directly, the agent uses that skill instead.
+A design alone needs no ledger. During execution the coverage ledger tracks acceptance checks, while the coordinator’s plan tracks live assignments. Link evidence between them by check ID. Running assigned workers against it, integration and replanning go to `octocode-orchestrator`. When a domain skill can finish the request directly, the agent uses that skill instead.
 
 The agent follows [SKILL.md](SKILL.md). This page covers setup, configuration, what you get and where it is saved.
 
@@ -11,6 +11,9 @@ The agent follows [SKILL.md](SKILL.md). This page covers setup, configuration, w
 - "Which workflow fits this migration, and what are its checkpoints?"
 - "Define the stages, handoffs and rollback for this release."
 - "Several agents will edit this repo at once; set up write lanes."
+- "How can we [compare two proposals](references/compare-alternatives.md) without confusing cache effects with improvements?"
+- "How do we [resume an import](references/batch-reconciliation.md) after a partial write?"
+- "When can we [retire an old data format](references/staged-migration.md) while jobs are still running?"
 - "Resume the interrupted run: what is verified and what is stale?"
 
 To track and recover live workers, use `octocode-orchestrator`. For a plain task, use its domain skill (for example `octocode-engineer` or `octocode-debugging`).
@@ -45,7 +48,7 @@ This skill has no settings of its own and no `keys.mjs`; it uses Octocode's [con
 |---|---|---|
 | Ledger file | `coverage.md` or `coverage.jsonl`, the one table of surfaces and their `State` (`queued`, `verified`, `failed`, `unverified`, `stale`). | `<project>/.octocode/tmp/octocode-workflows/<YYYY-MM-DD>-<slug>/coverage.md`, or the task's existing ledger |
 | `ledger.mjs --stale-after <name>` | Marks a changed row and everything depending on it stale. Repeatable. | None |
-| `ledger.mjs --dedupe` | Groups rows with the same name and drops redundant queued rows. | Off |
+| `ledger.mjs --dedupe` | Drops queued repeats only when the name, check and dependencies match a retained row and the repeat carries no evidence or other details. | Off |
 | `ledger.mjs --claim full` | Exits 1 unless a full completion claim is allowed. | Off |
 | `ledger.mjs --write` | Applies stale marks and removed duplicates to the file. Without it nothing is written. | Off |
 | `machine-snapshot.mjs --disk <dir>` | Directory whose filesystem to read. Repeatable. | Current folder |
@@ -81,7 +84,7 @@ The agent runs these, and you can run them yourself. Each takes `--help`.
 
 | You see | Fix |
 |---|---|
-| `ledger.mjs --claim full` exits 1 | A row is not `verified`, or lacks its acceptance check or evidence. Finish or mark it. |
+| `ledger.mjs --claim full` exits 1 | Check for duplicate names, unfinished rows and missing checks or evidence. Reconcile duplicates before claiming coverage. |
 | Rows turned `stale` | A dependency changed. Recheck those rows before claiming completion. |
 | `machine-snapshot.mjs` exits 1 | A `--children` process is still running, the platform is not macOS or Linux, or the process table cannot be read. |
 | `machine-snapshot.mjs` or `ledger.mjs` exits 2 | Invalid options or an unreadable path. |

@@ -130,6 +130,23 @@ async fn a_pick_without_base_ref_reads_no_graphql() {
     assert_eq!(graphql_requests(&server).await, 0);
 }
 
+async fn search_by_base(server: &MockServer) -> Value {
+    let query = serde_json::from_value(json!({
+        "operation": "pullRequest", "owner": "o", "repo": "r",
+        "filters": {"baseRef": "v1.x"},
+        "fields": ["number", "title", "baseRef", "mergedAt"]
+    }))
+    .expect("query");
+    execute(
+        &one_shot_provider(server),
+        &query,
+        &default_context(),
+        &Passthrough,
+    )
+    .await
+    .expect("pull request search")
+}
+
 /// Without GraphQL the rows state no target branch they cannot read, and
 /// the page says no row has it.
 #[tokio::test]
@@ -143,7 +160,7 @@ async fn without_graphql_a_base_ref_pick_states_none() {
         )
         .mount(&server)
         .await;
-    let data = search(&server, json!(["number", "baseRef"])).await;
+    let data = search_by_base(&server).await;
     assert_eq!(
         column(&data, "baseRef"),
         [Value::Null, Value::Null],
@@ -197,47 +214,39 @@ async fn a_listing_states_a_target_branch_other_than_the_default() {
         [Value::Null, json!("v7")],
         "{data}"
     );
-    // A pick of `baseRef` states it by the same rule: only a target that
-    // is not the default branch.
     let picked = list(json!(["number", "baseRef"])).await;
     assert_eq!(
         column(&picked, "baseRef"),
-        [Value::Null, json!("v7")],
+        [json!("main"), json!("v7")],
         "{picked}"
     );
 }
 
-/// GraphQL's answer naming each node's repository default branch beside its
-/// target branch: one pull request into it, one into a backport branch.
-async fn mount_nodes_with_default(server: &MockServer) {
+/// A page targeting only the default branch must still carry the picked
+/// field. If the provider cannot supply it, the filter is no substitute.
+#[tokio::test]
+async fn a_filtered_search_keeps_the_default_base_ref_when_picked() {
+    let server = MockServer::builder().start().await;
+    mount_search(&server).await;
     Mock::given(method("POST"))
         .and(path("/api/graphql"))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(json!({"data": {"nodes": [
-                {"id": "PR_a", "baseRefName": "main",
-                    "baseRepository": {"defaultBranchRef": {"name": "main"}}},
-                {"id": "PR_b", "baseRefName": "v4",
-                    "baseRepository": {"defaultBranchRef": {"name": "main"}}}
+                {"id": "PR_a", "baseRefName": "v1.x",
+                    "baseRepository": {"defaultBranchRef": {"name": "v1.x"}}},
+                {"id": "PR_b", "baseRefName": "v1.x",
+                    "baseRepository": {"defaultBranchRef": {"name": "v1.x"}}}
             ]}})),
         )
-        .mount(server)
+        .mount(&server)
         .await;
-}
-
-/// A picked `baseRef` is stated only where it is not the repository's
-/// default branch, as a listing states it: the backport's stays, the one
-/// into the default branch is left out (the description states the rule).
-#[tokio::test]
-async fn a_picked_base_ref_into_the_default_branch_is_left_out() {
-    let server = MockServer::builder().start().await;
-    mount_search(&server).await;
-    mount_nodes_with_default(&server).await;
-    let data = search(&server, json!(["number", "baseRef"])).await;
+    let data = search_by_base(&server).await;
     assert_eq!(
         column(&data, "baseRef"),
-        [Value::Null, json!("v4")],
+        [json!("v1.x"), json!("v1.x")],
         "{data}"
     );
+    assert!(!warns_of(&data, "baseRef"), "{data}");
     assert_eq!(graphql_requests(&server).await, 1);
 }
 
@@ -262,4 +271,31 @@ async fn a_pick_keeps_each_row_a_line() {
         [json!("pr 14291"), json!("pr 14693")],
         "{data}"
     );
+}
+
+#[tokio::test]
+async fn partial_graphql_nodes_disclose_unread_branch_and_merge_facts() {
+    let server = MockServer::builder().start().await;
+    mount_search(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"data": {"nodes": [
+                {"id":"PR_a","baseRefName":"001","mergeCommit":{"oid":"a".repeat(40)}},
+                null
+            ]}})),
+        )
+        .mount(&server)
+        .await;
+    let data = search(&server, json!(["baseRef", "mergeCommitSha"])).await;
+    assert_eq!(data["isPartial"], true, "{data}");
+    for key in ["baseRef", "mergeCommitSha"] {
+        assert!(warns_of(&data, key), "{data}");
+    }
+    assert_eq!(column(&data, "baseRef"), [json!("001"), Value::Null]);
+    assert_eq!(
+        column(&data, "mergeCommitSha"),
+        [json!("a".repeat(40)), Value::Null]
+    );
+    assert_eq!(graphql_requests(&server).await, 1);
 }

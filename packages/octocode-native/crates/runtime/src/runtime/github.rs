@@ -55,6 +55,8 @@ pub(super) struct GitHubServices {
     /// The automatic response page: file and patch pages are sized to fit
     /// it when the call names no `responseChars`.
     auto_page_chars: usize,
+    /// Counts this runtime's GitHub requests for `--stats`.
+    stats: Arc<octocode_io::stats::RequestStats>,
 }
 
 impl GitHubServices {
@@ -100,6 +102,7 @@ impl GitHubServices {
         limits: &octocode_runtime_base::execution::RuntimeLimits,
         home: PathBuf,
         answers: Option<Arc<octocode_providers::saved_answers::KeptAnswers>>,
+        stats: Arc<octocode_io::stats::RequestStats>,
     ) -> Result<Self, ProviderError> {
         let endpoint =
             GitHubEndpoint::new(url::Url::parse(&config.resolved.github.api_url).map_err(
@@ -139,6 +142,7 @@ impl GitHubServices {
             clone_cap_bytes,
             git,
             auto_page_chars: limits.auto_page_chars,
+            stats,
         })
     }
 
@@ -237,6 +241,7 @@ impl GitHubServices {
             PROVIDER_BODY_BYTES,
         )
         .with_stall(self.timeout)
+        .with_stats(self.stats.clone())
     }
 
     /// The identity a saved response is checked against: the call's own

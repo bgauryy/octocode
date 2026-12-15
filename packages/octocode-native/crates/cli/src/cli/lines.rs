@@ -1,7 +1,7 @@
 //! Text output for a terminal or a pipe. Stdout carries each row's evidence
 //! and, after it, the facts that decide "am I done" and how to read the
-//! answer; stderr carries the rest as `# key: value` notes. No field is
-//! dropped.
+//! answer; stderr carries the rest as `# key: value` notes. For explicit
+//! PR title or file selections, [`history`] projects the requested fields.
 //!
 //! A row's content: `localSearch`, `structureSearch`, `lspSearch` and
 //! `ghSearchCode` print the line formats of rg and ast-grep, a file's rows
@@ -43,16 +43,12 @@
 //! the structured result only, never from rendered text, so fetched content
 //! that looks like a call is never rewritten.
 //!
-//! An MCP reply under `output.mcpResult: text` is this text in its MCP
-//! [`Form`], which differs in three ways only: a call prints as the call
-//! itself (`{"tool":…,"input":{…}}`, the object JSON holds), a fraction
-//! prints exactly, and the notes follow the content in the same text.
-//!
 //! Every value prints as data ([`printable`](fn@printable)): its control characters
 //! visible, and a line break in a value only where the layout puts its lines
 //! (indented under its key, or behind their line numbers), so no value
 //! prints a line of the renderer's own.
 mod follow;
+mod history;
 mod hits;
 mod listing;
 mod once;
@@ -70,34 +66,6 @@ use serde_json::{Map, Value, json};
 pub(super) struct Lines {
     pub out: String,
     pub notes: String,
-}
-
-/// Who reads the text: the three choices the one renderer makes by reader.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Form {
-    /// A call prints as the call object JSON holds, which an MCP client
-    /// sends unchanged; else as the shell command that runs it.
-    pub calls_as_json: bool,
-    /// A fraction prints exactly, as JSON does; else [`rounded`].
-    pub exact_fractions: bool,
-    /// The notes follow the content in [`Lines::out`]; else they are
-    /// [`Lines::notes`], for stderr.
-    pub notes_inline: bool,
-}
-
-impl Form {
-    /// A terminal or a pipe: commands, rounded fractions, notes on stderr.
-    pub(super) const TERMINAL: Self = Self {
-        calls_as_json: false,
-        exact_fractions: false,
-        notes_inline: false,
-    };
-    /// An MCP reply's one text block.
-    pub(super) const MCP: Self = Self {
-        calls_as_json: true,
-        exact_fractions: true,
-        notes_inline: true,
-    };
 }
 
 /// One row's text: the directory its paths are relative to, its content,
@@ -149,28 +117,12 @@ pub(super) fn render(
     query: &Value,
     cwd: Option<&std::path::Path>,
 ) -> Option<Lines> {
-    render_as(tool, structured, query, cwd, Form::TERMINAL)
-}
-
-/// [`render`] in `form`: the one renderer, for a terminal or an MCP reply.
-pub(super) fn render_as(
-    tool: ToolId,
-    structured: &Value,
-    query: &Value,
-    cwd: Option<&std::path::Path>,
-    form: Form,
-) -> Option<Lines> {
     let query = &printable(octocode_runtime_base::contracts::input_as_run(
         tool.as_str(),
         query.clone(),
     ));
-    let (display, calls) = follow::separate_calls_as(tool, structured, form.calls_as_json)?;
-    let display = printable(display);
-    let mut display = if form.exact_fractions {
-        display
-    } else {
-        rounded(display)
-    };
+    let (display, calls) = follow::separate_calls(tool, structured)?;
+    let mut display = rounded(printable(display));
     // A row reads its own query (context lines, operation), whichever rows
     // share its page; a bare cursor names none, so it reads that.
     let asked_by = |row: &Map<String, Value>| {
@@ -239,7 +191,8 @@ pub(super) fn render_as(
             out.push(format!("## {label}"));
         }
         let asked = asked_by(&row);
-        let mut text = render_data(tool, &row, &asked, listing_row(&row))
+        let mut text = history::project(tool, &row, &asked, query)
+            .or_else(|| render_data(tool, &row, &asked, listing_row(&row)))
             .unwrap_or_else(|| outline::generic(&row, &asked));
         let (commands, leads) = follow::notes_of(&calls, Some(position));
         let prefix = if batch {
@@ -254,24 +207,14 @@ pub(super) fn render_as(
             out.extend(prefixed("# ", &envelope));
         }
         out.extend(prefixed(&prefix, &commands));
-        // Inline, a row's notes and `related[]` leads follow that row; on a
-        // terminal they all go to stderr after the rows.
-        let row_notes = if form.notes_inline {
-            &mut out
-        } else {
-            &mut notes
-        };
-        row_notes.extend(prefixed(&prefix, &text.notes));
-        row_notes.extend(prefixed(&prefix, &leads));
+        notes.extend(prefixed(&prefix, &text.notes));
+        notes.extend(prefixed(&prefix, &leads));
     }
     if batch {
         out.extend(prefixed("# ", &envelope));
     }
     notes.extend(prefixed("# ", &envelope_notes));
     notes.extend(prefixed("# ", &envelope_leads));
-    if form.notes_inline {
-        out.append(&mut notes);
-    }
     Some(Lines {
         out: out.join("\n"),
         notes: notes.join("\n"),

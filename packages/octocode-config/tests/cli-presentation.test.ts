@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import Ajv2020 from 'ajv/dist/2020.js';
 import { describe, expect, it } from 'vitest';
-import { MCP_INSTRUCTION_PARTS, MCP_INSTRUCTIONS, MCP_TOOL_INSTRUCTIONS, mcpInstructions } from '@octocodeai/octocode-core/mcp';
+import { MCP_INSTRUCTION_PARTS, MCP_INSTRUCTIONS, MCP_TOOL_INSTRUCTIONS, mcpInstructions, RESEARCH_ROUTING, researchToolRouting } from '@octocodeai/octocode-core/mcp';
 import {
   DIRECT_TOOL_DEFINITIONS,
   getPublicToolCatalog,
@@ -12,7 +12,6 @@ import {
 } from '@octocodeai/octocode-core/schema';
 import { at, list, presentation, strings, tool, tools, type Json } from './cli-presentation-fixture.ts';
 import { toolPackage } from '../src/contracts/tool-package.ts';
-import { toolHelpSection } from '../scripts/tool-contract/presentation.ts';
 
 const ajv = new Ajv2020({ strict: false, validateFormats: false });
 
@@ -26,10 +25,15 @@ function commands(help: string): Array<{ name: string; input: unknown }> {
 describe('canonical CLI and MCP discovery', () => {
   it('preserves the complete core catalog, instructions and fingerprint', () => {
     expect(presentation.instructions).toEqual(MCP_INSTRUCTION_PARTS);
+    expect(presentation.researchRouting).toEqual(RESEARCH_ROUTING);
+    const { lead, routes: hints } = RESEARCH_ROUTING;
+    expect(`${lead} ${hints.map(route => route.text).join(', ')}.`).toBe(researchToolRouting(DIRECT_TOOL_DEFINITIONS));
+    expect(hints.map(route => route.name).sort()).toEqual(DIRECT_TOOL_DEFINITIONS.map(entry => entry.name).sort());
     const parts = at(presentation, 'instructions');
+    const tips = (Array.isArray(parts.tips) ? parts.tips : []) as Array<{ text: string }>;
     const routes = (Array.isArray(parts.routes) ? parts.routes : []) as Array<{ needs: string[]; text: string }>;
     const everyTool = DIRECT_TOOL_DEFINITIONS.map(entry => entry.name);
-    expect(`${String(parts.head)}${routes.map(route => route.text).join('')}${String(parts.body)}`).toBe(MCP_INSTRUCTIONS);
+    expect(`${String(parts.head)}${tips.map(tip => tip.text).join('')}${String(parts.routeHeading)}${routes.map(route => route.text).join('')}${String(parts.body)}`).toBe(MCP_INSTRUCTIONS);
     expect(mcpInstructions(everyTool).startsWith(MCP_INSTRUCTIONS)).toBe(true);
     expect(presentation.fingerprint).toBe(getPublicToolCatalog().fingerprint);
     expect(tools.map(entry => entry.name)).toEqual(DIRECT_TOOL_DEFINITIONS.map(entry => entry.name));
@@ -147,7 +151,7 @@ describe('canonical CLI and MCP discovery', () => {
   // (native's tool_flags guard reads it); a sub-form says what selects it.
   it('labels a sub-form by the optional field that selects it, keeping every form\'s required line', () => {
     for (const definition of DIRECT_TOOL_DEFINITIONS) {
-      const help = toolHelpSection(definition);
+      const help = String(tool(definition.name).help);
       const block = help.split('\n\n').find(text => text.startsWith('Required fields, by '));
       const variants = toolVariants(definition);
       for (const variant of variants) {
@@ -187,7 +191,7 @@ describe('canonical CLI and MCP discovery', () => {
   it('heads the required fields by operation only when every form is one', () => {
     for (const definition of DIRECT_TOOL_DEFINITIONS) {
       const variants = toolVariants(definition);
-      const block = toolHelpSection(definition)
+      const block = String(tool(definition.name).help)
         .split('\n\n')
         .find(text => text.startsWith('Required fields, by '));
       if (!block) continue;
@@ -202,7 +206,7 @@ describe('canonical CLI and MCP discovery', () => {
       const queries = at(publishedInputSchema(definition), 'properties', 'queries');
       const max = queries.maxItems;
       expect(typeof max, definition.name).toBe('number');
-      const stated = toolHelpSection(definition).match(/^(?:One query|Up to (\d+) queries) per call\.$/m);
+      const stated = String(tool(definition.name).help).match(/^(?:One query|Up to (\d+) queries) per call\.$/m);
       expect(stated, definition.name).not.toBeNull();
       expect(stated?.[1] === undefined ? 1 : Number(stated[1]), definition.name).toBe(max);
     }
@@ -211,7 +215,7 @@ describe('canonical CLI and MCP discovery', () => {
   it('shows testCode in a help example of every tool that takes it', () => {
     for (const definition of DIRECT_TOOL_DEFINITIONS) {
       if (!JSON.stringify(publishedInputSchema(definition)).includes('"testCode"')) continue;
-      const examples = commands(toolHelpSection(definition));
+      const examples = commands(String(tool(definition.name).help));
       expect(
         examples.some(({ input }) => JSON.stringify(input).includes('"testCode"')),
         definition.name
@@ -221,7 +225,7 @@ describe('canonical CLI and MCP discovery', () => {
 
   it('lists each required-fields form of a tool once, however many examples share it', () => {
     for (const definition of DIRECT_TOOL_DEFINITIONS) {
-      const blocks = toolHelpSection(definition).split('\n\n');
+      const blocks = String(tool(definition.name).help).split('\n\n');
       const block = blocks.find(text => text.startsWith('Required fields, by '));
       if (!block) continue;
       const rows = block.split('\n').slice(1);
@@ -370,4 +374,22 @@ describe('references to further reads', () => {
     }
     expect(dropped).toBeGreaterThan(0);
   });
+});
+
+it('embeds plain summaries, one quick example and typed fields from the public schemas', () => {
+  for (const entry of tools) {
+    expect(entry.summary).toBeTruthy();
+    expect(String(entry.summary)).not.toContain('<when>');
+    const definition = DIRECT_TOOL_DEFINITIONS.find(item => item.name === entry.name)!;
+    const quick = commands(String(entry.shortHelp));
+    expect(quick).toHaveLength(1);
+    expect(definition.inputSchema.safeParse(quick[0]?.input).success).toBe(true);
+    const example = /^Example: (.+)$/m.exec(definition.description)?.[1];
+    if (example) expect(quick[0]?.input).toEqual(JSON.parse(example));
+    expect(String(entry.help)).toContain('results[].data');
+    expect(String(entry.help)).toContain('Query fields');
+  }
+  expect(tool('localSearch').help).toContain('rgCommand: string');
+  expect(tool('localSearch').help).toContain('matchCount: int');
+  expect(tool('localSearch').help).toContain('files: ');
 });

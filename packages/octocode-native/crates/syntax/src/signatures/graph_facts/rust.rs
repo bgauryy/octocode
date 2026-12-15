@@ -21,6 +21,8 @@ pub(super) struct RustAttributes {
     pub(super) plain_path: Option<String>,
     pub(super) unsupported: bool,
     pub(super) cfg_test: bool,
+    /// A bare `#[test]` on this item, independent of conditional compilation.
+    pub(super) test_marker: bool,
     /// The start byte of the first attribute of the run that begins its
     /// line. The attributes belong to the item, so a test span starts there;
     /// one after other code on its line leaves that line to the code.
@@ -66,6 +68,18 @@ impl RustContext {
 fn fold_rust_attribute(folded: &mut RustAttributes, attribute: Node<'_>, content: &str) {
     #[cfg(test)]
     crate::signatures::tests::FOLDED_ATTRIBUTES.with(|count| count.set(count.get() + 1));
+    // Read the marker once during the sibling pass. Walking back through
+    // the comments above each function can cost quadratic time.
+    if !folded.test_marker {
+        let mut cursor = attribute.walk();
+        folded.test_marker = attribute.named_children(&mut cursor).any(|inner| {
+            kind_of(inner) == "attribute"
+                && inner.named_child_count() == 1
+                && inner.named_child(0).is_some_and(|name| {
+                    kind_of(name) == "identifier" && node_text(name, content) == Some("test")
+                })
+        });
+    }
     let inner = outer_attribute_body(attribute, content);
     let name = inner.split(['(', '=']).next().unwrap_or_default().trim();
     match name {
@@ -198,7 +212,11 @@ pub(super) fn rust_child_contexts(
             "line_comment" | "block_comment" => {}
             // A tuple struct's field is `#[attr] pub Type` with no node of
             // its own: the attributes gate its type too, not only `pub`.
-            "visibility_modifier" => {}
+            "visibility_modifier" => {
+                if let Some(attributes) = run.as_mut() {
+                    attributes.test_marker = false;
+                }
+            }
             _ => run = None,
         }
     }

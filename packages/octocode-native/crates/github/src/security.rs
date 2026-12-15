@@ -269,9 +269,11 @@ impl GitHubTransport {
             verified: bool,
             reason: Option<String>,
         }
-        let url = self
+        // Verification is commit metadata. Ask only for the smallest file page.
+        let mut url = self
             .endpoint()
             .rest(&["repos", owner, repo, "commits", sha])?;
+        url.query_pairs_mut().append_pair("per_page", "1");
         match self.execute(RequestSpec::get(url), context).await {
             Ok(page) => {
                 let row: Row = decode(&page.body, "commit")?;

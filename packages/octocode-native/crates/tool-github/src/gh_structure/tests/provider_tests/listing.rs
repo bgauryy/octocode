@@ -471,7 +471,7 @@ async fn a_paused_walk_resumes_to_every_entry_once() {
     let listing = Listing {
         owner: "a",
         repo: "b",
-        branch: SHA,
+        commit_sha: SHA,
         root: "",
         max_depth: crate::gh_structure::traverse::max_listing_depth(),
     };

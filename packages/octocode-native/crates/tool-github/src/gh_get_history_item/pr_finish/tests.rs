@@ -4,7 +4,17 @@ use super::*;
 use octocode_test_support::json_fixture;
 
 fn summary(raw: Value) -> Value {
-    let row = json_fixture(
+    summary_of(raw, &[])
+}
+
+/// The summary row with its `stats`.
+fn stats(raw: Value) -> Value {
+    summary_of(raw, &["stats"])
+}
+
+/// The row of a summary read that names `sections` (only `stats` is one).
+fn summary_of(raw: Value, sections: &[&str]) -> Value {
+    let mut row = json_fixture(
         r#"{
             "operation": "pullRequest",
             "owner": "o",
@@ -12,6 +22,9 @@ fn summary(raw: Value) -> Value {
             "number": 1
         }"#,
     );
+    if !sections.is_empty() {
+        row["sections"] = json!(sections);
+    }
     let query = HistoryItemRequest::from_row(row).expect("query");
     pr_metadata(&raw, &query)
 }
@@ -28,7 +41,7 @@ fn summary_rows_state_each_time_once_and_preview_the_body() {
             "updated_at": "2026-01-05T00:00:00Z"
         }"#,
     );
-    let merged = summary(merge(
+    let merged = stats(merge(
         base.clone(),
         json_fixture(
             r#"{
@@ -43,7 +56,7 @@ fn summary_rows_state_each_time_once_and_preview_the_body() {
     assert!(merged.get("body").is_none(), "{merged}");
     // The summary previews the body; the menu's body read holds it whole.
     assert_eq!(merged["bodyPreview"], "Long description", "{merged}");
-    let closed = summary(merge(
+    let closed = stats(merge(
         base.clone(),
         json_fixture(
             r#"{
@@ -57,10 +70,10 @@ fn summary_rows_state_each_time_once_and_preview_the_body() {
     // Only an open pull request states its last update.
     assert!(closed.get("updatedAt").is_none(), "{closed}");
     assert!(merged.get("updatedAt").is_none(), "{merged}");
-    let open = summary(merge(base.clone(), json_fixture(r#"{"state": "open"}"#)));
+    let open = stats(merge(base.clone(), json_fixture(r#"{"state": "open"}"#)));
     assert_eq!(open["updatedAt"], "2026-01-05T00:00:00Z", "{open}");
     // details keep the provider's timestamps whole.
-    let details = summary(merge(
+    let details = stats(merge(
         base,
         json_fixture(
             r#"{
@@ -119,7 +132,7 @@ fn every_pr_view_keeps_source_target_and_merge_commits() {
             "review_threads": 2
         }"#,
     );
-    let row = summary(raw.clone());
+    let row = stats(raw.clone());
     assert_eq!(
         (
             &row["headCommitSha"],
@@ -168,7 +181,7 @@ fn every_pr_view_keeps_source_target_and_merge_commits() {
         }
     }
     // An open PR has no merge commit; REST has no review-thread total.
-    let open = summary(json_fixture(
+    let open = stats(json_fixture(
         r#"{
             "number": 1,
             "state": "open",
@@ -247,7 +260,7 @@ fn a_later_page_restates_only_the_pull_request_identity() {
 /// core declares, so the published row validates.
 #[test]
 fn a_clipped_label_list_is_disclosed_as_the_contract_field() {
-    let row = summary(json_fixture(
+    let row = stats(json_fixture(
         r#"{
             "number": 1,
             "title": "t",
@@ -275,9 +288,9 @@ fn a_merged_row_names_who_merged_it() {
         r#"{"number": 1, "title": "t", "user": {"login": "a"}, "state": "closed",
             "created_at": "2026-01-01T00:00:00Z", "merged_by": {"login": "maintainer"}}"#,
     );
-    let open = summary(base.clone());
+    let open = stats(base.clone());
     assert!(open.get("mergedBy").is_none(), "{open}");
-    let merged = summary(merge(
+    let merged = stats(merge(
         base,
         json_fixture(r#"{"merged_at": "2026-01-04T00:00:00Z"}"#),
     ));
@@ -315,4 +328,54 @@ fn an_unmatched_read_offers_the_inventory_only_beside_a_file_scope() {
         ["withoutMatchString", "readFiles"]
     );
     assert_eq!(leads(json!({"fileStatus":["added"]}), false), ["readFiles"]);
+}
+
+/// The default summary names the change and nothing a question about it did
+/// not ask for; `sections:["stats"]` adds the counts, bot stats, labels,
+/// dates, commit SHAs and the body's opening.
+#[test]
+fn the_default_summary_is_lean_and_stats_hold_the_rest() {
+    let raw = json_fixture(
+        r#"{
+            "number": 1, "title": "t", "user": {"login": "a"}, "state": "closed",
+            "body": "Long description", "labels": [{"name": "pr"}],
+            "base": {"ref": "main", "sha": "b1"}, "head": {"ref": "feat", "sha": "h1"},
+            "created_at": "2026-01-01T00:00:00Z", "merged_at": "2026-01-04T00:00:00Z",
+            "closed_at": "2026-01-05T00:00:00Z", "draft": true,
+            "merge_commit_sha": "m1", "merged_by": {"login": "x"},
+            "comments": 2, "review_comments": 1, "commits": 3, "changed_files": 4,
+            "additions": 5, "deletions": 6, "bot_entries": {"comments": {"count": 1}},
+            "total_comments": 3
+        }"#,
+    );
+    let lean = summary(raw.clone());
+    let kept = metadata::SUMMARY_FIELDS;
+    let fields = lean.as_object().expect("row");
+    assert!(kept.iter().all(|key| fields.contains_key(*key)), "{lean}");
+    assert_eq!(
+        fields.len(),
+        kept.len(),
+        "nothing beyond the lean fields: {lean}"
+    );
+    let stats = summary_of(raw, &["stats"]);
+    for key in [
+        "labels",
+        "headCommitSha",
+        "baseCommitSha",
+        "bodyPreview",
+        "commentsCount",
+        "reviewCommentsCount",
+        "totalCommentsCount",
+        "commitCount",
+        "additions",
+        "deletions",
+        "botEntries",
+        "mergedBy",
+    ] {
+        assert!(lean.get(key).is_none(), "{key} in the default: {lean}");
+        assert!(
+            stats.get(key).is_some(),
+            "{key} missing from stats: {stats}"
+        );
+    }
 }

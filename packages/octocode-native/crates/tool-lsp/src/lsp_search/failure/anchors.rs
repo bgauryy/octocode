@@ -145,12 +145,12 @@ pub(in super::super) fn anchor_recovery(
     let Some(name) = lsp_search_query::symbol_name(query) else {
         return;
     };
-    if let Some(source) = source {
-        keep_reads_that_find(value, query, name, source);
-    }
+    let other_case = source.is_some_and(|text| keep_reads_that_find(value, query, name, text));
     // A named symbol is anchored, so the request has a path.
     if let Some(path) = lsp_search_query::path(query).map(uri_to_path) {
-        attach_line_finders(value, name, &path);
+        for lead in file_searches(name, &path, other_case) {
+            octocode_runtime_base::response::result::attach_related(value, lead);
+        }
     }
     let Some(search) = lsp_search_query::path(query)
         .and_then(|path| lsp_search_query::workspace_symbol_lead(name, path, Some(query)))
@@ -166,19 +166,26 @@ pub(in super::super) fn anchor_recovery(
 /// The two calls that find an anchor's line in `path`: a whole-word
 /// localSearch of the spelling and a structureSearch of the file's declarations
 /// named `name`.
-fn attach_line_finders(value: &mut Value, name: &str, path: &str) {
-    for lead in line_finders(name, path) {
-        octocode_runtime_base::response::result::attach_related(value, lead);
-    }
+pub(in super::super) fn line_finders(name: &str, path: &str) -> Vec<Value> {
+    file_searches(name, path, false)
 }
 
-/// The calls [`attach_line_finders`] attaches, built.
-pub(in super::super) fn line_finders(name: &str, path: &str) -> Vec<Value> {
-    let text = text_search_lead(name, path, &[], None)
-        .map(octocode_runtime_base::response::result::Continuation::build);
+/// A confirmed case mismatch makes the normal file searches miss too.
+/// Match the read's case rule, without guessing a different symbol identity.
+fn file_searches(name: &str, path: &str, other_case: bool) -> Vec<Value> {
+    let text = leads::text_search_query(name, path).map(|mut search| {
+        if other_case {
+            search.case_mode = CaseMode::Insensitive;
+        }
+        octocode_runtime_base::response::result::Continuation::related_query(search).build()
+    });
+    let mut filter = json!({"terms": [name]});
+    if other_case {
+        filter["caseMode"] = json!("insensitive");
+    }
     let declarations = octocode_runtime_base::response::result::Continuation::related(
         ToolId::StructureSearch,
-        json!({"operation": "symbols", "path": path, "symbolFilter": {"terms": [name]}}),
+        json!({"operation": "symbols", "path": path, "symbolFilter": filter}),
     )
     .build();
     text.into_iter().chain([declarations]).collect()
@@ -187,17 +194,23 @@ pub(in super::super) fn line_finders(name: &str, path: &str) -> Vec<Value> {
 /// The anchor's `localFetch` read stays only when it finds `name`
 /// (case-sensitive, as the read asks). When the file holds `name` only in
 /// another case, the error names the file's own spelling on the nearest
-/// such line to the anchor and the read searches case-insensitively; with no occurrence at all, there
-/// is nothing in the file to read, and only the workspace search remains.
-fn keep_reads_that_find(value: &mut Value, query: &LspSearchQuery, name: &str, source: &str) {
+/// such line to the anchor. Return whether to ignore case in the file searches.
+fn keep_reads_that_find(
+    value: &mut Value,
+    query: &LspSearchQuery,
+    name: &str,
+    source: &str,
+) -> bool {
     if name.is_empty() || source.contains(name) {
-        return;
+        return false;
     }
     let mut read_dropped = false;
     if let Some(related) = value.get_mut("related").and_then(Value::as_array_mut) {
         related.retain(|call| {
             let reads_name = call["tool"] == ToolId::LocalFetch.as_str()
-                && call["input"]["queries"][0]["matchString"] == json!([name]);
+                && call["input"]["queries"][0]["matchString"]
+                    .as_array()
+                    .is_some_and(|terms| terms.len() == 1 && terms[0] == name);
             read_dropped |= reads_name;
             !reads_name
         });
@@ -209,7 +222,7 @@ fn keep_reads_that_find(value: &mut Value, query: &LspSearchQuery, name: &str, s
         .filter_map(|(text, number)| Some((spelled_in_another_case(text, name)?, number)))
         .min_by_key(|(_, number)| number.abs_diff(anchor))
     else {
-        return;
+        return false;
     };
     if let Some(error) = value["error"].as_str() {
         value["error"] = json!(format!(
@@ -225,11 +238,22 @@ fn keep_reads_that_find(value: &mut Value, query: &LspSearchQuery, name: &str, s
             octocode_runtime_base::response::result::Continuation::related_query(read).build(),
         );
     }
+    true
 }
 
 /// The first run of `line` that spells `name` when case is ignored, as the
 /// line spells it: the name to ask for.
 fn spelled_in_another_case<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    if name.is_ascii() && line.is_ascii() {
+        let first = *name.as_bytes().first()?;
+        return memchr::memchr2_iter(
+            first.to_ascii_lowercase(),
+            first.to_ascii_uppercase(),
+            line.as_bytes(),
+        )
+        .filter_map(|start| line.get(start..start + name.len()))
+        .find(|run| run.eq_ignore_ascii_case(name));
+    }
     let folded = name.to_lowercase();
     let length = name.chars().count();
     line.char_indices().find_map(|(start, _)| {

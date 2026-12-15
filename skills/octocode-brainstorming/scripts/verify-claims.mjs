@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { guardedFetch } from './lib/net-guard.mjs';
 import { getKey } from './keys.mjs';
-import { CLAIM_STATUSES } from './lib/research-protocol.mjs';
+import { CLAIM_STATUSES } from './lib/claim-status.mjs';
 
 const USAGE = `Usage: verify-claims.mjs --ledger <claims.jsonl|claims.json> [--ledger <another>]... [--out <verified.jsonl>]
                         [--reuse <earlier.verified.jsonl>] [--since YYYY-MM-DD] [--until YYYY-MM-DD]

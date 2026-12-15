@@ -5,7 +5,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { data, errorOf, rows } from './harness.mjs';
 import { providerPageCases } from './provider-pages.mjs';
-import { GUTTER, listingEntries, rowLine, unnumbered } from './fixtures.mjs';
+import {
+  GUTTER,
+  listingEntries,
+  rowLine,
+  sourceRow,
+  unnumbered,
+} from './fixtures.mjs';
 
 const OWNER = 'BurntSushi';
 const REPO = 'ripgrep';
@@ -470,6 +476,58 @@ export const githubCases = [
         { pages: pages.length, got: contentOf(pages).length }
       );
       run.walkCli('ghGetFileContent', input);
+    },
+  ],
+  [
+    'ghSearchCode',
+    'path projection to a single pinned source citation',
+    async run => {
+      const phrase = 'fn main';
+      const path = 'crates/core/main.rs';
+      const pages = await run.pages('ghSearchCode', {
+        queries: [repo({ keywords: [phrase], fields: ['path'] })],
+      });
+      const ref = data(pages[0]).commitSha;
+      const selected = pages.some(page =>
+        data(page).files?.some(
+          file => file.path === path || file.alsoAt?.includes(path)
+        )
+      );
+      const pinned =
+        /^[a-f0-9]{40}$/.test(ref) &&
+        pages.every(page => data(page).commitSha === ref);
+      run.check(
+        'the searched entry has one immutable revision',
+        pinned && selected,
+        { ref, selected }
+      );
+      if (!pinned || !selected) return;
+
+      // A single cold read has a different provider request from a batch.
+      // An explicit input SHA can be omitted from the lean response.
+      const result = await run.call('ghGetFileContent', {
+        queries: [repo({ path, ref, matchString: [phrase] })],
+      });
+      const body = data(result);
+      const matches = (body.content ?? '')
+        .split('\n')
+        .map(sourceRow)
+        .filter(row => row?.text.includes(phrase));
+      const valid =
+        !errorOf(result) &&
+        matches.length > 0 &&
+        (body.commitSha ?? ref) === ref &&
+        (body.path ?? path) === path;
+      run.check('one pinned file returns a numbered hit', valid, result);
+      if (!valid) return;
+      const source = fileAt(path, ref).split('\n');
+      run.check(
+        'each citation matches the contents API at the search SHA',
+        matches.every(
+          row => row.line >= 1 && row.text === source[row.line - 1]
+        ),
+        matches.map(row => row.line)
+      );
     },
   ],
   [

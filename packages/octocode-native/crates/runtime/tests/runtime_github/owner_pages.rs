@@ -120,6 +120,7 @@ async fn a_repeated_owner_listing_and_its_total_send_nothing() {
                 .insert_header("etag", "\"listing\"")
                 .set_body_json(json!([{
                     "name": "r", "full_name": "o/r", "owner": {"login":"o"},
+                    "description": null,
                     "html_url": "https://github.com/o/r", "archived": false, "fork": false,
                     "stargazers_count": 1, "pushed_at": "2024-01-01T00:00:00Z",
                     "updated_at": "2024-01-01T00:00:00Z", "default_branch": "main"
@@ -154,6 +155,13 @@ async fn a_repeated_owner_listing_and_its_total_send_nothing() {
         .expect("first listing")
         .structured_content
         .into_value();
+    // A projected null must survive validation and reuse as a stated value.
+    assert!(
+        first["results"][0]["data"]["repositories"][0]
+            .as_str()
+            .is_some_and(|line| line.ends_with(" description=null")),
+        "{first}"
+    );
     let after_first = server.received_requests().await.expect("recorded");
     assert!(
         sent(&after_first).iter().any(|r| r == "POST /api/graphql"),

@@ -11,7 +11,8 @@ use super::*;
 /// report, and a loaded server's CPU is often other callers' work. Any other
 /// answer reads what the server already sent. A pull provider is asked
 /// whenever no current push report exists. A newly opened Rust file gets
-/// the document diagnostics window for its first pull. `None` when
+/// the document diagnostics window for its first pull, extended only while
+/// the server works and at most to twice the window. `None` when
 /// none arrive in time or the request fails; only cancellation is an error.
 pub(super) async fn anchor_diagnostics(
     client: &NativeLspClient,
@@ -22,19 +23,26 @@ pub(super) async fn anchor_diagnostics(
     let wait = empty || opened;
     let pulls = client.has_capability("diagnosticProvider".to_owned());
     let pull = async {
-        // rust-analyzer can return a first hover before it finishes computing
-        // diagnostics. Use the document diagnostics window without restarting it
-        // or waiting the full provider request timeout for a silent server.
-        let wait_ms = if opened && client.config().language_id.as_deref() == Some("rust") {
-            DOCUMENT_DIAGNOSTICS_WAIT_MS
-        } else {
-            ANCHOR_DIAGNOSTICS_WAIT_MS
-        };
-        Ok::<_, LspFailure>(
-            within_window(cancel, wait_ms, client.get_diagnostics(path.to_owned()))
+        // rust-analyzer can return a first hover while diagnostics are
+        // still computing. Keep the original pull alive through that work.
+        if opened && client.config().language_id.as_deref() == Some("rust") {
+            return Ok::<_, LspFailure>(
+                cancellable(
+                    cancel,
+                    client.get_opening_diagnostics(path.to_owned(), DOCUMENT_DIAGNOSTICS_WAIT_MS),
+                )
                 .await?
-                .and_then(Result::ok),
+                .ok()
+                .flatten(),
+            );
+        }
+        Ok(within_window(
+            cancel,
+            ANCHOR_DIAGNOSTICS_WAIT_MS,
+            client.get_diagnostics(path.to_owned()),
         )
+        .await?
+        .and_then(Result::ok))
     };
     let report = if wait && pulls {
         pull.await?

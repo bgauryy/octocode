@@ -11,19 +11,25 @@ describe('instruction fixtures', () => {
 
   it('cover all on, none optional, local only, GitHub only, each optional tool and every settings block', () => {
     const names = fixtures.map(fixture => fixture.name);
-    expect(names.slice(0, 4)).toEqual([
+    const baseProfiles = [
       'all on',
       'no optional tool',
       'local only',
+      'local text and read',
+      'structure and read',
+      'search without reader',
+      'file only',
+      'no readers',
       'github only',
-    ]);
+    ];
+    expect(names.slice(0, baseProfiles.length)).toEqual(baseProfiles);
     // One settings set per value a setting serves a block for.
     const perSetting = new Map<string, number>();
     for (const { setting } of MCP_INSTRUCTION_PARTS.settings)
       perSetting.set(setting, (perSetting.get(setting) ?? 0) + 1);
     const rounds = Math.max(0, ...perSetting.values());
     expect(fixtures).toHaveLength(
-      4 + MCP_INSTRUCTION_PARTS.blocks.length + rounds
+      baseProfiles.length + MCP_INSTRUCTION_PARTS.blocks.length + rounds
     );
     const settingSets = fixtures.slice(fixtures.length - rounds);
     for (const block of MCP_INSTRUCTION_PARTS.settings)
@@ -38,6 +44,18 @@ describe('instruction fixtures', () => {
     expect(new Set(fixtures.map(fixture => fixture.text)).size).toBe(
       fixtures.length
     );
+  });
+
+  it('includes each tip exactly once when a supported tool is enabled', () => {
+    for (const { any, text } of MCP_INSTRUCTION_PARTS.tips) {
+      const covered = new Set<boolean>();
+      for (const { enabled, text: instructions, name } of fixtures) {
+        const applies = any.some(tool => enabled.includes(tool));
+        covered.add(applies);
+        expect(instructions.split(text).length - 1, name).toBe(Number(applies));
+      }
+      expect(covered.size).toBe(2);
+    }
   });
 
   it("carry core's own ceiling and stay within it", () => {

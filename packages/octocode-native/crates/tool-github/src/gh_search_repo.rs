@@ -7,6 +7,7 @@ mod leads;
 pub(crate) mod lines;
 pub mod owner_listing;
 mod page;
+mod projected_owner;
 #[cfg(test)]
 mod provider_tests;
 mod query;
@@ -38,7 +39,7 @@ use walk::{Candidate, SearchRead, Window};
 /// Exact repository page `query` reads ([`access::exact`]), so a batch sharing
 /// `(owner, repo)` asks `GET /repos/{owner}/{repo}` once.
 pub fn warm_repository(query: &serde_json::Value) -> Option<(String, String)> {
-    let query = serde_json::from_value::<GhSearchRepoQuery>(query.clone()).ok()?;
+    let query = <GhSearchRepoQuery as serde::Deserialize>::deserialize(query).ok()?;
     access::exact(&query).map(|(owner, repo)| (owner.to_owned(), repo.to_owned()))
 }
 
@@ -232,8 +233,7 @@ pub(crate) async fn execute(
         widening,
         shape: &shape,
     };
-    let count = page.fit(window, limit);
-    Ok(page.build(count))
+    Ok(page.fit(window, limit))
 }
 
 /// The wider `searches` of an empty one, counted by one GraphQL request so
@@ -264,7 +264,7 @@ enum Read {
 }
 
 /// The rows a page may show from `offset`, `per` rows a provider page,
-/// read until `enough` holds: an owner's REST listing (no 1,000-result
+/// read until `enough` holds: an owner's listing (no 1,000-result
 /// search window; its first page counts the repositories it walks beside
 /// them) or a search.
 async fn read_rows(
@@ -276,6 +276,11 @@ async fn read_rows(
 ) -> Result<Read, ProviderError> {
     if let Some(owner) = owner_only(query) {
         let archive = access::archive(query);
+        if let Some(read) =
+            projected_owner::read(provider, query, owner, (offset, per), context, enough).await?
+        {
+            return Ok(read);
+        }
         let listing = owner_listing(
             provider,
             (owner, access::order(query)),
@@ -544,59 +549,37 @@ struct Page<'a> {
 }
 
 impl Page<'_> {
-    /// How many rows the page shows: the most whose page, as the response
-    /// publishes and serves it (`read_share::published_row_chars`, its walk's
-    /// block as `pager::continuing_block_chars`), fits `window`; at
-    /// most the page's `limit`; at least one, so a walk always moves (a
-    /// wider row is split by the response pager).
-    fn fit(&self, window: usize, limit: Option<usize>) -> usize {
+    /// Keep the winning rendered page, including its original walk and
+    /// disclosure order. Each candidate is built at most once.
+    fn fit(&self, window: usize, limit: Option<usize>) -> ToolData {
         let candidates = self.walked.rows.len().min(limit.unwrap_or(usize::MAX));
-        if candidates == 0 {
-            return 0;
+        crate::gh_shared::search::fit_rows(
+            candidates,
+            window,
+            |count| self.build(count),
+            Self::price,
+        )
+    }
+
+    /// A continuing page reserves its walk at the widest served size.
+    /// Only detach that lead in the measurement copy, retaining siblings.
+    fn price(page: &ToolData) -> usize {
+        use octocode_runtime_base::response::read_share::published_row_chars;
+        let tool = ToolId::GhSearchRepo;
+        if page.data.pointer("/next/nextPage").is_none() {
+            return published_row_chars(tool, &page.data);
         }
-        // A page that reads on is served with its walk as the reply's `next`
-        // beside the saved page's expiry (and, read back, `replayed`): it
-        // reserves that block at its widest, so the pager never cuts it.
-        let measure = |count: usize| {
-            let mut data = self.build(count).data;
-            let continues = data
-                .get_mut("next")
-                .and_then(Value::as_object_mut)
-                .and_then(|next| next.shift_remove("nextPage"))
-                .is_some();
-            if data["next"]
-                .as_object()
-                .is_some_and(serde_json::Map::is_empty)
+        let mut data = page.data.clone();
+        if let Some(next) = data["next"].as_object_mut() {
+            next.shift_remove("nextPage");
+            if next.is_empty()
                 && let Some(data) = data.as_object_mut()
             {
                 data.shift_remove("next");
             }
-            octocode_runtime_base::response::read_share::published_row_chars(
-                ToolId::GhSearchRepo,
-                &data,
-            ) + if continues {
-                octocode_runtime_base::response::pager::continuing_block_chars(ToolId::GhSearchRepo)
-            } else {
-                0
-            }
-        };
-        if measure(candidates) <= window {
-            return candidates;
         }
-        let most = candidates - 1;
-        if most <= 1 || measure(1) > window {
-            return 1;
-        }
-        let (mut low, mut high) = (1, most);
-        while low < high {
-            let middle = low + (high - low).div_ceil(2);
-            if measure(middle) <= window {
-                low = middle;
-            } else {
-                high = middle - 1;
-            }
-        }
-        low
+        published_row_chars(tool, &data)
+            + octocode_runtime_base::response::pager::continuing_block_chars(tool)
     }
 
     /// The row listing the first `count` rows read.
@@ -681,7 +664,18 @@ async fn exact_repository(
     repo: &str,
     context: &RequestContext,
 ) -> Result<ToolData, ProviderError> {
-    let item = provider.transport.repository(owner, repo, context).await?;
+    let fields = access::fields(query);
+    let item = if fields
+        .iter()
+        .any(|field| EXACT_DETAIL.contains(&field.as_str()))
+    {
+        provider.transport.repository(owner, repo, context).await?
+    } else {
+        provider
+            .transport
+            .repository_summary(owner, repo, &fields, context)
+            .await?
+    };
     // GitHub answers a renamed repository's old name with the new one.
     let renamed = item
         .full_name
@@ -690,7 +684,6 @@ async fn exact_repository(
             !to_owner.eq_ignore_ascii_case(owner) || !to_repo.eq_ignore_ascii_case(repo)
         })
         .map(|(to_owner, to_repo)| (to_owner.to_owned(), to_repo.to_owned()));
-    let fields = access::fields(query);
     let row = repository_row(item, &[], &fields)?;
     let mut value = json!({ "repositories": [row] });
     lean_rows(&mut value, "repositories", EXACT_DETAIL, &fields);

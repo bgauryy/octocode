@@ -72,3 +72,42 @@ test('--open starts the platform opener with the page as its one argument and no
     assert.ok(!/^(cmd|sh|bash|powershell|pwsh)(\.exe)?$/i.test(command), `${platform} opens without a shell`);
   }
 });
+
+test('simple pages omit diagram and widget libraries while a mixed folder keeps both', t => {
+  const root = workspace(t), md = join(root, 'simple.md');
+  writeFileSync(md, '# Title\n\nText.');
+  assert.ok(!buildReport(md).html.includes('cdn.jsdelivr.net'));
+  writeFileSync(join(root,'visuals.md'), '# Charts\n\n```mermaid\nflowchart LR\nA-->B\n```\n\n```chart\n{}\n```');
+  const {html} = buildReport(root);
+  assert.match(html, /mermaid@/);
+  assert.match(html, /echarts@/);
+});
+
+test('render cannot replace a Markdown input directly or through a link', async t => {
+  const { linkSync, symlinkSync } = await import('node:fs');
+  const root = workspace(t), file = join(root, 'input.md'), source = '# Important\n\nKeep me.';
+  const alias = join(root, 'symlink.html'), hard = join(root, 'hard.html');
+  writeFileSync(file, source);
+  symlinkSync(file, alias);
+  linkSync(file, hard);
+  for (const [input, out] of [[file, file], [root, alias], [file, hard]]) {
+    const run = spawnSync(process.execPath, [renderer, input, '--out', out], {encoding:'utf8'});
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /Markdown input/);
+    assert.equal(readFileSync(file, 'utf8'), source);
+  }
+});
+
+test('compact listing skips reading linked Markdown and agrees with the full catalog', async t => {
+  const fs = (await import('node:fs')).default;
+  const root = workspace(t), doc = join(root, 'doc.md'), ref = join(root, 'linked.md');
+  writeFileSync(ref, '# Example');
+  writeFileSync(doc, '# Title\n\n[Read more](linked.md#example)');
+  const read = t.mock.method(fs, 'readFileSync');
+  const summary = manifestPage(doc, {workspace:root});
+  assert.equal(read.mock.calls.filter(c => c.arguments[0] === ref).length, 0);
+  const full = manifestPage(doc, {workspace:root, all:true}).documents[0];
+  assert.equal(full.codeRefs[0].line, 1);
+  const {path,title,status,question} = full;
+  assert.deepEqual(summary.documents, [{path,title,status,question}]);
+});

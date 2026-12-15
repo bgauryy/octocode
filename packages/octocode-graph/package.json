@@ -40,6 +40,8 @@
     "bin",
     "skills",
     "README.md",
+    "docs/benchmarks.md",
+    "docs/graphify-comparison.svg",
     "ARCHITECTURE.md",
     "LICENSE"
   ],
@@ -73,6 +75,7 @@
   "devDependencies": {
     "3d-force-graph": "1.80.1",
     "@octocodeai/config": "workspace:*",
+    "@octocodeai/mcp-to-cli": "workspace:*",
     "@types/d3": "^7.4.3",
     "@types/node": "^24.19.2",
     "@typescript/native-preview": "7.0.0-dev.20260707.2",

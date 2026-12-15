@@ -21,7 +21,11 @@ fn push_file(fixture: &Fixture, name: &str, text: &str, message: &str) -> String
 }
 
 async fn search(bench: &Bench, provider: &GitHubProvider, row: Value) -> Value {
-    let credential = credential(ALICE);
+    search_as(bench, provider, row, ALICE).await
+}
+
+async fn search_as(bench: &Bench, provider: &GitHubProvider, row: Value, token: &str) -> Value {
+    let credential = credential(token);
     let request = RequestContext::new(
         octocode_io::budget::RequestBudget::with_timeout(Duration::from_secs(20), 1 << 20),
         Some(credential.clone()),
@@ -186,5 +190,69 @@ async fn a_path_scope_searches_only_its_files() {
     assert!(
         page.get("next").is_none(),
         "the scope's history was walked whole: {page}"
+    );
+}
+
+#[tokio::test]
+async fn repeated_diff_rechecks_git_access_but_reuses_later_counts() {
+    let server = wiremock::MockServer::builder().start().await;
+    let bench = Bench::committing(mock_endpoint(&server));
+    let fixture = &bench.fixture;
+    let bare = Path::new(fixture.bare_url.strip_prefix("file://").unwrap());
+    git(bare, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    let mut head = push_file(fixture, "example.rs", "needle\n", "first");
+    let trees = ["HEAD^{tree}", "HEAD~1^{tree}"].map(|tree| {
+        git_output(&fixture.work, &["rev-parse", tree])
+            .trim()
+            .to_owned()
+    });
+    // Alternate two trees so both windows contain a real change.
+    for i in 0..octocode_github::MAX_PER_PAGE {
+        head = git_output(
+            &fixture.work,
+            &["commit-tree", &trees[1 - i % 2], "-p", &head, "-m", "edit"],
+        )
+        .trim()
+        .to_owned();
+    }
+    git(
+        &fixture.work,
+        &["push", "origin", &format!("{head}:refs/heads/main")],
+    );
+    let provider = one_shot_provider(&server);
+    answer_commit(&server, "main", ALICE, commit(&head)).await;
+    let row = json!({"operation":"diff","owner":"fixture-owner","repo":"fixture-repo","matchString":["absent"],"ref":"main"});
+    let first = search(&bench, &provider, row.clone()).await;
+    let cold = bench.clones_seen();
+    assert!(first["searched"]["commits"].as_u64().unwrap() > octocode_github::MAX_PER_PAGE as u64);
+    assert_eq!(search(&bench, &provider, row.clone()).await, first);
+    let warm = bench.clones_seen();
+    assert_eq!(
+        warm - cold,
+        1,
+        "the first blob fetch still proves repository access"
+    );
+    let mut other = row.clone();
+    other["matchString"] = json!(["different"]);
+    let changed = search(&bench, &provider, other).await;
+    assert_eq!(changed["searched"], first["searched"]);
+    let different = bench.clones_seen();
+    assert_eq!(different - warm, 2, "different terms require new counts");
+    answer_commit(&server, "main", BOB, commit(&head)).await;
+    assert_eq!(search_as(&bench, &provider, row.clone(), BOB).await, first);
+    let switched = bench.clones_seen();
+    assert_eq!(
+        switched - different,
+        2,
+        "another token needs both transfers"
+    );
+    assert_eq!(
+        octocode_io::memo::scope_cache_bypass(true, search(&bench, &provider, row.clone())).await,
+        first
+    );
+    assert_eq!(
+        bench.clones_seen() - switched,
+        2,
+        "cache bypass must fetch every window"
     );
 }

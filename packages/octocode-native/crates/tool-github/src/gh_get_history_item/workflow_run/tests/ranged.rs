@@ -364,3 +364,102 @@ async fn a_megabyte_line_walks_in_bounded_windows_once() {
     );
     assert_eq!(rebuilt(&pages), log.shown);
 }
+
+/// When a multi-line PEM private key begins before the tail slice boundary
+/// (`from > 0`) and its body + `END` marker land inside the readable tail,
+/// lookbehind overlap redaction hides the straddling key lines without
+/// shifting `unread_bytes` or window char offsets.
+#[tokio::test]
+async fn a_pem_private_key_straddling_the_tail_boundary_is_redacted() {
+    let server = MockServer::start().await;
+    let body_line_a = "MIIEpAIBAAKCAQEA0123456789abcdef0123456789abcdef0123456789abcdef";
+    let body_line_b = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    // Short final base64 line (< 16 chars): `split_private_key_hidden` without
+    // `BEGIN` cannot match it (`is_key_body_line` requires 16..=80 chars), so
+    // only `lookbehind_prefix` + `redact_tail` seeing `BEGIN` closes and hides it.
+    let short_tail_line = "Z29sZFNlY3I=";
+    let mut lines = (0..200)
+        .map(|n| format!("setup step line {n:04}"))
+        .collect::<Vec<_>>();
+    lines.push("-----BEGIN RSA PRIVATE KEY-----".to_owned());
+    lines.push(body_line_a.to_owned());
+    let straddle_line_index = lines.len();
+    lines.push(body_line_b.to_owned());
+    lines.push(short_tail_line.to_owned());
+    lines.push("-----END RSA PRIVATE KEY-----".to_owned());
+    for n in 0..80 {
+        lines.push(format!("post-key diagnostic line {n:03}"));
+    }
+    lines.push("after key line".to_owned());
+    lines.push("##[error]Process completed with exit code 1.".to_owned());
+    let log = Log::of(&lines);
+
+    // Choose `limit` so `cut = log.raw.len() - limit` lands inside the
+    // `body_line_a` raw line (after `BEGIN`, before `body_line_b`), making the
+    // tail's first whole line `body_line_b`.
+    let tail_first_raw_offset: usize = log
+        .raw
+        .split_inclusive('\n')
+        .take(straddle_line_index)
+        .map(str::len)
+        .sum();
+    let prev_line_len = log
+        .raw
+        .split_inclusive('\n')
+        .nth(straddle_line_index - 1)
+        .expect("body_line_a")
+        .len();
+    assert!(prev_line_len > 10);
+    let cut = tail_first_raw_offset - (prev_line_len / 2);
+    let limit = log.raw.len() - cut;
+    assert!(cut > 1_000, "from > 0 with ample prefix");
+
+    let served = mount(&server, &[job(12, "failure")], &log.raw).await;
+    let provider = one_shot_provider(&server);
+    let context = fixture_context(Duration::new(10, 0), limit);
+    let security = octocode_runtime_base::security::ContentSecurity::new();
+
+    let mut pages = Vec::new();
+    let mut next_row = Some(job_row(None));
+    while let Some(row) = next_row {
+        let mut request = HistoryItemRequest::from_row(row).expect("valid row");
+        request.auto_page_chars = Some(120);
+        let page = execute(&provider, &request, &context, &security)
+            .await
+            .expect("redacted tail read")
+            .data;
+        next_row = page["next"]
+            .get("nextPage")
+            .map(|call| call["input"]["queries"][0].clone());
+        pages.push(page);
+    }
+
+    assert!(
+        served.lock().unwrap().iter().all(|size| *size <= limit),
+        "{served:?}"
+    );
+    let warnings = pages[0]["warnings"].to_string();
+    assert!(
+        warnings.contains(&format!("first {tail_first_raw_offset} bytes")),
+        "unread_bytes stays pinned to the exact original tail boundary: {warnings}"
+    );
+    let delivered = rebuilt(&pages);
+    assert!(
+        !delivered.contains(&body_line_b[..16]),
+        "straddling PEM key body leaked in tail: {delivered}"
+    );
+    assert!(
+        !delivered.contains(short_tail_line),
+        "short final PEM base64 line leaked in tail without lookbehind BEGIN: {delivered}"
+    );
+    assert!(
+        delivered.starts_with(
+            "[REDACTED-PRIVATEKEYFRAGMENT]\n[REDACTED-PRIVATEKEYFRAGMENT]\n-----END RSA PRIVATE KEY-----\n"
+        ),
+        "expected both straddling PEM body lines redacted and armor line preserved: {delivered}"
+    );
+    assert!(
+        delivered.ends_with("after key line\n##[error]Process completed with exit code 1.\n"),
+        "lines after the straddling key stay intact: {delivered}"
+    );
+}

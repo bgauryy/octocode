@@ -131,11 +131,22 @@ pub async fn execute(
     if searching && let Err(error) = crate::gh_shared::SearchWindow::PageStart.reject(page, per) {
         return Err(window_failure(error, &query, per));
     }
+    // A commit search confirms its logins beside the search (one round
+    // trip, not two): an unknown login replaces the answer with its typed
+    // failure, since the search drops it and answers the unfiltered total.
     let mut unconfirmed = Vec::new();
-    if searching && gh_search_history_query::operation(&query) == HistoryOperation::Commit {
-        unconfirmed = confirm_commit_users(transport, &query, context).await?;
-    }
-    let mut fetched = fetch(transport, &query, page, per, searching, context).await;
+    let mut fetched =
+        if searching && gh_search_history_query::operation(&query) == HistoryOperation::Commit {
+            let (confirmed, fetched) = futures_util::future::join(
+                confirm_commit_users(transport, &query, context),
+                fetch(transport, &query, page, per, searching, context),
+            )
+            .await;
+            unconfirmed = confirmed?;
+            fetched
+        } else {
+            fetch(transport, &query, page, per, searching, context).await
+        };
     let mut rename_warnings = Vec::new();
     // GitHub search does not follow renames, so a renamed repository answers
     // with no rows or a 422; only then is the canonical name looked up.
@@ -209,14 +220,18 @@ pub async fn execute(
     // whole comment count (the count GitHub's sort and filters use) and its
     // target branch.
     let wanted = pull_facts::Wanted::of(&query, &result.items);
-    if let Some(note) = pull_facts::read(transport, wanted, &mut result.items, context)
+    let unread = pull_facts::read(transport, wanted, &mut result.items, context)
         .await
-        .map_err(history_failure)?
-    {
-        result.warnings.push(note);
+        .map_err(history_failure)?;
+    if let Some(note) = &unread {
+        result.warnings.push(note.clone());
     }
     let paging = shape::Paging::new(&result, page, per);
     let mut shaped = shape::shape(&query, result, &paging, terms);
+    if unread.is_some() {
+        use octocode_runtime_base::response::paging::{PartialReason, mark_partial};
+        mark_partial(&mut shaped, PartialReason::ProviderIncompleteResults, &[]);
+    }
     if let Some(rename) = &rename {
         leads::disclose_rename(&query, &mut shaped, rename);
     }

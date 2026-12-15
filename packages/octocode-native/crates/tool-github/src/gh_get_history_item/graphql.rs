@@ -48,7 +48,8 @@ pub(super) struct GraphqlPr {
 /// cursor at a time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct GraphqlWants {
-    pub(super) body: bool,
+    /// The requested header counts include filtered sections loaded by REST.
+    sections: super::Sections,
     pub(super) files: bool,
     pub(super) discussion: bool,
     pub(super) reviews: bool,
@@ -63,7 +64,7 @@ impl GraphqlWants {
         let unmatched = super::text::needle(query).is_none();
         let everyone = gh_get_history_item_query::bots(query);
         Self {
-            body: wants.has(Section::Body),
+            sections: wants,
             // GraphQL file nodes carry no patch, which hunk headers are read from.
             files: wants.lists_files()
                 && !wants.has(Section::Hunks)
@@ -212,7 +213,7 @@ impl PullRequestWarm {
     pub fn of(query: &Value) -> Option<Self> {
         let query = HistoryItemRequest::from_row(query).ok()?;
         let summary = gh_get_history_item_query::operation(&query) == ItemOperation::PullRequest
-            && query.sections().is_empty();
+            && query.sections().has(Section::Stats);
         let (wants, (document, variables)) = if graphql_complete_collection_eligible(&query) {
             (Some(GraphqlWants::of(&query)), first_page_read(&query)?)
         } else if summary {
@@ -254,6 +255,17 @@ pub async fn warm_pull_requests(
     {
         return;
     }
+    // A row with a fresh answer should read it through the usual path,
+    // which records its age and evidence. A single miss asks for itself.
+    let rows = rows
+        .iter()
+        .filter(|row| {
+            !transport.answers_pull_request_unasked(&row.document, &row.variables, context)
+        })
+        .collect::<Vec<_>>();
+    if rows.len() < 2 {
+        return;
+    }
     let wants = rows.iter().map(|row| row.wants).collect::<Vec<_>>();
     let document = document::pull_requests_document(&wants);
     let mut variables = json!({});
@@ -273,6 +285,9 @@ pub async fn warm_pull_requests(
     else {
         return;
     };
+    if page.restricted {
+        return;
+    }
     let alias_of = |error: &GraphQlError| {
         error
             .path

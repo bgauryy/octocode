@@ -16,6 +16,34 @@ async fn mount_pr(server: &MockServer, files: Value) {
     mount_json(server, "/api/v3/repos/o/r/pulls/1/files", 200, files).await;
 }
 
+#[tokio::test]
+async fn pr_incomplete_renamed_patch_reads_both_paths_in_patch_and_hunk_views() {
+    let server = MockServer::builder().start().await;
+    mount_pr(
+        &server,
+        json!([{"filename":"new.rs","previous_filename":"old.rs","status":"renamed","sha":HEAD,
+        "changes":3,"patch":"@@ -1 +1 @@\n-old\n+new\n"}]),
+    )
+    .await;
+    for section in ["patches", "hunks"] {
+        let out = read(&server,json!({"owner":"o","repo":"r","operation":"pullRequest","number":1,"sections":[section]})).await;
+        assert!(
+            out["pullRequests"][0]["files"]
+                .to_string()
+                .contains("truncated"),
+            "{out}"
+        );
+        for (key, path, reference) in [
+            ("readAtCommit", "new.rs", HEAD),
+            ("readParent", "old.rs", BASE),
+        ] {
+            let q = &out["next"][key]["input"]["queries"][0];
+            assert_eq!(q["path"], path, "{out}");
+            assert_eq!(q["ref"], reference, "{out}");
+        }
+    }
+}
+
 /// `matchString` matches patch lines only: a file whose path alone holds
 /// it is not kept (its whole patch would answer nothing), and the files the
 /// filter dropped are counted on the call.

@@ -29,7 +29,8 @@ type GraphQueryFields = Pick<
   | 'errorCode'
   | 'errorClass'
   | 'graph'
-  | 'freshness'
+  | 'fresh'
+  | 'analysisCurrent'
   | 'pagination'
   | 'next'
   | 'summary'
@@ -338,7 +339,13 @@ export async function readGraphs(
   }: ReadGraphOptions = {}
 ) {
   const seen = new Set<string>();
+  // Internal exports and freshness checks pin a published id. A verbatim CLI
+  // request may instead name a native alias, resolved by its first answer.
   const snapshots = new Map<number, string>();
+  if (!verbatim)
+    queries.forEach(({ graph }, index) => {
+      if (graph) snapshots.set(index, graph);
+    });
   const scoped = (data: GraphPage, index: number) =>
     verbatim
       ? data

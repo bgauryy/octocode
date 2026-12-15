@@ -4,9 +4,11 @@
 // is the row MCP lists, and each `--select operation=X` that operation's row.
 // Build compact text from the actual MCP envelope. The programmatic query
 // view keeps core's standalone row export, including its own definition scope.
+import { descriptionExample, fieldSummary, toolSummary } from '@octocodeai/mcp-to-cli/presentation';
 import {
   AGENT_TEXT,
   MCP_INSTRUCTION_PARTS,
+  RESEARCH_ROUTING,
 } from '@octocodeai/octocode-core/mcp';
 import {
   buildOutputPresentationSchemas,
@@ -65,7 +67,7 @@ const shellQuote = (text: string): string =>
   `'${text.replaceAll("'", `'\\''`)}'`;
 
 /** What follows clap's help for `<tool> --help`: required fields and one runnable example (workspace-relative, from the variant's Zod `examples` meta). */
-export function toolHelpSection(definition: Definition): string {
+function toolHelp(definition: Definition, outputSchema: unknown) {
   const { name } = definition;
   const cli = toolPackage(name);
   const variants = toolVariants(definition);
@@ -73,11 +75,27 @@ export function toolHelpSection(definition: Definition): string {
   const jsonExamples = variants.flatMap(variant =>
     variant.example ? [variant.example] : []
   );
-  lines.push('Examples:');
-  for (const example of jsonExamples)
-    lines.push(
-      `  ${cli} ${name} ${shellQuote(exampleJson({ queries: [example] }))}`
-    );
+  const invocation = (input: Json) =>
+    `  ${cli} ${name} ${shellQuote(exampleJson(input))}`;
+  const examples = jsonExamples.map(example => invocation({ queries: [example] }));
+  const described = descriptionExample(definition.description);
+  const quick = described && definition.inputSchema.safeParse(described.input).success
+    ? invocation(described.input)
+    : examples[0];
+  const query = fieldSummary(publishedRowSchema(definition));
+  const result = outputSchema
+    ? fieldSummary(outputSchema, ['results', '', 'data'], true)
+    : '';
+  const fields = [
+    'Query fields:',
+    query,
+    ...(result ? ['', 'Key fields in results[].data (--json, vary by form):', result] : []),
+    '',
+    `Fields: ${cli} schema ${name}`,
+  ];
+  if (!quick) throw new Error(`${name}: missing help example`);
+  const shortHelp = ['Example:', quick, '', ...fields].join('\n');
+  lines.push('Examples:', ...examples);
   lines.push('', AGENT_TEXT.helpInput, queriesPerCall(definition));
   const [only] = variants;
   if (only && variants.length === 1) {
@@ -139,8 +157,8 @@ export function toolHelpSection(definition: Definition): string {
       `Each form's example: ${cli} schema ${name} --view variants`
     );
   }
-  lines.push('', `Fields: ${cli} schema ${name}`);
-  return lines.join('\n');
+  lines.push('', ...fields);
+  return { shortHelp, help: lines.join('\n') };
 }
 
 /** Store text once for CLI and MCP resources. Full catalogs share a legend. */
@@ -332,7 +350,8 @@ export function buildCliPresentation(): Json {
       name,
       title: definition.title,
       variantNames: Object.keys(operationRows(definition)),
-      help: toolHelpSection(definition),
+      summary: toolSummary(forCli(definition.description)).replace(/\.$/, ''),
+      ...toolHelp(definition, outputSchema),
       // `schema <tool> --view output`: one copy, whichever row form is served.
       output: outputSchema
         ? withNextChannels(name, outputFields(outputSchema, {}))
@@ -343,8 +362,10 @@ export function buildCliPresentation(): Json {
   return {
     fingerprint: catalog.fingerprint,
     // MCP `initialize` and the CLI catalog serve these parts, composed for the enabled tools:
-    // head, the routes whose `needs` are all enabled, body, then the enabled tools' blocks.
+    // Head, applicable tips, heading if routes follow, enabled routes, body, then the enabled tool blocks.
     instructions: MCP_INSTRUCTION_PARTS,
+    // The skill uses every route. Native hosts filter by MCP availability.
+    researchRouting: RESEARCH_ROUTING,
     // Core's other agent text: the CLI catalog's notes and the MCP resource descriptions.
     agentText: {
       cliNotes: AGENT_TEXT.cliNotes,

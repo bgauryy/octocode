@@ -2,7 +2,7 @@
 //! repeats from earlier pages dropped and the files the path filters leave
 //! out counted.
 use super::filters::{LeftOut, PathFilters};
-use super::listed::{Listed, Seen};
+use super::listed::{Listed, Seen, digest};
 use super::query::{self, Ask, PathAs};
 use super::{GhSearchCodeQuery, GhSearchCodeQueryMatchInItem, Withholds, per_search};
 use crate::gh_shared::SearchWindow;
@@ -12,6 +12,7 @@ use octocode_github::{
     ProviderError, ProviderErrorKind, ProviderErrorReason, RequestContext, SearchRepository,
     Spelling,
 };
+use std::collections::HashSet;
 
 /// One merged page across `matchString`: GitHub code search has no OR, so
 /// each alternative is its own indexed search ([`query::scopes`]) of
@@ -64,6 +65,9 @@ pub(super) struct SearchPage {
 
 /// A repo-scoped `path` read in place of a code search ([`probe_path`]).
 pub(super) struct FileRead {
+    /// The verified bytes of a matching probe and its symlink target, if any.
+    /// Kept only until the line plan has scanned this same row.
+    pub(super) source: Option<(octocode_github::ContentResponse, Option<String>)>,
     /// The commit it was read at.
     pub(super) commit: String,
     /// The path read: the row's own, or the path the commit holds in another
@@ -247,7 +251,7 @@ enum PathKind {
 /// How one read of a path at a commit types it.
 enum Read {
     /// A file, with its text and blob.
-    File(String, Option<String>),
+    File(octocode_github::ContentResponse, Option<String>),
     Folder,
     /// Nothing at the path at that commit.
     Missing,
@@ -337,7 +341,7 @@ async fn probe_path(
     // or a missing path, so it would only add a request there.
     if matches!(at_head, AtHead::File) {
         let paths = [path.to_owned()];
-        provider
+        if let Some(error) = provider
             .warm_files_at_commits(
                 &[octocode_github::FilesAtCommit {
                     owner,
@@ -347,13 +351,17 @@ async fn probe_path(
                 }],
                 context,
             )
-            .await;
+            .await
+        {
+            return Err(error);
+        }
     }
     let (path, read) = match read_path(provider, at, path, context, withholds).await? {
         Read::Missing if reference.is_none() => {
             match path_in_any_case(provider, at, path, context).await {
                 Case::Absent(directory) => {
                     let read = FileRead {
+                        source: None,
                         commit: commit.clone(),
                         path: path.to_owned(),
                         found: false,
@@ -377,14 +385,15 @@ async fn probe_path(
         }
         read => (path.to_owned(), read),
     };
-    let (text, blob) = match read {
-        Read::File(text, blob) => (text, blob),
+    let (mut source, target) = match read {
+        Read::File(source, target) => (source, target),
         Read::Folder => return Ok(PathKind::Folder),
         // A file too large to scan is answered from that read: neither a
         // hit nor an absence, and no code search, since the index holds no
         // file that large on github.com and lists no lines of one anywhere.
         Read::TooLarge => {
             let read = FileRead {
+                source: None,
                 unscanned: Some(Unscanned {
                     size: file_size(provider, at, &path, context).await,
                     bound: super::lines::read_bound(context).budget.max_body_bytes,
@@ -402,11 +411,15 @@ async fn probe_path(
         Read::Missing | Read::Unread => return Ok(PathKind::Undecided),
     };
     let path = path.as_str();
+    let Ok(text) = file_text(&source.bytes) else {
+        return Ok(PathKind::Undecided);
+    };
     let unmet = unmet(query, path, &text);
+    drop(text);
     let hit = unmet.none().then(|| CodeSearchItem {
         name: path.rsplit('/').next().unwrap_or(path).to_owned(),
         path: path.to_owned(),
-        sha: blob.unwrap_or_default(),
+        sha: source.blob.take().unwrap_or_default(),
         // The commit rides `html_url` as an indexed hit's does, so the
         // row's lines are read from the same commit.
         html_url: format!("https://github.com/{owner}/{repo}/blob/{commit}/{path}"),
@@ -419,6 +432,7 @@ async fn probe_path(
         text_matches: Vec::new(),
     });
     let read = FileRead {
+        source: hit.is_some().then_some((source, target)),
         commit: commit.clone(),
         path: path.to_owned(),
         found: true,
@@ -551,27 +565,25 @@ async fn read_path(
         reference: Some(at.commit.to_owned()),
     };
     let bounded = super::lines::read_bound(context);
-    let read = match provider
+    match provider
         .get_file_bytes_following_links(&request, &bounded, withholds)
         .await
     {
-        Ok(Ok((content, _))) => content,
-        // A withheld target lists its path only, as a searched hit does.
-        Ok(Err(_)) => return Ok(Read::Unread),
-        Err(error) if error.is_cancelled_or_timed_out() => return Err(error),
+        Ok(Ok((content, target))) => Ok(Read::File(content, target)),
+        Ok(Err(_)) => Ok(Read::Unread),
+        Err(error)
+            if error.is_cancelled_or_timed_out()
+                || error.kind == ProviderErrorKind::Authentication =>
+        {
+            Err(error)
+        }
         Err(error) if error.reason == Some(ProviderErrorReason::PathIsDirectory) => {
-            return Ok(Read::Folder);
+            Ok(Read::Folder)
         }
-        Err(error) if error.kind == ProviderErrorKind::NotFound => return Ok(Read::Missing),
-        Err(error) if error.kind == ProviderErrorKind::ResponseTooLarge => {
-            return Ok(Read::TooLarge);
-        }
-        Err(_) => return Ok(Read::Unread),
-    };
-    Ok(match file_text(&read.bytes) {
-        Ok(text) => Read::File(text.into_owned(), read.blob),
-        Err(_) => Read::Unread,
-    })
+        Err(error) if error.kind == ProviderErrorKind::NotFound => Ok(Read::Missing),
+        Err(error) if error.kind == ProviderErrorKind::ResponseTooLarge => Ok(Read::TooLarge),
+        Err(_) => Ok(Read::Unread),
+    }
 }
 
 /// What the commit holds at `path` in any case of its parts.
@@ -659,6 +671,7 @@ fn file_page(
                 sso_partial_organizations: Vec::new(),
             },
             filters,
+            &mut HashSet::new(),
         );
     }
     page
@@ -743,7 +756,7 @@ async fn search_as(
 ) -> Result<SearchPage, ProviderError> {
     let Paging { current, per, ask } = at;
     let scopes = query::scopes(query, ask);
-    let per_search = per_search(query, per, ask);
+    let per_search = per_search(per, scopes.len());
     let mut page = SearchPage {
         items: Vec::new(),
         fetched: 0,
@@ -757,7 +770,10 @@ async fn search_as(
         read: None,
         last: current,
         left_out: LeftOut::default(),
-        overlapping: query::alternatives(query).len() > 1,
+        overlapping: scopes
+            .first()
+            .zip(scopes.last())
+            .is_some_and(|(first, last)| first.1 != last.1),
         asked_twice: false,
     };
     let searches = scopes
@@ -780,7 +796,7 @@ async fn search_as(
     // walk's carried counts, else page 1 of every search, read now.
     let (mut totals, reserved) = match page.listed.totals() {
         Some(carried) if merged && current > 1 => (carried.to_vec(), false),
-        _ if merged && current > 1 => first_pages(provider, &searches, context).await?,
+        _ if merged && current > 1 => first_pages(provider, &searches, context, &mut page).await?,
         _ => (vec![0; searches.len()], false),
     };
     let reach_pages = |counts: &[usize]| {
@@ -789,6 +805,9 @@ async fn search_as(
             .map(|&count| SearchWindow::PageEnd.reach(count, per_search).pages)
             .collect::<Vec<_>>()
     };
+    // Each filtered file counts once across alternatives and refills of
+    // this logical page. Exclusions never enter the walk's listed state.
+    let mut excluded = HashSet::new();
     let mut number = current;
     loop {
         let units = if merged && number > 1 {
@@ -815,7 +834,7 @@ async fn search_as(
             let mut data = send(provider, request, context).await?;
             totals[search] = data.total_count;
             data.items.retain(|item| path_as.keeps(query, &item.path));
-            page.add(data, filters);
+            page.add(data, filters, &mut excluded);
         }
         page.last = number;
         if filters.is_empty()
@@ -893,11 +912,14 @@ async fn first_pages(
     provider: &GitHubProvider,
     searches: &[CodeSearchRequest],
     context: &RequestContext,
+    page: &mut SearchPage,
 ) -> Result<(Vec<usize>, bool), ProviderError> {
     refuse(provider, searches, searches.len(), context)?;
     let mut totals = Vec::with_capacity(searches.len());
     for search in searches {
-        totals.push(send(provider, search, context).await?.total_count);
+        let data = send(provider, search, context).await?;
+        page.record_gaps(&data);
+        totals.push(data.total_count);
     }
     Ok((totals, true))
 }
@@ -906,22 +928,29 @@ impl SearchPage {
     /// Whether GitHub listed a file, or said it did not finish looking: a
     /// partial answer states its own gap.
     fn found(&self) -> bool {
-        self.fetched > 0 || self.total > 0 || self.incomplete
+        self.fetched > 0 || self.total > 0 || self.incomplete || !self.sso_partial.is_empty()
     }
 
-    /// Take one GitHub page's files, less those the walk already listed and
-    /// those a path filter leaves out (counted).
-    fn add(&mut self, data: octocode_github::CodeSearchPage, filters: &PathFilters) {
+    /// Even a page used only for its total can leave the merged walk incomplete.
+    fn record_gaps(&mut self, data: &CodeSearchPage) {
         self.incomplete |= data.incomplete_results;
-        for organization in data.sso_partial_organizations {
+        for &organization in &data.sso_partial_organizations {
             if !self.sso_partial.contains(&organization) {
                 self.sso_partial.push(organization);
             }
         }
+    }
+
+    /// Take one GitHub page's files, less those the walk already listed and
+    /// those a path filter leaves out (counted).
+    fn add(&mut self, data: CodeSearchPage, filters: &PathFilters, excluded: &mut HashSet<u64>) {
+        self.record_gaps(&data);
         self.fetched += data.items.len();
         for item in data.items {
             if let Some(filter) = filters.leaves_out(&item.path) {
-                self.left_out.count(filter);
+                if excluded.insert(digest(&item.repository.full_name, &item.path)) {
+                    self.left_out.count(filter);
+                }
                 continue;
             }
             match self.listed.insert(&item) {

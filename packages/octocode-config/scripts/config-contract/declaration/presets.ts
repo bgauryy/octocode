@@ -9,4 +9,14 @@ export const toolPresets: Record<string, ToolPresetSelector> = {
   local: { family: 'local' },
   // The GitHub readers (not ghCloneRepo, whose checkout only the local tools read).
   github: { section: 'external', family: 'github' },
+  githubcode: {
+    section: 'external',
+    family: 'github',
+    names: ['ghSearchCode', 'ghStructure', 'ghGetFileContent'],
+  },
+  githubhistory: {
+    section: 'external',
+    family: 'github',
+    names: ['ghSearchHistory', 'ghGetHistoryItem', 'ghGetFileContent'],
+  },
 };

@@ -147,10 +147,13 @@ async fn without_max_requests_a_row_spends_only_what_it_names() {
     );
 
     let before = sent(&server).await.len();
-    let listed = resources(json!({
+    // Another question than the glob's, which read the same files: an
+    // identical evaluation is reused, never sent.
+    let mut listed = resources(json!({
         "a":{"tool":"localFetch","query":{"path":"d/a.txt"}},
         "b":{"tool":"localFetch","query":{"path":"d/b.txt"}},
     }));
+    listed["questions"] = json!({"q":noul("The entry names a stop.")});
     let out = clasify(&runtime, vec![listed]).await;
     assert!(
         out["results"][0]["data"].get("errorCode").is_none(),
@@ -227,10 +230,7 @@ async fn per_hit_on_a_text_source_is_refused_before_anything_is_sent() {
     let mut each = row(json!({"tool":"localFetch","query":{"path":"a.txt"}}));
     each["each"] = json!(true);
     each["maxRequests"] = json!(1);
-    let out = clasify(&runtime, vec![each]).await;
-    let data = &out["results"][0]["data"];
-    assert_eq!(data["errorCode"], "invalidClassificationContext", "{out}");
-    assert!(data.get("usage").is_none(), "{out}");
+    super::assert_source_rejected(&runtime, each, "each", "clasify.each-tool-hits").await;
     assert!(sent(&server).await.is_empty(), "nothing was sent");
     runtime.close().await;
 }

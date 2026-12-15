@@ -71,3 +71,12 @@ if(request.cursor&&reads>100)throw Error('diff computed again: '+reads);console.
   assert.equal(added.length, 60);
   assert.equal(new Set(added).size, 60);
 });
+
+test('first page replay detects an in-place edit inside an unchanged array',()=>{
+  const g=()=>({files:[{id:'a'},{id:'b'},{id:'c'}],imports:[],calls:[],fileEdges:[]});
+  const a=g(), b=g(), req={before:'a',after:'b'};
+  const first=delivery.runDiff(a,b,req);
+  assert.equal(delivery.runDiff(a,b,req),first);
+  b.files[1].id='other';
+  assert.equal(delivery.runDiff(a,b,req).summary.filesAdded,1);
+});

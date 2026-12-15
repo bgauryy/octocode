@@ -12,12 +12,12 @@ pub(super) fn max_listing_depth() -> usize {
     octocode_engine::num::saturating_usize(u32::MAX)
 }
 
-/// The tree one listing walks: `root` of `owner/repo` at `branch`, `max_depth` levels deep.
+/// The tree one listing walks: `root` of `owner/repo` at `commit_sha`, `max_depth` levels deep.
 #[derive(Clone, Copy)]
 pub(super) struct Listing<'a> {
     pub(super) owner: &'a str,
     pub(super) repo: &'a str,
-    pub(super) branch: &'a str,
+    pub(super) commit_sha: &'a str,
     pub(super) root: &'a str,
     pub(super) max_depth: usize,
 }
@@ -173,9 +173,9 @@ async fn held_recursive_tree(
     context: &RequestContext,
 ) -> HeldRead {
     let reference = if dir.is_empty() {
-        listing.branch.to_owned()
+        listing.commit_sha.to_owned()
     } else {
-        format!("{}:{dir}", listing.branch)
+        format!("{}:{dir}", listing.commit_sha)
     };
     let key = recursive_tree_url(provider, listing, &reference);
     if known_truncated(&key) {
@@ -229,11 +229,13 @@ pub(super) async fn recursive_tree(
     listing: &Listing<'_>,
     context: &RequestContext,
 ) -> Result<DeepTree, ProviderError> {
-    let Listing { branch, root, .. } = *listing;
+    let Listing {
+        commit_sha, root, ..
+    } = *listing;
     let reference = if root.is_empty() {
-        branch.to_owned()
+        commit_sha.to_owned()
     } else {
-        format!("{branch}:{root}")
+        format!("{commit_sha}:{root}")
     };
     Ok(
         match fetch_tree(provider, listing, &reference, true, context).await? {

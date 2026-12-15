@@ -126,6 +126,7 @@ describe('commandJsonSchema', () => {
     });
     await expect(registered[1]?.callback({ note: 'a' })).resolves.toEqual({
       content: [{ type: 'text', text: JSON.stringify({ note: 'a' }) }],
+      structuredContent: { note: 'a' },
     });
     await expect(registered[2]?.callback({})).resolves.toEqual({
       content: [{ type: 'text', text: '' }],
@@ -406,4 +407,27 @@ describe('authored MCP input JSON Schema', () => {
       length: { type: 'string' },
     });
   });
+});
+
+it('serves a Zod result as its output JSON Schema and structured MCP content', async () => {
+  const command = defineCommand({
+    name: 'count', description: 'Count', schema: z.object({}),
+    outputSchema: z.object({ count: z.int().default(0) }), run: () => ({}),
+  });
+  const server = new McpServer({ name: 'demo', version: '1.0.0' });
+  registerOn(server as unknown as ToolRegistrar, defineCli({ name: 'demo', instructions: '', commands: [command] }));
+  const client = new Client({ name: 'test', version: '1.0.0' });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(a), client.connect(b)]);
+  try {
+    expect((await client.listTools()).tools[0]?.outputSchema).toMatchObject({
+      required: ['count'], properties: { count: { type: 'integer', default: 0 } },
+    });
+    const result = await client.callTool({ name: 'count', arguments: {} });
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toEqual({ count: 0 });
+  } finally {
+    await client.close();
+    await server.close();
+  }
 });

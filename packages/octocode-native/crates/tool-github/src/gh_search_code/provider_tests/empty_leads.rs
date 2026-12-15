@@ -120,6 +120,29 @@ async fn an_empty_or_search_leads_to_one_row_per_alternative() {
     );
 }
 
+/// Neither a complete absence nor a switch to the default branch is
+/// justified when the requested tree wasn't searched.
+#[tokio::test]
+async fn pinned_index_miss_preserves_scope_in_coverage_and_recovery() {
+    let out = run_empty(
+        json!({"owner":"octo","repo":"demo","ref":"v1","matchString":["Greeter"],"path":"src"}),
+    )
+    .await;
+    assert_eq!(out.data["coverage"]["state"], "partial", "{}", out.data);
+    let hint = out.data["hints"][0].as_str().expect("actionable recovery");
+    assert!(
+        hint.contains("Keep ref") && hint.contains("skip index retries"),
+        "{hint}"
+    );
+    let related = out.data["related"].as_array().expect("pinned leads");
+    assert!(related.iter().any(|call| call["tool"] == "ghStructure"));
+    for call in related {
+        for row in call["input"]["queries"].as_array().expect("query list") {
+            assert_eq!(row["ref"], "v1", "{call}");
+        }
+    }
+}
+
 /// A ref naming the default branch was searched: no "not searched" hint,
 /// and a ref that differs names the branch the index covers.
 #[tokio::test]

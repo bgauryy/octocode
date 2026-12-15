@@ -329,14 +329,13 @@ fn a_search_summary_row_is_one_line() {
     assert!(rows[..3].iter().all(Value::is_string), "{data}");
 }
 
-/// A tag that verified the release is named only when it is not the version
-/// itself: `v5.4.1` is stated, a tag spelled `5.4.1` is the version the row
-/// (or, when the row leaves it out, the request) states.
+/// A commit alone does not identify the verified tag, even when its
+/// spelling happens to match the requested version.
 #[test]
-fn a_release_tag_spelled_as_the_version_is_not_restated() {
+fn a_verified_commit_names_the_exact_tag() {
     let query = typed(&json!({"operation": "resolve", "ecosystem": "npm",
         "packageName": "vite", "version": "5.4.1"}));
-    for (tag, stated) in [("5.4.1", false), ("v5.4.1", true)] {
+    for tag in ["5.4.1", "v5.4.1"] {
         let mut page = page();
         let row = &mut page.artifacts[0];
         row.source_attested = false;
@@ -345,6 +344,6 @@ fn a_release_tag_spelled_as_the_version_is_not_restated() {
         let data = respond(&query, page).expect("rows");
         let row = &data["artifacts"][0];
         assert_eq!(row["verification"], "tag", "{data}");
-        assert_eq!(row.get("releaseTag").is_some(), stated, "{tag}: {data}");
+        assert_eq!(row["releaseTag"], tag, "{data}");
     }
 }

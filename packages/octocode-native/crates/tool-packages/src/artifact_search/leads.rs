@@ -39,12 +39,9 @@ pub(super) fn label_release_source(artifact: &mut ArtifactItem, exact: bool) {
     } else {
         Some("registryRef")
     };
-    // The verified tag is stated only for the verification it proves, and
-    // only when it is neither `ref` nor spelled as the version itself.
-    if artifact.verification != Some("tag")
-        || artifact.release_tag == artifact.source_ref
-        || artifact.release_tag == artifact.version
-    {
+    // A commit does not tell the caller which tag was verified. Only
+    // suppress the spelling if the ref already gives it verbatim.
+    if artifact.verification != Some("tag") || artifact.release_tag == artifact.source_ref {
         artifact.release_tag = None;
     }
 }
@@ -305,6 +302,17 @@ pub(super) fn prerelease_warning(artifact: &ArtifactItem) -> Option<String> {
             artifact.version.as_deref().unwrap_or_default()
         )
     })
+}
+
+/// The warning for npm's takedown placeholder: the repository it names is
+/// npm's holding repository, so nothing resolved here describes a package.
+pub(super) fn placeholder_warning(artifact: &ArtifactItem) -> Option<String> {
+    let ecosystem = (artifact.artifact_type == ArtifactType::Npm).then_some("npm")?;
+    let version = crate::artifact::npm_placeholder(ecosystem, artifact.version.as_deref())?;
+    Some(format!(
+        "{} {version} is npm's placeholder for a package it removed for security reasons: its repository is npm's holding repository, not the package's source. securityCheck states what is known of the name.",
+        artifact.package_name
+    ))
 }
 
 /// The query as a lead copies it: every field the caller set except the

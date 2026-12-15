@@ -49,7 +49,26 @@ pub(super) async fn search_counts(
         Err(error) if error.is_cancelled_or_timed_out() => return Err(error),
         Err(_) => return Ok(none()),
     };
-    let data = page.data.unwrap_or(Value::Null);
+    // An errored count must not suppress a wider search as a known zero.
+    // Retain independent aliases only when we can attribute every error.
+    let mut data = page.data.unwrap_or(Value::Null);
+    for error in page.errors {
+        let Some(alias) = error.path.first().and_then(Value::as_str) else {
+            return Ok(none());
+        };
+        let Some(at) = alias
+            .strip_prefix('p')
+            .and_then(|n| n.parse::<usize>().ok())
+        else {
+            return Ok(none());
+        };
+        if at >= terms.len() || alias != format!("p{at}") {
+            return Ok(none());
+        }
+        if let Some(count) = data.get_mut(alias) {
+            *count = Value::Null;
+        }
+    }
     Ok((0..terms.len())
         .map(|at| {
             data[format!("p{at}")]["repositoryCount"]
@@ -96,11 +115,20 @@ pub(super) async fn owner_repositories(
     };
     let data = page.data.unwrap_or(Value::Null);
     let found = &data["repositoryOwner"];
-    let sees_all = found["__typename"] == "Organization"
-        || data["viewer"]["login"]
-            .as_str()
-            .is_some_and(|viewer| viewer.eq_ignore_ascii_case(owner));
-    let key = if sees_all { "any" } else { "public" };
+    // A missing viewer cannot establish that a user's public count
+    // covers the listing. The REST rows remain usable without a total.
+    let key = match found["__typename"].as_str() {
+        Some("Organization") => "any",
+        Some("User") => match data["viewer"]["login"].as_str() {
+            Some(viewer) if viewer.eq_ignore_ascii_case(owner) => "any",
+            Some(viewer) if !viewer.is_empty() => "public",
+            _ => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    if !page.errors.is_empty() {
+        return Ok(None);
+    }
     Ok(found[key]["totalCount"]
         .as_u64()
         .map(octocode_engine::num::saturating_usize))

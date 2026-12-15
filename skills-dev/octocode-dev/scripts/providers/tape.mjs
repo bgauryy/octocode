@@ -28,7 +28,7 @@ import { fieldsOf, shapeOf } from './recorded-shape.mjs';
 export const TAPE = path.join(ROOT, '.octocode', 'octocode-dev', 'tape');
 export const MODES = ['auto', 'offline', 'refresh'];
 const GIT_HOSTS = ['github.com', 'codeload.github.com', '*.githubusercontent.com', '*.blob.core.windows.net'];
-export const HOSTS = [...new Set([...REGISTRY_HOSTS, ...EXTRA_HOSTS, ...GIT_HOSTS])];
+export const HOSTS = [...new Set([...REGISTRY_HOSTS, 'api.npmjs.org', ...EXTRA_HOSTS, ...GIT_HOSTS])];
 const KEPT_HEADERS = new Set(['content-type', 'link', 'etag', 'location', 'cache-control', 'last-modified', 'x-oauth-scopes']);
 const NOT_FORWARDED = new Set(['host', 'connection', 'content-length', 'accept-encoding', 'proxy-connection', 'if-none-match', 'if-modified-since', 'transfer-encoding']);
 /** An answer about this moment, not about the request: asked again next time. */

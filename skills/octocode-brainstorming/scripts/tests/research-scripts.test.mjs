@@ -168,8 +168,11 @@ test('keys.mjs reports each key with its source in process, home, workspace orde
 
 test('the documented key check reports optional search keys without failing when some are missing', async () => {
   const skill = readFileSync(new URL('../../SKILL.md', import.meta.url), 'utf8');
-  const command = /`node <skill-folder>\/scripts\/keys\.mjs ([^`]+)`/.exec(skill);
-  assert.ok(command, 'the skill documents a keys.mjs command');
+  const workflow = 'references/full-workflow.md';
+  assert.ok(skill.includes(`](${workflow})`), 'the skill links to the research workflow');
+  const guide = readFileSync(new URL(`../../${workflow}`, import.meta.url), 'utf8');
+  const command = /`node <skill-folder>\/scripts\/keys\.mjs ([^`]+)`/.exec(guide);
+  assert.ok(command, 'the workflow documents a keys.mjs command');
   const args = command[1].split(/\s+/);
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'bs-search-keys-')));
   try {

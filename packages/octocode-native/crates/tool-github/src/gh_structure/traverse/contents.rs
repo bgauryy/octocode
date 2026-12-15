@@ -409,7 +409,7 @@ async fn read_folder(
         untreed_root(provider, at, path, context).await?;
     }
     let listing = provider
-        .repository_contents(at.owner, at.repo, path, at.branch, context)
+        .repository_contents(at.owner, at.repo, path, at.commit_sha, context)
         .await?;
     // The Contents API answers a file path with a single object whose path
     // is the requested path itself; a tree cannot list a file.
@@ -427,9 +427,9 @@ async fn read_folder(
 /// The tree reference of folder `path` at the listed commit.
 fn folder_reference(at: &Listing<'_>, path: &str) -> String {
     if path.is_empty() {
-        at.branch.to_owned()
+        at.commit_sha.to_owned()
     } else {
-        format!("{}:{path}", at.branch)
+        format!("{}:{path}", at.commit_sha)
     }
 }
 
@@ -548,7 +548,7 @@ fn contents_folder(listing: octocode_github::ContentsListing) -> Folder {
             folders.push((entry.path.clone(), entry.sha.clone()));
         }
         listed.entries.push(TreeEntry {
-            oid: file_oid(kind, entry.sha.as_deref()),
+            oid: file_oid(kind, entry.sha),
             path: entry.path,
             kind,
             size: entry.size,

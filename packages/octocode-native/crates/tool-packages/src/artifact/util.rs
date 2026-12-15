@@ -330,3 +330,9 @@ mod repository_tests;
 
 #[cfg(test)]
 mod date_tests;
+
+/// npm's takedown placeholder version (`0.0.1-security`): what npm publishes
+/// in place of a package it removed for security reasons.
+pub(crate) fn npm_placeholder<'a>(ecosystem: &str, version: Option<&'a str>) -> Option<&'a str> {
+    version.filter(|version| ecosystem == "npm" && *version == "0.0.1-security")
+}

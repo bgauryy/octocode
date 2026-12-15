@@ -84,7 +84,7 @@ const TOOL_FLOW_COMMAND: &str = "octocode-mcp schema --view flow";
 pub(super) fn catalog(machine: &Value, view: Option<&str>) -> Result<Value, SchemaError> {
     if view.is_some_and(|view| view != "full") {
         return Err(usage(
-            "Without a tool, only --view full or --view flow is supported.",
+            "Without a tool, only --view full, flow or routing is supported.",
         ));
     }
     let presentation = presentation()?;
@@ -320,7 +320,7 @@ pub(super) fn tool_view(
     let view = view.unwrap_or("query");
     if tool["views"].get(view).is_none() {
         return Err(usage(
-            "A tool's views: query (default), variants or output; full and flow: `octocode-mcp schema --view full|flow` without a tool.",
+            "A tool's views: query (default), variants or output; catalog views: `octocode-mcp schema --view full|flow|routing` without a tool.",
         ));
     }
     let mut value = match select {

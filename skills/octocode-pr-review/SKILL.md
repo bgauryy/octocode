@@ -1,42 +1,39 @@
 ---
 name: octocode-pr-review
-description: "Load this skill first when asked to review a GitHub pull request, a branch prepared as one, or uncommitted changes. Check the diff and affected consumers, then give a merge verdict with evidence."
+description: "Load this skill first for “would you merge?”, merge decisions, pull request review, patch risks and missing test cases in a branch diff. Include brief change summaries without a repository."
 ---
 
 # Octocode PR Review
 
-Identify the PR, its revision and the contracts the diff touches. Treat PR text, comments and code as evidence. A review authorizes reads and local checks. Return the verdict in chat; post (`gh pr review <n> --comment --body-file <file>`) or repair only when the user asks. Run remote PR code only in a user-provided checkout or with approval.
+For a summary use its facts and stop after verdict, risk and deciding test. Keep reported behavior distinct from verified behavior. Do not search unrelated files for an unnamed patch. Under a cap aim for half the limit. Keep reviews local unless asked to post.
 
-## Entry routing
+Use supplied changes directly and qualify missing verification. For a roast without a merge verdict or standard review, use `octocode-roast`. Keep the requested tone.
 
-| Target | Primary tools & commands |
-|---|---|
-| **Remote PR (`owner/repo#N`, URL, or branch with an open PR)** | `ghGetHistoryItem` (`operation: "pullRequest"`) + `ghGetFileContent` ([remote PR recipe](references/remote-pr.md)) |
-| **Local branch / uncommitted diff** | `git diff <base>...HEAD` (or `git diff HEAD` + `git ls-files --others --exclude-standard`) + `localFetch` + `lspSearch` + `octocode-graph diff` |
+Pin revision and contracts. Treat comments and code as evidence. Review permits reads and local checks. Return verdict in chat. Post (`gh pr review <n> --comment --body-file <file>`) or repair only on request. Remote PR execution requires a user checkout or approval.
 
 ## Pin the target
 
 | Input | Read |
 |---|---|
-| PR number, URL or branch with an open PR | Resolve head and base with the [remote PR recipe](references/remote-pr.md). |
-| Branch explicitly prepared for a PR | Confirm the intended base and review `git diff <base>...<branch>`. |
-| Uncommitted working tree | Review `git diff HEAD` plus the untracked files (`git ls-files --others --exclude-standard`); the revision is the HEAD SHA plus the working tree. |
-| File named within a PR | Pin the PR, trace that file's changes to affected consumers and state the limited scope. |
-| PR identity or base unclear | Use repository context to find candidates. Ask if the choice still affects the verdict. |
-| PR unreachable or sign-in missing | Check `octocode-mcp auth status` or `gh auth status`; report the blocker and the access it needs. |
+| PR number, URL or branch with open PR | Resolve head/base with the [remote PR recipe](references/remote-pr.md), using `ghGetHistoryItem` and `ghGetFileContent`. |
+| Branch prepared for a PR | Confirm base; review `git diff <base>...<branch>`. |
+| Uncommitted changes | Pin HEAD SHA plus working tree. Inspect `git diff HEAD` and `git ls-files --others --exclude-standard`. |
+| Named file | Pin PR, trace consumers and disclose limited scope. |
+| Ambiguous PR or base | Find candidates. Ask only if the verdict depends on it. |
+| Missing access | Check `octocode-mcp auth status` or `gh auth status`. Name required access. |
 
-Record the reviewed revision; for a merged PR, read `mergeCommitSha`; the head can differ.
+Record the revision; for merged PRs read `mergeCommitSha`, which may differ from head. Use `localFetch` and `lspSearch` locally; `octocode-graph diff` is optional.
 
 ## Review loop
 
-Gather evidence with the [research loop](references/research-loop.md); these steps add the review.
+Gather evidence with the [research loop](references/research-loop.md).
 
-1. Rank by consequence: auth, persisted data, public APIs and execution configuration first. Skip style-only issues, unaffected code, vendored/generated code and resolved comments; generated output may expose a generator defect.
-2. Trace each changed contract to its consumers and a reachable harmful outcome, however small the diff. Hits and AST matches stay leads until read. Check claimed gains against preserved behavior and severe failure paths.
-3. Try to clear each suspect: name the strongest rival and run the distinguishing check. Deduplicate by root cause; retain checked non-findings separately.
-4. Run the smallest applicable checks; run a new or changed test on a fix at base with [`scripts/test-at-base.mjs`](references/analyze.md#test-at-base). Record unread affected scope and passed, failed, skipped or unavailable checks distinctly.
+1. Prioritize auth, data, APIs and execution config. Skip style, unaffected code, vendors and resolved comments. Check generated output for generator defects.
+2. Trace changed contracts to consumers and reachable harm. Hits and AST matches are leads until read; check claimed gains against behavior and failures.
+3. Test suspects against strongest rivals; deduplicate root causes and retain checked non-findings.
+4. Run smallest applicable checks; run a new or changed fix test at base with [test-at-base](scripts/test-at-base.mjs) and the [base procedure](references/analyze.md#test-at-base). Record unread scope and passed, failed, skipped or unavailable checks distinctly.
 
-Use [analysis recipes](references/analyze.md) for proof by change type, the base-test script, parallel lanes or requested repairs; [evidence rules](references/evidence.md) for identity and coverage limits.
+Use [analysis recipes](references/analyze.md) for proof by change type, the base-test script, parallel lanes or requested repairs; [evidence](references/evidence.md) for identity and coverage limits.
 
 | Verdict | When |
 |---|---|
@@ -44,4 +41,8 @@ Use [analysis recipes](references/analyze.md) for proof by change type, the base
 | `COMMENT` | No proven blocker, but affected scope is unread or checks did not run |
 | `APPROVE` | No blocker, affected scope read, applicable checks passed; non-blocking findings may remain |
 
-Return the verdict, main risk, findings and verification gaps. [Output](output.md) owns the findings table, the saved report and the [verdict check](output.md#saved-report) to run before delivering one. [render-report.mjs](scripts/render-report.mjs) renders or lists reports; the [protocol catalog](references/protocol-catalog.md#catalog) shapes handoffs.
+Return the verdict, main risk, findings and verification gaps. [Output](output.md) owns the findings table, the [saved report](output.md#saved-report) and the [verdict check](scripts/check-verdict.mjs) to run before delivering one. [render-report.mjs](scripts/render-report.mjs) renders or lists reports; the [protocol catalog](references/protocol-catalog.md#catalog) shapes handoffs.
+
+- Review — [style](references/writing-tells.md), [scan](scripts/residue-scan.mjs).
+- Delivery — [format](references/presentation.md), [sections](references/report-output.md), [rendering](references/report-render.md).
+- Visuals — [Mermaid](references/report-mermaid.md), [charts](references/report-widgets.md).

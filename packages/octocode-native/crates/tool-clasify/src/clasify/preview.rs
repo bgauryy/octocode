@@ -4,6 +4,12 @@
 use super::*;
 use serde_json::Map;
 
+/// Keep caller-supplied fields visible. Only the requested detail view
+/// pulls a reader's evidence back into the agent's context.
+fn selection_key(row: &Row) -> &'static str {
+    if row.details { "captured" } else { "scope" }
+}
+
 pub(super) fn row(
     evaluator: &Evaluator,
     row: &Row,
@@ -31,6 +37,9 @@ pub(super) fn row(
         preview["requestsCeiling"] = json!(1 + evaluator.retry_room());
         return RowOutcome::Preview(json!({"preview":preview}));
     }
+    if let Err(error) = uncited_asset(row, reader, context) {
+        return evaluate::rejected(error, None);
+    }
     let mut selection = declared_selection(row, evaluator);
     let mut price = None;
     if let Input::Judge(target) = &row.input
@@ -48,7 +57,7 @@ pub(super) fn row(
         match evaluate::preview_text(row, target, reader, context) {
             Ok(Some(prepared)) => {
                 if matches!(target, Target::Source(_)) {
-                    selection.insert("captured".into(), prepared.sent(row).into_owned());
+                    selection.insert(selection_key(row).into(), prepared.preview_selection(row));
                 }
                 let plan = prepared.plan(evaluator, row);
                 price = Some(
@@ -90,14 +99,12 @@ pub(super) fn row(
         // language servers, stay selectors.
         match crate::source_capture::read_rows(tool, &source["query"], None, reader, context) {
             Ok((data, _)) => {
-                let units = units::page_unit_states(&data, &source["query"]);
-                selection.insert("units".into(), json!(units.len()));
-                selection.insert("captured".into(), Value::Array(units));
-                price = Some(units::preview_price(
+                price = Some(units::preview_page(
                     evaluator,
                     row,
                     &data,
                     &source["query"],
+                    &mut selection,
                 ));
             }
             Err(error) => return evaluate::rejected(error, None),
@@ -122,7 +129,7 @@ pub(super) fn row(
                     return evaluate::rejected(units::empty_kinds_error(), None);
                 }
                 selection.insert("units".into(), json!(kinds.len()));
-                if matches!(target, Target::Source(_)) {
+                if row.details && matches!(target, Target::Source(_)) {
                     let states = kinds.iter().map(|kind| kind.state.clone()).collect();
                     selection.insert("captured".into(), Value::Array(states));
                 }
@@ -143,9 +150,29 @@ pub(super) fn row(
     // URL queries, userinfo and image encodings never appear in the preview.
     safe_display(&mut selection);
     preview["selection"] = selection;
-    preview["redaction"] = json!(
-        "Known secret formats are redacted by the response gate. Source selectors without captured text are unresolved. PNG/JPEG pixels can be sent without text redaction."
-    );
+    // Only single-target text and literal item plans prove resolution.
+    // A priced resource collection may still contain unread or binary entries.
+    let notice = match &row.input {
+        Input::Judge(target) if price.is_some() && row.assets.is_none() => {
+            if matches!(target, Target::Source(_)) && !row.details {
+                "Known secret formats are redacted. Preview with view=details to inspect local text."
+            } else {
+                "Known secret formats are redacted."
+            }
+        }
+        _ => {
+            "Known secret formats are redacted. Preview with view=details to inspect local text. Selectors without scope, units or captured data remain unresolved. Image pixels are not text-redacted."
+        }
+    };
+    preview["redaction"] = json!(notice);
+    // What the preview cannot price is a disclosure of the row, as any other
+    // row's `warnings`; `redaction` says only how selected text is handled.
+    let unpriced = price.is_none()
+        && row.assets.is_none()
+        && matches!(
+            &row.input,
+            Input::Judge(Target::Source(_)) | Input::Resources(_)
+        );
     // The first round and its bound are the live row's own plan, read from
     // text captured here; a source still to be fetched has none.
     if let Some(price) = price {
@@ -161,7 +188,48 @@ pub(super) fn row(
     } else if let Some(ceiling) = row.max_requests {
         preview["requestsCeiling"] = json!(ceiling);
     }
-    RowOutcome::Preview(json!({"preview":preview}))
+    let mut row_data = json!({"preview":preview});
+    if unpriced {
+        row_data["warnings"] = json!([unpriced_notice(row.max_requests)]);
+    }
+    RowOutcome::Preview(row_data)
+}
+
+/// What a preview says of a source it does not read: its text exists only when
+/// the call runs, so its size, and with it the requests it needs, are not
+/// known now. The one input that bounds the spend regardless is `maxRequests`.
+fn unpriced_notice(max_requests: Option<u64>) -> String {
+    let bound = match max_requests {
+        Some(max) => format!("maxRequests holds the row to at most {max} requests"),
+        None => "set maxRequests to hold the row to a fixed number of requests".to_owned(),
+    };
+    format!(
+        "No price: the source is fetched or read only when the call runs, so its size and the requests it needs are unknown now; {bound}."
+    )
+}
+
+/// The live row's refusal of an image asset its state and questions never
+/// name ([`crate::source_capture::assets::cited`]), wherever preview knows that
+/// state without calling out: written `content`, or a local file's text (an
+/// image file names no asset). A remote source's text stays unread, so its
+/// assets remain unresolved selectors.
+fn uncited_asset(
+    row: &Row,
+    reader: &dyn SourceReader,
+    context: &ExecutionContext,
+) -> Result<(), ClassificationError> {
+    let (Some(assets), Input::Judge(target)) = (&row.assets, &row.input) else {
+        return Ok(());
+    };
+    let (state, field) = match target {
+        Target::Content(content) if !row.per_item => (content.clone(), Some("content")),
+        Target::Source(source) if source["tool"] == "localFetch" && !row.collapse => (
+            evaluate::preview_local_state(target, reader, context)?.unwrap_or(Value::Null),
+            None,
+        ),
+        _ => return Ok(()),
+    };
+    crate::source_capture::assets::cited(assets, &state, field, &row.questions).map(drop)
 }
 
 fn preview_local_resources(
@@ -195,11 +263,11 @@ fn preview_local_resources(
             plan.bounded &= one.bounded;
             plan.tokens = plan.tokens.saturating_add(one.tokens);
             plan.units += 1;
-            captured.insert(key, prepared.sent(row).into_owned());
+            captured.insert(key, prepared.preview_selection(row));
         }
     }
     if !captured.is_empty() {
-        selection.insert("captured".into(), Value::Object(captured));
+        selection.insert(selection_key(row).into(), Value::Object(captured));
     }
     (plan.units > 0).then(|| {
         let named_len = u64::try_from(named.len()).unwrap_or(u64::MAX);

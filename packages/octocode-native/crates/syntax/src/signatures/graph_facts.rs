@@ -267,7 +267,7 @@ pub(super) fn extract_facts_before(
         octocode_engine::text::analysis::AnalysisOperation::GraphFacts
     })?;
     let parsed = octocode_engine::contain::within(octocode_engine::contain::Phase::Parse, || {
-        super::extractor::parse_with_deadline(source.text(), &entry.language, deadline)
+        parse_facts_tree(source.text(), &entry.language, extension, deadline)
     });
     facts_from_tree(
         source,
@@ -277,6 +277,21 @@ pub(super) fn extract_facts_before(
         declarations_only,
         parsed.as_ref(),
     )
+}
+
+fn parse_facts_tree(
+    text: &str,
+    language: &tree_sitter::Language,
+    extension: &str,
+    deadline: std::time::Instant,
+) -> Result<tree_sitter::Tree, super::extractor::ParseFailure> {
+    let tree = super::extractor::parse_with_deadline(text, language, deadline)?;
+    if extension == "java"
+        && let Some(masked) = java_arity::annotated_spread_source(&tree, text)
+    {
+        return super::extractor::parse_with_deadline(&masked, language, deadline);
+    }
+    Ok(tree)
 }
 
 pub fn graph_fact_extensions() -> Vec<String> {

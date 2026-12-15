@@ -37,7 +37,7 @@ use sha1::{Digest, Sha1};
 use std::collections::BTreeMap;
 
 use super::links::split_parent;
-use super::{ContentRequest, GitHubProvider, is_full_sha};
+use super::{GitHubProvider, is_full_sha};
 use crate::{ProviderError, ProviderErrorKind, RequestContext, ResponsePage};
 
 /// Files one GraphQL request names (their folders ride along): a page's
@@ -322,6 +322,44 @@ fn raw_page(text: String, oid: &str) -> Option<ResponsePage> {
 }
 
 impl GitHubProvider {
+    /// Whether this credential can reuse the body at a resolved, lowercase
+    /// commit without a request. A planner can reserve its limited GraphQL
+    /// slots for misses. This neither loads the body nor proves the path
+    /// safe: the actual read still checks links, policy and byte bounds.
+    pub fn has_pinned_body(
+        &self,
+        owner: &str,
+        repo: &str,
+        path: &str,
+        commit: &str,
+        context: &RequestContext,
+    ) -> bool {
+        self.contents_spec_for(owner, repo, path, commit)
+            .is_ok_and(|spec| self.transport.answers_unasked(&spec, context))
+    }
+
+    /// Whether a read of the file would send nothing: its pinned body and
+    /// its link proof are both held. A body alone is not enough: another
+    /// process's writer may have applied the body and not the proof yet, and
+    /// the read would then ask REST for the folder's tree, a request that
+    /// depends on when that writer finished.
+    fn has_pinned_read(
+        &self,
+        owner: &str,
+        repo: &str,
+        path: &str,
+        commit: &str,
+        context: &RequestContext,
+    ) -> bool {
+        self.contents_spec_for(owner, repo, path, commit)
+            .is_ok_and(|spec| {
+                self.transport.answers_unasked(&spec, context)
+                    && self
+                        .transport
+                        .answers_unasked(&super::links::proof_spec(&spec), context)
+            })
+    }
+
     /// Reads the files of `groups` (each its repository's paths at a full
     /// commit SHA) by GraphQL, [`FILES_PER_REQUEST`] to a request whatever
     /// their repositories, and keeps each file the answer vouches for as the
@@ -359,20 +397,30 @@ impl GitHubProvider {
                 paths: group.paths,
             })
             .collect::<Vec<_>>();
-        let mut wanted: Vec<Wanted<'_>> = Vec::new();
+        // Distinct refs (or a ref and an explicit SHA) can resolve to the
+        // same pin. Reuse its first alias so siblings share a folder tree.
+        // Deduplicate *before* probing, even when the file is already warm.
+        let mut aliases = BTreeMap::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut wanted = Vec::new();
         for (at, group) in groups.iter().enumerate() {
             let At::Commit(commit) = group.at else {
                 continue;
             };
+            let alias = if groups.len() == 1 {
+                at
+            } else {
+                *aliases
+                    .entry((group.owner, group.repo, commit))
+                    .or_insert(at)
+            };
+            let unique = groups.len() == 1 && group.paths.len() == 1;
             for path in group.paths {
-                let answered = self
-                    .contents_spec(&file_request(group, path, commit), commit)
-                    .is_ok_and(|spec| self.transport.answers_unasked(&spec, context));
-                let repeated = wanted
-                    .iter()
-                    .any(|known| known.group == at && known.path == path.as_str());
-                if !path.is_empty() && !answered && !repeated {
-                    wanted.push(Wanted { group: at, path });
+                if path.is_empty() || (!unique && !seen.insert((alias, path.as_str()))) {
+                    continue;
+                }
+                if !self.has_pinned_read(group.owner, group.repo, path, commit, context) {
+                    wanted.push(Wanted { group: alias, path });
                 }
             }
         }
@@ -418,13 +466,12 @@ impl GitHubProvider {
                 )
             })
             .unzip();
-        let mut wanted: Vec<Wanted<'_>> = Vec::new();
+        let mut wanted = Vec::new();
         for (at, group) in groups.iter().enumerate() {
+            // Until resolution each ref retains its own answer identity.
+            let mut seen = std::collections::HashSet::new();
             for path in group.paths {
-                let repeated = wanted
-                    .iter()
-                    .any(|known| known.group == at && known.path == path.as_str());
-                if !path.is_empty() && !repeated {
+                if !path.is_empty() && (group.paths.len() == 1 || seen.insert(path.as_str())) {
                     wanted.push(Wanted { group: at, path });
                 }
             }
@@ -539,6 +586,9 @@ impl GitHubProvider {
                 return (error.kind == ProviderErrorKind::Authentication).then_some(error);
             }
         };
+        if page.restricted {
+            return None;
+        }
         let Some(Value::Object(mut repositories)) = page.data.take() else {
             return None;
         };
@@ -668,10 +718,9 @@ impl GitHubProvider {
             let Some(commit) = &commits[file.group] else {
                 continue;
             };
-            let Ok(spec) = self.contents_spec(
-                &file_request(&groups[file.group], file.path, commit),
-                commit,
-            ) else {
+            let group = &groups[file.group];
+            let Ok(spec) = self.contents_spec_for(group.owner, group.repo, file.path, commit)
+            else {
                 continue;
             };
             if let Some(answer) = object(file.group, &format!("f{at}"))
@@ -679,26 +728,16 @@ impl GitHubProvider {
                 .and_then(|blob| vouched(blob, entry))
                 .and_then(|(text, oid)| raw_page(text, &oid))
             {
-                self.transport.seed(&spec, &answer, context);
+                self.transport.keep(&spec, &answer, context);
             }
             // The tree proves the path whatever became of the bytes: a read
             // they do not answer asks REST for them alone.
-            self.transport.seed(
+            self.transport.keep(
                 &super::links::proof_spec(&spec),
                 &super::links::proof_page(&entry.oid.to_ascii_lowercase()),
                 context,
             );
         }
         None
-    }
-}
-
-/// The contents read of `group`'s file `path` at `commit`.
-fn file_request(group: &Group<'_>, path: &str, commit: &str) -> ContentRequest {
-    ContentRequest {
-        owner: group.owner.to_owned(),
-        repo: group.repo.to_owned(),
-        path: path.to_owned(),
-        reference: Some(commit.to_owned()),
     }
 }

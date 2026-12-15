@@ -314,3 +314,18 @@ test('graph cursor pages must retain the selected snapshot and the exact total',
     await assert.rejects(readGraph({operation:'find'}, {run:fake(pages,[])}), /snapshot|total/i);
   }
 });
+
+test('a streamed listing can stop at a complete result before requesting its next cursor', async () => {
+  const seen = [];
+  await assert.rejects(pagedTool('structureSearch', {}, {
+    run: async (_tool, input) => {
+      seen.push(input);
+      return response([row({files:['src/a.ts','src/b.ts']})], 'more', 'structureSearch');
+    },
+    onResult: result => {
+      if (result.data.files.length > 1) throw new Error('source budget exceeded');
+    },
+    retainPages: false,
+  }), /source budget/);
+  assert.equal(seen.length,1);
+});

@@ -12,8 +12,9 @@ description: "Load this skill first when <recognizable task or situation>. <What
 
 # <Title>
 
-<First action and required inputs. If a critical input is missing, retrieve it
-or ask only for the blocking information. Relevant scope or permission boundary.>
+<Use supplied evidence first. Name the smallest relevant read. Ask only for
+a missing fact or authority that blocks the next action. State what can
+continue and when to stop, including advice-only requests.>
 
 1. <Task-specific action and its deciding condition.>
 2. <Next action or branch; read its named reference only when needed.>
@@ -21,6 +22,7 @@ or ask only for the blocking information. Relevant scope or permission boundary.
    <An exact operation is a script call: `node <skill-folder>/scripts/<verb-noun>.mjs <args>`,
    with what its output means; never the algorithm in prose.>
 
-Return <usable result or artifact, deciding evidence and unchecked scope>.
+Return <requested result, evidence and gaps within the length limit>.
+<When to answer inline, save a file, or render an accepted format.>
 Done when <observable acceptance condition>.
 ```

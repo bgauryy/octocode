@@ -282,7 +282,18 @@ fn image_provenance_stays_only_as_the_size_a_box_maps_to() {
             }"#
         )
     );
-    assert!(summary["answers"]["where"].get("confidence").is_none());
+    // A box's edges exist even for an absent object: its confidence stays.
+    assert_eq!(
+        summary["answers"]["where"]["confidence"],
+        boxed["answers"]["where"]["confidence"]
+    );
+    let unweighed =
+        json!({"answers":{"where":{"box":boxed["answers"]["where"]["box"],"confidence":null}}});
+    assert!(
+        summary_of(&unweighed)["answers"]["where"]
+            .get("confidence")
+            .is_none()
+    );
     let plain = json!({"answers":{"logo":{"noul":0.9}},"assets":{"shot":asset}});
     assert!(summary_of(&plain).get("assets").is_none());
 }

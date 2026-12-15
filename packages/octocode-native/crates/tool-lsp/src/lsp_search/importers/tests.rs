@@ -102,3 +102,23 @@ fn candidates(count: usize) -> Vec<String> {
         .map(|index| format!("/r/f{index:03}.ts"))
         .collect()
 }
+
+#[test]
+fn repeated_occurrences_follow_editor_line_and_column_rules() {
+    let content = "\u{feff}f(); 😀 f()\rf\r\nff f(3)\n\rf()";
+    assert_eq!(
+        occurrences(content, "f"),
+        [
+            (0, 0, true),
+            (0, 8, true),
+            (1, 0, false),
+            (2, 3, true),
+            (4, 0, true)
+        ]
+    );
+}
+
+#[test]
+fn an_empty_name_has_no_sites() {
+    assert!(occurrences("f();", "").is_empty());
+}

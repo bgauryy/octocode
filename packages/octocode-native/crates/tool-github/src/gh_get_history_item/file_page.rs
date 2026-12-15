@@ -62,21 +62,16 @@ pub(super) fn shape_file_page(
         loaded,
     } = filtered;
     let patches = query.include_diff();
-    // A file page's first patch window reads the source of each file it
-    // shows without a patch at both sides of the diff (the filter keeps more
-    // files than one window packs); the filter's facts are stated once, on
-    // the first page.
-    let first_window =
-        gh_get_history_item_query::char_offset(query).is_none_or(|offset| offset == 0);
-    let side_files = (patches && first_window).then(|| files.clone());
-    let (rows, patch_window) = file_rows(files, query);
-    let side_reads = side_files.map_or_else(Vec::new, |files| {
+    let hunks = query.sections().has(super::sections::Section::Hunks);
+    let (rows, patch_window) = file_rows(out, &files, query);
+    let side_reads = if patches || hunks {
         let shown = |file: &Value| {
             let name = file.get("filename").and_then(Value::as_str);
-            rows.as_array()
-                .into_iter()
-                .flatten()
-                .any(|row| row.get("path").and_then(Value::as_str) == name)
+            hunks
+                || rows.as_array().into_iter().flatten().any(|row| {
+                    row.get("patchUnavailable").is_some()
+                        && row.get("path").and_then(Value::as_str) == name
+                })
         };
         change_reads(
             gh_get_history_item_query::owner(query),
@@ -88,7 +83,9 @@ pub(super) fn shape_file_page(
             },
             shown,
         )
-    });
+    } else {
+        Vec::new()
+    };
     // Files it could not search may hold the literal: no empty answer then.
     let match_removed_all =
         super::text::needle(query).is_some() && in_scope > 0 && unsearched.is_empty() && kept == 0;
@@ -147,10 +144,14 @@ pub(super) fn shape_file_page(
 /// without patches the pull-request inventory
 /// (`M +3 -1 path`, grouped by directory); with patches, one row per file,
 /// each narrowed to its `matchString` hits.
-fn file_rows(files: Vec<Value>, query: &HistoryItemRequest) -> (Value, Option<SpanFacts>) {
+fn file_rows(
+    out: &mut Value,
+    files: &[Value],
+    query: &HistoryItemRequest,
+) -> (Value, Option<SpanFacts>) {
     if !query.include_diff() {
         return (
-            Value::Array(super::inventory::file_inventory(&files, query)),
+            Value::Array(super::inventory::file_inventory(out, files, query)),
             None,
         );
     }

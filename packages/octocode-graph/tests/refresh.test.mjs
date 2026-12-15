@@ -54,7 +54,7 @@ else if (a[0] === 'graphBuild') {
   const before = existsSync(snapFile(row.graph)) ? JSON.parse(readFileSync(snapFile(row.graph), 'utf8')) : {}, now = hashes(row.path);
   const rows = [...Object.keys(before).filter((p) => now[p] !== before[p]).map((p) => ({ path: p, status: now[p] ? 'changed' : 'missing' })), ...Object.keys(now).filter((p) => !before[p]).map((p) => ({ path: p, status: 'added' }))];
   for (const entry of rows) entry.path = relative(root, join(row.path, entry.path));
-  out({ graph: { id: row.graph }, rows, freshness: { fresh: rows.length === 0, analysisCurrent: true } });
+  out({ graph: { id: row.graph }, rows, fresh: rows.length === 0, analysisCurrent: true });
 } else {
   const g = graph(row.path);
   if (row.operation === 'find') page(g.files.map((id) => ({ id, kind: 'file', language: 'typescript' })));
@@ -128,7 +128,8 @@ test('a refresh rebuilds the shared semantic snapshot, streams its rows again an
   // An added file joins its chunk; an added manifest changes the plan and the whole root runs again.
   writeFileSync(join(root, 'pkg/c/d.ts'), 'export function d() {}\n');
   const add = collect();
-  await refreshRun({ root, out, emit: add.emit });
+  const updated = await refreshRun({ root, out, emit: add.emit });
+  assert.equal(updated.chunks[0].files, updated.files.length);
   assert.deepEqual([add.of('refreshed')[0].chunks, add.of('refreshed')[0].added], [['root'], ['pkg/c/d.ts']]);
   assert.ok(JSON.parse(readFileSync(join(out, 'data.json'), 'utf8')).files.some((f) => f.id === 'pkg/c/d.ts'));
   mkdirSync(join(root, 'pkg/e'));
@@ -390,4 +391,16 @@ test('a build rooted inside a workspace names the workspace packages it treated 
   assert.deepEqual(D.coverage.workspaceExternals.map((w) => [w.root, w.packages.map((p) => [p.id, p.paths, p.imports])]), [[fake.repo, [['pkg:c', ['pkg/c'], 1]]]]);
   assert.ok(readFileSync(join(fake.out, 'brief.txt'), 'utf8').includes(`SCOPE ${note}`));
   assert.ok(existsSync(join(fake.out, 'brief.txt')));
+});
+
+test('query --refresh recovers a missing section before answering about edits', () => {
+  const fake = fakeRepo();
+  const section = join(fake.out, 'chunks', 'root', 'data.json.gz');
+  rmSync(section);
+  writeFileSync(join(fake.root, 'pkg/a/b.ts'), 'export function b() {}\nexport function h() { a(); }\n');
+  const result = queryCli(fake, fake.out, 'callers pkg/a/a.ts#a', '--json', '--refresh');
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(fake.builds().slice(1), ['.']);
+  assert.ok(existsSync(section));
+  assert.ok(JSON.parse(result.stdout).rows.some(row => row.symbol === 'pkg/a/b.ts#h'));
 });

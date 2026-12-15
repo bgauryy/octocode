@@ -85,6 +85,8 @@ describe('cdp-domain recipe', { skip, timeout: 240000 }, () => {
       }
     ).catch(error => error);
     const stdout = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+    if (env.CDPDOM_URL)
+      assert.doesNotMatch(stdout, /CDP_DOMAIN_(ENABLE|NAVIGATION)_FAILED/);
     const read = name => JSON.parse(readFileSync(join(out, name), 'utf8'));
     const name = env.CDPDOM_DOMAIN;
     const index = () => read(`domain-${name}-index.json`);

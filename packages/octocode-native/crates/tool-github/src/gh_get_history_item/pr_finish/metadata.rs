@@ -22,6 +22,24 @@ const SECTION_HEADER: &[&str] = &[
     "mergedAt",
 ];
 
+/// What a summary row keeps by default: the PR's identity, state, branches,
+/// merge facts and size in files (`createdAt` is a required field of the
+/// summary row). Everything else (labels, commit SHAs, other dates, counts, bot stats, the body's opening) is `sections:["stats"]`.
+pub(super) const SUMMARY_FIELDS: &[&str] = &[
+    "number",
+    "title",
+    "state",
+    "draft",
+    "author",
+    "createdAt",
+    "baseRef",
+    "headRef",
+    "closedAt",
+    "mergedAt",
+    "mergeCommitSha",
+    "changedFileCount",
+];
+
 /// The raw pull request's key for GitHub's whole comment count, set when a
 /// summary read it (GraphQL `totalCommentsCount`); REST has no such field.
 pub(in crate::gh_get_history_item) const WHOLE_COUNT_KEY: &str = "total_comments";
@@ -128,8 +146,8 @@ pub(in crate::gh_get_history_item) fn pr_metadata(
         "additions": nonzero(raw.get("additions")),
         "deletions": nonzero(raw.get("deletions")),
     });
-    // A summary previews what the PR says; `sections:["body"]` holds the whole body.
-    if query.sections().is_empty()
+    // `stats` previews what the PR says; `sections:["body"]` holds the whole body.
+    if query.sections().has(Section::Stats)
         && let Some(preview) = str_at(raw, "/body").and_then(body_preview)
     {
         row["bodyPreview"] = json!(preview);
@@ -145,7 +163,11 @@ pub(in crate::gh_get_history_item) fn pr_metadata(
     if let Some(fields) = row.as_object_mut() {
         if later {
             fields.retain(|key, _| matches!(key.as_str(), "number" | "state" | "headCommitSha"));
-        } else if !query.sections().is_empty() {
+        } else if query.sections().is_summary() {
+            if !query.sections().has(Section::Stats) {
+                fields.retain(|key, _| SUMMARY_FIELDS.contains(&key.as_str()));
+            }
+        } else if !query.sections().has(Section::Stats) {
             // Each list the read asked for states how many entries the pull
             // request holds on its first page: a filter or a page shows fewer,
             // and the walk's later pages restate none.

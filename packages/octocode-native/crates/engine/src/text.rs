@@ -21,9 +21,9 @@ pub use source::{BEFORE_PROOF, ProofRace, read_watch};
 pub use source::{
     BinaryVerdict, CHANGING_HINT, Charset, Decoded, Decoding, LATIN1_WARNING, LOSSY_WARNING,
     Prefix, Proved, ReadError, Refusal, SNIFF_BYTES, Settled, Settling, Source, Taken, admit,
-    changed_while_read, decode, has_utf16_bom, interior_offset, is_changed_while_read,
-    open_regular, read_regular, read_source, read_source_from, sniff, sniff_complete,
-    unchanged_since,
+    changed_while_read, decode, has_utf16_bom, interior_offset, is_binary_before_nul,
+    is_changed_while_read, open_regular, read_regular, read_source, read_source_from, sniff,
+    sniff_complete, unchanged_since,
 };
 pub use utf8_offsets::{LineCount, LineIndex, bom_len, line_at, line_containing, line_starts};
 pub use words::identifier_words;

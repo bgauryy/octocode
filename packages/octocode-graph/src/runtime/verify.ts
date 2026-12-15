@@ -49,7 +49,7 @@ const BATCH = 100;
 // to that snapshot's directory even when the original graph input was a single file.
 export async function chunkFreshness(
   chunks: readonly Pick<Chunk, 'id' | 'path'>[],
-  datas: ReadonlyMap<string, SectionData>,
+  datas: ReadonlyMap<string, Pick<SectionData, 'snapshot' | 'frozen'>>,
   {
     jobs,
     graphBatch,
@@ -101,9 +101,11 @@ export async function chunkFreshness(
             : [];
         });
         const reason =
-          answers[i].freshness?.analysisCurrent === false
+          answers[i].analysisCurrent === false
             ? 'the graph analysis changed since the snapshot'
-            : '';
+            : !files.length && answers[i].fresh === false
+              ? 'the native snapshot is stale without a list of changed files'
+              : '';
         results.set(c.id, { files, reason });
       });
     } catch (error) {

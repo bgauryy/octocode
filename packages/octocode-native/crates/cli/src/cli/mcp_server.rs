@@ -34,6 +34,12 @@ pub(super) fn mcp_host() -> HostOptions {
     }
 }
 
+/// Use exactly the same package and availability filter as tools/list.
+pub(super) fn routing(runtime: &ToolRuntime, package: super::ToolPackage) -> String {
+    let catalog = package.select(runtime.catalog());
+    octocode_runtime_base::contracts::research_routing(&listing::available(&catalog))
+}
+
 /// A failed start answers the client's first request (its `initialize`) with
 /// the reason, then exits, so the client shows why instead of a closed
 /// connection. stderr keeps the same line for logs.
@@ -116,22 +122,14 @@ pub(super) async fn run() -> ! {
     // Before the tool list: it names the languages whose server resolves.
     super::keep_facts_for(&runtime);
     let warm = Arc::new(Warm::resolve(runtime.config()));
-    let handler =
-        octocode_runtime_base::contracts::mcp_presentation()
-            .map_err(str::to_owned)
-            .and_then(|presentation| {
-                let mut listing = listing::build(presentation, &package.select(runtime.catalog()))?;
-                listing.instructions.push_str(
-                    &octocode_runtime_base::contracts::setting_instructions(presentation, |path| {
-                        let field = octocode_runtime_base::config::CONFIG_FIELDS
-                            .iter()
-                            .find(|field| field.path == path)?;
-                        octocode_runtime_base::config::setting_report(runtime.config(), field).value
-                    }),
-                );
-                Ok(listing)
-            })
-            .and_then(|listing| Handler::new(Arc::clone(&runtime), Arc::clone(&warm), listing));
+    let handler = {
+        let catalog = package.select(runtime.catalog());
+        let listed = listing::available(&catalog);
+        octocode_runtime_base::contracts::mcp_presentation_for(|name| listed.contains(&name))
+            .map_err(|error| error.to_string())
+            .and_then(|presentation| listing::build(&presentation, &catalog))
+            .and_then(|listing| Handler::new(Arc::clone(&runtime), Arc::clone(&warm), listing))
+    };
     let handler = match handler {
         Ok(handler) => handler,
         Err(message) => fail_startup(&format!("Server initialization failed: {message}")).await,

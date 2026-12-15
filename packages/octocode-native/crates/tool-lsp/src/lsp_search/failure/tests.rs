@@ -62,6 +62,23 @@ fn anchor_read_lead_only_when_it_finds_the_name() {
     assert_eq!(reads(&row)[0]["caseMode"], "insensitive", "{row}");
     assert!(workspace_search(&row), "{row}");
 
+    // File searches must be able to recover the same spelling as the read.
+    let related = row["related"].as_array().expect("recovery");
+    let input = |tool: &str| {
+        let call = related
+            .iter()
+            .find(|call| call["tool"] == tool)
+            .expect("lead");
+        octocode_runtime_base::contracts::validate(tool, call["input"].clone())
+            .expect("valid lead");
+        &call["input"]["queries"][0]
+    };
+    assert_eq!(input("localSearch")["caseMode"], "insensitive", "{row}");
+    let filter = &input("structureSearch")["symbolFilter"];
+    assert_eq!(filter["caseMode"], "insensitive", "{row}");
+    assert_eq!(filter["terms"], json!(["Runtime"]));
+    assert_eq!(input("lspSearch")["symbolName"], "Runtime");
+
     let row = run("fn other() {}\n");
     assert!(reads(&row).is_empty(), "{row}");
     assert_eq!(row["error"], message);

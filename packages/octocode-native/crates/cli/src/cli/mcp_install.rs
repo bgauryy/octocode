@@ -168,7 +168,7 @@ pub(super) struct InstallArgs {
     #[arg(long)]
     pub enable_local: Option<bool>,
     /// The tool set the MCP server lists (`tools.preset`): default leaves it to the
-    /// other settings; full, local and github override them.
+    /// other settings; any named preset overrides them.
     #[arg(long, value_name = "PRESET", value_parser = preset_values())]
     pub preset: Option<String>,
     /// Copy GITHUB_TOKEN, OCTOCODE_ENABLE_LOCAL and OCTOCODE_TOOLS_PRESET from this shell into

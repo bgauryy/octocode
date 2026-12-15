@@ -44,11 +44,15 @@ fn every_query_row_prints_its_stored_signature_after_its_legend() {
         let shown = text::tool(&m, name, None, None).expect("text view");
         let (signature, legend) = lean(name, "query", None);
         states(&shown, signature, legend, name);
+        // JSON keeps the routing markup. Terminal help prints the same
+        // lead and the entire remaining description as plain text.
+        let (lead, rest) = view["description"]
+            .as_str()
+            .and_then(|description| description.strip_prefix("<when>"))
+            .and_then(|description| description.split_once("</when>"))
+            .unwrap_or_else(|| panic!("{name} has no routing lead"));
         assert!(
-            shown.starts_with(&format!(
-                "{name}: {}",
-                view["description"].as_str().expect("description")
-            )),
+            shown.starts_with(&format!("{name}: {lead}{rest}")),
             "{name}"
         );
         assert!(

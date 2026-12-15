@@ -93,24 +93,29 @@ pub(crate) fn committed_at(query: &GhSearchHistoryQuery) -> Option<&DateRange> {
     variant_field!(query, each [GhSearchHistoryQuery::Commit3]
         row => row.filters.as_ref()?.committed_at.as_ref(), else => None)
 }
-fn sort_value(query: &GhSearchHistoryQuery) -> Option<serde_json::Value> {
+fn sort_value(query: &GhSearchHistoryQuery) -> Option<&octocode_contract_types::HistorySearchSort> {
     variant_field!(query, each [GhSearchHistoryQuery::PullRequest, GhSearchHistoryQuery::Issue]
-        row => serde_json::to_value(row.sort.as_ref()?).ok(), else => None)
+        row => row.sort.as_ref(), else => None)
 }
 pub(crate) fn sort(query: &GhSearchHistoryQuery) -> Option<String> {
-    let value = sort_value(query)?;
-    Some(
-        match value.get("by")?.as_str()? {
-            "relevance" => "best-match",
-            "createdAt" => "created",
-            "updatedAt" => "updated",
-            "commentsCount" => "comments",
-            "reactionCount" => "reactions",
-            _ => return None,
-        }
-        .into(),
-    )
+    use octocode_contract_types::{HistorySearchSort, HistorySearchSortDescendingBy, SearchSortBy};
+    let key = match sort_value(query)? {
+        HistorySearchSort::DescOnly(sort) => match sort.by {
+            SearchSortBy::Relevance => "best-match",
+            SearchSortBy::CommentsCount => "comments",
+            SearchSortBy::ReactionCount => "reactions",
+        },
+        HistorySearchSort::Descending(sort) => match sort.by {
+            HistorySearchSortDescendingBy::CreatedAt => "created",
+            HistorySearchSortDescendingBy::UpdatedAt => "updated",
+        },
+    };
+    Some(key.to_owned())
 }
 pub(crate) fn order(query: &GhSearchHistoryQuery) -> Option<String> {
-    sort_value(query)?.get("order")?.as_str().map(str::to_owned)
+    use octocode_contract_types::HistorySearchSort;
+    Some(match sort_value(query)? {
+        HistorySearchSort::DescOnly(sort) => sort.order.to_string(),
+        HistorySearchSort::Descending(sort) => sort.order.to_string(),
+    })
 }

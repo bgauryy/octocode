@@ -1,7 +1,6 @@
 //! One listing page: the pinned ref, the page window, the entries and
 //! their continuations.
 use super::*;
-use octocode_tools_shared::root_read::entry_text;
 
 /// Pin the listing to one commit: an explicit ref that does not resolve is
 /// an error (like ghGetFileContent), never a silent default-branch listing,
@@ -29,7 +28,7 @@ pub(super) async fn resolve_listing_ref(
 }
 
 /// One page of a sorted listing: the entries from the query's row offset
-/// that fit the row's share of the response page ([`fit_rows`]), at most
+/// that fit the row's share of the response page ([`crate::gh_shared::search::fit_rows`]), at most
 /// `limit` of them. A streamed walk's window ([`Walked::Window`]) is paged
 /// so too: `before` rows came on earlier windows, and an open window
 /// (`next_walk`, the reads made) is followed by the walk's next one.
@@ -124,47 +123,6 @@ pub(super) fn row_offset(query: &GhStructureQueryTree) -> usize {
     })
 }
 
-/// How many of `rest` (the rows from the page's start, `rest` of them in
-/// all, the first `candidates` of which may fit) the page lists: the most
-/// whose page, as `measure` publishes it, fits `window`, at least one so
-/// every page moves (an indivisible wider page is split by the response
-/// pager). The page that lists every row left names no next page, so it is
-/// tried first: a listing its window holds is one page. Pages fill: none but
-/// the last is short by more than its next row.
-pub(super) fn fit_rows(
-    candidates: usize,
-    rest: usize,
-    window: usize,
-    mut measure: impl FnMut(usize) -> usize,
-) -> usize {
-    let candidates = candidates.min(rest);
-    if candidates == 0 {
-        return 0;
-    }
-    if candidates == rest && measure(rest) <= window {
-        return rest;
-    }
-    // Below every row left, the page names its next one.
-    let most = if candidates == rest {
-        rest - 1
-    } else {
-        candidates
-    };
-    if most <= 1 || measure(1) > window {
-        return 1;
-    }
-    let (mut low, mut high) = (1, most);
-    while low < high {
-        let middle = low + (high - low).div_ceil(2);
-        if measure(middle) <= window {
-            low = middle;
-        } else {
-            high = middle - 1;
-        }
-    }
-    low
-}
-
 /// Rows from the start of `rest` that may fit `window`: through the first
 /// one past it when each is priced at the least its entry can cost (its name
 /// as one JSON string); the page lists fewer.
@@ -182,19 +140,20 @@ pub(super) fn fit_candidates(rest: &[TreeEntry], window: usize) -> usize {
 /// File and folder counts of the whole listing (never one page's share), and
 /// the bytes of the files whose size the provider states. A symlink counts
 /// as a file, as in every listing of this tool.
-pub(super) fn summary(entries: &[TreeEntry]) -> Value {
-    let files = entries
-        .iter()
-        .filter(|entry| entry.kind != EntryKind::Dir)
-        .count();
-    let mut summary = json!({"fileCount": files, "dirCount": entries.len() - files});
-    let bytes = entries
-        .iter()
-        .filter(|entry| entry.kind != EntryKind::Dir)
-        .map(|entry| entry.size)
-        .collect::<Option<Vec<_>>>();
-    if let Some(sizes) = bytes {
-        summary["bytes"] = json!(sizes.iter().sum::<u64>());
+pub(super) fn summary<'a>(entries: impl IntoIterator<Item = &'a TreeEntry>) -> Value {
+    let (mut files, mut dirs) = (0usize, 0usize);
+    let mut bytes = Some(0u64);
+    for entry in entries {
+        if entry.kind == EntryKind::Dir {
+            dirs += 1;
+        } else {
+            files += 1;
+            bytes = bytes.and_then(|total| total.checked_add(entry.size?));
+        }
+    }
+    let mut summary = json!({"fileCount": files, "dirCount": dirs});
+    if let Some(bytes) = bytes {
+        summary["bytes"] = json!(bytes);
     }
     summary
 }
@@ -291,7 +250,7 @@ pub(super) fn sort_key(
 /// page is a `{dir, files}` group whose `dir` is its repository path (the
 /// response states it as `{"<dir>/": [names]}`, entry path = folder +
 /// name), and a directory with one is that entry's repository path
-/// ([`lone_entry`]). The root's entries lead; the other directories follow
+/// ([`response_groups`]). The root's entries lead; the other directories follow
 /// in path order, and names sort within each. Each
 /// listed entry carries its facts in the structureSearch entry form,
 /// `"<name> (<fields>)"` (the last `" ("` opens them): a file its size in
@@ -306,18 +265,19 @@ pub(super) fn build_structure(
         .iter()
         .map(|entry| {
             let (dir, name) = named(&entry.path);
-            (dir, name, entry_line(entry, name, targets, counts))
+            (dir, name, entry)
         })
         .collect::<Vec<_>>();
-    named.sort_by(|left, right| {
+    named.sort_unstable_by(|left, right| {
         (left.0 != ".")
             .cmp(&(right.0 != "."))
             .then(left.0.cmp(right.0))
             .then(left.1.cmp(right.1))
     });
     response_groups(
-        named.into_iter().map(|(dir, _, text)| (dir, text)),
-        octocode_runtime_base::response::groups::Order::Merged,
+        named
+            .into_iter()
+            .map(|(dir, name, entry)| (dir, entry_line(entry, name, targets, counts))),
     )
 }
 
@@ -327,48 +287,34 @@ fn named(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or((".", path))
 }
 
-/// The `files` rows of `(dir, entry text)` pairs in `order`: the shared
-/// `{dir, files}` grouping every listing view uses, with the repository
-/// root's own group (`"."`) as its entries and each other group of one
-/// entry as that entry's repository path ([`lone_entry`]).
-fn response_groups<'a>(
-    entries: impl IntoIterator<Item = (&'a str, String)>,
-    order: octocode_runtime_base::response::groups::Order,
-) -> Vec<Value> {
+/// Already in display order. A normal listing sorted siblings together,
+/// while a ranked listing must keep non-adjacent runs separate. Borrow
+/// directory names and allocate a group only for a run with two or more rows.
+fn response_groups<'a>(entries: impl IntoIterator<Item = (&'a str, Value)>) -> Vec<Value> {
+    let mut entries = entries.into_iter().peekable();
     let mut rows = Vec::new();
-    for group in octocode_runtime_base::response::groups::groups(
-        entries.into_iter().map(
-            |(dir, text)| octocode_runtime_base::response::groups::Entry {
-                dir: dir.to_owned(),
-                item: Value::String(text),
-            },
-        ),
-        order,
-    ) {
-        match group {
-            Value::Object(mut fields) if fields.get("dir").and_then(Value::as_str) == Some(".") => {
-                if let Some(Value::Array(own)) = fields.remove("files") {
-                    rows.extend(own);
-                }
+    while let Some((dir, text)) = entries.next() {
+        if dir == "." || !text.is_string() {
+            rows.push(text);
+        } else if let Some((_, second)) =
+            entries.next_if(|(next, row)| *next == dir && row.is_string())
+        {
+            let mut files = vec![text, second];
+            while let Some((_, item)) =
+                entries.next_if(|(next, row)| *next == dir && row.is_string())
+            {
+                files.push(item);
             }
-            group => rows.push(lone_entry(&group).unwrap_or(group)),
+            let mut group = json!({"dir": dir});
+            group["files"] = Value::Array(files);
+            rows.push(group);
+        } else if let Value::String(name) = text {
+            rows.push(Value::String(
+                octocode_runtime_base::response::groups::path_of(dir, &name),
+            ));
         }
     }
     rows
-}
-
-/// The flat row of a group that lists one entry: the entry text under its
-/// repository path (`dir + "/" + name`), so the row states
-/// what the group stated without the group around it. A group's header is
-/// longer than the `dir/` it saves only when it is shared, so a group of one
-/// is always the longer form; `None` for any other group.
-fn lone_entry(group: &Value) -> Option<Value> {
-    let [Value::String(entry)] = group["files"].as_array()?.as_slice() else {
-        return None;
-    };
-    Some(Value::String(
-        octocode_runtime_base::response::groups::path_of(group["dir"].as_str()?, entry),
-    ))
 }
 
 /// The target path of each listed symlink, by the link's repository path.
@@ -386,13 +332,9 @@ pub(super) type FolderCounts = std::collections::BTreeMap<String, usize>;
 /// covered states nothing: no read is made for a count.
 pub(super) fn folder_counts(page: &[TreeEntry], traversal: &Traversal) -> FolderCounts {
     let covered = |dir: &str| {
-        traversal.whole.iter().any(|whole| {
-            whole.is_empty()
-                || dir == whole
-                || dir
-                    .strip_prefix(whole.as_str())
-                    .is_some_and(|rest| rest.starts_with('/'))
-        })
+        traversal.whole.contains("")
+            || traversal.whole.contains(dir)
+            || folders_above(dir).any(|ancestor| traversal.whole.contains(ancestor))
     };
     let mut counts = page
         .iter()
@@ -423,13 +365,23 @@ pub(super) fn folder_counts(page: &[TreeEntry], traversal: &Traversal) -> Folder
     counts
 }
 
-/// Every folder's entry count in `traversal` as read: each entry (listed
-/// or past the depth) counts under every folder above it.
+/// Count only folders that could be listed. Their children count even
+/// below the depth and before filtering. Allocate a key once per folder,
+/// never once per ancestor of each file in the tree.
 pub(super) fn real_counts(traversal: &Traversal) -> std::collections::HashMap<String, usize> {
-    let mut counts = std::collections::HashMap::new();
-    for entry in traversal.entries.iter().chain(&traversal.deeper) {
-        for folder in folders_above(&entry.path) {
-            *counts.entry(folder.to_owned()).or_insert(0) += 1;
+    let mut counts = traversal
+        .entries
+        .iter()
+        .filter(|entry| entry.kind == EntryKind::Dir)
+        .map(|entry| (entry.path.clone(), 0))
+        .collect::<std::collections::HashMap<_, _>>();
+    if !counts.is_empty() {
+        for entry in traversal.entries.iter().chain(&traversal.deeper) {
+            for folder in folders_above(&entry.path) {
+                if let Some(count) = counts.get_mut(folder) {
+                    *count += 1;
+                }
+            }
         }
     }
     counts
@@ -450,24 +402,32 @@ fn entry_line(
     name: &str,
     targets: &LinkTargets,
     counts: &FolderCounts,
-) -> String {
-    let fields = match entry.kind {
-        EntryKind::File => entry
-            .size
-            .map(|size| size.to_string())
-            .into_iter()
-            .collect(),
-        EntryKind::Dir => counts
-            .get(&entry.path)
-            .map(usize::to_string)
-            .into_iter()
-            .collect(),
-        EntryKind::Link => vec![match targets.get(&entry.path) {
-            Some(target) => format!("link -> {target}"),
-            None => "link".to_owned(),
-        }],
-    };
-    entry_text(name, entry.kind == EntryKind::Dir, &fields)
+) -> Value {
+    Value::String(match entry.kind {
+        EntryKind::File => match entry.size {
+            Some(size) => format!("{name} ({size})"),
+            // Keep a literal suffix such as " (3)" out of the fields slot.
+            None if octocode_runtime_base::response::groups::entry_fields(&entry.path)
+                .is_some() =>
+            {
+                format!("{name} (size unknown)")
+            }
+            None => name.to_owned(),
+        },
+        EntryKind::Dir => match counts.get(&entry.path) {
+            Some(count) => format!("{name}/ ({count})"),
+            None => format!("{name}/"),
+        },
+        EntryKind::Link => match targets.get(&entry.path) {
+            // A second field delimiter makes the link name and target
+            // indistinguishable. Keep this row self-contained at its rank.
+            Some(target) if target.starts_with('(') || target.contains(" (") => {
+                return json!({"path":entry.path, "symlinkTarget":target});
+            }
+            Some(target) => format!("{name} (link -> {target})"),
+            None => format!("{name} (link)"),
+        },
+    })
 }
 
 /// The target of each symlink among `entries`: the link's own git blob is
@@ -481,30 +441,31 @@ pub(super) async fn link_targets(
     context: &RequestContext,
 ) -> Result<LinkTargets, ProviderError> {
     use futures_util::StreamExt as _;
-    let reads = entries
-        .iter()
-        .filter(|entry| {
-            entry.kind == EntryKind::Link
-                && !octocode_runtime_base::policy::discovery::is_sensitive_repository_file(
-                    &entry.path,
-                )
-        })
-        .filter_map(|entry| Some((&entry.path, entry.oid.as_deref()?)))
-        .map(|(path, oid)| async move {
-            (
-                path.clone(),
-                link_target(provider, listing, oid, context).await,
-            )
-        });
-    let answers = futures_util::stream::iter(reads)
-        .buffered(read_concurrency(provider))
-        .collect::<Vec<_>>()
-        .await;
+    // The blob contains the link text, independent of the link's location.
+    // Filter before grouping so an allowed sibling never reveals a withheld path.
+    let mut links = std::collections::BTreeMap::<&str, Vec<&str>>::new();
+    for entry in entries {
+        if entry.kind == EntryKind::Link
+            && let Some(oid) = entry.oid.as_deref()
+            && !octocode_runtime_base::policy::discovery::is_sensitive_repository_file(&entry.path)
+        {
+            links.entry(oid).or_default().push(&entry.path);
+        }
+    }
+    let reads = links.into_iter().map(|(oid, paths)| async move {
+        (paths, link_target(provider, listing, oid, context).await)
+    });
+    let mut answers = futures_util::stream::iter(reads).buffered(read_concurrency(provider));
     let mut targets = LinkTargets::new();
-    for (path, answer) in answers {
+    while let Some((paths, answer)) = answers.next().await {
         match answer {
             Ok(Some(target)) => {
-                targets.insert(path, target);
+                if let Some((last, others)) = paths.split_last() {
+                    for path in others {
+                        targets.insert((*path).to_owned(), target.clone());
+                    }
+                    targets.insert((*last).to_owned(), target);
+                }
             }
             Ok(None) => {}
             Err(error) if error.is_cancelled_or_timed_out() => return Err(error),
@@ -581,20 +542,17 @@ pub(super) fn rank(
 /// Rows of a ranked listing ([`rank`]), in rank order, named by repository
 /// path as [`build_structure`] names them: each run of adjacent entries of
 /// one directory is a `{dir, files}` group (a run of one its path,
-/// [`lone_entry`]), and a directory the rank returns to opens a new row, as
+/// [`response_groups`]), and a directory the rank returns to opens a new row, as
 /// structureSearch lists a metric rank.
 pub(super) fn ranked_structure(
     entries: &[TreeEntry],
     targets: &LinkTargets,
     counts: &FolderCounts,
 ) -> Vec<Value> {
-    response_groups(
-        entries.iter().map(|entry| {
-            let (dir, name) = named(&entry.path);
-            (dir, entry_line(entry, name, targets, counts))
-        }),
-        octocode_runtime_base::response::groups::Order::Runs,
-    )
+    response_groups(entries.iter().map(|entry| {
+        let (dir, name) = named(&entry.path);
+        (dir, entry_line(entry, name, targets, counts))
+    }))
 }
 
 pub(super) fn relative(path: &str, root: &str) -> String {

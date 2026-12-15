@@ -170,6 +170,7 @@ fn per_call_usage_counts_attempts_and_ignores_results_without_requests() {
         known_usage_calls: 1,
         long_context_retry: None,
         request_ids: Vec::new(),
+        reused_after: None,
     };
     usage.add(&Ok(judged.clone()));
     judged.provider_calls = 0;
@@ -216,6 +217,7 @@ fn the_long_context_notice_counts_only_retries_and_never_reports_unknown_usage_a
             refused_calls: 1,
         }),
         request_ids: Vec::new(),
+        reused_after: None,
     };
     let notice = |evaluations: &[Judged]| {
         let mut usage = stats::ClassificationUsage::default();
@@ -270,6 +272,7 @@ fn a_replayed_long_context_notice_attributes_the_billing_to_the_original_read() 
                 refused_calls: 1,
             }),
             request_ids: Vec::new(),
+            reused_after: None,
         }));
         let original = usage.long_context_notice().expect("original notice");
         assert!(original.contains(billed) && !original.contains("original read"));

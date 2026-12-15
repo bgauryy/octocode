@@ -1,7 +1,6 @@
 //! One compact repository row.
 use octocode_contract_types::GhSearchRepoQuery;
-use octocode_github::{ProviderError, ProviderErrorKind};
-use octocode_runtime_base::response::result::remove_null_fields;
+use octocode_github::{Nullable, ProviderError, ProviderErrorKind};
 use serde_json::{Value, json};
 
 /// A repository timestamp whole, in UTC, one form for every date of a row:
@@ -14,20 +13,22 @@ fn instant(value: Option<String>) -> Option<String> {
 /// Lowercased query topics and keyword words: a row lists these topics first.
 pub(super) fn wanted_topics(query: &GhSearchRepoQuery) -> Vec<String> {
     let keywords = super::keywords::parse(&super::access::keywords(query)).unwrap_or_default();
-    super::access::filters(query)
+    let mut wanted = super::access::filters(query)
         .into_iter()
         .flat_map(|filters| &filters.topics)
         .map(|topic| topic.to_lowercase())
-        .chain(keywords.wanted().flat_map(|keyword| {
-            let keyword = keyword.to_lowercase();
-            let hyphenated = keyword.split_whitespace().collect::<Vec<_>>().join("-");
-            keyword
-                .split_whitespace()
-                .map(str::to_owned)
-                .chain(std::iter::once(hyphenated))
-                .collect::<Vec<_>>()
-        }))
-        .collect()
+        .collect::<Vec<_>>();
+    for keyword in keywords.wanted() {
+        let lower = keyword.to_lowercase();
+        let start = wanted.len();
+        wanted.extend(lower.split_whitespace().map(str::to_owned));
+        if wanted.len() > start + 1 {
+            wanted.push(wanted[start..].join("-"));
+        }
+    }
+    wanted.sort_unstable();
+    wanted.dedup();
+    wanted
 }
 
 /// A repository only some accounts can see (`private`, `internal`): its
@@ -69,7 +70,11 @@ pub(super) fn repository_row(
     // when it spells the repository's name or language.
     let mut topics = item.topics;
     // Stable: matching topics keep GitHub's order, then the rest.
-    topics.sort_by_key(|topic| !wanted.contains(&topic.to_lowercase()));
+    if let Some(topics) = &mut topics
+        && !wanted.is_empty()
+    {
+        topics.sort_by_cached_key(|topic| wanted.binary_search(&topic.to_lowercase()).is_err());
+    }
     let (owner, repo) = item
         .full_name
         .split_once('/')
@@ -81,13 +86,20 @@ pub(super) fn repository_row(
             )
         })?;
     let default_branch = Some(item.default_branch).filter(|branch| !branch.is_empty());
+    // An absent SPDX key is unknown, while a null license or SPDX key
+    // is an explicit null on the repository row.
+    let license = match item.license {
+        Some(Nullable(Some(license))) => license.spdx_id,
+        Some(Nullable(None)) => Some(Nullable(None)),
+        None => None,
+    };
     let mut row = json!({
         "owner": owner,
         "repo": repo,
         "defaultBranch": default_branch,
         "stars": item.stargazers_count,
         "language": item.language,
-        "license": item.license.and_then(|license| license.spdx_id),
+        "license": license,
         "pushedAt": instant(item.pushed_at),
         "createdAt": instant(item.created_at),
         "description": item.description,
@@ -96,11 +108,11 @@ pub(super) fn repository_row(
     // public), unless `fields` picks it: false, public and no topics are
     // facts too, so a pick states them.
     let picked = |name: &str| fields.iter().any(|field| field == name);
-    if item.archived || picked("archived") {
+    if item.archived == Some(true) || picked("archived") {
         row["archived"] = json!(item.archived);
     }
     // A fork in an owner listing is not the owner's own source.
-    if item.fork || picked("fork") {
+    if item.fork == Some(true) || picked("fork") {
         row["fork"] = json!(item.fork);
     }
     let visibility = if picked("visibility") {
@@ -111,14 +123,26 @@ pub(super) fn repository_row(
     if let Some(visibility) = visibility {
         row["visibility"] = json!(visibility);
     }
-    if !topics.is_empty() || picked("topics") {
-        row["topics"] = json!(topics);
+    if let Some(topics) = topics
+        && (!topics.is_empty() || picked("topics"))
+    {
+        row["topics"] = Value::Array(topics.into_iter().map(Value::String).collect());
     }
     row["forks"] = json!(item.forks_count);
     row["updatedAt"] = json!(instant(item.updated_at));
     row["homepage"] = json!(item.homepage.filter(|page| !page.trim().is_empty()));
     row["openIssuesCount"] = json!(item.open_issues_count);
     row["sizeKiB"] = json!(item.size);
-    remove_null_fields(&mut row);
+    if let Some(fields) = row.as_object_mut() {
+        fields.retain(|name, value| {
+            !value.is_null()
+                || match name.as_str() {
+                    "description" => item.description.is_some(),
+                    "language" => item.language.is_some(),
+                    "license" => license.is_some(),
+                    _ => false,
+                }
+        });
+    }
     Ok(row)
 }

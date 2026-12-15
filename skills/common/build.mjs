@@ -7,6 +7,19 @@ import { isMainModule } from './scripts/lib/entrypoint.mjs';
 const here = dirname(fileURLToPath(import.meta.url));
 const bundles = [
   {
+    trigger: 'scripts/check-model.mjs',
+    files: ['scripts/check-model.mjs', 'scripts/lib/entrypoint.mjs', 'scripts/lib/fail.mjs'],
+  },
+  {
+    // The public source reader and verifier use the same provider and network rules.
+    trigger: 'scripts/search.mjs',
+    files: [
+      'scripts/search.mjs', 'scripts/read-page.mjs', 'scripts/verify-claims.mjs', 'scripts/fetch-asset.mjs',
+      'scripts/lib/claim-status.mjs', 'scripts/lib/search-routes.mjs', 'scripts/lib/net-guard.mjs',
+      'scripts/lib/entrypoint.mjs', 'scripts/lib/fail.mjs',
+    ],
+  },
+  {
     trigger: 'scripts/render-report.mjs',
     files: [
       'scripts/render-report.mjs',
@@ -206,9 +219,11 @@ export function build({ root = resolve(here, '../..'), check = false } = {}) {
   const stale = [];
   let copies = 0;
   const dirs = skillDirs(root);
+  const reportDirs = [];
   const everything = canonicalAssets(new Set(bundles));
   for (const dir of dirs) {
     const wanted = sharedAssets(dir);
+    if (wanted.has('scripts/render-report.mjs')) reportDirs.push(dir);
     for (const [target, content] of wanted) {
       const destination = join(dir, target);
       copies++;
@@ -218,7 +233,7 @@ export function build({ root = resolve(here, '../..'), check = false } = {}) {
       if (!wanted.has(target) && removeCopy(dir, target, content, check)) stale.push(relative(root, join(dir, target)));
     }
   }
-  return { skills: dirs.length, copies, stale };
+  return { skills: dirs.length, copies, stale, reportDirs };
 }
 
 if (isMainModule(import.meta.url)) {

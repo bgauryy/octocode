@@ -375,10 +375,11 @@ async fn a_fact_at_a_part_edge_is_attributed_to_its_own_part() {
 
 /// An identical row recaptures its local source on every call, so an
 /// edit that keeps the size and restores the modification time is judged on
-/// its new bytes; no call replays a saved judgment.
+/// its new bytes. An unchanged source is the identical evaluation: its
+/// answer is reused (disclosed, nothing sent); no call replays a saved judgment.
 #[tokio::test]
 async fn an_identical_row_rejudges_a_local_source_after_an_edit() {
-    let server = provider(3).await;
+    let server = provider(2).await;
     let workspace = Workspace::new();
     let original = "Restart the service after rotation.\n";
     let edited = "Never restart; keys reload live now\n";
@@ -415,10 +416,16 @@ async fn an_identical_row_rejudges_a_local_source_after_an_edit() {
         "{after_edit}"
     );
     let states = sent(&server).await;
-    assert_eq!(states.len(), 3);
+    assert_eq!(states.len(), 2, "the unchanged source was not sent again");
     assert_eq!(judged_text(&states[0]), original);
-    assert_eq!(judged_text(&states[1]), original);
-    assert_eq!(judged_text(&states[2]), edited);
+    assert_eq!(judged_text(&states[1]), edited);
+    assert!(
+        unchanged["results"][0]["data"]["warnings"]
+            .to_string()
+            .contains("reused"),
+        "{unchanged}"
+    );
+    assert_eq!(unchanged["results"][0]["data"]["usage"]["calls"], 0);
     runtime.close().await;
 }
 

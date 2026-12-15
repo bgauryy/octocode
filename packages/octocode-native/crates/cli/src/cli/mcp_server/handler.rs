@@ -9,7 +9,6 @@ use crate::cli::ToolPackage;
 use octocode_contract_types::ErrorCode;
 use octocode_native::runtime::error::McpResult;
 use octocode_native::runtime::{Channel, RuntimeError, ToolRuntime};
-use octocode_runtime_base::config::OutputMcpResult;
 use octocode_runtime_base::security::scrub_error_text;
 use rmcp::ErrorData;
 use rmcp::ServerHandler;
@@ -87,8 +86,7 @@ impl Handler {
 
     /// Run one call to completion: on the warm server when it runs there,
     /// else in this process. A cancelled call is cancelled where it runs,
-    /// which unwinds its work. Its text is in the session's
-    /// `output.mcpResult` format wherever it ran ([`super::reply()`]).
+    /// which unwinds its work. Both paths use [`super::reply()`].
     async fn run(
         &self,
         tool: &str,
@@ -103,8 +101,7 @@ impl Handler {
         let call = octocode_engine::memory::CALLS.start();
         let request = format!("mcp-{}", self.next_request.fetch_add(1, Ordering::Relaxed));
         let admission = self.runtime.admit_with(request.clone(), None);
-        let format = self.runtime.config().resolved.output.mcp_result;
-        let query = (format == OutputMcpResult::Text).then(|| input.clone());
+        let query = crate::cli::lean::projection_query(tool, &input);
         let result = match admission {
             Ok(admission) => {
                 let execution =
@@ -122,16 +119,9 @@ impl Handler {
             Err(error) => Err(error),
         };
         let tool = tool.to_owned();
-        let reply = super::reply::off_reactor(move || {
-            super::reply(
-                &tool,
-                result,
-                format,
-                query.as_ref().unwrap_or(&Value::Null),
-            )
-        })
-        .await
-        .unwrap_or_else(|| Err(RuntimeError::cancelled()));
+        let reply = super::reply::off_reactor(move || super::reply(&tool, result, &query))
+            .await
+            .unwrap_or_else(|| Err(RuntimeError::cancelled()));
         // The last running call that grew the process releases, after its
         // reply is built and without delaying it.
         if call.ended() {
@@ -234,9 +224,7 @@ impl ServerHandler for Handler {
         request: ReadResourceRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        let Some(contents) = resources::read(&request.uri, |name| {
-            self.tools.iter().any(|tool| tool.name == name)
-        }) else {
+        let Some(contents) = resources::read(&request.uri, &self.tools) else {
             return Err(ErrorData::resource_not_found(
                 format!("Resource {} not found", request.uri),
                 None,

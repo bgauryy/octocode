@@ -44,6 +44,8 @@ pub struct ArtifactCall<'a> {
     /// What the rows of this call share ([`crate::artifact::CallShare`]);
     /// `None` shares nothing.
     pub share: Option<&'a crate::artifact::CallShare>,
+    /// Counts the requests sent and the answers reused; `None` counts none.
+    pub stats: Option<std::sync::Arc<octocode_io::stats::RequestStats>>,
 }
 
 pub async fn execute(
@@ -51,8 +53,11 @@ pub async fn execute(
     call: ArtifactCall<'_>,
 ) -> Result<Value, ArtifactError> {
     let http = SystemArtifactHttp::shared().with_retries(call.max_retries);
-    let budget = RequestBudget::new(call.deadline, call.cancellation, PROVIDER_BODY_BYTES)
+    let mut budget = RequestBudget::new(call.deadline, call.cancellation, PROVIDER_BODY_BYTES)
         .with_stall(call.timeout);
+    if let Some(stats) = &call.stats {
+        budget = budget.with_stats(stats.clone());
+    }
     let npm_registry = npm_registry(&query, call.env)?;
     let reused = ReusedSince::default();
     let context = ArtifactProviderContext {
@@ -272,6 +277,7 @@ fn respond(
             .chain(artifacts.iter().filter_map(leads::property_warning))
             .chain(artifacts.iter().filter_map(leads::retraction_warning))
             .chain(artifacts.iter().filter_map(leads::prerelease_warning))
+            .chain(artifacts.iter().filter_map(leads::placeholder_warning))
             .chain(
                 artifacts
                     .iter()
@@ -428,6 +434,7 @@ fn call(deadline: Instant, allow_private_registry: bool) -> ArtifactCall<'static
         tags: None,
         env: &NO_ENV,
         share: None,
+        stats: None,
     }
 }
 

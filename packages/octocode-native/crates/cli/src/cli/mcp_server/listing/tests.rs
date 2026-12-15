@@ -45,7 +45,7 @@ fn lists_available_tools_in_catalog_order_with_published_inputs() {
         .collect::<Vec<_>>();
     assert_eq!(names(&listing.tools), expected);
     for tool in &listing.tools {
-        assert!(tool["title"].is_string(), "{tool}");
+        assert!(tool.get("title").is_none(), "{tool}");
         assert!(tool["description"].is_string(), "{tool}");
         assert!(tool["inputSchema"].is_object(), "{tool}");
         assert_eq!(tool["annotations"]["readOnlyHint"], true, "{tool}");
@@ -98,7 +98,7 @@ fn instructions_are_core_s_composition_for_the_listed_tools() {
         assert!(!text.contains("<cli>"), "{text}");
         // A tool that is not listed is not named, by its block or by a route.
         for name in presentation_tools() {
-            if !available.contains(&name.as_str()) && name != "clasify" {
+            if !available.contains(&name.as_str()) {
                 assert!(!text.contains(&name), "{name}: {text}");
             }
         }
@@ -186,6 +186,10 @@ fn tools_list_serves_the_core_published_definitions_byte_for_byte() {
             let wire = serde_json::to_value(&served).expect("serialized tool");
             let mut expected = mcp.clone();
             expected["name"] = json!(name);
+            // The listing carries no title: the name labels the tool.
+            if let Some(entry) = expected.as_object_mut() {
+                entry.remove("title");
+            }
             // Listing instructions, never served: every tool is listed here,
             // so each gated clause stays in the description and each gated
             // operation in the input schema.
@@ -618,4 +622,26 @@ fn clasify_lists_only_the_readers_this_session_can_run() {
             );
         }
     }
+}
+
+#[test]
+fn github_routes_follow_the_selected_readers() {
+    let instructions = |names: &[&str]| {
+        build(
+            presentation(),
+            &catalog(names, json!({"selection":false}), json!([])),
+        )
+        .expect("listing")
+        .instructions
+    };
+    let code = instructions(&["ghSearchCode", "ghStructure", "ghGetFileContent"]);
+    assert!(code.lines().any(|line| line.contains("ghSearchCode")
+        && line.contains("ghGetFileContent")
+        && line.contains("commitSha")));
+    assert!(
+        code.lines()
+            .any(|line| line.contains("ghStructure") && line.contains("parent"))
+    );
+    assert!(!code.contains("ghSearchRepo"));
+    assert!(!instructions(&["ghGetFileContent"]).contains("## Route"));
 }

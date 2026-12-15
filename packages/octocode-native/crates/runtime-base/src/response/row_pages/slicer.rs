@@ -1,6 +1,6 @@
 use super::arena::{Evidence, FragmentKind, Window, mark_continued_element};
 use super::evidence::DependencyError;
-use super::{Fragment, FragmentArena, Planned, continues_chars, mark_continuations};
+use super::{Fragment, FragmentArena, Planned, continues_chars};
 use serde_json::Value;
 use std::ops::Range;
 
@@ -162,7 +162,7 @@ impl Slicer<'_> {
                 && arena.holds_items(&trial[0].0.kind, &self.pointer)
             {
                 out.extend(trial);
-                mark_continuations(&self.pointer, at, index, out);
+                arena.mark_continuations(&self.pointer, at, index, out);
                 self.join_before(arena, at, start..index, pending + extra, out)?;
                 self.mark_enclosing(at, out);
             } else {
@@ -176,7 +176,7 @@ impl Slicer<'_> {
                         .with_continuation(continues_chars(&self.pointer, index)),
                     out,
                 )?;
-                mark_continuations(&self.pointer, at, index, out);
+                arena.mark_continuations(&self.pointer, at, index, out);
                 self.mark_enclosing(at, out);
             }
         } else {
@@ -231,7 +231,7 @@ impl Slicer<'_> {
             }
             let at = out.len();
             out.extend(parts);
-            mark_continuations(&self.pointer, at, index, out);
+            arena.mark_continuations(&self.pointer, at, index, out);
             self.mark_enclosing(at, out);
         }
         let last = out.len() - 1;
@@ -275,13 +275,14 @@ impl Slicer<'_> {
         Ok(parts)
     }
 
-    /// A later part of this split (fragment `at`) continues the element the
-    /// split lies in, as [`Self::flush`] marks a chunk.
+    /// Later parts of this split (from fragment `at` after `self.first`)
+    /// continue the element the split lies in, unless a part already carries a
+    /// narrower continuation inside it.
     fn mark_enclosing(&self, at: usize, out: &mut [Planned]) {
-        if at > self.first
-            && let Some((array, index)) = &self.enclosing
-        {
-            mark_continued_element(array, *index, at, out);
+        if let Some((array, index)) = &self.enclosing {
+            for slot in at.max(self.first + 1)..out.len() {
+                mark_continued_element(array, *index, slot, out);
+            }
         }
     }
 

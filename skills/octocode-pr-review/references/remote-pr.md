@@ -6,7 +6,8 @@ Call shapes below run over MCP or CLI (CLI: add `--all-pages` to follow every pa
 
 | Need | `ghGetHistoryItem` with `operation:"pullRequest"`, `owner`, `repo`, `number` |
 |---|---|
-| `headCommitSha`, `baseCommitSha`, `mergeCommitSha`, size | no sections |
+| `mergeCommitSha`, branches, size | no sections |
+| `headCommitSha`, `baseCommitSha` (every section read states them too) | `sections:["stats"]` |
 | Changed files, to rank | `sections:["files"]` |
 | Patches of chosen files | `sections:["patches"]`, `include:[paths]` |
 | A known literal in the diff | add `matchString`, `contextLines:{before:0,after:0}` |

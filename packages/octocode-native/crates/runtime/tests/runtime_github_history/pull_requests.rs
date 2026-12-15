@@ -60,7 +60,7 @@ async fn squash_merge_commit_reads_its_pull_request_directly() {
     let linked = call(
         &runtime,
         "ghGetHistoryItem",
-        json!({"operation":"pullRequest","owner":"a","repo":"b","number":data["pullRequest"]}),
+        json!({"operation":"pullRequest","owner":"a","repo":"b","number":data["pullRequest"],"sections":["stats"]}),
     )
     .await
     .expect("message-named PR executes");
@@ -107,7 +107,8 @@ async fn gh_get_history_item_pull_request_without_content_passes_output_contract
                 "operation": "pullRequest",
                 "owner": "a",
                 "repo": "b",
-                "number": 7
+                "number": 7,
+                "sections": ["stats"]
             }"#,
         ),
     )
@@ -222,7 +223,8 @@ async fn pr_summary_previews_the_body() {
                 "operation": "pullRequest",
                 "owner": "a",
                 "repo": "b",
-                "number": 7
+                "number": 7,
+                "sections": ["stats"]
             }"#,
         ),
     )

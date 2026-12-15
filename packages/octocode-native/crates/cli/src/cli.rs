@@ -3,6 +3,7 @@ mod catalog;
 mod commands;
 mod config;
 mod config_view;
+mod lean;
 mod lines;
 mod lsp_provision;
 mod management;
@@ -128,6 +129,7 @@ All tools run here, MCP opt-ins included, for example:
   ghCloneRepo '{"queries":[{"owner":"o","repo":"r"}]}', then local tools at location.path.
 
 Output: text, on a terminal or a pipe; --json prints JSON.
+For a single tool page, --lean prints compact JSON with one success under data.
 Text shows control characters as pictures (␛, ␇, ␊); --json keeps them exact.
 Text on stdout: search hits (line:text, context line-text), sites and outlines
 under their file's path once, a lone one as path:line:…; path:N is always a line,
@@ -169,12 +171,14 @@ const ROOT_HELP_AFTER: &str = "Run: octocode-mcp <tool> '<json>' or --input FILE
 pub(super) struct OutputMode {
     /// The command prints JSON.
     pub(super) json: bool,
+    /// Project a successful single tool row at final render only.
+    pub(super) lean: bool,
 }
 
 impl From<bool> for OutputMode {
     /// A command's explicit choice: JSON for `--json`, else text.
     fn from(json: bool) -> Self {
-        Self { json }
+        Self { json, lean: false }
     }
 }
 
@@ -243,15 +247,30 @@ pub(crate) async fn run(args: Args) -> u8 {
         }
         command => command,
     };
+    // A pre-discovery hint reflects the MCP surface, which can be narrower than the CLI.
+    let routing = matches!(&command, Command::Schema { tool: None, view: Some(view), .. } if view == "routing");
     let runtime = match ToolRuntime::from_host(HostOptions {
         lifetime: HostLifetime::OneCall,
-        ..cli_host()
+        ..if routing {
+            mcp_server::mcp_host()
+        } else {
+            cli_host()
+        }
     }) {
         Ok(runtime) => runtime,
         Err(error) => return start_failed(&error, mode),
     };
     keep_facts_for(&runtime);
-    let result = dispatch(command, &runtime, mode, package).await;
+    let result = if routing {
+        let hint = mcp_server::routing(&runtime, package);
+        if json_out {
+            write_json(&serde_json::json!({ "routing": hint }))
+        } else {
+            write_text(&hint)
+        }
+    } else {
+        dispatch(command, &runtime, mode, package).await
+    };
     runtime.close().await;
     result
 }

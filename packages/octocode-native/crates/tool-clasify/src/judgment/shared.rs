@@ -1,7 +1,8 @@
 //! Request-owned dedupe: identical evaluations inside one request send one
-//! provider request and every asker receives its answer. This is not a cache:
-//! an [`Evaluations`] lives for one request and is dropped with it, so a later
-//! request always reaches the provider.
+//! provider request and every asker receives its answer. An [`Evaluations`]
+//! lives for one request and is dropped with it; what outlives the request is
+//! the evaluator's [`reuse`](super::reuse) of finished answers, which the
+//! first asker of an identity consults before sending.
 //!
 //! Identity is the exact provider request payload ([`ClassificationProvider::build`](octocode_providers::classification::ClassificationProvider::build)
 //! over state, every question, resolved model and assets) plus the long-context
@@ -92,9 +93,16 @@ impl Evaluator {
         let mut sent = false;
         let shared = evaluations
             .slot(identity)
-            .get_or_init(|| {
+            .get_or_init(|| async {
                 sent = true;
-                self.evaluate_prepared(input, model, budget, gate)
+                if let Some(reused) = self.reuse.single(&identity) {
+                    return Ok(reused);
+                }
+                let evaluated = self.evaluate_prepared(input, model, budget, gate).await;
+                if let Ok(judged) = &evaluated {
+                    self.reuse.keep_single(identity, judged);
+                }
+                evaluated
             })
             .await
             .clone();
@@ -132,9 +140,14 @@ impl Evaluator {
         let mut sent = false;
         let shared = evaluations
             .group(identity)
-            .get_or_init(|| {
+            .get_or_init(|| async {
                 sent = true;
-                self.evaluate_group(input, model, budget, gate)
+                if let Some(reused) = self.reuse.group(&identity) {
+                    return reused;
+                }
+                let evaluated = self.evaluate_group(input, model, budget, gate).await;
+                self.reuse.keep_group(identity, &evaluated);
+                evaluated
             })
             .await
             .clone();

@@ -11,9 +11,10 @@
 //!
 //! Every row evaluates through the shared [`Evaluator`]: one provider client,
 //! retry policy and accounting for this tool and retrieval `classifiers`
-//! alike. Every call's evaluations are fresh provider requests; nothing is
-//! saved. Identical evaluations inside one call (same provider request
-//! payload) share one request and are counted once.
+//! alike. Identical evaluations inside one call (same provider request
+//! payload) share one request and are counted once; a later call with the
+//! exact same request (evidence, questions, prompt, model) reuses the finished
+//! answer, disclosed and unbilled ([`crate::judgment::reuse`]).
 use crate::judgment::{ClassificationError, Evaluator, Judged, shared::Evaluations};
 use crate::source_capture::{Captured, SourceReader};
 use octocode_runtime_base::execution::{ExecutionContext, ExecutionError};

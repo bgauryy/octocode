@@ -103,3 +103,20 @@ async fn a_source_off_github_names_its_clone_url_and_that_github_tools_cannot_op
         "no GitHub lead: {data}"
     );
 }
+
+/// npm's takedown placeholder resolves like any release; the reply says it is
+/// a placeholder, since its repository is npm's holding repository.
+#[tokio::test]
+async fn npms_security_placeholder_is_named_as_one() {
+    let server = registry(json!({"name": "pkg", "version": "0.0.1-security"})).await;
+    let query = typed(&json!({"operation":"resolve", "ecosystem": "npm",
+        "packageName": "pkg", "version": "0.0.1-security", "view": "summary",
+        "registryUrl": format!("http://127.0.0.1:{}", server.address().port())}));
+    let deadline = Instant::now() + std::time::Duration::from_secs(300);
+    let data = execute(query, call(deadline, true)).await.expect("lookup");
+    let warnings = data["warnings"].to_string();
+    assert!(warnings.contains("placeholder"), "{data}");
+    let other = registry(manifest("git+https://github.com/o/r.git")).await;
+    let ordinary = lookup(&other, &KnownTags::new(vec!["o/r@HEAD"])).await;
+    assert!(!ordinary["warnings"].to_string().contains("placeholder"));
+}

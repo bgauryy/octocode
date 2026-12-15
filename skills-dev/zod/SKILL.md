@@ -10,7 +10,7 @@ metadata:
 
 # Zod in Octocode
 
-Every workspace resolves one Zod 4 (`rg -n '^"zod@' -A1 yarn.lock`; 4.6.7 when written). Settle an API question in `node_modules/zod/v4/classic/schemas.d.ts` (it marks deprecations) or a short `node` probe, not from memory.
+For review trace the schema to its source and report any stale outputs. Regenerate only for a requested change or check in an isolated copy. Check the resolved Zod version from the repository root with `rg -n '^"zod@' -A2 yarn.lock`. Settle an API question in `node_modules/zod/v4/classic/schemas.d.ts` (it marks deprecations) or a short `node` probe, not from memory.
 
 ## Sources and outputs
 

@@ -123,20 +123,64 @@ impl StreamReading {
     }
 }
 
-/// Whether `entry` holds regex syntax a writer means as one. A `.` between
-/// characters is code written as text (`console.log`, `a.b`): it counts only
-/// beside other syntax (`.*`, `.+`, `\.`).
+/// Whether `entry` holds regex syntax a writer means as one. Prose and code
+/// written as text keep their text meaning: a `.` between characters
+/// (`console.log`) and a `*`, `+` or `?` after a plain character or space
+/// (`export *`, `a+b`, `what?`) are text. A quantifier counts only after a
+/// group, a class, a `.` or an escape (`(ab)+`, `[a-z]*`, `.*`, `\d+`); an
+/// anchor, escape, class, alternation or group counts on its own.
 fn holds_regex_syntax(entry: &str) -> bool {
-    let mut previous_escape = false;
-    let dotless: String = entry
-        .chars()
-        .map(|c| {
-            let dot = c == '.' && !previous_escape;
-            previous_escape = c == '\\' && !previous_escape;
-            if dot { 'x' } else { c }
-        })
-        .collect();
-    regex_widens(&dotless)
+    let mut read = String::with_capacity(entry.len());
+    let mut escaped = false;
+    // Whether the last thing written can take a quantifier as regex syntax.
+    let mut quantifiable = false;
+    let mut chars = entry.chars().peekable();
+    while let Some(c) = chars.next() {
+        if escaped {
+            escaped = false;
+            quantifiable = true;
+            read.push(c);
+            continue;
+        }
+        match c {
+            '\\' => {
+                escaped = true;
+                read.push(c);
+            }
+            '.' if chars
+                .peek()
+                .is_some_and(|n| matches!(n, '*' | '+' | '?' | '{')) =>
+            {
+                quantifiable = true;
+                read.push(c);
+            }
+            '.' => {
+                quantifiable = false;
+                read.push('x');
+            }
+            '?' if read.ends_with('(') => read.push(c),
+            '*' | '+' | '?' | '{' if !quantifiable => read.push(if c == '{' { c } else { 'x' }),
+            '*' | '+' | '?' => read.push(c),
+            ')' | ']' => {
+                quantifiable = true;
+                read.push(c);
+            }
+            _ => {
+                quantifiable = false;
+                read.push(c);
+            }
+        }
+    }
+    regex_widens(&read)
+}
+
+/// The regex read of `q` for one `text` and its disclosure, when `text` holds
+/// no entry as text but selects a line for an entry read as a regex
+/// ([`widened_read`]); `None` otherwise.
+pub fn regex_reading(q: &LocalFetchQuery, text: &str) -> Option<(LocalFetchQuery, String)> {
+    let widened = widened_read(q, text, &[])?;
+    let warning = widened.warning();
+    Some((widened.query, warning))
 }
 
 /// The widened read of `q`, a literal read that selected nothing for some
@@ -184,3 +228,7 @@ pub(super) fn widened_read(
         entries,
     })
 }
+
+#[cfg(test)]
+#[path = "regex_read/tests.rs"]
+mod tests;

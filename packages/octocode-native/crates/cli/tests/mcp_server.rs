@@ -11,6 +11,7 @@ use server::{Server, assert_cli_json_parity, local_search, tool_names};
 use support::Workspace;
 
 mod cancel;
+mod clasify;
 mod entry;
 mod graph_tools;
 mod identity;
@@ -317,12 +318,12 @@ fn serves_the_2026_era_over_stdio() {
     assert!(server.finish().success());
 }
 
-/// The instructions name the tool flow by URI: a host reads it on demand, so
-/// an agent without the skills installed can still reach it.
+/// With the scout enabled the complete guide matches its skill sources.
+/// The keyless projection is checked in the clasify session tests.
 #[test]
 fn the_tool_flow_is_readable_as_a_resource() {
     let workspace = Workspace::new();
-    let mut server = Server::start(&workspace);
+    let mut server = Server::start_with(&workspace, &[("OCTOCODE_TYPESAFE_KEY", "fixture-key")]);
     let init = server.request(
         "initialize",
         json_fixture(
@@ -378,9 +379,12 @@ fn the_tool_flow_is_readable_as_a_resource() {
     );
     assert!(serde_json::from_str::<serde_json::Value>(details).is_err());
     assert!(
-        templates
-            .iter()
-            .all(|entry| entry["mimeType"] == "text/plain"),
+        templates.iter().all(|entry| entry["mimeType"]
+            == if entry["uriTemplate"] == "octocode://contract/tools/{names}" {
+                "application/json"
+            } else {
+                "text/plain"
+            }),
         "{templates:?}"
     );
     for uri in [
@@ -397,13 +401,13 @@ fn the_tool_flow_is_readable_as_a_resource() {
         .filter_map(|resource| resource["uri"].as_str())
         .collect();
     assert!(listed_uris.contains(&uri), "{listed}");
-    // An output view follows its tool: no key, no clasify.
+    // An output view follows its listed tool.
     assert!(
         listed_uris.contains(&"octocode://contract/output/localSearch"),
         "{listed}"
     );
     assert!(
-        !listed_uris.contains(&"octocode://contract/output/clasify"),
+        listed_uris.contains(&"octocode://contract/output/clasify"),
         "{listed}"
     );
     // The output resource is the text `schema <tool> --view output` prints.
@@ -522,4 +526,57 @@ fn a_rejected_call_leaves_the_server_serving() {
     assert_eq!(server.request("ping", json!({}))["result"], json!({}));
 
     assert!(server.finish().success());
+}
+
+#[test]
+fn schema_resources_share_the_session_catalog_and_reject_mixed_access() {
+    let workspace = Workspace::new();
+    let mut server = Server::start_with(&workspace, &[("TOOLS_TO_RUN", "localSearch,localFetch")]);
+    server.request("initialize", json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}));
+    server.send(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let root = "octocode://contract/tools";
+    let read = |server: &mut Server, uri: &str| -> Value {
+        let reply = server.request("resources/read", json!({"uri":uri}));
+        let item = &reply["result"]["contents"][0];
+        assert_eq!(item["mimeType"], "application/json", "{reply}");
+        serde_json::from_str(item["text"].as_str().unwrap()).unwrap()
+    };
+    let index = read(&mut server, root);
+    let group = read(&mut server, &format!("{root}/localFetch%2ClocalSearch"));
+    let all = server.request("tools/list", json!({}));
+    let tools = all["result"]["tools"].as_array().unwrap();
+    // The index lists the enabled tool names, sorted; the listing carries no
+    // title (catalog tokens every request re-reads).
+    let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    names.sort_unstable();
+    assert_eq!(index, json!(names));
+    for tool in tools {
+        assert!(tool.get("title").is_none(), "{tool}");
+    }
+    let tool_named = |name: &str| {
+        tools
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("{name} in the listing"))
+            .clone()
+    };
+    assert_eq!(
+        group,
+        json!([tool_named("localFetch"), tool_named("localSearch")])
+    );
+    assert_eq!(
+        read(&mut server, &format!("{root}/localSearch")),
+        json!([tool_named("localSearch")])
+    );
+    for bad in [
+        "",
+        "localSearch,",
+        "localSearch,localSearch",
+        "ghSearchCode",
+        "localSearch,ghSearchCode",
+        "../localSearch",
+    ] {
+        let reply = server.request("resources/read", json!({"uri":format!("{root}/{bad}")}));
+        assert_eq!(reply["error"]["code"], -32002, "{reply}");
+    }
 }

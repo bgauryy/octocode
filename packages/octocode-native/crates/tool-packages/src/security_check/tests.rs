@@ -1165,6 +1165,51 @@ async fn a_resumed_release_walk_counts_every_page_not_the_last() {
     assert!(!lead.contains("none known to OSV"), "{lead}");
 }
 
+/// A failed later OSV page must retain the known Debian finding while
+/// disclosing that the advisory list is incomplete. A completed walk is the control.
+#[tokio::test]
+async fn debian_osv_interruption_retains_findings_across_resume() {
+    let finding = debian_record("DSA-1", &["12"]);
+    let complete = RouteHttp::new().osv_pages(vec![(200, json!({"vulns": [finding.clone()]}))]);
+    let control = answer(&complete, debian(Some("12"), Some("3.0.8-1")))
+        .await
+        .expect("complete row");
+    assert_eq!(control["advisories"][0]["id"], "DSA-1", "{control}");
+    assert_ne!(control["isPartial"], true, "{control}");
+
+    let interrupted = RouteHttp::new().osv_pages(vec![
+        (200, json!({"vulns": [finding], "next_page_token": "t1"})),
+        (503, json!({})),
+    ]);
+    let partial = answer(&interrupted, debian(Some("12"), Some("3.0.8-1")))
+        .await
+        .expect("partial row");
+    assert_eq!(partial["isPartial"], true, "{partial}");
+    assert_ne!(partial["affected"], false, "{partial}");
+    assert!(
+        partial["partialReasons"]
+            .to_string()
+            .contains("providerIncompleteResults"),
+        "{partial}"
+    );
+    assert!(
+        partial["warnings"].to_string().contains("next"),
+        "{partial}"
+    );
+    assert!(
+        partial["next"]["nextPage"]["input"]["queries"][0]["resume"].is_string(),
+        "{partial}"
+    );
+    let next = partial["next"]["nextPage"]["input"]["queries"][0].clone();
+    let resumed = RouteHttp::new().osv_pages(vec![(200, json!({}))]);
+    let finished = answer(&resumed, next)
+        .await
+        .expect("completed continuation");
+    assert_eq!(finished["advisories"], control["advisories"], "{finished}");
+    assert_ne!(finished["isPartial"], true, "{finished}");
+    assert_eq!(finished["affected"], true, "{finished}");
+}
+
 fn distro_row(ecosystem: &str, release: Option<&str>) -> Value {
     let mut query = json!({"operation": "package", "ecosystem": ecosystem,
         "packageName": "openssl", "version": "1.1.1k-r0"});

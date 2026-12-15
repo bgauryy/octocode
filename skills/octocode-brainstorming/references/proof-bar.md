@@ -6,8 +6,8 @@ Load when challenging a deciding claim, marking it `supported`, `contradicted` o
 
 Try to break every deciding claim before relying on it, the leading option's first.
 
-1. Search against it: failures, limits, critiques, replications and the rival's best case ([query wording](research.md#write-queries)).
-2. Validate counterevidence by the same [source rules](verification.md#validated-sources) as support.
+1. Search against it: failures, limits, critiques, replications and the rival's best case ([query wording](research-surfaces.md#write-queries)).
+2. Validate counterevidence by the same [source rules](source-verification.md#validated-sources) as support.
 3. Mark the claim:
 
 | Status | Bar |
@@ -19,12 +19,12 @@ Try to break every deciding claim before relying on it, the leading option's fir
 - Resolve conflicts by source quality and applicability, never by count or eloquence; report the conflict.
 - Report `unresolved` claims as gaps; never round one up. A recommendation resting on one gets `low` confidence or the test that settles it.
 - A claim that survived a real attempt to refute it is stronger than one that was only supported; say which attempts were made.
-- A disconfirming search with no hits is not a passed experiment. A verified quote proves neither its interpretation nor the proposed mechanism. Distinguish unrun/invalid tests from the claim verdict; apply the [hypothesis outcome rules](hypothesis-testing.md#test-and-update).
+- A disconfirming search with no hits is not a passed experiment. A verified quote proves neither its interpretation nor the proposed mechanism. Distinguish unrun/invalid tests from the claim verdict. Apply the outcome rules recorded before the test.
 - Reserve "proven under the stated premises" for a completed formal argument with checkable steps or a certificate. Keep the ledger's `claimStatus` vocabulary above for source evidence; describe formal proof completion and its premises in the argument itself.
 
 ## Your own judgment is not evidence
 
-Your rating of an option, a worker's self-assessment and a critic's agreement are not evidence: without outside feedback, a model's self-correction of reasoning fails and its ranking of its own ideas is unreliable ([evidence](method-evidence-judging.md#self-evaluation)). Rank and revise options by verified ledger rows. A self-review may improve wording; it never settles a claim.
+Self-review can catch mistakes. Check a revision against the source, a counterexample or an independent measurement. Rank options by the evidence that bears on the decision. Repeated agreement adds no new observation.
 
 ## Calibrated confidence
 

@@ -946,6 +946,16 @@ export const localCases = [
     'TypeScript: every operation',
     async run => {
       const q = query => ({ queries: [query] });
+      // service.js carries a real implicit-any error. Another answer on a
+      // document it first opens waits a bounded 1 s for the server's report
+      // and stands without it: on a cold TypeScript server that races the
+      // load, so the first answer would state the error on one surface and
+      // not the other. The diagnostic read waits for the report, so the
+      // document is settled before any answer is compared.
+      const diagnostic = await run.call(
+        'lspSearch',
+        q({ operation: 'diagnostic', path: 'sem/service.js' })
+      );
       const definition = await run.call(
         'lspSearch',
         q({
@@ -966,6 +976,11 @@ export const localCases = [
         );
         return;
       }
+      run.check(
+        'diagnostic reports the implicit any',
+        text(data(diagnostic)).includes(String(EXPECT.serviceDiagnosticCode)),
+        data(diagnostic)
+      );
       run.check(
         'definition follows the barrel alias',
         lspAt(definition).includes(EXPECT.computeDefinition),
@@ -1154,15 +1169,6 @@ export const localCases = [
         'workspaceSymbol finds Circle',
         text(data(ws)).includes('types.ts'),
         data(ws)
-      );
-      const diagnostic = await run.call(
-        'lspSearch',
-        q({ operation: 'diagnostic', path: 'sem/service.js' })
-      );
-      run.check(
-        'diagnostic reports the implicit any',
-        text(data(diagnostic)).includes(String(EXPECT.serviceDiagnosticCode)),
-        data(diagnostic)
       );
       run.check(
         'an analysis error is disclosed on other answers',

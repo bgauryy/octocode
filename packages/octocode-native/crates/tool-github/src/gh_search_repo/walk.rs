@@ -65,14 +65,23 @@ impl<'a> Window<'a> {
 
 impl Enough for Window<'_> {
     fn holds(&mut self, rows: &[Candidate]) -> bool {
+        // Pricing shapes a copy of every candidate. A full explicit limit
+        // already decides the walk, whatever those rows cost to publish.
+        if self.limit.is_some_and(|limit| rows.len() >= limit) {
+            return true;
+        }
         for row in &rows[self.priced.min(rows.len())..] {
             self.used = self.used.saturating_add((self.price)(&row.item));
+            self.priced += 1;
+            if self.used > self.chars {
+                return true;
+            }
             let owner = row.item.full_name.split('/').next().unwrap_or_default();
             // `"owner":"<login>",` beside the row's other members.
             self.owners = self.owners.saturating_add(
-                octocode_engine::json_size::utf16_units(&serde_json::json!({ "owner": owner }))
+                octocode_engine::json_size::utf16_units(owner)
                     .unwrap_or(0)
-                    .saturating_sub(1),
+                    .saturating_add(r#""owner":,"#.len()),
             );
             self.shared = match std::mem::replace(&mut self.shared, Owners::None) {
                 Owners::None => Owners::One(owner.to_owned()),
@@ -80,12 +89,11 @@ impl Enough for Window<'_> {
                 Owners::One(_) | Owners::Several => Owners::Several,
             };
         }
-        self.priced = rows.len();
         let used = match self.shared {
             Owners::Several => self.used.saturating_add(self.owners),
             Owners::None | Owners::One(_) => self.used,
         };
-        self.limit.is_some_and(|limit| rows.len() >= limit) || used > self.chars
+        used > self.chars
     }
 }
 

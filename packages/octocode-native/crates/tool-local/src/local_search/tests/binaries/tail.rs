@@ -60,9 +60,16 @@ fn deferred_hit_before_a_large_binary_tail_remains_readable_and_binds_the_tail()
     let root = tempfile::tempdir().expect("fixture");
     let path = root.path().join("binary-tail.txt");
     let mut source = fs::File::create(&path).expect("create");
+    source.write_all(b"needle before binary\n").expect("prefix");
+    // The NUL lies past the first block, so the cut is a `binaryQuit`.
     source
-        .write_all(b"needle before binary\n\0")
-        .expect("prefix");
+        .write_all(
+            "filler line\n"
+                .repeat(octocode_engine::text::SNIFF_BYTES / 12 + 1)
+                .as_bytes(),
+        )
+        .expect("filler");
+    source.write_all(b"\0").expect("nul");
     let chunk = vec![b'x'; 64 * 1024];
     for _ in 0..(65 * 16) {
         source.write_all(&chunk).expect("newline-free tail");

@@ -54,6 +54,7 @@ impl DomainDispatcher {
             tags: Some(&*tags),
             env: &env,
             share,
+            stats: Some(self.provider_stats.packages.clone()),
         };
         self.handle.block_on(async {
             Ok(registry_row(
@@ -110,6 +111,7 @@ impl DomainDispatcher {
             osv_api: self.limits.osv_api,
             deps_dev_api: self.limits.deps_dev_api,
             share,
+            stats: Some(self.provider_stats.packages.clone()),
         };
         self.handle.block_on(async {
             Ok(registry_row(

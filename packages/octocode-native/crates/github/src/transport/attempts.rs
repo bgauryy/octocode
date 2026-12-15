@@ -4,6 +4,7 @@ use reqwest::{
     header::{ACCEPT, HeaderMap, LOCATION, USER_AGENT},
 };
 use std::{
+    borrow::Cow,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -48,7 +49,7 @@ pub(super) struct Attempts<'a> {
     config: &'a ExecutorConfig,
     resource: GitHubResource,
     group: Option<Group>,
-    spec: RequestSpec,
+    spec: Cow<'a, RequestSpec>,
     redirects: u8,
     /// This attempt reads a signed download on another host that a
     /// [`RequestSpec::download`] route redirected to: it carries no token.
@@ -65,7 +66,7 @@ pub(super) struct Attempts<'a> {
 impl<'a> Attempts<'a> {
     pub(super) fn new(
         transport: &'a GitHubTransport,
-        spec: RequestSpec,
+        spec: Cow<'a, RequestSpec>,
         context: &'a RequestContext,
         failed: &'a mut Option<CircuitCause>,
         attempt: &'a mut u8,
@@ -103,14 +104,14 @@ impl<'a> Attempts<'a> {
         loop {
             let admission = self.admit().await?;
             let sent = Instant::now();
-            let Some(response) = self.send().await? else {
+            let Some(mut response) = self.send().await? else {
                 // Release permits before backing off.
                 drop(admission);
                 self.back_off_transport().await?;
                 continue;
             };
             let status = response.status();
-            let mut headers = response.headers().clone();
+            let mut headers = std::mem::take(response.headers_mut());
             *self.failed = None;
             self.state.observe(&headers, self.resource.bucket());
             if status == StatusCode::NOT_MODIFIED && self.spec.is_conditional() {
@@ -212,6 +213,9 @@ impl<'a> Attempts<'a> {
         if let Some(body) = &spec.body {
             request = request.json(body);
         }
+        if let Some(stats) = self.context.budget.stats() {
+            stats.count_sent();
+        }
         Ok(self.context.budget.wait_stalled(request.send()).await?.ok())
     }
 
@@ -281,7 +285,7 @@ impl<'a> Attempts<'a> {
                 self.context.record_route(old.clone(), new.clone());
                 self.followed.push((old, new));
             }
-            self.spec.url = location;
+            self.spec.to_mut().url = location;
             return Ok(());
         }
         // A download route's one redirect to its signed URL on another
@@ -294,7 +298,7 @@ impl<'a> Attempts<'a> {
         {
             self.redirects += 1;
             self.off_origin = true;
-            self.spec.url = location;
+            self.spec.to_mut().url = location;
             return Ok(());
         }
         Err(Self::redirect_denied(status))

@@ -163,6 +163,86 @@ async fn a_missing_ref_is_recovered_inside_the_tool() {
     assert!(!lead(&same, "viewRefs").is_null());
 }
 
+/// A version tag asked without (or with) its `v` prefix fails as a missing
+/// ref; the failure names the spelling that exists and leads to the same
+/// call at it, for a commit read and for each missing side of a comparison.
+#[tokio::test]
+async fn a_missing_version_tag_leads_to_its_other_spelling() {
+    use crate::gh_shared::test_support::{default_context, one_shot_provider};
+    use octocode_runtime_base::security::scan::Passthrough;
+    use wiremock::matchers::{method, path, path_regex};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json_fixture(
+            r#"{"default_branch": "master", "full_name": "a/b", "private": false, "archived": false}"#,
+        )))
+        .mount(&server)
+        .await;
+    for missing in ["5.0.0", "5.1.0"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v3/repos/a/b/commits/{missing}")))
+            .respond_with(
+                ResponseTemplate::new(422)
+                    .set_body_json(json_fixture(r#"{"message": "No commit found for SHA"}"#)),
+            )
+            .mount(&server)
+            .await;
+    }
+    for resolved in ["v5.0.0", "v5.1.0"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v3/repos/a/b/commits/{resolved}")))
+            .respond_with(ResponseTemplate::new(200).set_body_string("a".repeat(40)))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path_regex("^/api/v3/repos/a/b/compare/"))
+        .respond_with(
+            ResponseTemplate::new(404).set_body_json(json_fixture(r#"{"message": "Not Found"}"#)),
+        )
+        .mount(&server)
+        .await;
+    let provider = one_shot_provider(&server);
+    let fail = async |row: Value| {
+        let request = super::super::HistoryItemRequest::from_row(&row).expect("row");
+        super::super::run(&provider, &request, &row, &default_context(), &Passthrough)
+            .await
+            .expect_err("missing ref")
+    };
+    let spelled = |failure: &GhFailure| {
+        failure.calls.as_deref().expect("leads")["atSpelledRef"]["input"]["queries"][0].clone()
+    };
+
+    let commit = fail(json_fixture(
+        r#"{"operation": "commit", "owner": "a", "repo": "b", "ref": "5.0.0"}"#,
+    ))
+    .await;
+    assert!(
+        commit.message.contains("\"v5.0.0\" exists"),
+        "{}",
+        commit.message
+    );
+    assert_eq!(spelled(&commit)["ref"], "v5.0.0");
+
+    let compare = fail(json_fixture(
+        r#"{"operation": "compare", "owner": "a", "repo": "b", "baseRef": "5.0.0", "headRef": "5.1.0"}"#,
+    ))
+    .await;
+    assert!(
+        compare.message.contains("\"v5.0.0\" and \"v5.1.0\" exist"),
+        "{}",
+        compare.message
+    );
+    let row = spelled(&compare);
+    assert_eq!(
+        (&row["baseRef"], &row["headRef"]),
+        (&json!("v5.0.0"), &json!("v5.1.0"))
+    );
+}
+
 /// A missing ref in a repository GitHub redirected to a new name states
 /// the rename once and leads (`viewRefs`) under the canonical name; a
 /// repository that was never redirected states none.

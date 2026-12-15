@@ -622,15 +622,42 @@ export class RunCache {
       restore: async (out, snap) => {
         // A hit's lookup found the entry.
         const m = meta!;
-        if (canonical(snap.counts) !== canonical(m.snapshot.counts)) {
-          const r = {
+        // Matching totals alone cannot prove that two snapshots bind the same edges.
+        if (
+          snap.graph !== m.snapshot.id ||
+          canonical(snap.counts) !== canonical(m.snapshot.counts)
+        ) {
+          record({
             part: 'engine',
-            detail: `the engine's snapshot ${snap.graph} counts ${canonical(snap.counts)}, the cached one ${canonical(m.snapshot.counts)}`,
-          };
-          record(r);
+            detail:
+              snap.graph !== m.snapshot.id
+                ? `native snapshot changed from ${m.snapshot.id} to ${snap.graph}`
+                : `native snapshot ${snap.graph} has different counts`,
+          });
           return null;
         }
-        const restored = restoreChunk(dir, out, m, snap);
+        let restored: SectionData;
+        try {
+          restored = JSON.parse(
+            gunzipSync(readFileSync(join(dir, 'data.json.gz'))).toString('utf8')
+          );
+          if (
+            restored.snapshot.id !== snap.graph ||
+            !existsSync(join(dir, 'evidence', 'ingest.json.gz'))
+          )
+            throw new Error('missing or inconsistent snapshot evidence');
+        } catch (error) {
+          this.corrupt(dir, error);
+          record({ part: 'cache', detail: 'corrupt section data' });
+          return null;
+        }
+        mkdirSync(out, { recursive: true });
+        copyTree(join(dir, 'evidence'), join(out, 'evidence'));
+        copyFileSync(
+          join(dir, 'data.json.gz'),
+          join(out, 'data.json.gz'),
+          constants.COPYFILE_FICLONE
+        );
         touch(join(dir, 'meta.json'));
         record();
         return restored;
@@ -797,6 +824,12 @@ export class RunCache {
       this.serverRoutes(),
     ]);
     if (!routes) return null;
+    // Old readers treated compact span rows as empty answers. Invalidate
+    // only those probe entries, without evicting native section evidence.
+    const context = cacheKey({
+      snapshots: snapshots.toSorted(),
+      compactCallees: true,
+    });
     const groups = new Map<string, LspGroup>();
     const pending: { key: string; entry: LspEntry }[] = [];
     const entryFile = (key: string) =>
@@ -816,7 +849,7 @@ export class RunCache {
               engine: ids.engine,
               server: routes.get(ext) ?? `none:${ext}`,
               configs: await this.configsOf(dirname(abs), ids.workspace),
-              context: cacheKey([...snapshots].sort()),
+              context,
               digest: await fileDigest(abs),
             },
             hits: 0,
@@ -919,11 +952,12 @@ export class RunCache {
       store: (p, callees) => {
         const g = groups.get(join(root, p.file));
         if (!g) return;
+        const key = keyOf(p, g.parts);
         pending.push({
-          key: keyOf(p, g.parts),
+          key,
           entry: {
             format: CACHE_FORMAT,
-            key: keyOf(p, g.parts),
+            key,
             file: join(root, p.file),
             name: p.name,
             line: p.line,
@@ -1066,45 +1100,6 @@ function diffChunk(parts: ChunkParts, previous: ChunkMeta | null): MissReason {
   return { part: 'section', detail: `${p.section} → ${parts.section}` };
 }
 
-// A cached result in `out`, for the snapshot graphBuild just answered: the same rows; the snapshot id the engine
-// serves now, and the graphBuild answer as this build's ingest evidence.
-function restoreChunk(
-  dir: string,
-  out: string,
-  meta: ChunkMeta,
-  snap: BuiltGraph
-): SectionData {
-  mkdirSync(out, { recursive: true });
-  const evidence = join(dir, 'evidence');
-  if (existsSync(evidence)) copyTree(evidence, join(out, 'evidence'));
-  const data = JSON.parse(
-    gunzipSync(readFileSync(join(dir, 'data.json.gz'))).toString('utf8')
-  ) as SectionData;
-  if (data.snapshot.id === snap.graph) {
-    copyFileSync(
-      join(dir, 'data.json.gz'),
-      join(out, 'data.json.gz'),
-      constants.COPYFILE_FICLONE
-    );
-    return data;
-  }
-  const { createdAt: _createdAt, ...rest } =
-    data.snapshot as typeof data.snapshot & {
-      createdAt?: string;
-    };
-  data.snapshot = { ...rest, id: snap.graph };
-  Object.assign(data, {
-    cache: { key: meta.key, builtFrom: meta.snapshot.id, at: meta.at },
-  });
-  mkdirSync(join(out, 'evidence'), { recursive: true });
-  writeFileSync(
-    join(out, 'evidence', 'ingest.json.gz'),
-    gzipSync(JSON.stringify(snap))
-  );
-  writeAtomic(join(out, 'data.json.gz'), gzipSync(JSON.stringify(data)));
-  return data;
-}
-
 // ---- what the engine reads besides the tree ----
 
 const settingsMemo = new Map<string, Promise<string[]>>();
@@ -1149,6 +1144,7 @@ async function settingsFiles(): Promise<string[]> {
 // Variables that name this process's tools or home directory, not an engine setting: the engine digest and cache path already isolate them.
 const NOT_SETTINGS = new Set([
   'OCTOCODE_CLI',
+  'OCTOCODE_CODING_AGENT',
   'OCTOCODE_LANE',
   'OCTOCODE_GRAPH_STDIO',
   'OCTOCODE_NATIVE_BIN',

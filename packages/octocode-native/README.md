@@ -216,6 +216,33 @@ automatically over a Unix socket or through `serve --stdio` as a persistent mult
 `octocode-mcp --help` and documented in the
 [CLI guide](../../docs/OCTOCODE_CLI.md#exit-codes).
 
+### Lean replies for research
+
+The `octocode-mcp` server returns [lean JSON](../../docs/TOOL_DATA_CONTRACT.md#lean-json)
+in one MCP text block. On the CLI, use
+`octocode-mcp localSearch 'rg -l -F register src' --lean` for the same format.
+The CLI defaults to text. Choose `--json` for the full result schema.
+The formats share the same redaction, page boundaries and completion rules.
+
+A plain successful row at index zero can print as `{"data":{…}}` instead of
+`{"results":[{"index":0,"data":{…}}]}`. Pages with several rows, failures,
+split rows or extra row metadata keep `results`. Always inspect `next`,
+`warnings`, partial reasons and terminal limits. Send each continuation's
+exact `input` to its named `tool`. On the CLI choose `--lean` again for the
+next page. Use `--all-pages` separately for a joined response.
+
+| Evidence | Lean form |
+|---|---|
+| Code search paths only | `paths` holds strings. Rich matches keep `files`. |
+| One directory group | `entries` are relative to the returned `path`. |
+| PR titles only | `prTitles` holds number and title without empty columns. |
+| Contiguous numbered source | The lean `source` object holds `text`, `startLine` and `endLine` (inclusive). If present, `selectedLines` lists the original colon-marked lines. Other lines are context. Without that list, all lines are selected. Gaps, outlines and short reads may retain numbered `content`. |
+| Native graph rows with common keys (CLI only) | `columns` gives the order of array cells. Missing trailing cells are absent. A JSON null is an explicit value. |
+
+Use exact `view:"content"` for quotations. The lean display never requests
+minification or expands a scope. Use CLI `--json` when a consumer needs
+the original markers verbatim.
+
 ### Warm tool server
 
 Every read-only tool call (all tools except `ghCloneRepo` and `graphBuild`, which write)

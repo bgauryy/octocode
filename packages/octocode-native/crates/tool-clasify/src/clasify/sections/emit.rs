@@ -336,8 +336,13 @@ pub(super) fn emit(
     if let Some(model) = &session.resolved_model {
         output["model"] = json!(model);
     }
-    if let Some(notice) = usage.long_context_notice() {
-        octocode_runtime_base::response::paging::push_warnings(&mut output, [notice]);
+    let notices: Vec<String> = usage
+        .long_context_notice()
+        .into_iter()
+        .chain(usage.reuse_notice())
+        .collect();
+    if !notices.is_empty() {
+        octocode_runtime_base::response::paging::push_warnings(&mut output, notices);
     }
     output
 }

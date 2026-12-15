@@ -11,7 +11,7 @@ export const elementId = (value: unknown): string | undefined =>
     : undefined;
 
 export const REMOTE_AUTOMATION_HELP =
-  "Run 'safaridriver --enable' once in macOS Terminal, or enable Safari > Settings > Advanced > Show features for web developers, then Develop > Allow Remote Automation.";
+  "Run 'safaridriver --enable' once in macOS Terminal, or in Safari choose Develop > Developer Settings > Allow Remote Automation. If Develop is hidden, enable Safari > Settings > Advanced > Show features for web developers.";
 
 /** A WebDriver error: `code` is the W3C error code (`no such element`, `unexpected alert open`, ...). */
 export class SafariError extends Error {
@@ -31,10 +31,15 @@ type Reply = { value?: unknown };
 type ErrorValue = { error?: string; message?: string; data?: unknown };
 
 function remediate(code: string | undefined, message: string): string {
+  // Safari repeats the setup steps in its refusal. Keep the complete fix
+  // inside the CLI's bounded error even with a long driver message.
   if (
-    code === 'session not created' ||
-    /remote automation|allow remote automation/i.test(message)
+    /must enable.*remote automation|remote automation is (disabled|off)/i.test(
+      message
+    )
   )
+    return `Safari remote automation is disabled. ${REMOTE_AUTOMATION_HELP}`;
+  if (code === 'session not created' || /remote automation/i.test(message))
     return `Safari refused the WebDriver session (${message.trim() || 'session not created'}). ${REMOTE_AUTOMATION_HELP}`;
   return message;
 }

@@ -173,7 +173,7 @@ async fn merged_pr_rows_keep_merge_state_on_every_read() {
     batches[0][0] = rest_file("src/hit.rs", Some("@@ -1 +1 @@\n-a\n+needle"), 1, 1);
     mount_file_batches(&server, batches, Duration::ZERO).await;
     for (label, query, full_header) in [
-        ("summary", json!({}), true),
+        ("summary", json!({"sections": ["stats"]}), true),
         (
             "body+inventory",
             json_fixture(r#"{"sections": ["body", "files"]}"#),

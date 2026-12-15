@@ -246,6 +246,10 @@ impl<'t> ReceiverTypes<'t> {
                 return None;
             }
             return match self.local(receiver, path, name, content) {
+                Some(binding) if lang == Lang::Rust && binding.ty.is_none() => {
+                    let from = binding.from;
+                    self.rust_pattern_receiver(from, path, name, content)
+                }
                 Some(binding) => binding.ty.clone(),
                 None if lang.has_implicit_this() => self.enclosing_field(path, name, content, true),
                 None if lang == Lang::Rust => self.rust_item_type(name, content),
@@ -427,6 +431,7 @@ mod go;
 mod java;
 mod python;
 mod rust;
+mod rust_patterns;
 #[cfg(feature = "tree-sitter-scala")]
 mod scala;
 mod type_text;

@@ -50,7 +50,7 @@ A checked-out repository cannot widen file access, turn on network egress or cod
 |---|---|---|
 | **Workspace allowed** (`yes`) | Process, global, or workspace (`.env` and `.octocoderc`) | `tools.enabled`, `tools.disabled`, `lsp.prewarm`, `classification.model`, and fallback API keys (`GH_TOKEN`, `GITHUB_TOKEN`, `TAVILY_API_KEY`, `EXA_API_KEY`, `SERPER_API_KEY`, `DEEPSEEK_API_KEY`, `SCRAPING_ANT`). |
 | **Workspace narrow-only** | Full control in process and global; workspace can only restrict | `local.enabled` (`false`), `tools.enableClone` (`false`), `tools.enableSecurity` (`false`), `lsp.trustFetchedCode` (`false`), `output.redactEmails` (`true`), `output.redactUuid` (`true`), `storage.mode` (`memory`). |
-| **Global or process only** (`no`) | Process env or global `~/.octocode/` (`.env` and `.octocoderc`) | `github.apiUrl`, `local.allowedPaths`, `local.workspaceRoot`, `local.graphHome`, `tools.preset`, `network.allowPrivateRegistry`, `lsp.autoInstall`, `lsp.trustProjectConfig`, `output.mcpResult`, `storage.cloneCacheLimit`, `classification.api` (`OCTOCODE_TYPESAFE_KEY`), `classification.apiHost` (`OCTOCODE_TYPESAFE_HOST`), `*_BASE_URL`, `OCTOCODE_GITHUB_CLIENT_ID`, `OCTOCODE_CARGO`. |
+| **Global or process only** (`no`) | Process env or global `~/.octocode/` (`.env` and `.octocoderc`) | `github.apiUrl`, `local.allowedPaths`, `local.workspaceRoot`, `local.graphHome`, `tools.preset`, `network.allowPrivateRegistry`, `lsp.autoInstall`, `lsp.trustProjectConfig`, `storage.cloneCacheLimit`, `classification.api` (`OCTOCODE_TYPESAFE_KEY`), `classification.apiHost` (`OCTOCODE_TYPESAFE_HOST`), `*_BASE_URL`, `OCTOCODE_GITHUB_CLIENT_ID`, `OCTOCODE_CARGO`. |
 | **Process only** | Shell, CI, or MCP `env` block (never read from `.env` or `.octocoderc`) | `OCTOCODE_HOME`, `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `GIT_SSL_CAINFO`, `GIT_SSL_CAPATH`, `CURL_CA_BUNDLE`, and OS variables (`PATH`, `HOME`, `SHELL`, `USER`, `LOGNAME`, `PWD`, `TMPDIR`, `NODE_OPTIONS`, `PYTHON`). |
 
 ## Set a value
@@ -102,6 +102,8 @@ Every `config` command accepts `--json` and masks secret values in output:
 
 ### Configure MCP clients (`octocode-mcp install`)
 
+The `octocode-mcp` server always returns [lean JSON](TOOL_DATA_CONTRACT.md#lean-json) for research tools. The CLI defaults to text and supports `--json` and `--lean`.
+
 Use `install` to register or inspect the `octocode-mcp` stdio server across supported coding agents:
 
 ```bash
@@ -115,7 +117,7 @@ Key `install` flags:
 
 - `--ide <ID>`: `cursor`, `claude-code`, `claude-desktop`, `codex`, `windsurf`, `zed`, `opencode`, `gemini-cli`, `kiro`, `trae`, `antigravity`, `vscode-cline`, `vscode-roo`, or `vscode-continue`.
 - `--scope <home|workspace|local>`: `home` (default user configuration), `workspace` (project configuration for `cursor`, `claude-code`, `codex`, `kiro`, `vscode-continue`), or `local` (`claude-code` per-directory user configuration).
-- `--preset <default|full|local|github>` and `--enable-local <true|false>`: write tool visibility into the server's `env` (`environment` in OpenCode, `[mcp_servers.octocode]` TOML in Codex).
+- `--preset <default|full|local|github|githubcode|githubhistory>` and `--enable-local <true|false>`: write tool visibility into the server's `env` (`environment` in OpenCode, `[mcp_servers.octocode]` TOML in Codex).
 - `--pass-env`: copy `GITHUB_TOKEN`, `OCTOCODE_ENABLE_LOCAL`, and `OCTOCODE_TOOLS_PRESET` from the current shell into the client configuration file (stores the token in plain text).
 - `--method <npx|bunx|pnpm>`, `--dry-run`, `--force` (preserves extra `env` keys you added), `--remove`, and `--rollback <FILE.bak>`. [MCP server guide](OCTOCODE_MCP.md)
 
@@ -214,7 +216,7 @@ A token exported only in your shell profile can be missed when an editor launche
 | Service | Credential and endpoint | How to configure and precedence |
 |---|---|---|
 | **Classification (`clasify`)** | `OCTOCODE_TYPESAFE_KEY` (`classification.api`), `OCTOCODE_TYPESAFE_HOST` (`classification.apiHost`) | **Home or process only.** Run `octocode-mcp config set OCTOCODE_TYPESAFE_KEY --stdin` and restart MCP. Order: process env → `~/.octocode/.env` → global `.octocoderc` `classification.api`. Setting `OCTOCODE_TYPESAFE_KEY=""` in process env disables classification. |
-| **Web search (`octocode-brainstorming`)** | `TAVILY_API_KEY`, `EXA_API_KEY`, `SERPER_API_KEY`, `DEEPSEEK_API_KEY` + home-only `*_BASE_URL` | **API key order:** process env → global `~/.octocode/.env` → workspace `<launch-dir>/.octocode/.env`. Save globally with `octocode-mcp config set TAVILY_API_KEY --stdin`, or with the skill helper: `node <skill>/scripts/keys.mjs set TAVILY_API_KEY --stdin [--workspace]` (`list` and `get` inspect status). |
+| **Web search (`octocode-brainstorming`, `octocode-hypothesis`)** | `TAVILY_API_KEY`, `EXA_API_KEY`, `SERPER_API_KEY`, `DEEPSEEK_API_KEY` + home-only `*_BASE_URL` | **API key order:** process env → global `~/.octocode/.env` → workspace `<launch-dir>/.octocode/.env`. Save globally with `octocode-mcp config set TAVILY_API_KEY --stdin`, or with the skill helper: `node <skill>/scripts/keys.mjs set TAVILY_API_KEY --stdin [--workspace]` (`list` and `get` inspect status). |
 | **Scraping (`octocode-scraping`)** | `SCRAPING_ANT` | **API key order:** process env → global `~/.octocode/.env` → workspace `<launch-dir>/.octocode/.env`. Set with `octocode-mcp config set SCRAPING_ANT --stdin` or `keys.mjs set SCRAPING_ANT --stdin [--workspace]`. |
 | **Private npm (`artifactSearch`)** | `_authToken` in user `.npmrc` + query `registryUrl` | Selected from `NPM_CONFIG_USERCONFIG` → `npm_config_userconfig` → `~/.npmrc` (for example `//registry.example.com/npm/:_authToken=${NPM_TOKEN}`). Private or loopback hosts also require `network.allowPrivateRegistry: true` (`OCTOCODE_ALLOW_PRIVATE_REGISTRY=true`) in global or process configuration. |
 
@@ -224,7 +226,7 @@ The CLI has 13 tools by default. MCP starts with 7: the external section.
 
 Choose the MCP tools in one of two ways:
 
-- **Name a set (we recommend presets):** set `OCTOCODE_TOOLS_PRESET` (`tools.preset`) to `full`, `local`, or `github`. It overrides all other MCP tool-selection settings. [Tool presets](#tool-presets)
+- **Name a set (we recommend presets):** set `OCTOCODE_TOOLS_PRESET` (`tools.preset`) to `full`, `local`, `github`, `githubcode` or `githubhistory`. It overrides all other MCP tool-selection settings. [Tool presets](#tool-presets)
 - **Build the set (`default`):** start from the external section and enable optional sections individually:
 
 | Section | MCP tools | Availability |
@@ -243,6 +245,8 @@ Under `default`, MCP applies `tools.enabled` (`TOOLS_TO_RUN`) as an allowlist (p
 
 Set `tools.preset` (`OCTOCODE_TOOLS_PRESET`) in global or MCP `env` configuration to choose the complete MCP surface in one setting:
 
+For a known repository, use `githubcode` to find a path, search and read at the hit SHA. Use `githubhistory` to find an issue or change, inspect its details and verify the source. For discovery or mixed tasks use `github`. Presets are fixed for the session.
+
 <!-- tool-presets-table:start (generated from the config and tool contracts; do not edit) -->
 | Preset | MCP tools | Count |
 |---|---|---:|
@@ -250,6 +254,8 @@ Set `tools.preset` (`OCTOCODE_TOOLS_PRESET`) in global or MCP `env` configuratio
 | `full` | Every released tool | 14 |
 | `local` | `localSearch`, `structureSearch`, `localFetch`, `lspSearch` | 4 |
 | `github` | `ghSearchRepo`, `ghSearchCode`, `ghStructure`, `ghGetFileContent`, `ghSearchHistory`, `ghGetHistoryItem` | 6 |
+| `githubcode` | `ghSearchCode`, `ghStructure`, `ghGetFileContent` | 3 |
+| `githubhistory` | `ghGetFileContent`, `ghSearchHistory`, `ghGetHistoryItem` | 3 |
 <!-- tool-presets-table:end -->
 
 Preset rules:
@@ -291,7 +297,7 @@ Every `.octocoderc` setting and contract-declared environment variable:
 | `local.allowedPaths` | `ALLOWED_PATHS` | list | `[]` | no | no | Extra absolute or home-relative roots added to the allowed roots (workspace root and OCTOCODE_HOME). The environment value is a comma-separated list. |
 | `local.workspaceRoot` | `WORKSPACE_ROOT` | path | `the working directory` | no | no | Optional absolute or home-relative workspace root. |
 | `local.graphHome` | `OCTOCODE_GRAPH_HOME` | path | `<workspace>/.octocode/graph` | no | no | Directory in which graphBuild keeps its snapshots, in place of the workspace's .octocode/graph, shared by every workspace: a build then writes nothing in the repository and can scan any allowed directory, such as a ghCloneRepo checkout. Octocode creates the directory if needed and writes only in its own octocode-graph folder there, never reading or removing anything else; the setting grants local tools no read access to it. A build of a path that contains it is refused. Home-only, so a repository cannot choose where Octocode writes. |
-| `tools.preset` | `OCTOCODE_TOOLS_PRESET` | default \| full \| local \| github | `default` | no | no | Which tools the octocode-mcp MCP server lists. default: the other tool settings decide, as without a preset. full: every released tool that can run here (clasify needs its key, ghCloneRepo persistent storage). local: the local filesystem tools only (localSearch, structureSearch, localFetch, lspSearch), so nothing leaves the machine. github: the GitHub readers only (ghSearchRepo, ghSearchCode, ghStructure, ghGetFileContent, ghSearchHistory, ghGetHistoryItem). Any preset but default ignores tools.enabled, tools.disabled, local.enabled, tools.enableClone and tools.enableSecurity, with a warning for each one set. The CLI ignores this setting. Restart MCP after changing it. Home-only, so a repository cannot choose a preset. |
+| `tools.preset` | `OCTOCODE_TOOLS_PRESET` | default \| full \| local \| github \| githubcode \| githubhistory | `default` | no | no | Which tools the octocode-mcp MCP server lists. default: the other tool settings decide, as without a preset. full: every released tool that can run here (clasify needs its key, ghCloneRepo persistent storage). local: the local filesystem tools only (localSearch, structureSearch, localFetch, lspSearch), so nothing leaves the machine. github: the GitHub readers only (ghSearchRepo, ghSearchCode, ghStructure, ghGetFileContent, ghSearchHistory, ghGetHistoryItem). githubcode: search, tree and file reads. githubhistory: history search, item details and file reads. Any preset but default ignores tools.enabled, tools.disabled, local.enabled, tools.enableClone and tools.enableSecurity, with a warning for each one set. The CLI ignores this setting. Restart MCP after changing it. Home-only, so a repository cannot choose a preset. |
 | `tools.enabled` | `TOOLS_TO_RUN` | list | `unset (every tool)` | no | yes | Strict MCP tool allowlist; other MCP prerequisites still apply. The CLI ignores this list. |
 | `tools.disabled` | `DISABLE_TOOLS` | list | `unset (none)` | no | yes | Tools removed from MCP discovery and admission. The CLI ignores this list. |
 | `tools.enableClone` | `OCTOCODE_ENABLE_CLONE` | boolean | `false` | no | only `false` | Expose ghCloneRepo through MCP, with the local tools that read its checkout (local.enabled). CLI remains available. Clone execution requires persistent storage on both surfaces. Restart MCP after changing this setting. |
@@ -304,17 +310,16 @@ Every `.octocoderc` setting and contract-declared environment variable:
 | `output.redactEmails` | `OCTOCODE_REDACT_EMAILS` | boolean | `false` | no | only `true` | Mask email addresses in GitHub tool results, such as commit authors, and in sources clasify captures. Local tool results keep them. |
 | `output.redactUuid` | `OCTOCODE_REDACT_UUID` | boolean | `false` | no | only `true` | Mask UUIDs (8-4-4-4-12 hexadecimal) in every tool result. Off by default: a UUID is an identifier, not a secret. |
 | `output.minifyDefault` | `OCTOCODE_MINIFY_DEFAULT` | boolean | `false` | no | yes | false: a localFetch or ghGetFileContent read that omits view is served exact, to quote. true: it is minified instead: comments and spare whitespace stripped, source line numbers kept, and each such row says minified: true; a matchString read still searches the exact source and is served exact when minifying would change a match. view: content or compact always wins. |
-| `output.mcpResult` | `OCTOCODE_MCP_RESULT` | json \| text \| yaml | `json` | no | no | Format of an MCP tools/call reply: json sends the compact JSON result as one text block; text sends the text view the CLI prints (content lines, then `# key: value` lines, each continuation as a runnable `{"tool","input"}` call), which a client must not parse as JSON; yaml sends the JSON result's same tree as YAML, multi-line text as literal blocks without escapes. |
 | `storage.cache` | `OCTOCODE_CACHE` | boolean | `true` | no | only `false` | Reuse cached local indexes, walk snapshots, parsed outlines, LSP symbol and answer caches, provider answers and warm CLI daemon sessions across calls. Off bypasses cross-request RAM and disk reuse caches while keeping within-turn pagination cursors and explicit ghCloneRepo checkouts working. |
 | `storage.mode` | `OCTOCODE_STORAGE_MODE` | persistent \| memory | `persistent` | no | only `memory` | Persistent saves continuation state and provider answers to disk; memory retains them only in the current runtime. Fresh local requests reuse only in-memory results keyed by the content they read; GitHub and registry answers repeat as their origin allows. Explicit graph snapshots are outputs; interrupted extraction checkpoints follow this setting. |
 | `storage.cloneCacheLimit` | `OCTOCODE_CLONE_CACHE_LIMIT` | string | `5GiB` | no | no | Byte cap for the clean ghCloneRepo checkouts under the Octocode home, as a whole number with an optional binary unit (B, KiB, MiB, GiB, TiB; K, M, G, T, KB, MB, GB and TB mean the same): "5GiB", "512MiB", "1073741824". After a new checkout is published, the least recently used checkouts are removed until the total fits. A checkout in use, one with local changes, and the newly published one stay. 0 means no cap. An invalid value is reported and the default applies. The shared object stores behind the checkouts are not counted. Home-only, so a repository cannot make Octocode discard your checkouts. |
 | `classification.api` | `OCTOCODE_TYPESAFE_KEY` | key | `unset (classification off)`; [get a key](https://docs.typesafe.ai/introduction) | yes | no | TypeSafe classification API key. A nonblank value exposes clasify and read-tool classifiers in MCP and the CLI; without one, a CLI clasify call answers where to get a key. Discovery makes no provider request. Credential values are omitted from resolved configuration and diagnostics. Home-only, so a repository cannot turn classification on or send your evidence under its own provider account. |
 | `classification.apiHost` | `OCTOCODE_TYPESAFE_HOST` | url | `https://api.typesafe.ai` | no | no | TypeSafe classification API root, for a proxy, gateway or compatible provider that serves the same API. Calls require HTTPS except on loopback, and an API root with no path. Home-only, so a repository cannot redirect your key. |
 | `classification.model` | `OCTOCODE_CLASSIFICATION_MODEL` | string | `jev-latest` | no | yes | Classification model for read-tool classifiers and clasify; a clasify row's model overrides it. Pin an exact model (for example jev-1.13.0) for reproducible results; an alias can change between fresh evaluations. |
-| — | `TAVILY_API_KEY` | key | `unset`; [get a key](https://app.tavily.com/) | yes | yes | Tavily search API credential used by the octocode-brainstorming skill. |
-| — | `EXA_API_KEY` | key | `unset`; [get a key](https://dashboard.exa.ai/) | yes | yes | Exa search API credential used by the octocode-brainstorming skill. |
-| — | `SERPER_API_KEY` | key | `unset`; [get a key](https://serper.dev/) | yes | yes | Serper search API credential used by the octocode-brainstorming skill. |
-| — | `DEEPSEEK_API_KEY` | key | `unset`; [get a key](https://platform.deepseek.com/api_keys) | yes | yes | DeepSeek search API credential used by the octocode-brainstorming skill. |
+| — | `TAVILY_API_KEY` | key | `unset`; [get a key](https://app.tavily.com/) | yes | yes | Tavily search API credential used by octocode-brainstorming and octocode-hypothesis. |
+| — | `EXA_API_KEY` | key | `unset`; [get a key](https://dashboard.exa.ai/) | yes | yes | Exa search API credential used by octocode-brainstorming and octocode-hypothesis. |
+| — | `SERPER_API_KEY` | key | `unset`; [get a key](https://serper.dev/) | yes | yes | Serper search API credential used by octocode-brainstorming and octocode-hypothesis. |
+| — | `DEEPSEEK_API_KEY` | key | `unset`; [get a key](https://platform.deepseek.com/api_keys) | yes | yes | DeepSeek search API credential used by octocode-brainstorming and octocode-hypothesis. |
 | — | `TAVILY_BASE_URL` | url | `https://api.tavily.com` | no | no | Tavily API root; receives TAVILY_API_KEY. Home-only, so a repository cannot redirect your key. |
 | — | `EXA_BASE_URL` | url | `https://api.exa.ai` | no | no | Exa API root; receives EXA_API_KEY. Home-only, so a repository cannot redirect your key. |
 | — | `SERPER_BASE_URL` | url | `https://google.serper.dev` | no | no | Serper API root; receives SERPER_API_KEY. Home-only, so a repository cannot redirect your key. |

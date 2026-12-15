@@ -1,4 +1,14 @@
-import { cpSync, existsSync, lstatSync, readFileSync, rmSync } from 'node:fs';
+import {
+  constants,
+  copyFileSync,
+  cpSync,
+  existsSync,
+  lstatSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { buildSync } from 'esbuild';
 import { basename, join, relative, resolve, sep } from 'node:path';
 import { build as buildCommon } from '../../../skills/common/build.mjs';
 
@@ -35,9 +45,61 @@ export function skillRoots(source) {
 export function stageSkills(source, target) {
   if (!existsSync(source))
     throw new Error(`Skills source not found: ${source}`);
-  buildCommon({ root: resolve(source, '..') });
+  const { reportDirs } = buildCommon({ root: resolve(source, '..') });
   rmSync(target, { recursive: true, force: true });
-  for (const base of skillRoots(source)) copyInto(base, target);
+  copyInto(source, target);
+  compactReports(
+    reportDirs
+      .filter(dir => resolve(dir, '..') === resolve(source))
+      .map(dir => resolve(target, basename(dir), 'scripts/lib/report'))
+      .filter(existsSync)
+  );
+  for (const base of skillRoots(source).slice(1)) copyInto(base, target);
+}
+
+// All managed copies share one source. Compile once, keeping relative imports
+// for the CLI, its self-test and the RFC tracer. Only touch staged files.
+function compactReports(dirs) {
+  if (!dirs.length) return;
+  const { outputFiles, metafile } = buildSync({
+    absWorkingDir: dirs[0],
+    entryPoints: [
+      'render.mjs',
+      'self-test.mjs',
+      'markdown.mjs',
+      'workspace.mjs',
+    ],
+    platform: 'node',
+    target: 'node24',
+    format: 'esm',
+    charset: 'utf8',
+    bundle: true,
+    splitting: true,
+    minify: true,
+    outdir: 'out',
+    outExtension: { '.js': '.mjs' },
+    metafile: true,
+    write: false,
+  });
+  const outputs = new Set(outputFiles.map(file => basename(file.path)));
+  // Preserve any authored files alongside the renderer and imports outside it.
+  const folded = Object.keys(metafile.inputs).filter(
+    file => basename(file) === file && !outputs.has(file)
+  );
+  for (const dir of dirs) {
+    for (const file of folded) rmSync(join(dir, file));
+    // Allow copy-on-write sharing where supported. Each skill stays independently editable.
+    for (const file of outputFiles) {
+      const name = basename(file.path);
+      if (dir === dirs[0]) writeFileSync(join(dir, name), file.contents);
+      else
+        copyFileSync(
+          join(dirs[0], name),
+          join(dir, name),
+          constants.COPYFILE_FICLONE
+        );
+    }
+  }
 }
 
 function copyInto(source, target) {

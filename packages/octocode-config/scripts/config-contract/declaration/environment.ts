@@ -20,7 +20,7 @@ export const environment: ContractInput['environment'] = {
     group: 'Web search',
     docsUrl: 'https://app.tavily.com/',
     description:
-      'Tavily search API credential used by the octocode-brainstorming skill.',
+      'Tavily search API credential used by octocode-brainstorming and octocode-hypothesis.',
   },
   EXA_API_KEY: {
     dotenv: 'all',
@@ -30,7 +30,7 @@ export const environment: ContractInput['environment'] = {
     group: 'Web search',
     docsUrl: 'https://dashboard.exa.ai/',
     description:
-      'Exa search API credential used by the octocode-brainstorming skill.',
+      'Exa search API credential used by octocode-brainstorming and octocode-hypothesis.',
   },
   SERPER_API_KEY: {
     dotenv: 'all',
@@ -40,7 +40,7 @@ export const environment: ContractInput['environment'] = {
     group: 'Web search',
     docsUrl: 'https://serper.dev/',
     description:
-      'Serper search API credential used by the octocode-brainstorming skill.',
+      'Serper search API credential used by octocode-brainstorming and octocode-hypothesis.',
   },
   DEEPSEEK_API_KEY: {
     dotenv: 'all',
@@ -50,7 +50,7 @@ export const environment: ContractInput['environment'] = {
     group: 'Web search',
     docsUrl: 'https://platform.deepseek.com/api_keys',
     description:
-      'DeepSeek search API credential used by the octocode-brainstorming skill.',
+      'DeepSeek search API credential used by octocode-brainstorming and octocode-hypothesis.',
   },
   // An endpoint receives its key, so a workspace may never choose one.
   TAVILY_BASE_URL: {

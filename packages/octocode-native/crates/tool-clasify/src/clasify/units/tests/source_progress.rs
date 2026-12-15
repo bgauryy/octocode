@@ -10,7 +10,7 @@ fn listed(files: usize) -> String {
 }
 
 /// A classified ghSearchCode row, as a caller sends it.
-fn walk_row() -> Row {
+pub(super) fn walk_row() -> Row {
     let rows = super::super::super::rows::parse_rows(
         &[json_fixture(
             r#"{
@@ -269,6 +269,7 @@ fn a_walk_reports_the_same_requests_its_cursor_carries_after_a_twin_transfer() {
             output_tokens: 0,
             calls,
             request_ids: Vec::new(),
+            reused_after: None,
         });
         judged.price.ceiling = Some(calls.max(1));
         let spend = walk_spend(&judged, before);

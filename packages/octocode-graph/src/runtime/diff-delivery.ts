@@ -7,6 +7,7 @@ import {
   accountPage,
   DEFAULT_QUERY_TOKENS,
   estimatedTokens,
+  fitPage,
   PageError,
 } from './paging/index.ts';
 import { memoizedGraphDigest, sha256 } from './paging/hash.ts';
@@ -19,6 +20,9 @@ export interface DiffPageRequest {
   cursor?: string;
   /** Validated by runDiff; not a user-visible option. */
   identity?: string;
+  pair?: string;
+  profiles?: 'cpu' | 'heap';
+  workload?: string;
 }
 
 export interface DiffContinuation {
@@ -29,6 +33,9 @@ export interface DiffContinuation {
     tokens: number;
     cursor: string;
     format: 'json';
+    pair?: string;
+    profiles?: 'cpu' | 'heap';
+    workload?: string;
   };
 }
 
@@ -41,9 +48,11 @@ export interface DiffPagination {
   total: number;
   hasMore: boolean;
   oversized?: boolean;
+  /** Reuse the first page for invariant inventory and coverage metadata. */
+  continuation?: true;
 }
 
-export type PagedDiff<T extends GraphDiff = GraphDiff> = T & {
+export type PagedDiff<T extends object = GraphDiff> = T & {
   pagination?: DiffPagination;
   next?: DiffContinuation;
 };
@@ -55,9 +64,11 @@ interface Unit {
 interface DiffPlan {
   units: Unit[];
   base: Record<string, unknown>;
+  continuation?: Record<string, unknown>;
+  headerTokens: number;
   prefix: number[];
 }
-const plans = new WeakMap<GraphDiff, DiffPlan>();
+const plans = new WeakMap<object, DiffPlan>();
 interface KeptDiff {
   key: string;
   full: GraphDiff;
@@ -69,18 +80,22 @@ const graphDigest = (graph: object) =>
   memoizedGraphDigest(graph, () => JSON.stringify(graph));
 
 /** A fresh diff computes once; continuation requests replay that result after checking both input snapshots. */
-export function runDiff(
+export function comparison(
   beforeGraph: QueryData,
   afterGraph: QueryData,
   request: DiffPageRequest
-): PagedDiff {
-  const before = graphDigest(beforeGraph),
-    after = graphDigest(afterGraph);
-  const key = hash(['diff-v1', before, after, request.before, request.after]);
+) {
+  // Saved input pins cover the exact bytes read. Plain API objects can be mutated at any depth.
+  const key = hash([
+    'diff-v2',
+    request.pair ?? [hash(beforeGraph), hash(afterGraph)],
+    request.before,
+    request.after,
+  ]);
   const store = queryReplayStore(afterGraph);
-  let kept = request.cursor ? active.get(afterGraph) : undefined;
+  let kept = active.get(afterGraph);
   if (kept?.key !== key) kept = undefined;
-  if (!kept && request.cursor) {
+  if (!kept) {
     const saved = store?.read(key) as Partial<KeptDiff> | null | undefined;
     if (saved) {
       if (
@@ -88,9 +103,11 @@ export function runDiff(
         !saved.full ||
         typeof saved.digest !== 'string' ||
         graphDigest(saved.full) !== saved.digest
-      )
-        throw new PageError('corrupt diff replay; restart the original diff');
-      kept = { key, full: freezeReplay(saved.full), digest: saved.digest };
+      ) {
+        if (request.cursor)
+          throw new PageError('corrupt diff replay; restart the original diff');
+      } else
+        kept = { key, full: freezeReplay(saved.full), digest: saved.digest };
     }
   }
   if (!kept) {
@@ -101,9 +118,18 @@ export function runDiff(
     store?.write(key, kept);
   }
   active.set(afterGraph, kept);
+  return kept;
+}
+
+export function runDiff(
+  beforeGraph: QueryData,
+  afterGraph: QueryData,
+  request: DiffPageRequest
+): PagedDiff {
+  const kept = comparison(beforeGraph, afterGraph, request);
   return pageDiff(kept.full, beforeGraph, afterGraph, {
     ...request,
-    identity: hash([key, kept.digest]),
+    identity: hash([kept.key, kept.digest]),
   });
 }
 
@@ -133,14 +159,61 @@ function skeleton(value: unknown, units: Unit[], path: string[] = []): unknown {
   return value;
 }
 
-const encode = (cursor: Cursor) =>
-  btoa(JSON.stringify(cursor))
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '');
+// Repeated inventory can leave only a single evidence item per response. The first
+// page has every scalar. Later pages keep collection paths (including nested gaps),
+// scope warnings, snapshot identity, and the summary used by both text renderers.
+function continuationBase(base: Record<string, unknown>) {
+  const retain = new Set([
+    'id',
+    'contentSha256',
+    'isPartial',
+    'scopeWarning',
+    'bindingScope',
+    'declarationPopulation',
+    'lsp',
+  ]);
+  function context(value: Record<string, unknown>): Record<string, unknown> {
+    const result: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(value)) {
+      if (record(child)) {
+        const nested = context(child);
+        if (Object.keys(nested).length) result[key] = nested;
+      } else if (Array.isArray(child) || retain.has(key)) result[key] = child;
+    }
+    return result;
+  }
+  if (
+    !record(base.coverage) ||
+    !record(base.snapshots) ||
+    !record(base.summary)
+  )
+    return base;
+  // Keep nonzero counters. The first page distinguishes a recorded zero from an unavailable field.
+  const summary = Object.fromEntries(
+    Object.entries(base.summary).filter(([, value]) => value !== 0)
+  );
+  return {
+    ...base,
+    summary,
+    coverage: context(base.coverage),
+    snapshots: context(base.snapshots),
+  };
+}
+
+// Encode the already opaque SHA-256 directly. Decode v1 JSON cursors for older clients.
+const encode = ({ identity, from, budget }: Cursor) =>
+  `2.${identity}.${from}.${budget}`;
 
 function decode(cursor: string): Cursor {
   try {
+    const compact = /^2\.([a-f0-9]{64})\.([1-9]\d*)\.([1-9]\d*)$/.exec(cursor);
+    if (compact) {
+      const from = Number(compact[2]),
+        budget = Number(compact[3]);
+      if (!Number.isSafeInteger(from) || !Number.isSafeInteger(budget))
+        throw new Error('fields');
+      return { v: 1, identity: compact[1], from, budget };
+    }
     if (!/^[A-Za-z0-9_-]+$/.test(cursor)) throw new Error('encoding');
     const value: unknown = JSON.parse(
       atob(cursor.replace(/-/g, '+').replace(/_/g, '/'))
@@ -167,7 +240,7 @@ function decode(cursor: string): Cursor {
  * reply (including the MCP-shaped continuation) decides the budget. A changed graph, diff, scope or token budget
  * refuses an old continuation instead of silently moving its offset to another answer.
  */
-export function pageDiff<T extends GraphDiff>(
+export function pageDiff<T extends object>(
   diff: T,
   beforeGraph: QueryData,
   afterGraph: QueryData,
@@ -201,7 +274,7 @@ export function pageDiff<T extends GraphDiff>(
       prefix.push(
         prefix.at(-1)! + (JSON.stringify(unit.value) ?? 'null').length + 1
       );
-    plan = { units, base, prefix };
+    plan = { units, base, prefix, headerTokens: estimatedTokens(base) };
     if (Object.isFrozen(diff)) plans.set(diff, plan);
   }
   const { units, base, prefix } = plan;
@@ -232,8 +305,13 @@ export function pageDiff<T extends GraphDiff>(
       );
   }
 
+  const frame =
+    from && plan.headerTokens > budget / 2
+      ? (plan.continuation ??= continuationBase(base))
+      : base;
+
   function render(end: number): PagedDiff<T> {
-    const page = structuredClone(base);
+    const page = structuredClone(frame);
     for (let i = from; i < end; i++) {
       const unit = units[i];
       const target = unit.path.reduce<unknown>(
@@ -249,6 +327,11 @@ export function pageDiff<T extends GraphDiff>(
         arguments: {
           before: request.before,
           after: request.after,
+          ...(request.pair && { pair: request.pair }),
+          ...(request.profiles && {
+            profiles: request.profiles,
+            workload: request.workload,
+          }),
           tokens: budget,
           cursor: encode({ v: 1, identity, from: end, budget }),
           format: 'json',
@@ -257,6 +340,7 @@ export function pageDiff<T extends GraphDiff>(
       page.next = next;
     }
     page.pagination = {
+      ...(frame !== base && { continuation: true as const }),
       budget,
       tokens: 0,
       from,
@@ -267,29 +351,5 @@ export function pageDiff<T extends GraphDiff>(
     return accountPage(page) as unknown as PagedDiff<T>;
   }
 
-  // The final page drops its continuation and can be smaller than an earlier prefix with the cursor attached.
-  if (prefix[units.length] - prefix[from] <= budget * 4) {
-    const complete = render(units.length);
-    if (estimatedTokens(complete) <= budget) return complete;
-  }
-  let low = Math.min(from + 1, units.length),
-    high = units.length;
-  let bound = from;
-  while (bound < high) {
-    const middle = Math.ceil((bound + high) / 2);
-    if (prefix[middle] - prefix[from] <= budget * 4) bound = middle;
-    else high = middle - 1;
-  }
-  high = Math.max(low, bound);
-  let best = render(low);
-  while (low < high) {
-    const middle = Math.ceil((low + high) / 2);
-    const page = render(middle);
-    if (estimatedTokens(page) <= budget) {
-      low = middle;
-      best = page;
-    } else high = middle - 1;
-  }
-  if (best.pagination?.shown !== low - from) best = render(low);
-  return best;
+  return fitPage(from, prefix, budget, render);
 }

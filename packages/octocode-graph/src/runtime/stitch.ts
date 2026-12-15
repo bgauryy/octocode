@@ -555,6 +555,13 @@ export function bindCalls({
   cross,
   crateItem = () => null,
 }: BindInput) {
+  // Native binding is complete within each snapshot. Only cross-snapshot gaps
+  // need the extra name and import indexes.
+  if (
+    chunks.length < 2 ||
+    !chunks.some(c => datas.get(c.id)?.unresolvedCalls?.length)
+  )
+    return [];
   const declared = Map.groupBy(chunkDeclarations(chunks, datas), d => d.file);
   const imports = chunkImports(chunks, datas);
   const reach = importTargets(cross, declared, chunks, imports);
@@ -570,9 +577,12 @@ export function bindCalls({
     )) {
       const file = prefixOf(c.path) + u.file;
       if (index.declares(file, u.targetName)) continue;
+      const qualified = crateCall(u, crateItem, index, crateFiles);
+      // An unknown receiver is never evidence for a name-only match.
+      if (!qualified && u.reason === 'member-unknown-receiver-in-repo')
+        continue;
       const bound =
-        crateCall(u, crateItem, index, crateFiles) ??
-        candidates(u, reach.get(file), index, crateFiles);
+        qualified ?? candidates(u, reach.get(file), index, crateFiles);
       const exact = bound.found;
       if (exact.length !== 1 || chunkOf(exact[0].file, chunks) === c) continue;
       const source = prefixOf(c.path) + u.from,
@@ -1008,27 +1018,16 @@ function addChunk(m: Merged, c: StitchChunk, D: SectionData) {
     typeof id === 'string' && !id.startsWith('pkg:')
       ? prefixOf(c.path) + id
       : id;
-  m.files.push(
-    ...(D.files ?? []).map(f => ({ ...f, id: p(f.id), chunk: c.id }))
-  );
-  m.imports.push(
-    ...(D.imports ?? []).map(e => ({
-      ...e,
-      source: p(e.source),
-      target: p(e.target),
-    }))
-  );
-  m.symbols.push(
-    ...(D.symbols ?? []).map(x => ({ ...x, id: p(x.id), file: p(x.file) }))
-  );
-  m.calls.push(
-    ...(D.calls ?? []).map(e => ({
-      ...e,
-      source: p(e.source),
-      target: p(e.target),
-    }))
-  );
-  m.fnFiles.push(...(D.fnFiles ?? []).map(p));
+  // A snapshot can contain more rows than a JS function accepts as arguments.
+  for (const f of D.files ?? [])
+    m.files.push({ ...f, id: p(f.id), chunk: c.id });
+  for (const e of D.imports ?? [])
+    m.imports.push({ ...e, source: p(e.source), target: p(e.target) });
+  for (const x of D.symbols ?? [])
+    m.symbols.push({ ...x, id: p(x.id), file: p(x.file) });
+  for (const e of D.calls ?? [])
+    m.calls.push({ ...e, source: p(e.source), target: p(e.target) });
+  for (const file of D.fnFiles ?? []) m.fnFiles.push(p(file));
   m.callsOutside += D.coverage?.callsOutside ?? 0;
   for (const x of D.externals ?? []) {
     const e = m.externals.get(x.id) ?? {
@@ -1040,8 +1039,8 @@ function addChunk(m: Merged, c: StitchChunk, D: SectionData) {
       lines: {},
     };
     e.count += x.count;
-    e.files.push(...(x.files ?? []).map(p));
-    e.testFiles?.push(...(x.testFiles ?? []).map(p));
+    for (const file of x.files ?? []) e.files.push(p(file));
+    for (const file of x.testFiles ?? []) e.testFiles?.push(p(file));
     for (const [file, kinds] of Object.entries(x.kinds ?? {}))
       if (e.kinds) e.kinds[p(file)] = kinds;
     for (const [file, lines] of Object.entries(x.lines ?? {}))
@@ -1049,30 +1048,15 @@ function addChunk(m: Merged, c: StitchChunk, D: SectionData) {
     if (x.loads) e.loads = { ...e.loads, ...x.loads };
     m.externals.set(x.id, e);
   }
-  m.uses.push(
-    ...(D.uses ?? []).map(u => ({
-      ...u,
-      source: p(u.source),
-      target: p(u.target),
-    }))
-  );
+  for (const u of D.uses ?? [])
+    m.uses.push({ ...u, source: p(u.source), target: p(u.target) });
   const insights: Partial<Insights> = D.insights ?? {};
   for (const [k, v] of Object.entries(insights.findings ?? {}))
     m.findings[k] = (m.findings[k] ?? 0) + v;
-  m.issues.push(
-    ...(insights.issues ?? []).map(x => ({
-      ...x,
-      subject: p(x.subject),
-      chunk: c.id,
-    }))
-  );
-  m.cycles.push(
-    ...(insights.cycles?.all ?? []).map(x => ({
-      ...x,
-      nodes: (x.nodes ?? []).map(p),
-      chunk: c.id,
-    }))
-  );
+  for (const x of insights.issues ?? [])
+    m.issues.push({ ...x, subject: p(x.subject), chunk: c.id });
+  for (const x of insights.cycles?.all ?? [])
+    m.cycles.push({ ...x, nodes: (x.nodes ?? []).map(p), chunk: c.id });
 }
 
 // Imports between chunks join the merged rows; an imported workspace package becomes a package node.
@@ -1241,12 +1225,11 @@ function whole({
 }): GraphData {
   const built = chunks.filter(c => datas.has(c.id));
   const m = mergeChunks(built, datas);
-  addCrossCalls(m, {
-    crossCalls,
-    fileIds: addCrossImports(m, cross, chunks),
-    built,
-    datas,
-  });
+  if (cross.length || crossCalls.length) {
+    const fileIds = addCrossImports(m, cross, chunks);
+    if (crossCalls.length)
+      addCrossCalls(m, { crossCalls, fileIds, built, datas });
+  }
   const groups = shape(m);
   const sorted = m.cycles.toSorted((a, b) => b.size - a.size);
   const runtime = sorted.filter(x => x.runtime);

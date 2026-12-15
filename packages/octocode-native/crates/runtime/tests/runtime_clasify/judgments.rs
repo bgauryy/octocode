@@ -217,9 +217,12 @@ async fn a_credential_in_the_calls_goal_is_refused_before_any_provider_request()
     runtime.close().await;
 }
 
+/// An identical evaluation (same evidence, questions, prompt, model) is sent
+/// once: a later call reuses the answer, says so and bills nothing. Another
+/// question is another evaluation and reaches the provider.
 #[tokio::test]
-async fn an_identical_evaluation_reaches_the_provider_every_time_at_its_price() {
-    let server = provider(3).await;
+async fn an_identical_evaluation_is_reused_unbilled_and_disclosed() {
+    let server = provider(2).await;
     let workspace = Workspace::new();
     let runtime = clasify_runtime(&workspace, &server, &[]);
     let first = clasify(&runtime, vec![content_row()]).await;
@@ -231,19 +234,24 @@ async fn an_identical_evaluation_reaches_the_provider_every_time_at_its_price() 
         again["results"][0]["data"]["answers"],
         first["results"][0]["data"]["answers"]
     );
+    let billed = &first["results"][0]["data"]["usage"];
     assert_eq!(
-        again["results"][0]["data"]["usage"],
-        json_fixture(
-            r#"{"inputTokens": 40, "outputTokens": 7, "calls": 1, "requestsPlanned": 1, "requestsCeiling": 1}"#
-        ),
-        "a repeat is new spend, at the same price"
+        (billed["calls"].as_u64(), billed["inputTokens"].as_u64()),
+        (Some(1), Some(40)),
+        "{first}"
     );
+    assert!(first["results"][0]["data"].get("warnings").is_none());
+    let reused = &again["results"][0]["data"];
+    assert_eq!(reused["usage"]["calls"], 0, "{again}");
+    assert_eq!(reused["usage"]["inputTokens"], 0, "{again}");
+    assert_eq!(reused["usage"]["outputTokens"], 0, "{again}");
+    assert!(reused["warnings"].to_string().contains("reused"), "{again}");
     // A different question is a different evaluation.
     let mut other = content_row();
     other["questions"] = json!({"restart":noul("Does `document.text` forbid a restart?")});
     let changed = clasify(&runtime, vec![other]).await;
     assert!(changed["results"][0]["data"].get("replayed").is_none());
-    assert_eq!(sent(&server).await.len(), 3);
+    assert_eq!(sent(&server).await.len(), 2);
     runtime.close().await;
 }
 
@@ -349,7 +357,7 @@ async fn egress_preview_shows_only_selected_and_screened_local_lines() {
     );
     workspace.write(".env", "VALUE=private-marker");
     let runtime = clasify_runtime(&workspace, &server, &[]);
-    let row = |path: &str| json!({"operation":"evaluate","preview":true,"source":{"tool":"localFetch","query":{"path":path,"ranges":[{"startLine":2,"endLine":2}]}},"questions":{"selected":noul("Which line?")}});
+    let row = |path: &str| json!({"operation":"evaluate","preview":true,"view":"details","source":{"tool":"localFetch","query":{"path":path,"ranges":[{"startLine":2,"endLine":2}]}},"questions":{"selected":noul("Which line?")}});
     let out = clasify(&runtime, vec![row("guide.txt"), row(".env")]).await;
     let capture = &out["results"][0]["data"]["preview"]["selection"]["captured"];
     assert!(capture.to_string().contains("selected line"), "{out}");
@@ -370,10 +378,16 @@ async fn egress_preview_shows_the_rows_a_local_search_source_would_send() {
     let secret = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
     workspace.write("a.txt", format!("throw new Missing {secret}\nother line\n"));
     let runtime = clasify_runtime(&workspace, &server, &[]);
-    let row = json!({"operation":"evaluate","preview":true,
+    let row = json!({"operation":"evaluate","preview":true,"view":"summary",
         "source":{"tool":"localSearch","query":{"rgCommand":"rg -i 'throw new'"}},
         "predicates":["reports a missing key"]});
-    let out = clasify(&runtime, vec![row]).await;
+    let mut details = row.clone();
+    details["view"] = json!("details");
+    let out = clasify(&runtime, vec![details, row]).await;
+    let compact = &out["results"][1]["data"]["preview"]["selection"];
+    assert_eq!(compact["hitsWithoutContext"], 1, "{out}");
+    assert_eq!(compact["units"], 1, "{out}");
+    assert!(!compact.to_string().contains("throw new Missing"), "{out}");
     let capture = &out["results"][0]["data"]["preview"]["selection"]["captured"];
     assert!(capture.to_string().contains("throw new Missing"), "{out}");
     for hidden in ["other line", secret] {
@@ -392,6 +406,8 @@ async fn egress_preview_of_nested_sources_and_images_only_names_their_destinatio
     let mut image = content_row();
     image["preview"] = json!(true);
     image["assets"] = json!({"frame":{"source":{"tool":"ghGetFileContent","query":{"owner":"octo","repo":"example","path":"private.png"}}}});
+    // A live row refuses an asset no question names, and so does preview.
+    image["questions"]["shown"] = noul("Does frame show the restart step?");
     let registry = json!({"operation":"evaluate","preview":true,"each":true,
       "source":{"tool":"artifactSearch","query":{"operation":"resolve","ecosystem":"npm","packageName":"@internal/example","registryUrl":sources.uri()}},
       "questions":{"read":noul("Is this the selected release?")}});
@@ -444,6 +460,7 @@ async fn egress_preview_prices_and_screens_local_resources_globs_and_collapsed_k
 
     let resources_row = json!({
         "operation": "evaluate",
+        "view": "details",
         "preview": true,
         "resources": {
             "docs": {"tool": "localFetch", "query": {"path": "docs/*.md"}},
@@ -453,13 +470,20 @@ async fn egress_preview_prices_and_screens_local_resources_globs_and_collapsed_k
     });
     let collapse_row = json!({
         "operation": "evaluate",
+        "view": "summary",
         "preview": true,
         "collapse": true,
         "source": {"tool": "localFetch", "query": {"path": "logs/app.log"}},
         "questions": {"failing": noul("Does this line report an error?")}
     });
 
-    let out = clasify(&runtime, vec![resources_row, collapse_row]).await;
+    let mut compact = resources_row.clone();
+    compact["view"] = json!("summary");
+    let out = clasify(&runtime, vec![resources_row, collapse_row, compact]).await;
+    let selection = &out["results"][2]["data"]["preview"]["selection"];
+    assert_eq!(selection["scope"].as_object().unwrap().len(), 2);
+    assert!(selection.get("captured").is_none());
+    assert!(!selection.to_string().contains("alpha"));
 
     let res_preview = &out["results"][0]["data"]["preview"];
     assert_eq!(res_preview["requestsPlanned"], 2, "{out:#}");
@@ -478,6 +502,7 @@ async fn egress_preview_prices_and_screens_local_resources_globs_and_collapsed_k
     );
 
     let col_preview = &out["results"][1]["data"]["preview"];
+    assert!(col_preview["selection"].get("captured").is_none());
     assert!(
         col_preview["selection"]["units"].as_u64().unwrap_or(0) >= 2,
         "{out:#}"
@@ -495,5 +520,42 @@ async fn egress_preview_prices_and_screens_local_resources_globs_and_collapsed_k
         assert!(!out.to_string().contains(hidden), "{out}");
     }
     assert!(server.received_requests().await.unwrap().is_empty());
+    runtime.close().await;
+}
+
+#[tokio::test]
+async fn scout_preview_keeps_scope_and_budget_without_reading_the_file_into_the_agent() {
+    let server = provider(0).await;
+    let workspace = Workspace::new();
+    workspace.write("scout.txt", "evidence-marker\n".repeat(100));
+    let runtime = clasify_runtime(&workspace, &server, &[]);
+    let row = json!({"operation":"evaluate","preview":true,"view":"summary","maxRequests":1,
+        "source":{"tool":"localFetch","query":{"path":"scout.txt"}},
+        "background":"delivery means dispatch","predicates":["Retries a delivery."]});
+    let mut details = row.clone();
+    details["view"] = json!("details");
+    let out = clasify(&runtime, vec![row, details]).await;
+    let summary = &out["results"][0]["data"]["preview"];
+    let full = &out["results"][1]["data"]["preview"];
+    for field in [
+        "destinations",
+        "requestsPlanned",
+        "requestsCeiling",
+        "inputTokensAtMost",
+    ] {
+        assert!(summary.get(field).is_some());
+        assert_eq!(summary[field], full[field]);
+    }
+    for field in ["source", "background", "predicates", "model"] {
+        assert_eq!(summary["selection"][field], full["selection"][field]);
+    }
+    assert!(!summary.to_string().contains("evidence-marker"), "{out}");
+    assert_eq!(summary["selection"]["scope"]["lines"], 100);
+    assert!(
+        full["selection"]["captured"]
+            .to_string()
+            .contains("evidence-marker")
+    );
+    assert!(sent(&server).await.is_empty());
     runtime.close().await;
 }

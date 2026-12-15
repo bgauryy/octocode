@@ -456,3 +456,72 @@ fn dependency_audit_doc_lists_every_manifest_dependency() {
         "dependencies missing from their crate section in docs/DEPENDENCY_AUDIT.md: {missing:?}"
     );
 }
+
+/// Every tool-name string literal in `runtime-base/src/contracts/validate/`
+/// names a live `ToolId`, preventing stale hardcoded tool names in validation
+/// and repair diagnostics, and no `validate/messages*` file exceeds 1,100 lines.
+#[test]
+fn validate_tool_literals_match_canonical_tool_ids_and_messages_stay_bounded() {
+    let validate_dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../runtime-base/src/contracts/validate");
+    let tool_like = regex::Regex::new(
+        r"^((gh|local|lsp|structure|graph|artifact|security)[A-Z][A-Za-z]*|clasify[A-Za-z]*)$",
+    )
+    .expect("tool-literal pattern");
+    let mut files = Vec::new();
+    rust_files(&validate_dir, &mut files);
+    files.sort();
+
+    let mut seen_canonical = 0usize;
+    let mut stale_literals = Vec::new();
+    let mut oversized_messages = Vec::new();
+
+    for file in files {
+        let shown = file
+            .strip_prefix(&validate_dir)
+            .expect("under validate/")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let source = std::fs::read_to_string(&file).expect("read validate source");
+        if shown.starts_with("messages") {
+            let line_count = source.lines().count();
+            if line_count > 1_100 {
+                oversized_messages.push(format!("{shown} ({line_count} lines)"));
+            }
+        }
+        if shown.contains("test") {
+            continue;
+        }
+        let prod = production_text(&source);
+        let bytes = prod.as_bytes();
+        let mut at = 0usize;
+        while at < bytes.len() {
+            let end = skip_token(bytes, at);
+            if bytes[at] == b'"' && end >= at + 2 {
+                let literal = &prod[at + 1..end - 1];
+                if tool_like.is_match(literal) {
+                    if octocode_runtime_base::id::ToolId::from_name(literal).is_some() {
+                        seen_canonical += 1;
+                    } else {
+                        let line = prod[..at].bytes().filter(|b| *b == b'\n').count() + 1;
+                        stale_literals.push(format!("{shown}:{line}: \"{literal}\""));
+                    }
+                }
+            }
+            at = end.max(at + 1);
+        }
+    }
+
+    assert!(
+        oversized_messages.is_empty(),
+        "validate/messages modules exceed 1,100-line ceiling: {oversized_messages:?}"
+    );
+    assert!(
+        seen_canonical > 0,
+        "expected validate/ production modules to exercise canonical ToolId literals"
+    );
+    assert!(
+        stale_literals.is_empty(),
+        "stale or non-canonical tool-name string literals in validate/: {stale_literals:?}"
+    );
+}

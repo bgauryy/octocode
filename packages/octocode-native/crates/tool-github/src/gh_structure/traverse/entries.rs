@@ -46,19 +46,18 @@ pub(in crate::gh_structure) fn traversal_from_git_tree(
     listing: &Listing<'_>,
 ) -> Traversal {
     let (root, max_depth) = (listing.root, listing.max_depth);
-    let prefix = if root.is_empty() {
-        String::new()
-    } else {
-        format!("{root}/")
-    };
     let mut traversal = Traversal::default();
     for entry in tree.tree {
+        // Paths already name the repository-relative entry. Borrow the
+        // suffix for depth only, then transfer the original buffers.
         let relative = if root.is_empty() {
-            entry.path.clone()
-        } else if entry.path == root {
-            continue;
-        } else if let Some(stripped) = entry.path.strip_prefix(&prefix) {
-            stripped.to_owned()
+            entry.path.as_str()
+        } else if let Some(stripped) = entry
+            .path
+            .strip_prefix(root)
+            .and_then(|s| s.strip_prefix('/'))
+        {
+            stripped
         } else {
             continue;
         };
@@ -66,11 +65,6 @@ pub(in crate::gh_structure) fn traversal_from_git_tree(
         if depth == 0 {
             continue;
         }
-        let path = if root.is_empty() {
-            relative
-        } else {
-            format!("{root}/{relative}")
-        };
         let kind = match git_kind(&entry) {
             "blob" => EntryKind::File,
             "tree" => EntryKind::Dir,
@@ -78,13 +72,17 @@ pub(in crate::gh_structure) fn traversal_from_git_tree(
             // Past the depth, nothing is listed or named.
             _ if depth > max_depth => continue,
             other => {
-                note_unlisted(&mut traversal, &path, other);
+                note_unlisted(&mut traversal, &entry.path, other);
                 continue;
             }
         };
         let entry = TreeEntry {
-            oid: file_oid(kind, entry.sha.as_deref()),
-            path,
+            oid: if depth > max_depth {
+                None
+            } else {
+                file_oid(kind, entry.sha)
+            },
+            path: entry.path,
             kind,
             size: entry.size,
         };
@@ -100,8 +98,8 @@ pub(in crate::gh_structure) fn traversal_from_git_tree(
 
 /// The blob id of a listed file or link; a directory's id names a tree,
 /// never a blob.
-pub(in crate::gh_structure) fn file_oid(kind: EntryKind, sha: Option<&str>) -> Option<String> {
-    sha.filter(|_| kind != EntryKind::Dir).map(str::to_owned)
+pub(in crate::gh_structure) fn file_oid(kind: EntryKind, sha: Option<String>) -> Option<String> {
+    sha.filter(|_| kind != EntryKind::Dir)
 }
 
 /// A git tree entry's type, with a `blob` of the symlink mode (`120000`)

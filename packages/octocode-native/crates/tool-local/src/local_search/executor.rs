@@ -94,7 +94,7 @@ pub fn execute_local_search_with_index(
         index_store.clone(),
         outlines,
     )
-    .map_err(written)?;
+    .map_err(|error| written(super::pattern::quoting_hint(query, error)))?;
     if let Some(pause) = scan.paused.take() {
         return super::window::paused_row(build, query, pause, (&scan.query_key, &scan.policy_key));
     }

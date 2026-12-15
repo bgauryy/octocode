@@ -368,3 +368,25 @@ async fn identical_pull_request_graphql_reads_asked_together_send_once() {
     }
     assert_eq!(requests(&server).await.len(), 1);
 }
+
+#[tokio::test]
+async fn live_issue_state_shares_only_concurrent_reads() {
+    let server = MockServer::start().await;
+    Mock::given(path("/api/graphql"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string(r#"{"data":{"viewer":{"login":"a"}}}"#),
+        )
+        .mount(&server)
+        .await;
+    let (transport, _, _) = keeping(&server);
+    let contexts = [request("a"), request("a"), request("b")];
+    let read = |context| {
+        transport.execute_live_graphql("query {viewer{login}}", serde_json::Value::Null, context)
+    };
+    for page in futures_util::future::join_all(contexts.iter().map(read)).await {
+        assert_eq!(page.unwrap().data.unwrap()["viewer"]["login"], "a");
+    }
+    assert_eq!(requests(&server).await.len(), 2);
+    read(&contexts[0]).await.unwrap();
+    assert_eq!(requests(&server).await.len(), 3);
+}

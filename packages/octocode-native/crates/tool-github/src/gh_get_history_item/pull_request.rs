@@ -45,11 +45,11 @@ pub(super) async fn pull_request(
                 InlineWindow::Pending,
             )
         };
-    // A summary states GitHub's whole comment count (`totalCommentsCount`),
+    // `sections:["stats"]` states GitHub's whole comment count (`totalCommentsCount`),
     // as ghSearchHistory does, and what bots wrote in each discussion
     // section (`botEntries`): one GraphQL read beside the REST pull request,
     // not after it. REST's `comments` stays the conversation count.
-    let summary = wants.is_empty();
+    let summary = wants.has(Section::Stats);
     let (mut loads, counts) = tokio::try_join!(
         load_pr(
             source,

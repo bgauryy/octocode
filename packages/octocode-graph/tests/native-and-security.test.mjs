@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   statSync,
@@ -563,7 +564,7 @@ else if (a[0] === 'graphBuild') {
 } else if (row.operation === 'stale') {
   const before = existsSync(snapFile(row.graph)) ? JSON.parse(readFileSync(snapFile(row.graph), 'utf8')) : {}, now = hashes(row.path);
   const rows = [...Object.keys(before).filter(p => now[p] !== before[p]).map(p => ({ path: p, status: now[p] ? 'changed' : 'missing' })), ...Object.keys(now).filter(p => !before[p]).map(p => ({ path: p, status: 'added' }))];
-  out({ graph: { id: row.graph }, rows, freshness: { fresh: rows.length === 0, analysisCurrent: true } });
+  out({ graph: { id: row.graph }, rows, fresh: rows.length === 0, analysisCurrent: true });
 } else if (row.operation === 'find') {
   const files = list(row.path).filter(p => p.endsWith('.ts')).toSorted();
   out({ graph: { id: row.graph }, rows: files.map(id => ({ id, kind: 'file', language: 'typescript' })) });
@@ -606,6 +607,15 @@ else if (a[0] === 'graphBuild') {
   const v1Text = readFileSync(join(out, 'data.json'), 'utf8');
   assert.doesNotMatch(v1Text, /extraSym/);
 
+  // An initial no-op gives diff a baseline without replacing a real comparison later.
+  const initial = spawnSync(
+    process.execPath,
+    [join(runtimeDir, 'commands', 'refresh.ts'), out],
+    { encoding: 'utf8', cwd: root, env }
+  );
+  assert.equal(initial.status, 0, initial.stderr);
+  assert.equal(readFileSync(join(out, 'previous.json'), 'utf8'), v1Text);
+
   // Edit b.ts -> refresh #1 (v2: with extraSym; previous.json must hold v1)
   writeFileSync(
     join(root, 'src/b.ts'),
@@ -617,6 +627,7 @@ else if (a[0] === 'graphBuild') {
     { encoding: 'utf8', cwd: root, env }
   );
   assert.equal(r1.status, 0, r1.stderr);
+  assert.ok(!readdirSync(out).some(name => name.endsWith('.tmp')));
   const prevAfterR1 = readFileSync(join(out, 'previous.json'), 'utf8');
   const currentAfterR1 = readFileSync(join(out, 'data.json'), 'utf8');
   assert.doesNotMatch(prevAfterR1, /extraSym/, 'previous.json holds v1');

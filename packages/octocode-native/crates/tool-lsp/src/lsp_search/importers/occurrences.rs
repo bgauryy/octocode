@@ -31,16 +31,21 @@ fn code_spots(file: &str, content: &str, names: &[String]) -> Option<Vec<LspRang
         let found = octocode_lsp::resolver::code_occurrences(file, content, name)?;
         ranges.extend_from_slice(found.ranges());
     }
+    ranges.sort_unstable_by_key(|range| (range.start.line, range.start.character));
     Some(ranges)
 }
 
-/// Whether zero-based `line` and UTF-16 `character` lie in one of `ranges`.
-fn within(ranges: &[LspRange], line: u32, character: u32) -> bool {
-    ranges.iter().any(|range| {
-        let at = (line, character);
-        (range.start.line, range.start.character) <= at
-            && at < (range.end.line, range.end.character)
-    })
+/// Sites arrive in source order. Discard expired ranges once, including
+/// nested ranges, and check the earliest remaining start.
+fn within(ranges: &mut &[LspRange], line: u32, character: u32) -> bool {
+    let at = (line, character);
+    while let Some((range, rest)) = ranges.split_first() {
+        if at < (range.end.line, range.end.character) {
+            return (range.start.line, range.start.character) <= at;
+        }
+        *ranges = rest;
+    }
+    false
 }
 
 /// A synchronized candidate and its occurrences.
@@ -228,6 +233,7 @@ fn compute_file_spots(file: &str, content: &str, names: &[String]) -> Vec<Spot> 
         return Vec::new();
     }
     let code = code_spots(file, content, names);
+    let mut remaining = code.as_deref();
     let mut spots = found
         .into_iter()
         .map(|(line, character, is_call)| Spot {
@@ -235,8 +241,8 @@ fn compute_file_spots(file: &str, content: &str, names: &[String]) -> Vec<Spot> 
             character,
             is_call,
             binding: None,
-            in_code: code
-                .as_deref()
+            in_code: remaining
+                .as_mut()
                 .map(|ranges| within(ranges, line, character)),
         })
         .collect::<Vec<_>>();
@@ -401,10 +407,8 @@ pub(super) async fn verify_file(
     missing: &(impl Fn(&Path) -> bool + Sync),
     empty_is_unknown: bool,
 ) -> Result<FileVerdict, LspFailure> {
-    let content = match sources.get(&file).await {
-        Some(source) => source.content.clone(),
-        None => String::new(),
-    };
+    let source = sources.get(&file).await;
+    let content = source.as_ref().map_or("", |source| source.content.as_str());
     let mut anchors = Vec::new();
     let mut unresolved = false;
     let mut output = false;
@@ -460,7 +464,12 @@ pub(super) async fn verify_file(
                 // nothing either way.
                 if empty_is_unknown && resolved.is_empty() {
                     let code = in_code.unwrap_or_else(|| {
-                        let line = content.lines().nth(spot_line as usize).unwrap_or_default();
+                        let start = spot_line as usize;
+                        let line = source.as_ref().map_or("", |source| {
+                            source
+                                .lines(start, start + 1)
+                                .trim_end_matches(['\r', '\n'])
+                        });
                         octocode_syntax::signatures::is_comment_line(&file, line) != Some(true)
                     });
                     if code {
@@ -468,7 +477,7 @@ pub(super) async fn verify_file(
                     }
                     continue;
                 }
-                let verdict = binding(&resolved, &file, declaration, &content, missing);
+                let verdict = binding(&resolved, &file, declaration, content, missing);
                 if let Some(id) = named
                     && verdict != Binding::Undecided
                 {

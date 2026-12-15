@@ -70,6 +70,9 @@ core Zod schemas ── tool-contract/presentation.ts
 ```
 
 `presentation.ts` preserves core's published input schema for MCP `tools/list`.
+The generator uses `@octocodeai/mcp-to-cli/presentation` for command summaries,
+query field types and result fields required by at least one response form.
+Native embeds these as static help alongside the examples for each tool.
 At build time, `compact-schema.ts` turns its `queries.items` and local `$defs`
 into text for CLI `schema`. The same renderer handles gated tools and selected
 operation rows, including those exposed as MCP contract resources. The CLI

@@ -49,7 +49,9 @@ impl Wanted {
                 picked("totalCommentsCount")
             },
             base_ref: picked("baseRef")
-                && items.iter().any(|item| item.pointer("/base/ref").is_none()),
+                && items
+                    .iter()
+                    .any(|item| item.pointer("/base/ref").and_then(Value::as_str).is_none()),
             merge_commit: picked("mergeCommitSha"),
         }
     }
@@ -65,7 +67,7 @@ impl Wanted {
             facts.push("totalCommentsCount");
         }
         if self.base_ref {
-            facts.push("baseRefName baseRepository { defaultBranchRef { name } }");
+            facts.push("baseRefName");
         }
         if self.merge_commit {
             facts.push("mergeCommit { oid }");
@@ -89,8 +91,8 @@ pub(super) fn by_comments(query: &HistorySearch) -> bool {
 /// (where a listing's item carries it). Returns the note to state when an
 /// item has no whole count: GraphQL is unavailable or failed, or did not
 /// answer its node; its `comments` (the conversation count) is left as
-/// GitHub sent it. A target branch left unread is stated by no row, which
-/// the `fields` pick reports. A cancelled or timed-out request fails the
+/// GitHub sent it. Report unread requested targets and merged revisions even
+/// when other nodes on this page answered. A cancelled or timed-out request fails the
 /// page.
 pub(super) async fn read(
     transport: &GitHubTransport,
@@ -104,8 +106,8 @@ pub(super) async fn read(
     let mut seen = std::collections::HashSet::new();
     let ids = items
         .iter()
-        .filter_map(|item| item.get("node_id")?.as_str().map(str::to_owned))
-        .filter(|id| seen.insert(id.clone()))
+        .filter_map(|item| item.get("node_id")?.as_str())
+        .filter(|id| seen.insert(*id))
         .collect::<Vec<_>>();
     let nodes = if ids.is_empty() || !transport.graphql_available(context) {
         HashMap::new()
@@ -116,12 +118,14 @@ pub(super) async fn read(
             .execute_search_graphql(&wanted.document(), json!({ "ids": ids }), context)
             .await
         {
-            Ok(page) => nodes_of(page.data.as_ref()),
+            Ok(page) => nodes_of(page.data),
             Err(error) if error.is_cancelled_or_timed_out() => return Err(error),
             Err(_) => HashMap::new(),
         }
     };
     let mut unread = false;
+    let mut missing_base = 0;
+    let mut missing_merge = 0;
     for item in items.iter_mut() {
         let node = item
             .get("node_id")
@@ -133,35 +137,47 @@ pub(super) async fn read(
                 None => unread = true,
             }
         }
-        if wanted.base_ref
-            && item.pointer("/base/ref").is_none()
-            && let Some(name) = node.and_then(|node| node["baseRefName"].as_str())
-        {
-            // The repository's default branch beside it, where a listing's
-            // item names it, so a row states only a target that is not it.
-            item["base"] = json!({ "ref": name });
-            if let Some(default) = node
-                .and_then(|node| node.pointer("/baseRepository/defaultBranchRef/name"))
-                .and_then(Value::as_str)
-            {
-                item["base"]["repo"] = json!({ "default_branch": default });
+        if wanted.base_ref && item.pointer("/base/ref").and_then(Value::as_str).is_none() {
+            match node.and_then(|node| node["baseRefName"].as_str()) {
+                Some(name) => item["base"] = json!({ "ref": name }),
+                None => missing_base += 1,
             }
         }
-        if wanted.merge_commit
-            && let Some(oid) = node.and_then(|node| node.pointer("/mergeCommit/oid")?.as_str())
-        {
-            item[MERGE_COMMIT_KEY] = json!(oid);
+        if wanted.merge_commit && super::rows::merged_at(item).is_some() {
+            match node.and_then(|node| node.pointer("/mergeCommit/oid")?.as_str()) {
+                Some(oid) => item[MERGE_COMMIT_KEY] = json!(oid),
+                None => missing_merge += 1,
+            }
         }
     }
-    Ok((wanted.whole_count && unread).then(|| WHOLE_COUNT_UNREAD.to_owned()))
+    let mut notes = Vec::new();
+    if unread {
+        notes.push(WHOLE_COUNT_UNREAD.to_owned());
+    }
+    if missing_base > 0 {
+        notes.push(format!(
+            "baseRef unread for {missing_base} pull request(s)."
+        ));
+    }
+    if missing_merge > 0 {
+        notes.push(format!(
+            "mergeCommitSha unread for {missing_merge} merged pull request(s)."
+        ));
+    }
+    Ok((!notes.is_empty()).then(|| notes.join(" ")))
 }
 
 /// The answered nodes, by id.
-fn nodes_of(data: Option<&Value>) -> HashMap<String, Value> {
-    data.and_then(|data| data.get("nodes"))
-        .and_then(Value::as_array)
+fn nodes_of(mut data: Option<Value>) -> HashMap<String, Value> {
+    let Some(Value::Array(nodes)) = data
+        .as_mut()
+        .and_then(|d| d.get_mut("nodes"))
+        .map(Value::take)
+    else {
+        return HashMap::new();
+    };
+    nodes
         .into_iter()
-        .flatten()
-        .filter_map(|node| Some((node.get("id")?.as_str()?.to_owned(), node.clone())))
+        .filter_map(|node| Some((node.get("id")?.as_str()?.to_owned(), node)))
         .collect()
 }

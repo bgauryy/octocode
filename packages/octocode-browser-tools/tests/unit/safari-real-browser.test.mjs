@@ -1,5 +1,5 @@
 // Live Safari through the macOS safaridriver. Opens a visible Safari window, so it only runs on request:
-// OCTOCODE_TEST_SAFARI=1 (also needs `safaridriver --enable` once, or Safari > Develop > Allow Remote Automation).
+// OCTOCODE_TEST_SAFARI=1 (also needs `safaridriver --enable` once, or Safari > Develop > Developer Settings > Allow Remote Automation).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

@@ -8,7 +8,6 @@
     { "file": "packages/octocode-graph/skills/octocode-graph/references/build-pipeline.md", "token": "files[].metrics", "reason": "Field of the graph-view data.json model." },
     { "file": "packages/octocode-graph/skills/octocode-graph/references/modeling.md", "token": "meta.summary", "reason": "Field of the graph-view data.json model." },
     { "file": "docs/OCTOCODE_GRAPH.md", "token": "next.query", "reason": "Saved-graph query continuation owned by packages/octocode-graph/src/runtime/paging/index.ts, not the native tool contract." },
-    { "file": "packages/octocode-graph/README.md", "token": "next.query", "reason": "Saved-graph query continuation owned by packages/octocode-graph/src/runtime/paging/index.ts, not the native tool contract." },
     { "file": "packages/octocode-graph/skills/octocode-graph/SKILL.md", "token": "next.query", "reason": "Saved-graph query continuation owned by packages/octocode-graph/src/runtime/paging/index.ts, not the native tool contract." },
     { "file": "packages/octocode-graph/skills/octocode-graph/references/query.md", "token": "next.query", "reason": "Saved-graph query continuation owned by packages/octocode-graph/src/runtime/paging/index.ts, not the native tool contract." },
     { "file": "packages/octocode-graph/skills/octocode-graph/references/query-search.md", "token": "next.query", "reason": "Saved-graph query continuation owned by packages/octocode-graph/src/runtime/paging/index.ts, not the native tool contract." },
@@ -19,8 +18,8 @@
     { "file": "skills/octocode-scraping/SKILL.md", "token": "next.route", "reason": "Field of the scraping fetch script output (scripts/fetch.mjs)." },
     { "file": "skills/octocode-scraping/README.md", "token": "next.route", "reason": "Field of the scraping fetch script output (scripts/fetch.mjs)." },
     { "file": "packages/octocode-graph/skills/octocode-graph/README.md", "token": "next.query", "reason": "Saved-graph query continuation owned by packages/octocode-graph/src/runtime/paging/index.ts, not the native tool contract." },
-    { "file": "skills/octocode-brainstorming/references/search-api-vendors.md", "token": "usage.credits", "reason": "Field of the Tavily search API response, not an Octocode field." },
-    { "file": "skills/octocode-brainstorming/references/search-api-vendors.md", "token": "contents.text", "reason": "Request option of the Exa search API, not an Octocode field." },
-    { "file": "skills/octocode-brainstorming/references/search-api-vendors.md", "token": "contents.summary", "reason": "Request option of the Exa search API, not an Octocode field." }
+    { "file": "skills/common/references/search-api-vendors.md", "token": "usage.credits", "reason": "Field of the Tavily search API response, not an Octocode field." },
+    { "file": "skills/common/references/search-api-vendors.md", "token": "contents.text", "reason": "Request option of the Exa search API, not an Octocode field." },
+    { "file": "skills/common/references/search-api-vendors.md", "token": "contents.summary", "reason": "Request option of the Exa search API, not an Octocode field." }
   ]
 }

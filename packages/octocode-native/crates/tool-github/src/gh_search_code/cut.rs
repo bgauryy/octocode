@@ -10,7 +10,7 @@ use super::lines::{FileHits, Window};
 use std::ops::Range;
 
 /// The hits of a file a cut row lists, by index into its hit lines in
-/// source order ([`Cut::lists`]).
+/// source order ([`HitRuns::segments`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Cut {
     pub(super) start: usize,
@@ -66,12 +66,67 @@ impl Unlisted {
 pub(super) const MAX_RANGES: usize =
     octocode_runtime_base::contracts::query_limits::gh_get_file_content::RANGES_MAX_ITEMS;
 
-/// Whether each hit of `matched` holds every keyword: none of `partial`.
-pub(super) fn holds_every(matched: &[u32], partial: &[u32]) -> Vec<bool> {
-    matched
-        .iter()
-        .map(|hit| partial.binary_search(hit).is_err())
-        .collect()
+/// Runs of adjacent hits containing every keyword. Build once per file,
+/// then intersect or join one interval per candidate instead of rescanning
+/// the full hit list. A uniform ranking needs no index.
+pub(super) struct HitRuns(Vec<Range<usize>>);
+
+impl HitRuns {
+    pub(super) fn new(matched: &[u32], partial: &[u32]) -> Self {
+        let mut runs: Vec<Range<usize>> = Vec::new();
+        if !partial.is_empty() && partial.len() != matched.len() {
+            for (at, line) in matched.iter().enumerate() {
+                if partial.binary_search(line).is_ok() {
+                    continue;
+                }
+                match runs.last_mut() {
+                    Some(last) if last.end == at => last.end += 1,
+                    _ => runs.push(at..at + 1),
+                }
+            }
+        }
+        Self(runs)
+    }
+
+    /// Sorted, disjoint hit ranges. When pricing, more than MAX_RANGES
+    /// interior gaps disqualify a cut before allocating all its segments.
+    pub(super) fn segments(&self, cut: Cut) -> Option<Vec<Range<usize>>> {
+        let inside = cut.start..cut.end;
+        let runs = &self.0;
+        Some(match cut.keep {
+            Keep::Run => std::iter::once(inside).collect(),
+            Keep::Every => {
+                let first = runs.partition_point(|run| run.end <= cut.start);
+                let end = runs.partition_point(|run| run.start < cut.end);
+                if end - first > MAX_RANGES + 1 {
+                    return None;
+                }
+                runs[first..end]
+                    .iter()
+                    .map(|run| run.start.max(cut.start)..run.end.min(cut.end))
+                    .collect()
+            }
+            Keep::EveryAnd => {
+                // Adjacent runs also coalesce with the new interval.
+                let first = runs.partition_point(|run| run.end < cut.start);
+                let end = runs.partition_point(|run| run.start <= cut.end);
+                if first + (runs.len() - end) > MAX_RANGES {
+                    return None;
+                }
+                let mut joined = inside;
+                if first < end {
+                    joined.start = joined.start.min(runs[first].start);
+                    joined.end = joined.end.max(runs[end - 1].end);
+                }
+                runs[..first]
+                    .iter()
+                    .cloned()
+                    .chain(std::iter::once(joined))
+                    .chain(runs[end..].iter().cloned())
+                    .collect()
+            }
+        })
+    }
 }
 
 /// A file's hits in the order its cuts list them ([`Ranked::cut`]).
@@ -90,9 +145,17 @@ impl<'a> Ranked<'a> {
     /// `matched` (ascending) of which `partial` hold only some keywords,
     /// anchored on `best`.
     pub(super) fn new(matched: &'a [u32], partial: &[u32], best: u32) -> Self {
-        let flags = holds_every(matched, partial);
+        if partial.is_empty() || partial.len() == matched.len() {
+            return Self {
+                matched,
+                best,
+                every: Vec::new(),
+                some: Vec::new(),
+                every_lines: Vec::new(),
+            };
+        }
         let (every, some): (Vec<usize>, Vec<usize>) =
-            (0..matched.len()).partition(|&hit| flags[hit]);
+            (0..matched.len()).partition(|&hit| partial.binary_search(&matched[hit]).is_err());
         let split = !every.is_empty() && !some.is_empty();
         let (every, some) = if split {
             (every, some)
@@ -157,42 +220,13 @@ impl Cut {
     pub(super) fn around(matched: &[u32], best: u32, count: usize) -> Self {
         let total = matched.len();
         let count = count.clamp(1, total.max(1));
-        let anchor = matched.iter().position(|&hit| hit == best).unwrap_or(0);
+        let anchor = matched.binary_search(&best).unwrap_or(0);
         let start = if anchor < count {
             0
         } else {
             anchor.min(total.saturating_sub(count))
         };
         Self::run(start, (start + count).min(total))
-    }
-
-    /// Whether the cut lists hit `hit`; `every` says which hits hold every
-    /// keyword ([`holds_every`]).
-    pub(super) fn lists(self, hit: usize, every: &[bool]) -> bool {
-        let inside = (self.start..self.end).contains(&hit);
-        match self.keep {
-            Keep::Run => inside,
-            Keep::Every => inside && every[hit],
-            Keep::EveryAnd => inside || every[hit],
-        }
-    }
-
-    /// The runs of consecutive hits the cut lists, in order, of a file of
-    /// `every.len()` hits.
-    pub(super) fn segments(self, every: &[bool]) -> Vec<Range<usize>> {
-        let total = every.len();
-        let scope = match self.keep {
-            Keep::Run | Keep::Every => self.start.min(total)..self.end.min(total),
-            Keep::EveryAnd => 0..total,
-        };
-        let mut segments: Vec<Range<usize>> = Vec::new();
-        for hit in scope.filter(|&hit| self.lists(hit, every)) {
-            match segments.last_mut() {
-                Some(last) if last.end == hit => last.end = hit + 1,
-                _ => segments.push(hit..hit + 1),
-            }
-        }
-        segments
     }
 
     /// Whether the segments hold every one of `total` hits: the row is
@@ -291,8 +325,7 @@ impl Cut {
         };
         let super::lines::Subsets { partial, windowed } = subsets.as_ref();
         let count = u32::try_from(*line_count).unwrap_or(u32::MAX);
-        let every = holds_every(matched, partial);
-        let segments = self.segments(&every);
+        let segments = HitRuns::new(matched, partial).segments(self)?;
         if segments.is_empty() || Self::whole(&segments, matched.len()) {
             return None;
         }

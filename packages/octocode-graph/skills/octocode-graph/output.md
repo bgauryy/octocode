@@ -21,6 +21,6 @@ Report the coverage gaps that limit a reported claim, beside that claim. `render
 
 ## Viewer delivery
 
-For a file delivery, return the result directory or, after the build finishes, export a standalone page with the package CLI, `octocode-graph html <saved-run> <new.html>`. The page embeds the saved events, graph evidence, renderer and query engine; new AST and language-server requests need a live viewer. For live queries and chat, share the URL printed by `octocode-graph serve`. Use `--replay <result-dir>` to revisit a saved run.
+For file delivery return the result directory. For requested or accepted HTML, wait for the build to finish and export a standalone page with the package CLI, `octocode-graph html <saved-run> <new.html>`. The page embeds the saved events, graph evidence, renderer and query engine; new AST and language-server requests need a live viewer. For live queries and chat, share the URL printed by `octocode-graph serve`. Use `--replay <result-dir>` to revisit a saved run.
 
 The saved graph’s `bindingScope` coverage field distinguishes a shared repository snapshot from `partitioned` fallback. The latter also states `isPartial` and `bindingScopePartitioned`. `exportPartitions` groups delivery work and does not imply separate binding scopes.

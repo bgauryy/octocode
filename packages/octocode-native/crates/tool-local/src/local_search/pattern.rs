@@ -52,6 +52,24 @@ pub(super) fn check_expression(query: &LocalSearchQuery, pattern: &str) -> Resul
     Err(error)
 }
 
+/// A path that does not exist beside a pattern that is no regex: a shell
+/// splits an unquoted pattern at its spaces (`rg (a b src`), leaving a broken
+/// regex and the rest of it as the path. The hint says to quote the pattern.
+pub(super) fn quoting_hint(query: &LocalSearchQuery, mut error: ToolError) -> ToolError {
+    if error.code == ErrorCode::NotFound
+        && local_search_query::patterns(query)
+            .0
+            .iter()
+            .any(|term| check_expression(query, term.as_str()).is_err())
+    {
+        error.hints.push(UNQUOTED_PATTERN_HINT.to_owned());
+    }
+    error
+}
+
+/// The pattern does not compile and the path does not exist.
+pub(super) const UNQUOTED_PATTERN_HINT: &str = "The pattern is not a valid regex and the path does not exist: if the pattern holds a space or a shell character, quote it (rg 'a b' PATH), or add -F for literal text.";
+
 /// The pattern is valid for PCRE2 only (a look-around, a backreference).
 pub(super) const NEEDS_PCRE2_HINT: &str = "The pattern uses a feature only the PCRE2 engine has (the error names it): add -P and keep the pattern unchanged.";
 

@@ -4,9 +4,11 @@
 //! [`Evaluator`]; neither keeps its own provider client, retry loop or
 //! accounting. Each evaluation reads the provider with its own request budget;
 //! identical evaluations inside one request share one provider request
-//! ([`shared`]), and nothing outlives the request.
+//! ([`shared`]); a later call with the same exact request reuses the finished
+//! answer, disclosed and unbilled ([`reuse`]).
 pub(crate) mod batch;
 pub mod cap;
+pub mod reuse;
 pub mod shared;
 pub mod stats;
 #[cfg(test)]
@@ -152,6 +154,10 @@ pub struct Judged {
     /// Provider request identifiers received across the evaluation's HTTP responses.
     #[serde(skip)]
     pub request_ids: Vec<String>,
+    /// How long ago the identical evaluation this answer was reused from
+    /// was made ([`reuse`]); `None` for an answer the provider just gave.
+    #[serde(skip)]
+    pub reused_after: Option<Duration>,
 }
 
 /// A long-context retry of a refused evaluation.
@@ -210,6 +216,8 @@ pub struct Evaluator {
     pub max_concurrency: usize,
     /// Optional persistent store file for learned provider window bounds.
     pub(crate) windows_store: Option<std::path::PathBuf>,
+    /// Finished evaluations kept across calls ([`reuse`]); clones share them.
+    pub(crate) reuse: std::sync::Arc<reuse::Reuse>,
 }
 
 impl Evaluator {
@@ -231,6 +239,7 @@ impl Evaluator {
             retries,
             max_concurrency,
             windows_store: None,
+            reuse: std::sync::Arc::default(),
         }
     }
 

@@ -41,6 +41,7 @@ test('tokens, depth and --tests parse anywhere after the op', () => {
   assert.equal(parseArgs(['a', '--weak']).weak, true);
   assert.equal(parseArgs(['--depth=all']).depth, Infinity);
   assert.equal(runQuery(D, 'impact b/util.mjs depth 0').ok, false);
+  assert.equal(runQuery(D, 'impact b/util.mjs depth all').summary, runQuery(D, 'impact b/util.mjs').summary);
 });
 
 test('words: double quotes take backslash escapes, single quotes keep their text, an unclosed quote stays in its word', () => {
@@ -238,7 +239,7 @@ test('a strong-edge answer states what --weak would add, so it never contradicts
   const impactNone = runQuery(data, 'impact b.ts');
   assert.deepEqual(impactNone.rows, []);
   assert.equal(impactNone.stats.weakAdds, 1);
-  assert.match(impactNone.summary, /nothing depends on b\.ts; --weak adds 1 file/);
+  assert.match(impactNone.summary, /no dependents observed for b\.ts; --weak adds 1 file/);
   assert.match(runQuery(data, 'dependents b.ts').summary, /0 files depend on b\.ts within depth 1; --weak adds 1 file/);
   assert.match(runQuery(data, 'cycle b.ts').summary, /no dependency cycle; --weak finds it in a cycle of 2 files/);
   assert.match(runQuery(data, 'path a.ts b.ts').summary, /--weak finds one of 1 hop/);
@@ -678,3 +679,132 @@ function multiFromFixture() {
     callStats: { mode: 'both', lsp: 'off', scope: 'none' },
   };
 }
+
+test('overview ranks measured communities, with an executable next question and scope', () => {
+  const data = fixture();
+  data.coverage = {
+    isPartial: true, scopes: ['a', 'b'], partialReasons: ['selectedScopes'],
+    bindingScope: 'partitioned', workspaceExternals: [{ packages: [{ name: 'external' }] }],
+  };
+  const result = runQuery(data, 'overview 1');
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.stats.files, data.files.length);
+  assert.equal(result.stats.cycles, data.metrics.stats.cycles);
+  assert.equal(result.stats.bindingScope, 'partitioned');
+  assert.match(result.summary, /1 workspace package outside/);
+  assert.equal(result.stats.communities, data.metrics.stats.communities);
+  assert.equal(result.rows.length, 1);
+  assert.equal(result.scope.isPartial, true);
+  assert.deepEqual(result.scope.scopes, ['a', 'b']);
+  const [lead] = result.rows;
+  assert.ok(!('members' in lead));
+  const expanded = runQuery(data, lead.query);
+  assert.equal(expanded.op, 'community');
+  assert.equal(expanded.rows.length, lead.size);
+  assert.equal(expanded.rows[0].id, lead.id);
+  assert.match(formatResult(result), /community \d+/);
+  assert.deepEqual(ids(runQuery(data, 'overview all')), runQuery(data, 'overview all').nodes);
+  for (const bad of ['0', '1.5', 'no', '2 extra', '--tests', '--runtime', '--weak', '--imports']) {
+    assert.equal(runQuery(data, `overview ${bad}`).ok, false, bad);
+  }
+});
+
+test('overview distinguishes absent measurements from measured zero', () => {
+  const result = runQuery({ files: D.files }, 'overview');
+  assert.equal(result.ok, true);
+  assert.equal(result.stats.cycles, null);
+  assert.equal(result.stats.calls, null);
+  assert.match(result.summary, /unavailable/);
+  assert.match(result.summary, /search/);
+});
+
+test('overview all pages every lead once without expanding member lists', () => {
+  const data = fixture();
+  data.metrics.communities = Array.from({ length: 28 }, (_, id) => {
+    const members = [`file-${id}-b`, `file-${id}-a`];
+    for (const name of members) data.files.push({ ...file(name, 'sample'), metrics: { pagerank: 1, community: id } });
+    return { id, label: `Group ${id}`, members, size: members.length };
+  });
+  const first = runQuery(data, 'overview all --tokens 512');
+  assert.ok(first.next?.query);
+  const seen = [];
+  for (let page = first; page; page = page.next?.query ? runQuery(data, page.next.query) : null) {
+    assert.ok(page.ok, page.error);
+    seen.push(...ids(page));
+    assert.ok(seen.length <= 28);
+  }
+  assert.deepEqual(seen, data.metrics.communities.map(c => c.members[1]));
+});
+
+test('partial callers and symbol cards preserve confirmation and distinguish importers from calls', () => {
+  const d = fixture();
+  d.calls = [];
+  d.coverage = { isPartial: false, partialReasons: [] };
+  for (const op of ['callers', 'about']) {
+    const r = runQuery(d, `${op} a/y.mjs#run`);
+    assert.equal(r.scope.isPartial, false);
+    assert.equal(r.isPartial, true);
+    assert.deepEqual(r.partialReasons, ['callersNotProbed']);
+    assert.doesNotMatch(r.summary, /see warnings/);
+    assert.equal(r.next.confirm.tool, 'lspSearch');
+    if (op === 'about') assert.equal(r.next.read.tool, 'localFetch');
+    assert.equal(r.next.query, undefined);
+    assert.match(formatResult(r), /importers.*dependents/);
+    const leads = runQuery(d, r.next.importers);
+    assert.equal(leads.ok, true, leads.error);
+    assert.deepEqual(ids(leads), ['a/x.mjs']);
+    assert.equal(r.rows.some(row => row.role === 'caller'), false);
+  }
+  const withTests = runQuery(d, 'callers a/x.mjs#main --tests');
+  assert.deepEqual(ids(runQuery(d, withTests.next.importers)), ['a/x.test.mjs']);
+  assert.equal(runQuery(fixture(), 'callers a/y.mjs#run').next.importers, undefined);
+  const all = fixture();
+  all.callStats = { scope: 'all callable declarations', lsp: 'ok' };
+  const card = runQuery(all, 'about a/x.mjs#main');
+  assert.equal(card.isPartial, undefined);
+  assert.equal(card.next.importers, undefined);
+});
+
+test('saved query evidence separates an incomplete probe from a live follow-up',()=>{
+  const d=fixture();
+  d.callStats={lsp:'ok',scope:'all callable declarations',unanswered:[{reasons:['timeout']}]};
+  const r=runQuery(d,'about a/y.mjs#run');
+  assert.equal(r.isPartial,true);
+  assert.match(r.summary,/timeout/);
+  assert.match(formatResult(r),/current source/);
+  assert.equal(r.next.confirm.tool,'lspSearch');
+  const path=runQuery(d,'region a/x.mjs b/util.mjs');
+  assert.match(path.next.countercheck,/--avoid/);
+  const blocked=runQuery(d,path.next.countercheck);
+  assert.equal(blocked.ok,true,blocked.error);
+  assert.equal(blocked.rows.length,0);
+});
+
+test('symbol regions return a shortest call chain with per-hop evidence, keeping alternatives', () => {
+  const d = fixture();
+  d.calls.push(
+    call('a/x.mjs#main', 'a/z.mjs#go', { lines: [32] }),
+    call('b/p.mjs#start', 'c/util.mjs#start', { lines: [49] })
+  );
+  const r = runQuery(d, 'region a/x.mjs#main c/util.mjs#start');
+  assert.equal(r.stats.shortest, 3);
+  assert.equal(r.rows.length, 5);
+  const hops = r.rows.filter(x => x.nextCall).map(x => x.nextCall);
+  assert.equal(hops.length, 3);
+  assert.equal(hops[0].source, 'a/x.mjs#main');
+  for (let i = 0; i < 2; i++) assert.equal(hops[i].target, hops[i + 1].source);
+  assert.equal(hops[2].target, 'c/util.mjs#start');
+  assert.deepEqual(hops[2].lines, [49]);
+  assert.match(formatResult(r), /c\/util.mjs#start.*49/);
+});
+
+test('a known isolated callable reports a missing route without fabricating a call', () => {
+  const r = runQuery(fixture(), 'region a/x.mjs#main c/util.mjs#start');
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(r.rows, []);
+  assert.match(r.summary, /no modeled route/);
+  assert.equal(
+    runQuery(fixture(), 'region a/x.mjs#main c/util.mjs#unknown').ok,
+    false
+  );
+});

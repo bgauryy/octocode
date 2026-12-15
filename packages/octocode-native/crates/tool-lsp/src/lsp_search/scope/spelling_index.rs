@@ -177,6 +177,19 @@ fn read_window(
 static IN_FLIGHT: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
 /// Whether a build of entries after an answer is under way: one at a time.
 static BUILDING: AtomicBool = AtomicBool::new(false);
+#[cfg(not(test))]
+const DEFAULT_BACKGROUND_BUILD: bool = true;
+#[cfg(test)]
+const DEFAULT_BACKGROUND_BUILD: bool = false;
+
+/// Whether [`build_after_answer`] may spawn its background worker: enabled in
+/// production, and off by default in unit tests unless a test holds
+/// `tests::BackgroundBuildScope` so sibling tests keep deterministic read
+/// counts.
+static BACKGROUND_BUILD_ENABLED: AtomicBool = AtomicBool::new(DEFAULT_BACKGROUND_BUILD);
+
+#[cfg(test)]
+static BUILD_EVENTS: (Mutex<(u64, u64)>, Condvar) = (Mutex::new((0, 0)), Condvar::new());
 
 fn in_flight_count() -> std::sync::MutexGuard<'static, usize> {
     IN_FLIGHT
@@ -212,9 +225,10 @@ pub(in crate::lsp_search) fn in_flight() -> InFlight {
 /// today; an entry is kept only for a settled file, as
 /// [`WordSearch::file_spells`] keeps one.
 pub(super) fn build_after_answer(files: Arc<[PathBuf]>) {
-    if cfg!(test) || BUILDING.swap(true, Ordering::AcqRel) {
+    if !BACKGROUND_BUILD_ENABLED.load(Ordering::Acquire) || BUILDING.swap(true, Ordering::AcqRel) {
         return;
     }
+    let caller_clock = octocode_engine::stamp::settle_clock();
     let spawned = std::thread::Builder::new()
         .name("octocode-lsp-spelling".into())
         .spawn(move || {
@@ -222,19 +236,37 @@ pub(super) fn build_after_answer(files: Arc<[PathBuf]>) {
             impl Drop for Done {
                 fn drop(&mut self) {
                     BUILDING.store(false, Ordering::Release);
+                    #[cfg(test)]
+                    {
+                        let mut events = BUILD_EVENTS
+                            .0
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        events.1 += 1;
+                        BUILD_EVENTS.1.notify_all();
+                    }
                 }
             }
             let _done = Done;
             {
                 let mut count = in_flight_count();
                 while *count > 0 {
+                    #[cfg(test)]
+                    {
+                        let mut events = BUILD_EVENTS
+                            .0
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        events.0 += 1;
+                        BUILD_EVENTS.1.notify_all();
+                    }
                     count = IN_FLIGHT
                         .1
                         .wait(count)
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                 }
             }
-            let clock = octocode_engine::stamp::settle_clock();
+            let clock = octocode_engine::stamp::settle_clock().max(caller_clock);
             for file in files.iter() {
                 if *in_flight_count() > 0 {
                     return;

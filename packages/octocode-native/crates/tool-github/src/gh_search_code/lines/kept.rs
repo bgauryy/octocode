@@ -1,6 +1,8 @@
 //! Scans kept by what they read: a repeated search whose files a saved answer
 //! served lists them as scanned before ([`SCANNED`]).
-use super::{FileHits, Terms, Window, scan_terms};
+#[cfg(test)]
+use super::Window;
+use super::{FileHits, Listing, SharedHits, scan_terms};
 use octocode_runtime_base::security::scan::ContentScan;
 
 /// Blobs as scanned, by everything the scan reads: the bytes (by digest),
@@ -8,7 +10,7 @@ use octocode_runtime_base::security::scan::ContentScan;
 /// limits. A repeated search whose files a saved answer served lists them
 /// as scanned before, not sealed and outlined again. Only the process's own
 /// scanner's work is kept.
-static SCANNED: octocode_tools_shared::page_memo::PageMemo<FileHits> =
+static SCANNED: octocode_tools_shared::page_memo::PageMemo<SharedHits> =
     octocode_tools_shared::page_memo::PageMemo::reusable();
 
 /// Where [`SCANNED`] keeps a scan: its key and the scanner limits it was
@@ -24,12 +26,16 @@ impl KeptKey {
     pub(super) fn of(
         bytes: &[u8],
         path: &str,
-        terms: Terms<'_>,
-        goal: &str,
-        window: Window,
+        listing: &Listing<'_>,
         security: &impl ContentScan,
     ) -> Option<Self> {
         let scanner = security.kept()?;
+        let Listing {
+            terms,
+            goal,
+            window,
+            ..
+        } = *listing;
         Some(Self {
             key: format!(
                 "{}\n{path}\n{:?}\n{:?}\n{goal}\n{}:{}",
@@ -44,8 +50,8 @@ impl KeptKey {
     }
 
     /// The kept scan, when the same blob was scanned the same way.
-    pub(super) fn kept(&self) -> Option<FileHits> {
-        SCANNED.get(&self.key, &self.policy, Clone::clone)
+    pub(super) fn kept(&self) -> Option<SharedHits> {
+        SCANNED.get(&self.key, &self.policy, SharedHits::clone)
     }
 }
 
@@ -59,29 +65,24 @@ pub(super) fn scan_kept(
     goal: &str,
     window: Window,
     security: &impl ContentScan,
-) -> FileHits {
-    let terms = Terms {
-        all: keywords,
-        any: &[],
-    };
-    let key = KeptKey::of(bytes, path, terms, goal, window, security);
+) -> SharedHits {
+    let listing = Listing::new(keywords, &[], goal, window);
+    let key = KeptKey::of(bytes, path, &listing, security);
     if let Some(hits) = key.as_ref().and_then(KeptKey::kept) {
         return hits;
     }
-    scan_keeping(bytes, path, terms, goal, window, security, key)
+    scan_keeping(bytes, path, &listing, security, key)
 }
 
 /// [`scan_terms`], kept under `key` ([`KeptKey::of`]) when it has one.
 pub(super) fn scan_keeping(
     bytes: &[u8],
     path: &str,
-    terms: Terms<'_>,
-    goal: &str,
-    window: Window,
+    listing: &Listing<'_>,
     security: &impl ContentScan,
     key: Option<KeptKey>,
-) -> FileHits {
-    let hits = scan_terms(bytes, path, terms, goal, window, security);
+) -> SharedHits {
+    let hits = SharedHits::new(scan_terms(bytes, path, listing, security));
     let Some(KeptKey { key, policy }) = key else {
         return hits;
     };
@@ -91,26 +92,33 @@ pub(super) fn scan_keeping(
     {
         return hits;
     }
-    let weight = match &hits {
-        FileHits::Lines {
-            lines,
-            subsets,
-            declared,
-            ..
-        } => {
-            lines.iter().map(String::len).sum::<usize>()
-                + std::mem::size_of_val(subsets.partial.as_slice())
-                + std::mem::size_of_val(subsets.windowed.as_slice())
-                + declared
-                    .iter()
-                    .map(|declared| {
-                        std::mem::size_of_val(declared) + declared.kind.len() + declared.name.len()
-                    })
-                    .sum::<usize>()
-                + 64
-        }
-        _ => 64,
-    };
-    SCANNED.put(key, policy, weight, hits.clone());
+    SCANNED.put(key, policy, retained_bytes(&hits), SharedHits::clone(&hits));
     hits
+}
+
+/// The cached scan owns the buffers as well as their text. In particular a
+/// file with many short hits spends more on line headers than on the text.
+pub(super) fn retained_bytes(hits: &FileHits) -> usize {
+    let base = std::mem::size_of::<FileHits>() + 2 * std::mem::size_of::<usize>();
+    let FileHits::Lines {
+        lines,
+        matched,
+        subsets,
+        declared,
+        ..
+    } = hits
+    else {
+        return base;
+    };
+    base + lines.capacity() * std::mem::size_of::<String>()
+        + lines.iter().map(String::capacity).sum::<usize>()
+        + matched.capacity() * std::mem::size_of::<u32>()
+        + std::mem::size_of_val(subsets.as_ref())
+        + subsets.partial.capacity() * std::mem::size_of::<u32>()
+        + subsets.windowed.capacity() * std::mem::size_of::<super::Windowed>()
+        + declared.capacity() * std::mem::size_of::<super::Declared>()
+        + declared
+            .iter()
+            .map(|declared| declared.kind.capacity() + declared.name.capacity())
+            .sum::<usize>()
 }

@@ -120,9 +120,9 @@ fn the_server_key_covers_the_build_the_workspace_and_the_process_environment() {
     );
 }
 
-/// A process's sandbox is part of its process identity, so of its server's
-/// key: a sandboxed client and an unsandboxed one never share a server, and
-/// one sandbox keeps one server.
+/// Identifiable sandboxes are part of process identity, so of the server key;
+/// unidentifiable sandboxes (Seatbelt, `NoNewPrivs`) bypass warm servers in
+/// `client.rs` and emit no server-splitting key of their own.
 #[test]
 fn the_sandbox_keys_the_server() {
     let env: BTreeMap<String, String> = [("HOME".to_owned(), "/home/a".to_owned())].into();
@@ -133,14 +133,32 @@ fn the_sandbox_keys_the_server() {
             &process_identity_in(&env, sandbox),
         )
     };
-    assert_eq!(key("seatbelt=1"), key("seatbelt=1"));
-    assert_ne!(key("seatbelt=1"), key("seatbelt=0"));
+    assert_eq!(key("seatbelt=0"), key("seatbelt=0"));
+    assert_ne!(key("seatbelt=0"), key(""));
     assert_ne!(key("mounts=mnt:[1]"), key("mounts=mnt:[2]"));
     assert_eq!(
         process_identity(&env),
         process_identity_in(&env, super::super::sandbox::current()),
         "a process keys by its own sandbox"
     );
+}
+
+#[test]
+fn seatbelt_sandbox_bypasses_warm_server_and_emits_no_dead_key() {
+    use super::super::sandbox::from_seatbelt;
+
+    let unsandboxed = from_seatbelt(0);
+    assert!(unsandboxed.identifiable, "{unsandboxed:?}");
+    assert_eq!(unsandboxed.key, "seatbelt=0");
+
+    for code in [1, -1] {
+        let confined = from_seatbelt(code);
+        assert!(!confined.identifiable, "code={code}: {confined:?}");
+        assert_eq!(
+            confined.key, "",
+            "unidentifiable Seatbelt confinement (code={code}) must not format a dead key"
+        );
+    }
 }
 
 /// Linux confinement from `/proc`: a plain host and a container's default

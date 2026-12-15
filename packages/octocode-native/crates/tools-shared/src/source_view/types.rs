@@ -8,7 +8,7 @@ mod next_calls;
 mod path_access;
 pub mod result;
 
-pub use next_calls::{FetchCall, NextCalls, ReadSource};
+pub use next_calls::{FetchCall, HITS_RANGES_PER_READ, NextCalls, ReadSource};
 pub use path_access::{NotAFile, PathAccess, PathFailure, ValidatedRead};
 pub use result::{LocalFetchResult, ReadStatus};
 

@@ -37,6 +37,8 @@ pub struct HistoryPage {
     /// ([`GitHubTransport::list_size`], or the page itself when it is one row). `None` for a search, a later page, or
     /// a provider that links no last page.
     pub list_total: Option<usize>,
+    /// Private GitHub connection position, present only on projected pages with a successor.
+    pub end_cursor: Option<String>,
 }
 #[derive(Clone, Debug)]
 pub struct PullListRequest {
@@ -140,10 +142,12 @@ impl GitHubTransport {
         probe
             .query_pairs_mut()
             .clear()
-            .extend_pairs(kept)
+            // Match both list builders exactly. The URL is part of the
+            // request key, so a filtered one-row read can answer this probe.
             .append_pair("page", "1")
-            .append_pair("per_page", "1");
-        let (items, links): (Vec<Value>, _) = self
+            .append_pair("per_page", "1")
+            .extend_pairs(kept);
+        let (items, links): (Vec<serde::de::IgnoredAny>, _) = self
             .read_json_linked(RequestSpec::get(probe), context, what)
             .await?;
         Ok(match (links.last_page, links.has_more) {
@@ -197,6 +201,7 @@ impl GitHubTransport {
                 listed: true,
                 has_more: links.has_more,
                 list_total: None,
+                end_cursor: None,
             },
             links.last_page,
         ))
@@ -278,6 +283,7 @@ impl GitHubTransport {
                     listed: true,
                     has_more: links.has_more,
                     list_total: None,
+                    end_cursor: None,
                 },
                 links.last_page,
             ))
@@ -365,6 +371,7 @@ impl GitHubTransport {
             listed: false,
             has_more: false,
             list_total: None,
+            end_cursor: None,
         })
     }
 }

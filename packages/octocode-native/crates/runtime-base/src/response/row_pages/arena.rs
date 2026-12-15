@@ -119,48 +119,6 @@ fn rebase(pointer: &str, array: &str, index: usize) -> Option<String> {
         .map(|rest| format!("{array}/{index}{rest}"))
 }
 
-/// Mark the fragments after `at` as continuing element `index` of `array`.
-/// A fragment that already continues an element inside that one (it was
-/// planned in a copy holding the element alone, at index 0) keeps its
-/// innermost marker, moved into the joined row's coordinates, so the
-/// marker's pointer names every continued level.
-pub(super) fn mark_continuations(array: &str, at: usize, index: usize, out: &mut [Planned]) {
-    for (fragment, size) in out.iter_mut().skip(at + 1) {
-        if let Some(shown) = fragment.kind.shown_mut()
-            && let Some(rebased) = rebase(shown, array, index)
-        {
-            *size = *size - text_marker_chars(shown) + text_marker_chars(&rebased);
-            *shown = rebased;
-        }
-        if let Some((nested, nested_index)) = fragment.kind.marker_mut() {
-            let before = continues_chars(nested, *nested_index);
-            let inside = nested
-                .strip_prefix(array)
-                .and_then(|rest| rest.strip_prefix("/0"))
-                .filter(|rest| rest.is_empty() || rest.starts_with('/'))
-                .map(str::to_owned);
-            match inside {
-                Some(rest) => *nested = format!("{array}/{index}{rest}"),
-                // The element itself (index 0 of the copy), or a marker
-                // outside it: the element is what continues.
-                None => {
-                    array.clone_into(nested);
-                    *nested_index = index;
-                }
-            }
-            *size = *size - before + continues_chars(nested, *nested_index);
-            continue;
-        }
-        let inner = std::mem::replace(&mut fragment.kind, FragmentKind::Whole(0));
-        fragment.kind = FragmentKind::Continues {
-            inner: Box::new(inner),
-            array: array.to_owned(),
-            index,
-        };
-        *size += continues_chars(array, index);
-    }
-}
-
 /// Mark fragment `at`, a later part that starts inside element `index` of
 /// `array`, as continuing that element, unless it already names a continued
 /// element of its own.
@@ -498,6 +456,57 @@ impl FragmentArena {
 
     pub(super) fn empty_secondary_lists(&self, row: &mut Value, pointer: &str) {
         empty_declared_siblings(row, pointer, self.collection_routes);
+    }
+
+    /// Mark the fragments after `at` whose array at `array` holds items as
+    /// continuing element `index` of `array`. A fragment whose slot at `array`
+    /// is empty split a sibling outside `array`, so it does not continue
+    /// `array[index]` and keeps its own marker (if any) for an enclosing
+    /// element. A fragment that already continues an element inside
+    /// `array[index]` (planned in a copy holding the element alone, at index 0)
+    /// keeps its innermost marker, moved into the joined row's coordinates.
+    pub(super) fn mark_continuations(
+        &self,
+        array: &str,
+        at: usize,
+        index: usize,
+        out: &mut [Planned],
+    ) {
+        for (fragment, size) in out.iter_mut().skip(at + 1) {
+            if !self.holds_items(&fragment.kind, array) {
+                continue;
+            }
+            if let Some(shown) = fragment.kind.shown_mut()
+                && let Some(rebased) = rebase(shown, array, index)
+            {
+                *size = *size - text_marker_chars(shown) + text_marker_chars(&rebased);
+                *shown = rebased;
+            }
+            if let Some((nested, nested_index)) = fragment.kind.marker_mut() {
+                let before = continues_chars(nested, *nested_index);
+                let inside = nested
+                    .strip_prefix(array)
+                    .and_then(|rest| rest.strip_prefix("/0"))
+                    .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+                    .map(str::to_owned);
+                match inside {
+                    Some(rest) => *nested = format!("{array}/{index}{rest}"),
+                    None => {
+                        array.clone_into(nested);
+                        *nested_index = index;
+                    }
+                }
+                *size = *size - before + continues_chars(nested, *nested_index);
+                continue;
+            }
+            let inner = std::mem::replace(&mut fragment.kind, FragmentKind::Whole(0));
+            fragment.kind = FragmentKind::Continues {
+                inner: Box::new(inner),
+                array: array.to_owned(),
+                index,
+            };
+            *size += continues_chars(array, index);
+        }
     }
 
     fn trailing_split(

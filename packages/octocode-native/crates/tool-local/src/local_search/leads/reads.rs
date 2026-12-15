@@ -12,24 +12,19 @@ pub(in crate::local_search) fn add_window_reads(
     row: &mut LocalSearchResult,
     context: octocode_engine::types::SearchContext,
 ) {
-    let files = row
-        .files
-        .iter()
-        .map(|file| {
-            let lines = file
-                .matches
-                .iter()
-                .flatten()
-                .filter(|hit| hit.window_start.is_some())
-                .map(|hit| {
-                    let first = hit.line.saturating_sub(context.before).max(1);
-                    (first, hit.line.saturating_add(context.after))
-                })
-                .collect::<BTreeSet<_>>();
-            (file.path.clone(), lines)
-        })
-        .filter(|(_, lines)| !lines.is_empty())
-        .collect::<Vec<_>>();
+    let files = row.files.iter().filter_map(|file| {
+        let lines = file
+            .matches
+            .iter()
+            .flatten()
+            .filter(|hit| hit.window_start.is_some())
+            .map(|hit| {
+                let first = hit.line.saturating_sub(context.before).max(1);
+                (first, hit.line.saturating_add(context.after))
+            })
+            .collect::<BTreeSet<_>>();
+        (!lines.is_empty()).then(|| (file.path.clone(), lines))
+    });
     let reads = octocode_tools_shared::leads::window_reads::window_reads(files);
     if reads.is_empty() {
         return;

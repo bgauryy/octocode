@@ -212,30 +212,6 @@ async fn a_long_listing_and_an_entry_wider_than_the_window_walk_once() {
     }
 }
 
-/// The fit lists the most rows whose page fits: a page that holds every
-/// row left is one page, else the largest that fits beside its next
-/// call, at least one.
-#[test]
-fn a_fit_lists_the_most_rows_that_fit() {
-    // Each row costs 10 chars, the page 100 more, the next call 50 more.
-    let measure =
-        |rest: usize| move |shown: usize| 100 + 10 * shown + if shown < rest { 50 } else { 0 };
-    assert_eq!(
-        super::super::listing::fit_rows(40, 40, 500, measure(40)),
-        40
-    );
-    assert_eq!(
-        super::super::listing::fit_rows(40, 40, 499, measure(40)),
-        34
-    );
-    assert_eq!(
-        super::super::listing::fit_rows(20, 100, 10_000, measure(100)),
-        20
-    );
-    assert_eq!(super::super::listing::fit_rows(5, 5, 10, measure(5)), 1);
-    assert_eq!(super::super::listing::fit_rows(0, 0, 10, measure(0)), 0);
-}
-
 /// Branches and tags page at `limit` each, interleaved: the walk lists
 /// every branch and tag once, newest tag first, and the first page states
 /// how many of each the listing holds.

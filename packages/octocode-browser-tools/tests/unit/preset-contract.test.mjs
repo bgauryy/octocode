@@ -125,7 +125,7 @@ test('the annotation table classifies every tool; read-only tools are idempotent
     }
     assert(!(annotations.readOnlyHint && annotations.destructiveHint), name);
   }
-  for (const name of ['helper', 'tabs'])
+  for (const name of ['helper', 'tabs', 'check'])
     assert.equal(annotationRules[name].kind, 'destructive', name);
   assert.equal(annotationRules.wait.kind, 'readOnly');
   assert.deepEqual(

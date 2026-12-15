@@ -1,8 +1,8 @@
 // hot [files|functions] [n|all] [--from <file>] [--heap|--cpu]: where a profile's cost lands in the graph, from the
 // SAMPLED relations `enrich` attached (profile-ingest.ts). Rows rank by self cost with their total (cost below them,
-// once per stack); `--from` keeps the runtime reach of a file (`reach <file> --runtime`): the hot code of one flow.
+// once per stack); `--from` keeps the runtime reach of a file (`reach <file> --runtime`): a file filter, without attributing samples to a specific request.
 // Cost no graph file holds is stated by reason, package and file, never dropped. Pure over data.json.
-import type { Relation } from '../relations.ts';
+import { sampledPaths, sampleGaps } from './profile-paths.ts';
 import { runtimeReach } from './bundle.ts';
 import { QueryError, type QueryIndex } from './query-index.ts';
 import {
@@ -13,8 +13,7 @@ import {
 } from './query-ops.ts';
 import { formatBytes } from './query-group.ts';
 
-type Detailed = Relation & { artifact?: string; details?: unknown };
-type Level = 'files' | 'functions';
+type Level = 'files' | 'functions' | 'paths';
 type Unit = 'us' | 'bytes';
 
 const FORMATS = { cpu: 'cpuprofile', heap: 'heapprofile' } as const;
@@ -40,13 +39,19 @@ interface Hot {
 }
 
 function parse(args: string[]) {
+  let workload: string | undefined;
   let level: Level = 'files',
     n: number | null = 20,
     from: string | null = null,
     kind: 'cpu' | 'heap' | null = null;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a === '--from') {
+    if (a === '--workload') {
+      workload = args[++i];
+      if (!workload || workload.startsWith('--'))
+        throw new QueryError('--workload needs a name');
+    } else if (a === 'paths') level = 'paths';
+    else if (a === '--from') {
       from = args[++i] ?? null;
       if (!from) throw new QueryError('--from needs a file');
     } else if (a === '--heap' || a === '--cpu')
@@ -60,7 +65,7 @@ function parse(args: string[]) {
         `hot [files|functions] [n|all] [--from <file>] [--heap|--cpu]: "${a}" is none of these`
       );
   }
-  return { level, n, from, kind };
+  return { level, n, from, kind, workload };
 }
 
 const sumInto = (into: Record<string, number>, from: unknown) => {
@@ -70,7 +75,7 @@ const sumInto = (into: Record<string, number>, from: unknown) => {
 
 /** `hot`: files or functions ranked by self cost, with total, from every profile of one kind. */
 export function hot(I: QueryIndex, q: QueryArgs): OpResult {
-  const { level, n, from, kind: asked } = parse(q.args);
+  const { level, n, from, kind: asked, workload } = parse(q.args);
   const providers = I.D.enrichment?.providers ?? [];
   const of = (k: 'cpu' | 'heap') =>
     providers.filter(p => p.format === FORMATS[k]);
@@ -79,16 +84,79 @@ export function hot(I: QueryIndex, q: QueryArgs): OpResult {
       'no profile evidence in this graph: attach a profile with `octocode-graph enrich` (formats cpuprofile, heapprofile)'
     );
   const kind = asked ?? (of('cpu').length ? 'cpu' : 'heap');
-  const profiles = of(kind);
+  const profiles = of(kind).filter(
+    p => workload === undefined || p.workload === workload
+  );
+  if (workload && !profiles.length)
+    throw new QueryError(`No matching profile for workload ${workload}`);
   if (!profiles.length)
     throw new QueryError(
       `no ${FORMATS[kind]} in this graph's evidence; ${kind === 'cpu' ? '--heap' : '--cpu'} answers from the other kind`
     );
   const unit: Unit = kind === 'cpu' ? 'us' : 'bytes';
   const artifacts = new Set(profiles.map(p => String(p.file)));
+  const gaps = sampleGaps(profiles);
+  const notice = gaps.unmatchedSamples
+    ? `${plural(gaps.unmatchedSamples, 'heap sample')} outside the allocation tree. `
+    : '';
+  if (level === 'paths') {
+    if (from)
+      throw new QueryError(
+        '--from filters file reach. Select --workload for sampled paths.'
+      );
+    const all = sampledPaths(profiles);
+    const shown = n === null ? all : all.slice(0, n);
+    const sampled = profiles.reduce((s, p) => s + Number(p.sampled), 0);
+    const mapped = profiles.reduce((s, p) => s + Number(p.mapped), 0);
+    const estimated = profiles.some(p => p.timing === 'hitCount');
+    const rows = shown.map(
+      ({ frames, self, samples, workload: labelWorkload }, i) => {
+        const leaf = frames.at(-1)!;
+        const label = frames.map(f => f.name).join(' → ');
+        return {
+          id: leaf.file ?? leaf.reason ?? 'unknown',
+          role: 'stack',
+          rank: i + 1,
+          loc: leaf.file ? { path: leaf.file, line: leaf.line ?? null } : null,
+          label,
+          frames,
+          workload: labelWorkload,
+          self,
+          samples,
+          unit,
+          share: sampled ? self / sampled : null,
+          cost: `${formatCost(self, unit)} · ${labelWorkload ?? 'unnamed'} · ${label}`,
+        };
+      }
+    );
+    return {
+      rows,
+      edges: [],
+      nodes: [
+        ...new Set(
+          shown.flatMap(p => p.frames.flatMap(f => (f.file ? [f.file] : [])))
+        ),
+      ],
+      stats: {
+        rows: all.length,
+        ...gaps,
+        profiles: profiles.length,
+        sampled,
+        samples: profiles.every(p => typeof p.samples === 'number')
+          ? profiles.reduce((s, p) => s + Number(p.samples), 0)
+          : null,
+        mapped,
+        unmapped: sampled - mapped,
+        mappedShare: sampled ? mapped / sampled : null,
+        estimated,
+        unit,
+      },
+      summary: `${notice}${shown.length} of ${all.length} sampled paths by exclusive cost, mapped leaves first. ${formatCost(mapped, unit)} mapped of ${formatCost(sampled, unit)} sampled. ${estimated ? 'Timing estimated from hit counts. ' : ''}Use hot paths all --${kind}${workload ? ` --workload ${JSON.stringify(workload)}` : ''} for every stack.`,
+    };
+  }
   const want = level === 'files' ? 'file' : 'function';
   const merged = new Map<string, Hot>();
-  for (const r of (I.D.enrichment?.relations ?? []) as Detailed[]) {
+  for (const r of I.D.enrichment?.relations ?? []) {
     if (r.relation !== 'SAMPLED' || !artifacts.has(r.artifact ?? '')) continue;
     const d = (r.details ?? {}) as Record<string, unknown>;
     if (d.level !== want) continue;
@@ -126,6 +194,7 @@ export function hot(I: QueryIndex, q: QueryArgs): OpResult {
   const shown = n === null ? all : all.slice(0, n);
 
   const stats = {
+    ...gaps,
     profiles: [...artifacts],
     unit,
     sampled: 0,
@@ -186,7 +255,7 @@ export function hot(I: QueryIndex, q: QueryArgs): OpResult {
     .map(([pkg, cost]) => `${pkg} ${fmt(cost)}`);
   const unmappedFiles = Object.keys(stats.unmappedFiles).length;
   const flow = reach
-    ? ` in \`${reach.query}\` (${plural(reach.files.size, 'file')}; ${fmt(outsideReach)} of mapped self cost lies outside it)`
+    ? ` in the modeled reach of \`${reach.query}\` (${plural(reach.files.size, 'file')}; ${fmt(outsideReach)} of mapped self cost lies outside it)`
     : '';
   const cut =
     shown.length < all.length
@@ -209,6 +278,6 @@ export function hot(I: QueryIndex, q: QueryArgs): OpResult {
         outsideReach,
       }),
     },
-    summary: `${kind === 'cpu' ? 'CPU' : 'Heap'} ${level} by self ${kind === 'cpu' ? 'time' : 'bytes'}${flow}: ${shown.length} of ${plural(all.length, level === 'files' ? 'file' : 'function')}${cut}. ${fmt(stats.sampled)} sampled from ${plural(artifacts.size, 'profile')}${stats.idle ? `, ${fmt(stats.idle)} idle` : ''}; ${fmt(stats.mapped)} (${pct(stats.mapped)?.toFixed(1) ?? '-'}% of ${kind === 'cpu' ? 'busy time' : 'bytes'}) maps to graph files; unmapped: ${reasons.join(', ') || 'none'}${packages.length ? `; packages: ${packages.join(', ')}` : ''}${unmappedFiles ? `; ${plural(unmappedFiles, 'file')} outside the graph in stats.unmappedFiles` : ''}`,
+    summary: `${notice}${kind === 'cpu' ? 'CPU' : 'Heap'} ${level} by self ${kind === 'cpu' ? 'time' : 'bytes'}${flow}: ${shown.length} of ${plural(all.length, level === 'files' ? 'file' : 'function')}${cut}. ${fmt(stats.sampled)} sampled from ${plural(artifacts.size, 'profile')}${stats.idle ? `, ${fmt(stats.idle)} idle` : ''}; ${fmt(stats.mapped)} (${pct(stats.mapped)?.toFixed(1) ?? '-'}% of ${kind === 'cpu' ? 'busy time' : 'bytes'}) maps to graph files; unmapped: ${reasons.join(', ') || 'none'}${packages.length ? `; packages: ${packages.join(', ')}` : ''}${unmappedFiles ? `; ${plural(unmappedFiles, 'file')} outside the graph in stats.unmappedFiles` : ''}`,
   };
 }

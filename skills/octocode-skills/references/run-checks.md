@@ -8,11 +8,14 @@ Load when running the structural checker on a skill or collection, or exercising
 
 ```bash
 node <this-skill>/scripts/skill-review.mjs <target> --json
+node <this-skill>/scripts/skill-review.mjs <target> --routes --sizes --json
 node <this-skill>/scripts/skill-review.mjs --collections <collection> --json
 node <this-skill>/scripts/skill-review.mjs <target> --commands --json   # also run each script's --help and check documented flags
 node <this-skill>/scripts/skill-review.mjs <target> --tells --json      # also MUST/NEVER per file and sentences repeated across files
 node <this-skill>/scripts/skill-review.mjs --self-test
 ```
+
+Use `routes` to find a shortest path from `SKILL.md` to each resource. A direct link has two entries. A null path flags an unreachable resource. A route is a lookup aid. Open only the needed guide and reuse it across steps. Run documented commands without reading their implementation.
 
 Inspect `errorCount`, `warnCount` and each skill's `findings` (`level`, `code`, `message`; `link-escapes-skill`, `skill-reference-unknown` and the tell findings add `file` and `line`): errors exit 1; warnings alone exit 0. Resolve warnings or explain them. Explicit collections may be empty; missing roots and incomplete child skills still fail. Run `--self-test` after checker changes.
 

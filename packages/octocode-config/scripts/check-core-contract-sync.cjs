@@ -4,6 +4,8 @@
 const { execFileSync } = require('node:child_process');
 const {
   cpSync,
+  existsSync,
+  symlinkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -37,6 +39,9 @@ function verifyInstall(source, root, version) {
       `Expected ${name}@${version}, installed ${actual.name}@${actual.version}.`
     );
   }
+  // The presentation module is workspace source, independent of the installed core.
+  const library = join(root, 'node_modules/@octocodeai/mcp-to-cli');
+  if (!existsSync(library)) symlinkSync(resolve(config, '../mcp-to-cli'), library, 'junction');
   // A copied entry point resolves imports inside the clean install. Running
   // the checkout's generator directly would read the workspace override.
   for (const dir of ['scripts', 'src/contracts', 'contract']) {

@@ -134,4 +134,61 @@ impl<'a> Source<'a> {
         }
         Ok(())
     }
+
+    /// Redacts `shown` together with an unshown `prefix` (ending on a line
+    /// boundary) so multi-line secrets such as PEM key blocks whose header
+    /// precedes `shown` are still hidden inside `shown`.
+    pub(super) fn redact_tail(
+        &self,
+        prefix: &str,
+        shown: &mut String,
+        path: &str,
+    ) -> Result<(), ProviderError> {
+        if prefix.is_empty() || shown.is_empty() {
+            return self.redact(shown, path);
+        }
+        let combined = format!("{prefix}{shown}");
+        let clean_combined = sanitize_provider_text(self.scan, &combined, Path::new(path))?;
+        if clean_combined == combined {
+            return Ok(());
+        }
+        let clean_prefix = sanitize_provider_text(self.scan, prefix, Path::new(path))?;
+        let clean_tail = if let Some(tail) = clean_combined.strip_prefix(&clean_prefix) {
+            tail.to_owned()
+        } else {
+            let common_chars_bytes = clean_combined
+                .char_indices()
+                .zip(clean_prefix.char_indices())
+                .take_while(|((i1, c1), (i2, c2))| i1 == i2 && c1 == c2)
+                .last()
+                .map_or(0, |((idx, ch), _)| idx + ch.len_utf8());
+            let line_anchor = clean_prefix
+                .get(..common_chars_bytes)
+                .unwrap_or_default()
+                .rfind('\n')
+                .map_or(0, |idx| idx + 1);
+            let rem_prefix_lines = clean_prefix
+                .get(line_anchor..)
+                .unwrap_or_default()
+                .split_inclusive('\n')
+                .count();
+            let combined_lines = combined.split_inclusive('\n').count();
+            let clean_lines = clean_combined.split_inclusive('\n').count();
+            let collapsed = combined_lines.saturating_sub(clean_lines);
+            let skip_lines = rem_prefix_lines.saturating_sub(collapsed);
+            clean_combined
+                .get(line_anchor..)
+                .unwrap_or_default()
+                .split_inclusive('\n')
+                .skip(skip_lines)
+                .collect::<String>()
+        };
+        if clean_tail != *shown {
+            let added = octocode_runtime_base::security::placeholders(&clean_tail)
+                .saturating_sub(octocode_runtime_base::security::placeholders(shown));
+            self.redacted.fetch_add(added.max(1), Ordering::Relaxed);
+            *shown = clean_tail;
+        }
+        Ok(())
+    }
 }

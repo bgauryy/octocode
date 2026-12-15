@@ -556,6 +556,39 @@ mod kept_answers {
         assert!(reused.get().is_some(), "the window's reuse is disclosed");
     }
 
+    /// A read the kept answer serves counts as reused; the read that went to
+    /// the registry does not.
+    #[tokio::test]
+    async fn a_read_served_from_the_kept_answer_is_counted_reused() {
+        let http = Scripted::new(vec![(200, "{\"v\":1}", &[])]);
+        let answers = KeptAnswers::new(None);
+        let reused = ReusedSince::default();
+        let stats = std::sync::Arc::new(octocode_io::stats::RequestStats::default());
+        let budget = budget().with_stats(stats.clone());
+        let read = || async {
+            let client = RegistryClient {
+                answers: Some(&answers),
+                reused: &reused,
+                ..RegistryClient::new(&http, &budget)
+            };
+            client
+                .json(
+                    octocode_contract_types::ArtifactType::Npm,
+                    url::Url::parse("https://registry.invalid/zod").unwrap(),
+                    true,
+                    None,
+                    None,
+                    JSON,
+                )
+                .await
+                .unwrap()
+        };
+        read().await;
+        assert_eq!(stats.snapshot().reused, 0);
+        read().await;
+        assert_eq!(stats.snapshot().reused, 1);
+    }
+
     /// npm's CDN serves download counts with an `Age` past their own
     /// `max-age`: no stated lifetime lets one answer again, and a validator
     /// would ask every call. A count answers within the search window
@@ -697,4 +730,30 @@ mod kept_views {
         assert_eq!(whole, Some(document()));
         assert_eq!(http.targets().len(), 2);
     }
+}
+
+#[test]
+fn rejection_detail_leaves_up_to_200_chars_intact_and_appends_ellipsis_past_200() {
+    let body_of = |msg: &str| serde_json::to_vec(&serde_json::json!({ "message": msg })).unwrap();
+
+    let short = "invalid version range";
+    assert_eq!(
+        super::rejection_detail(&body_of(short)).as_deref(),
+        Some(short)
+    );
+
+    let exact_200 = "é".repeat(200);
+    assert_eq!(exact_200.chars().count(), 200);
+    assert_eq!(
+        super::rejection_detail(&body_of(&exact_200)).as_deref(),
+        Some(exact_200.as_str()),
+        "200 chars must not carry an ellipsis"
+    );
+
+    let over_200 = format!("{}extra", "λ".repeat(200));
+    assert_eq!(over_200.chars().count(), 205);
+    let clipped = super::rejection_detail(&body_of(&over_200)).expect("detail");
+    assert_eq!(clipped.chars().count(), 201);
+    assert!(clipped.ends_with('…'), "{clipped}");
+    assert_eq!(clipped, format!("{}…", "λ".repeat(200)));
 }

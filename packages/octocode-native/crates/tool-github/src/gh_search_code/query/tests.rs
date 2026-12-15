@@ -270,3 +270,32 @@ fn an_entry_after_not_is_excluded() {
         "{search}"
     );
 }
+
+#[test]
+fn alternatives_are_stable_and_implied_searches_cost_no_extra_request() {
+    let mut query: GhSearchCodeQuery =
+        serde_json::from_str(r#"{"owner":"o","repo":"r","matchString":["foo","bar","foo"]}"#)
+            .unwrap();
+    assert_eq!(alternatives(&query), ["foo", "bar"]);
+    assert_eq!(
+        scopes(&query, Ask::First),
+        [(None, Some("foo")), (None, Some("bar"))]
+    );
+    query.keywords = serde_json::from_str(r#"["foo"]"#).unwrap();
+    assert_eq!(scopes(&query, Ask::First), [(None, None)]);
+    assert_eq!(alternatives(&query), ["foo", "bar"]);
+    query.keywords = serde_json::from_str(r#"["baz","NOT","foo"]"#).unwrap();
+    assert_eq!(scopes(&query, Ask::First).len(), 2);
+}
+
+/// The second ask of an empty single-keyword search is a different request:
+/// the search always carries qualifiers (`repo:`, `in:file`), so its terms
+/// have another order to be sent in.
+#[test]
+fn a_single_keyword_search_has_a_second_spelling() {
+    let query = parse(serde_json::json!({"owner":"o","repo":"r","keywords":["x"]}));
+    let &(extension, alternative) = scopes(&query, Ask::First).first().expect("a search");
+    let sent = scoped(&query, extension, alternative, PathAs::Folder);
+    let second = octocode_github::respelled_terms(&sent).expect("a second spelling");
+    assert_ne!(octocode_github::canonical_terms(&sent), second, "{sent}");
+}

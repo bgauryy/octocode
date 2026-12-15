@@ -4,8 +4,9 @@
 //! default branch named (a comparison also retries there).
 use crate::gh_shared::failed_read::name_missing_owner;
 use crate::gh_shared::{
-    DefaultBranchRetry, GhFailure, default_branch_retry, failure_scope, renamed_warning,
-    repository_failure, repository_not_found, unresolved_refs, with_repo,
+    DefaultBranchRetry, GhFailure, TagSpellingRetry, default_branch_retry, failure_scope,
+    renamed_warning, repository_failure, repository_not_found, tag_spelling_retry, unresolved_refs,
+    with_repo,
 };
 use octocode_contract_types::{GhGetHistoryItemQuery, GhSearchHistoryQuery};
 use octocode_github::{
@@ -62,9 +63,15 @@ pub(crate) async fn recover(
         .and_then(|(_, to)| with_repo(query, &to.0, &to.1).ok());
     let query = canonical.as_ref().unwrap_or(query);
     let mut next = recovery(error.kind, error.reason, query);
-    if missing && let Some((message, retry)) = missing_ref(provider, query, context).await {
-        let message = message.unwrap_or_else(|| error.message.to_string());
-        error.message = match retry {
+    if missing && let Some(found) = missing_ref(provider, query, context).await {
+        let mut message = found.message.unwrap_or_else(|| error.message.to_string());
+        // The same call at the version tag's other spelling leads first.
+        if let Some(spelled) = found.spelled {
+            message = spelled.message(&message);
+            let (name, lead) = spelled.lead();
+            next.get_or_insert_with(|| json!({}))[name] = lead;
+        }
+        error.message = match found.retry {
             Some(retry) => {
                 let named = retry.message(&message);
                 // A commit read's fix is a ref the refs listing names: the
@@ -97,17 +104,27 @@ pub(crate) async fn recover(
     failure
 }
 
+/// What a missing ref leaves to say: a replacing message, the version-tag
+/// spelling that exists and the default-branch retry.
+struct MissingRef {
+    message: Option<String>,
+    spelled: Option<TagSpellingRetry>,
+    retry: Option<DefaultBranchRetry>,
+}
+
 /// A history item read at a ref that is not there: a commit's `ref`, or
 /// the comparison sides GitHub's one not-found answer leaves unnamed
 /// (probed, so the message names each missing side whatever the retry).
 /// The retry, named against the default branch, sets each missing ref to
 /// it; a comparison it would turn into the default branch against itself
-/// has none. `Some(message)` replaces the provider's message.
+/// has none. `Some(message)` replaces the provider's message. The missing
+/// refs that exist under the other spelling of a version tag (`5.0.0` /
+/// `v5.0.0`) are named and led to.
 async fn missing_ref(
     provider: &GitHubProvider,
     query: &Value,
     context: &RequestContext,
-) -> Option<(Option<String>, Option<DefaultBranchRetry>)> {
+) -> Option<MissingRef> {
     let text = |name: &str| query.get(name).and_then(Value::as_str).unwrap_or_default();
     let retry = async |fields: &[&str]| {
         default_branch_retry(
@@ -120,7 +137,18 @@ async fn missing_ref(
         .await
     };
     match text("operation") {
-        "commit" => Some((None, Some(retry(&["ref"]).await?))),
+        "commit" => Some(MissingRef {
+            message: None,
+            spelled: tag_spelling_retry(
+                provider,
+                ToolId::GhGetHistoryItem,
+                query,
+                &["ref"],
+                context,
+            )
+            .await,
+            retry: retry(&["ref"]).await,
+        }),
         "compare" => {
             let (owner, repo) = (text("owner"), text("repo"));
             let sides = [("baseRef", text("baseRef")), ("headRef", text("headRef"))];
@@ -145,7 +173,14 @@ async fn missing_ref(
                 text("baseRef"),
                 text("headRef")
             );
-            Some((Some(message), retry))
+            let spelled =
+                tag_spelling_retry(provider, ToolId::GhGetHistoryItem, query, &missing, context)
+                    .await;
+            Some(MissingRef {
+                message: Some(message),
+                spelled,
+                retry,
+            })
         }
         _ => None,
     }

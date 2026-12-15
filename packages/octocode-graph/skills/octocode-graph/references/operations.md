@@ -24,6 +24,8 @@ For invocation, pagination, coverage and edge confidence, see [snapshots and row
 
 ## Native drift and impact
 
+For a body-only edit, read the matching `chunks[].native` from the two saved graphs. Use the current `path` and `graph` with the earlier `graph` as `baseline` in `graphQuery` operation `drift`. Both snapshots must still be retained at that path. Frozen copies have no reusable pin.
+
 Keep a baseline. A build keeps `keep` snapshots per scope (default 3), so raise `keep` before a long series. Both snapshots must have the same absolute source root and remain readable in the graph store; a snapshot from another checkout root is refused. Build the head at that same scope before comparing:
 
 ```sh

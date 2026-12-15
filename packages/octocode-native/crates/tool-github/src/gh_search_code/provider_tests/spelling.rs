@@ -148,3 +148,48 @@ async fn an_empty_search_with_an_exclusion_leads_to_the_one_without_it() {
     );
     assert!(!shown.contains(r#""keywords":["NOT"#), "{shown}");
 }
+
+/// A different spelling cannot authorize the token. The gap may be on
+/// the first page used only to calculate a later merged page.
+#[tokio::test]
+async fn a_provider_gap_from_sso_survives_even_when_no_items_were_visible() {
+    for (query, sends) in [
+        (json!({"owner":"a","keywords":["needle"]}), 1),
+        (json!({"owner":"a","keywords":["needle OR other"]}), 1),
+        (
+            json!({"owner":"a","matchString":["needle","other"],"page":2}),
+            2,
+        ),
+    ] {
+        let server = MockServer::builder().start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v3/search/code"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("x-github-sso", "partial-results; organizations=21955855")
+                    .set_body_json(json!({"total_count":0,"incomplete_results":false,"items":[]})),
+            )
+            .mount(&server)
+            .await;
+        let out = crate::test_support::backed::run_code(&server, query.clone())
+            .await
+            .expect("page");
+        assert_eq!(
+            out.data["coverage"]["state"], "partial",
+            "{query} {}",
+            out.data
+        );
+        assert_eq!(out.data["isPartial"], true);
+        assert!(
+            out.data["warnings"].to_string().contains("21955855"),
+            "{}",
+            out.data
+        );
+        assert!(out.data.pointer("/next/retry").is_none(), "{}", out.data);
+        assert_eq!(
+            server.received_requests().await.expect("requests").len(),
+            sends,
+            "{query}"
+        );
+    }
+}

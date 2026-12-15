@@ -12,7 +12,6 @@ use crate::cli::serve::unix::read_line_bounded;
 use crate::cli::serve::unix::surface::Surface;
 use octocode_native::runtime::RuntimeError;
 use octocode_native::runtime::error::McpResult;
-use octocode_runtime_base::config::OutputMcpResult;
 use octocode_runtime_base::id::ToolId;
 use serde_json::Value;
 use serde_json::json;
@@ -206,15 +205,14 @@ async fn answer(
         // The client's directory, which `served` read.
         let cwd = request["cwd"].as_str().map(PathBuf::from);
         let runtime = &*lease;
-        let mcp_format = runtime.config().resolved.output.mcp_result;
-        let needs_query = match surface {
-            Surface::Cli => !json_out,
-            Surface::Mcp => mcp_format == OutputMcpResult::Text,
+        let cli_mode = crate::cli::OutputMode {
+            json: json_out,
+            lean: json_out && request["lean"] == true,
         };
-        let query = if needs_query {
-            input.clone()
-        } else {
-            Value::Null
+        let query = match surface {
+            Surface::Cli if !json_out => input.clone(),
+            Surface::Cli if !cli_mode.lean => Value::Null,
+            _ => crate::cli::lean::projection_query(&tool, &input),
         };
         let admitted = match surface {
             Surface::Cli => runtime.admit(id.to_owned()),
@@ -236,15 +234,9 @@ async fn answer(
         // connections meanwhile.
         let rendered = crate::cli::mcp_server::off_reactor(move || match surface {
             Surface::Cli => ReplyFrame::Json(
-                Printed::finish(&tool, result, json_out, &query, cwd.as_deref()).to_json(),
+                Printed::finish(&tool, result, cli_mode, &query, cwd.as_deref()).to_json(),
             ),
-            // The text the in-process MCP server sends, from the same
-            // function in the session's `output.mcpResult` format; its
-            // notices stay on the server.
-            Surface::Mcp => mcp_reply(
-                crate::cli::mcp_server::reply(&tool, result, mcp_format, &query),
-                mcp_format,
-            ),
+            Surface::Mcp => mcp_reply(crate::cli::mcp_server::reply(&tool, result, &query)),
         })
         .await;
         Some(match rendered {
@@ -267,29 +259,22 @@ async fn answer(
         .flatten()
 }
 
-/// An MCP call's result as its reply line: raw JSON framing
-/// `{"mcp":{"isError":<bool>,"raw":<json>}}` under `OutputMcpResult::Json` (no
-/// string double-escaping across the socket), `{"mcp":{"text","isError"}}`
-/// under `OutputMcpResult::Text` and `OutputMcpResult::Yaml`, or `{"mcpError":{"code","message"}}` for
-/// protocol errors (cancelled, closing).
-fn mcp_reply(result: Result<McpResult, RuntimeError>, format: OutputMcpResult) -> ReplyFrame {
+/// Frame the compact JSON without double-escaping it across the socket.
+/// A cancelled or closing request keeps its MCP protocol error.
+fn mcp_reply(result: Result<McpResult, RuntimeError>) -> ReplyFrame {
     match result {
         Ok(McpResult { text, is_error }) => {
-            if format == OutputMcpResult::Json && !text.contains(['\n', '\r']) {
-                let mut raw = Vec::with_capacity(text.len() + 36);
-                raw.extend_from_slice(b"{\"");
-                raw.extend_from_slice(MCP.as_bytes());
-                raw.extend_from_slice(if is_error {
-                    b"\":{\"isError\":true,\"raw\":"
-                } else {
-                    b"\":{\"isError\":false,\"raw\":"
-                });
-                raw.extend_from_slice(text.as_bytes());
-                raw.extend_from_slice(b"}}\n");
-                ReplyFrame::RawLine(raw)
+            let mut raw = Vec::with_capacity(text.len() + 36);
+            raw.extend_from_slice(b"{\"");
+            raw.extend_from_slice(MCP.as_bytes());
+            raw.extend_from_slice(if is_error {
+                b"\":{\"isError\":true,\"raw\":"
             } else {
-                ReplyFrame::Json(json!({ MCP: { "text": text, "isError": is_error } }))
-            }
+                b"\":{\"isError\":false,\"raw\":"
+            });
+            raw.extend_from_slice(text.as_bytes());
+            raw.extend_from_slice(b"}}\n");
+            ReplyFrame::RawLine(raw)
         }
         Err(error) => {
             ReplyFrame::Json(json!({ MCP_ERROR: { "code": error.code, "message": error.message } }))

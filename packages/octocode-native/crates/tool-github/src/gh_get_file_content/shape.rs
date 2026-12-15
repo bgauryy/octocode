@@ -6,7 +6,7 @@ use octocode_contract_types::{ErrorCode, LocalFetchQuery};
 use octocode_github::ProviderError;
 use octocode_runtime_base::security::scan::ContentScan;
 use octocode_tools_shared::source_view::local_query::local_query;
-use octocode_tools_shared::source_view::{ReadStatus, process_fetched_content_with};
+use octocode_tools_shared::source_view::{ReadStatus, view::process_fetched_content_with};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -45,7 +45,9 @@ pub(super) fn shape(
     let local = local_query(query).map_err(access::decode_display)?;
     // What the row adds beside the shared read before any continuation is
     // rewritten: its repository and commit, measured.
-    let mut beside = identity_chars(query, &acquired.resolved_ref, &fetched);
+    let mut beside = fetched.window.map_or(0, |_| {
+        identity_chars(query, &acquired.resolved_ref, &fetched)
+    });
     loop {
         let (result, shared, freed) =
             shape_beside(query, &local, &acquired, &fetched, beside, security, cancel)?;
@@ -134,10 +136,10 @@ fn shape_beside(
         local_file: false,
     };
     let scan_path = Path::new(scan_name);
-    let provider_path = scan_path.file_name().map_or_else(
-        || ".".to_owned(),
-        |name| name.to_string_lossy().into_owned(),
-    );
+    let provider_path = scan_path
+        .file_name()
+        .unwrap_or_else(|| std::ffi::OsStr::new("."))
+        .to_string_lossy();
     let mut content = process_fetched_content_with(
         local,
         &acquired.bytes,
@@ -147,15 +149,30 @@ fn shape_beside(
         cancel,
         &fetched.fallback,
     );
-    let shared = published(&content);
+    let shared = fetched.window.map_or(0, |_| published(&content));
+    let status = content.status;
+    let may_shrink = content.returned_bytes == Some(0)
+        || !content.unmatched.is_empty()
+        || content.selected_match_count == Some(0);
     let match_not_found = settle_status(&mut content, query, &acquired.bytes)?;
     let missed = missed_entries(&mut content, local, match_not_found);
-    let listed = missed.as_ref().map_or(0, |missed| {
-        octocode_engine::json_size::utf16_units(&json!({ "matchNotFound": missed }))
-            .unwrap_or(0)
-            .saturating_sub(1)
-    });
-    let freed = shared.saturating_sub(published(&content) + listed);
+    // A second size pass only buys room when there is more to put on this page.
+    let freed = if (may_shrink || content.status != status)
+        && fetched.window.is_some()
+        && content
+            .pagination
+            .as_ref()
+            .is_some_and(|page| page.has_more)
+    {
+        let listed = missed.as_ref().map_or(0, |missed| {
+            octocode_engine::json_size::utf16_units(&json!({ "matchNotFound": missed }))
+                .unwrap_or(0)
+                .saturating_sub(1)
+        });
+        shared.saturating_sub(published(&content) + listed)
+    } else {
+        0
+    };
     if let Some(pointer) = super::lfs::parse(&acquired.bytes) {
         content.warnings.push(super::lfs::warning(
             &pointer,

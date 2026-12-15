@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { diffGraphs, type GraphDiff } from './diff.ts';
 import { defaults, logLine, readEvents, runPipeline } from './pipeline.ts';
 import {
+  assertRefreshableExport,
   editedSince,
   graphPath,
   readGraphFile,
@@ -19,7 +20,8 @@ import type { WorkspaceExternals } from './workspace-scope.ts';
 import type { QueryData } from './query-index.ts';
 import { refreshRun } from './refresh.ts';
 import { graphInput, lspMode } from './lib/run-options.ts';
-import { beginRun, freshOut } from './lib/run-output.ts';
+import { canonicalDir } from './registry.ts';
+import { beginRun, freshOut, runHeader } from './lib/run-output.ts';
 import { withOutLock } from './out-lock.ts';
 import { postServer, serverOf, type ServerAnswer } from './lib/served.ts';
 import type { RefreshedPayload, RunEvent, RunOptions } from './types.ts';
@@ -28,6 +30,8 @@ import type { CacheEvent } from './graph-cache.ts';
 export interface BuildOptions extends Partial<Omit<RunOptions, 'file'>> {
   /** A new result directory; default: a fresh one under ./.octocode/octocode-graph. */
   out?: string;
+  /** Reuse a previous selection for this root and add the requested scopes in a new result. */
+  extend?: string;
   /** Each event as the build writes it to events.jsonl (phases, chunks, tool calls). */
   onEvent?: (event: RunEvent) => void;
   /** Abort signal to stop scheduling new build work. */
@@ -49,6 +53,7 @@ export interface BuildSummary {
   files: number;
   imports: number;
   calls: number;
+  scopes?: string[];
   chunks?: number;
   built?: number;
   crossChunkImports?: number;
@@ -68,6 +73,29 @@ export async function buildGraph(
 ): Promise<BuildSummary> {
   const input = resolve(path);
   const { root, file } = graphInput(input);
+  if (options.extend !== undefined) {
+    const header = runHeader(options.extend);
+    const prior = header?.options;
+    if (
+      typeof header?.root !== 'string' ||
+      canonicalDir(header.root) !== canonicalDir(root) ||
+      !Array.isArray(prior?.scopes) ||
+      !prior.scopes.length
+    )
+      throw new Error(
+        '--extend requires a saved scoped build of the same project root'
+      );
+    if (!options.scopes?.length)
+      throw new Error(
+        'To extend a graph, select at least one additional source directory.'
+      );
+    options = {
+      ...options,
+      scopes: [...prior.scopes, ...options.scopes],
+      exclude: options.exclude?.length ? options.exclude : prior.exclude,
+      maxFiles: options.maxFiles ?? prior.maxFiles,
+    };
+  }
   const out = options.out ? resolve(options.out) : freshOut(input);
   const base = defaults();
   const opts: RunOptions = {
@@ -77,6 +105,8 @@ export async function buildGraph(
     whole: options.whole ?? false,
     exclude: options.exclude ?? [],
     ...(file && { file }),
+    ...(options.scopes !== undefined && { scopes: options.scopes }),
+    ...(options.maxFiles !== undefined && { maxFiles: options.maxFiles }),
   };
   options.signal?.throwIfAborted();
   beginRun(out);
@@ -103,6 +133,7 @@ export async function buildGraph(
   return {
     out,
     ms: Date.now() - t0,
+    ...(D.coverage.scopes && { scopes: D.coverage.scopes }),
     files: D.coverage.files,
     imports: D.coverage.imports,
     calls: D.coverage.calls,
@@ -248,6 +279,7 @@ export async function openFreshGraph(
   options: RefreshOptions = {}
 ): Promise<FreshGraph> {
   const opened = openGraph(path);
+  assertRefreshableExport(opened.path, opened.data);
   const out = opened.run ?? dirname(opened.path);
   const refreshed = await refreshGraph(out, options);
   const changed =

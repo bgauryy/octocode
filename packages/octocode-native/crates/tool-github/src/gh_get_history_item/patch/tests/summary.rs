@@ -55,13 +55,13 @@ fn unfinished_patch_pages_open_with_a_per_file_summary() {
         );
         row.get("fileSummary").cloned()
     };
+    // The first hunk lacks one context line despite matching the change totals.
     assert_eq!(
         summary(json!({}), Some(50)),
         Some(json_fixture(
             r#"[
-                {
-                    "src/": ["M +2 -1 2 hunks a.rs", "A +900 -0 !tooLarge b.rs"]
-                },
+                "M +2 -1 2 hunks !truncated src/a.rs",
+                "A +900 -0 !tooLarge src/b.rs",
                 "R +1 -0 1 hunk README.md <- OLD.md"
             ]"#
         ))

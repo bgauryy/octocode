@@ -111,7 +111,7 @@ fn starts_soon(marker: &std::path::Path) -> bool {
 }
 
 fn serves_lsp_lead(evidence: &serde_json::Value) -> bool {
-    evidence["results"][0]["data"]["related"]
+    evidence["data"]["related"]
         .as_array()
         .into_iter()
         .flatten()
@@ -141,10 +141,7 @@ fn lsp_search(server: &mut Server, root: &std::path::Path) {
 fn a_search_hit_starts_its_files_language_server_once_the_session_used_lsp_search() {
     let (mut server, markers, root, _workspace) = marker_server("targeted", 0);
     let evidence = search(&mut server, &root, "target");
-    assert_eq!(
-        evidence["results"][0]["data"]["files"][0]["path"], "a.ts",
-        "{evidence}"
-    );
+    assert_eq!(evidence["data"]["files"][0]["path"], "a.ts", "{evidence}");
     assert!(!serves_lsp_lead(&evidence), "{evidence}");
     assert!(
         !starts_soon(&markers.ts),
@@ -152,20 +149,14 @@ fn a_search_hit_starts_its_files_language_server_once_the_session_used_lsp_searc
     );
     lsp_search(&mut server, &root);
     let evidence = search(&mut server, &root, "target");
-    assert_eq!(
-        evidence["results"][0]["data"]["files"][0]["path"], "a.ts",
-        "{evidence}"
-    );
+    assert_eq!(evidence["data"]["files"][0]["path"], "a.ts", "{evidence}");
     started(&markers.ts);
     assert!(
         !starts_soon(&markers.py),
         "no row names a Python file, so its server stays down"
     );
     let evidence = search(&mut server, &root, "other");
-    assert_eq!(
-        evidence["results"][0]["data"]["files"][0]["path"], "b.py",
-        "{evidence}"
-    );
+    assert_eq!(evidence["data"]["files"][0]["path"], "b.py", "{evidence}");
     started(&markers.py);
     assert!(server.finish().success());
 }
@@ -175,10 +166,7 @@ fn a_search_hit_starts_its_files_language_server_once_the_session_used_lsp_searc
 fn prewarm_off_starts_no_language_server_for_a_search_hit() {
     let (mut server, markers, root, _workspace) = marker_server("off", 0);
     let evidence = search(&mut server, &root, "target");
-    assert_eq!(
-        evidence["results"][0]["data"]["files"][0]["path"], "a.ts",
-        "{evidence}"
-    );
+    assert_eq!(evidence["data"]["files"][0]["path"], "a.ts", "{evidence}");
     assert!(!starts_soon(&markers.ts), "prewarm off starts no server");
     assert!(server.finish().success());
 }

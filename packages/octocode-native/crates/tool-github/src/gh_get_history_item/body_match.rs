@@ -209,6 +209,7 @@ pub(super) fn hit_view(body: &str, needle: &Matcher, context: (usize, usize)) ->
         return None;
     }
     let mut view = String::new();
+    let mut selected = hits.into_iter().peekable();
     for (index, &(from, to)) in runs.iter().enumerate() {
         if index > 0 {
             view.push_str("--\n");
@@ -220,7 +221,7 @@ pub(super) fn hit_view(body: &str, needle: &Matcher, context: (usize, usize)) ->
             .skip(from)
         {
             use octocode_runtime_base::response::numbered::{Mark, push_row};
-            let mark = if hits.binary_search(&at).is_ok() {
+            let mark = if selected.next_if_eq(&at).is_some() {
                 Mark::Selected
             } else {
                 Mark::Context

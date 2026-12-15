@@ -9,7 +9,7 @@
 import {
   QueryError,
   evidenceOf,
-  indexOf,
+  withLoad,
   resolveFile,
   type QueryIndex,
 } from './query-index.ts';
@@ -50,8 +50,7 @@ function closures(R: QueryIndex, all = false) {
   };
 }
 
-const runtimeIndex = (I: QueryIndex) =>
-  indexOf(I.D, { tests: I.tests, load: I.load ?? 'runtime' });
+const runtimeIndex = (I: QueryIndex) => withLoad(I, I.load ?? 'runtime');
 
 function ranking(I: QueryIndex, args: string[], dir: string | null): OpResult {
   const R = runtimeIndex(I);
@@ -87,8 +86,13 @@ function ranking(I: QueryIndex, args: string[], dir: string | null): OpResult {
     rows,
     edges: [],
     nodes: rows.map(r => r.id),
-    stats: { ranked: ranked.length, shown: rows.length, load: R.load },
-    summary: `top ${rows.length} of ${ranked.length} imported files${dir ? ` under ${dir}` : ''} by cost to importers: runtime importers × ${unit} one import loads${ranked.length > rows.length ? '; `hubs all` ranks all' : ''}; \`hubs <file>\` lists what each importer takes`,
+    stats: {
+      basis: 'modeled',
+      ranked: ranked.length,
+      shown: rows.length,
+      load: R.load,
+    },
+    summary: `top ${rows.length} of ${ranked.length} imported files${dir ? ` under ${dir}` : ''} by modeled cost to importers: runtime importers × reachable ${unit}${ranked.length > rows.length ? '; `hubs all` ranks all' : ''}; \`hubs <file>\` lists what each importer takes`,
   };
 }
 
@@ -223,13 +227,14 @@ function importersOf(I: QueryIndex, file: string): OpResult {
     edges: rows.map(r => [r.id, file] as [string, string]),
     nodes: [file, ...rows.map(r => r.id)],
     stats: {
+      basis: 'modeled',
       importers: rows.length,
       closureFiles: own.files,
       closureBytes: own.bytes,
       verdicts,
       load: R.load,
     },
-    summary: `${file}: ${plural(rows.length, 'runtime importer')}, each import loads ${plural(own.files, 'file')} ${formatBytes(own.bytes)}; ${parts || 'none'}. reexports-only: the importer takes only names declared elsewhere: import them from \`direct\` and skip this file's closure`,
+    summary: `${file}: ${plural(rows.length, 'runtime importer')}, modeled reach per import ${plural(own.files, 'file')} ${formatBytes(own.bytes)}; ${parts || 'none'}. reexports-only: the importer takes only names declared elsewhere: import them from \`direct\` and skip this file's closure`,
   };
 }
 

@@ -42,10 +42,19 @@ impl Default for TmpDir {
 
 impl TmpDir {
     pub fn new() -> Self {
-        let dir = tempfile::Builder::new()
-            .prefix("octocode-test-")
-            .tempdir()
-            .expect("temp dir");
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("octocode-test-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let dir = match user_home_dir().as_deref().and_then(scratch_root_from_home) {
+            Some(base) if ensure_private_dir(&base).is_ok() => builder
+                .tempdir_in(&base)
+                .expect("temp dir under ~/.octocode/tmp/test-support"),
+            _ => builder.tempdir().expect("temp dir"),
+        };
         Self(dir.path().to_path_buf(), dir)
     }
 
@@ -64,3 +73,52 @@ impl TmpDir {
         self.0.to_string_lossy().into_owned()
     }
 }
+
+fn user_home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+    #[cfg(not(windows))]
+    let home = std::env::var_os("HOME");
+    home.filter(|value| !value.is_empty()).map(PathBuf::from)
+}
+
+/// Resolves `~/.octocode/tmp/test-support` when `home` is an existing absolute
+/// directory with no `.git` or `.jj` ancestor; returns `None` otherwise so
+/// callers fall back to [`std::env::temp_dir`].
+///
+/// Keeping scratch roots under `~/.octocode/tmp/` instead of `<repo>/.octocode/tmp/`
+/// matches `crates/github/src/budget.rs` (`~/.octocode/tmp/ratelimit/`) and
+/// `scripts/test-tmp.mjs`: `IgnoreRules` walks `canonicalize(root).ancestors()`,
+/// so any directory physically beneath `<repo>/.git` inherits `in_repository() == true`
+/// and `<repo>/.gitignore`, breaking non-repository walk and `RootedPrune` tests.
+fn scratch_root_from_home(home: &Path) -> Option<PathBuf> {
+    if !home.is_absolute() || !home.is_dir() {
+        return None;
+    }
+    if home
+        .ancestors()
+        .any(|dir| dir.join(".git").exists() || dir.join(".jj").exists())
+    {
+        return None;
+    }
+    Some(home.join(".octocode").join("tmp").join("test-support"))
+}
+
+fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(path)
+    }
+}
+
+#[cfg(test)]
+mod tests;

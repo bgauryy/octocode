@@ -228,13 +228,22 @@ impl GitHubProvider {
         request: &ContentRequest,
         resolved_ref: &str,
     ) -> Result<RequestSpec, ProviderError> {
-        let mut url = self.transport.endpoint().rest(&[
-            "repos",
-            &request.owner,
-            &request.repo,
-            "contents",
-            &request.path,
-        ])?;
+        self.contents_spec_for(&request.owner, &request.repo, &request.path, resolved_ref)
+    }
+
+    /// A batch already borrows all four fields. Build the same key without
+    /// allocating an owned ContentRequest for each cache probe and write.
+    pub(super) fn contents_spec_for(
+        &self,
+        owner: &str,
+        repo: &str,
+        path: &str,
+        resolved_ref: &str,
+    ) -> Result<RequestSpec, ProviderError> {
+        let mut url = self
+            .transport
+            .endpoint()
+            .rest(&["repos", owner, repo, "contents", path])?;
         url.query_pairs_mut().append_pair("ref", resolved_ref);
         let mut spec = RequestSpec::get(url);
         spec.headers

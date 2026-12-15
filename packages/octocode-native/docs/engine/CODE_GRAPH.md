@@ -230,6 +230,21 @@ it for the automatic window. `responseChars` can end a page sooner. `stats`,
 has a minimum of 1 and no contract maximum. `impact` uses its own impact analysis
 and does not accept edge or direction overrides.
 
+Two grammar cases use the ordinary receiver and import binders after recovering
+syntax facts (graph facts schema 47).
+
+- Rust can infer the item bound by `Some(item)` in a `match`, `if let` or
+  `while let` over a supported zero-argument collection selector. This requires
+  a typed `Vec`, `VecDeque` or `LinkedList`, including a field on a known guard
+  target. An untyped guard can use a lock on a typed `self` field, including
+  the default closure of `unwrap_or_else`. Shadowing and unknown containers
+  block that inference. Arbitrary iterators and indexed slices remain outside it.
+- Java can recover a final vararg such as `Object @Nullable ... args` when
+  the parser reports it as an error. One retry masks the marker annotation
+  without moving source offsets or extending the parse deadline. Normal
+  static import precedence and arity filtering still apply. This recovery
+  does not handle annotation arguments or choose between equal-arity overloads.
+
 An ambiguous reference returns a candidate preview and its complete total. Its
 continuation resumes after the preview, preserving the failed reference, kind,
 scope and snapshot. This applies to destination and change-seed references too.
@@ -1131,6 +1146,27 @@ budget; decoded tables, witnesses and algorithm state also consume memory.
 
 ## Evaluation
 
+The 13 December 2026 grammar check compared graph facts 46 and 47 on
+15 language cases. Caller-file recall and precision against lexical probes
+were unchanged in every case. Each unchanged build reused its snapshot.
+Only Guava and Tokio changed their linked syntax site counts.
+
+| Input | Before | After | What changed |
+|---|---:|---:|---|
+| Guava `guava/src` | 16,074 / 28,992 | 16,177 / 28,992 | Annotated varargs, including `Strings.lenientFormat`, regained normal binding. |
+| Tokio | 10,758 / 38,686 | 10,761 / 38,686 | Three fewer calls had unknown receivers, including `waiter.assign_permits`. |
+
+These are counts of bindings. The [saved graph comparison](../../../octocode-graph/docs/benchmarks.md)
+separately checks chosen links against declaration and call-site lines.
+
+The 15 rows used local clone inventory revisions, with clean source archives
+for the three clones that had tracked edits. The lodash checkout matched four
+of six caller files (0.67 recall) on both pins. The two misses still refer to
+an installed package and a runtime-computed path. The older archive below
+has a different denominator. Go retained 119 ambiguous sites across two
+test files and Scala retained two unknown receivers. The extra mixed C and
+assembly result is a real call in `fuzz/decompress_libjpeg.cc:154`.
+
 Correctness gates cover typed-fact fidelity, occurrence preservation and paging,
 unresolved-site retention, malformed evidence rejection, clean/reused equivalence
 after dependency and configuration changes, mixed-language capability reporting,
@@ -1151,7 +1187,7 @@ returns for a probe function with the files ripgrep finds calling it
 comparing it). Since 2026-11-01 the oracle drops the probe's own declaration
 sites, each case's `exclude` globs (vendored copies, amalgamations) and hits
 inside strings and comments, and names the graph's `unresolved` reason for
-every site in a missed file (`missedSites`). Latest retest: 2026-11-29,
+every site in a missed file (`missedSites`). The following table records the 2026-11-29 retest with
 frozen profiling binaries on identical verified source archives. All fifteen
 workflows and caller-page walks completed. Selected caller recall and precision
 were unchanged between these two pins; Java rejected incompatible-arity

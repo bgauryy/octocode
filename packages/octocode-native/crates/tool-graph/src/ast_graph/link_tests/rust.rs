@@ -450,3 +450,49 @@ fn a_parent_glob_binds_the_modules_the_parent_uses() {
         "{dependents}"
     );
 }
+
+#[test]
+fn grammar_recovery_rust_option_collection_receivers_follow_typed_fields() {
+    let temp = fixture(&[(
+        "lib.rs",
+        r#"
+struct Entry;
+impl Entry { fn wake(&self) {} }
+struct Other;
+impl Other { fn wake(&self) {} }
+struct State { waiting: LinkedList<Entry> }
+struct Scheduler { state: Mutex<State> }
+impl Scheduler {
+    fn tick(&self, guard: MutexGuard<'_, State>) {
+        let mut lock = Some(guard);
+        let mut state = lock.take().unwrap_or_else(|| self.state.lock());
+        match state.waiting.last() {
+            Some(entry) => entry.wake(),
+            None => {}
+        }
+    }
+}
+fn head(values: &Vec<Other>) {
+    if let Some(v) = values.first() { v.wake(); }
+}
+fn shadow(values: &Vec<Other>) {
+    if let Some(v) = values.first() { let v = unknown(); v.wake(); }
+}
+fn ambiguous(values: &Foreign<Entry>) {
+    match values.last() { Some(v) => v.wake(), None => {} }
+}
+"#,
+    )]);
+    let root = ingested(&temp);
+    let targets = |s| {
+        callees(root, s)
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| id.ends_with(".wake"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(targets("lib.rs#Scheduler.tick"), ["lib.rs#Entry.wake"]);
+    assert_eq!(targets("lib.rs#head"), ["lib.rs#Other.wake"]);
+    assert!(targets("lib.rs#shadow").is_empty());
+    assert!(targets("lib.rs#ambiguous").is_empty());
+}

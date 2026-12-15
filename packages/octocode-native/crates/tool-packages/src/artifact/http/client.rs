@@ -376,6 +376,13 @@ impl RegistryClient<'_> {
         })
     }
 
+    /// One read answered from a kept answer, nothing sent.
+    fn count_reused(&self) {
+        if let Some(stats) = self.budget.stats() {
+            stats.count_reused();
+        }
+    }
+
     /// The answer to `request`, whatever its status: a kept one when it may
     /// answer again (the origin's lifetime, a validator the origin confirmed,
     /// or, for an answer that states neither, [`SEARCH_REUSE_WINDOW`],
@@ -399,12 +406,14 @@ impl RegistryClient<'_> {
             let success = (200..300).contains(&saved.answer.status);
             match reread.reuse(&saved, now) {
                 Reuse::Pinned | Reuse::Fresh => {
+                    self.count_reused();
                     if success {
                         self.lifetime.stands(saved.fresh_for(now));
                     }
                     return Ok(Answered::kept(saved));
                 }
                 Reuse::Window => {
+                    self.count_reused();
                     self.reused.record(saved.observed_ms);
                     if success {
                         self.lifetime.stands(window_left(&saved, now));
@@ -456,6 +465,7 @@ impl RegistryClient<'_> {
             && let Some(kept) = kept
             && kept.allows_stale()
         {
+            self.count_reused();
             self.reused.record(kept.observed_ms);
             self.lifetime.stands(None);
             return Ok(Answered::kept(kept));
@@ -757,8 +767,8 @@ fn registry_error(
 }
 
 /// The reason a JSON registry error body gives (`errors[0].detail`,
-/// `error`, `message`), on one line and at most 200 chars; registry text is
-/// data, quoted as the registry wrote it.
+/// `error`, `message`), on one line and at most 200 chars (plus `…` when
+/// truncated); registry text is data, quoted as the registry wrote it.
 pub fn rejection_detail(body: &[u8]) -> Option<String> {
     let value: serde_json::Value = serde_json::from_slice(body).ok()?;
     let detail = value
@@ -767,6 +777,10 @@ pub fn rejection_detail(body: &[u8]) -> Option<String> {
         .or_else(|| value.get("message"))
         .and_then(serde_json::Value::as_str)?;
     let line = detail.split_whitespace().collect::<Vec<_>>().join(" ");
-    let clipped = line.chars().take(200).collect::<String>();
+    let mut chars = line.chars();
+    let mut clipped: String = chars.by_ref().take(200).collect();
+    if chars.next().is_some() {
+        clipped.push('…');
+    }
     (!clipped.is_empty()).then_some(clipped)
 }

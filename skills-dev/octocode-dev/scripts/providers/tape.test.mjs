@@ -158,3 +158,14 @@ test('a tape in its own process answers a caller that blocks on its commands, an
   assert.equal(asked.stdout, '502');
   assert.deepEqual((await tape.close()).missing, ['GET https://api.github.com/never-asked-by-any-test']);
 });
+
+test('offline npm download counts reach the tape and disclose a missing recording', async t => {
+  const tape = await serveTape({ tmp: store(t), mode: 'offline' });
+  const url = 'https://api.npmjs.org/downloads/point/last-week/octocode-never-recorded-a,octocode-never-recorded-b';
+  const asked = spawnSync('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code}', '--cacert', tape.env.SSL_CERT_FILE, '--noproxy', '', '-x', tape.env.HTTPS_PROXY, url], { encoding: 'utf8', timeout: 10_000 });
+  const result = await tape.close();
+  assert.equal(asked.stdout, '502');
+  assert.deepEqual(result.missing, [`GET ${url}`]);
+  assert.deepEqual(result.denied, []);
+  assert.equal(result.live, 0);
+});

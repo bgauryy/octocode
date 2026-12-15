@@ -186,7 +186,7 @@ impl FileScope {
 }
 
 /// Scanned files a patch search skipped: selected and in scope, but GitHub
-/// sent no patch (too large, or omitted past the diff budget). Binary files
+/// sent no patch or sent a truncated patch with no match in its supplied text. Binary files
 /// hold no text to search. Only REST entries (with a blob `sha`) say
 /// anything about patches. Each is `(reason, path, removed)`: a removed
 /// file's text is at the base, not the head.
@@ -200,13 +200,19 @@ pub(super) fn unsearched_files(
     };
     files
         .iter()
-        .filter(|file| {
-            !has_patch_text(file)
-                && file.get("sha").and_then(Value::as_str).is_some()
-                && scope_only.matches(file)
-        })
         .filter_map(|file| {
-            let reason = missing_patch_reason(file).filter(|r| *r != "binary")?;
+            if file.get("sha").and_then(Value::as_str).is_none() || !scope_only.matches(file) {
+                return None;
+            }
+            let reason = if has_patch_text(file) {
+                let gap = patch_gap(file)?;
+                if filter.matches(file) {
+                    return None;
+                }
+                gap
+            } else {
+                missing_patch_reason(file).filter(|r| *r != "binary")?
+            };
             let path = str_at(file, "/filename")?;
             Some((
                 reason,

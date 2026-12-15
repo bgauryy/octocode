@@ -117,8 +117,15 @@ function extractExamples() {
   return examples;
 }
 
+// The Octocode Coding Agent exports OCTOCODE_CLI for its own bundle, which is not an octocode-mcp engine.
+function cliOverride(env = process.env) {
+  const raw = env.OCTOCODE_CLI;
+  if (raw && env.OCTOCODE_CODING_AGENT && /(?:^|[\\/])coding-agent[\\/]/.test(raw)) return undefined;
+  return raw;
+}
+
 function resolveCli() {
-  let cli = process.env.OCTOCODE_CLI;
+  let cli = cliOverride();
   for (let dir = root; !cli && dirname(dir) !== dir; dir = dirname(dir)) {
     const built = join(dir, 'packages/octocode-mcp/dist/index.js');
     if (existsSync(built)) cli = built;
@@ -204,6 +211,13 @@ if (args.includes('--self-test')) {
     ['a longer octocode-mcp-* name is not the command', `octocode-mcp-vscode localSearch '{"queries":[]}'`, undefined],
     ['a template slot is not a request', `octocode-mcp <tool> '{"cursor":"..."}'`, undefined],
   ]) selfChecks.push({ name: `CLI example line: ${name}`, pass: cliExample(line)?.[1] === tool });
+  const agentBundle = '/opt/octocodecode/packages/coding-agent/dist/bundle/cli.js';
+  selfChecks.push({ name: 'OCTOCODE_CLI naming the coding-agent bundle is ignored inside the agent',
+    pass: cliOverride({ OCTOCODE_CODING_AGENT: 'true', OCTOCODE_CLI: agentBundle }) === undefined });
+  selfChecks.push({ name: 'OCTOCODE_CLI naming another binary is honored inside the agent',
+    pass: cliOverride({ OCTOCODE_CODING_AGENT: 'true', OCTOCODE_CLI: '/tmp/custom-octocode-mcp' }) === '/tmp/custom-octocode-mcp' });
+  selfChecks.push({ name: 'OCTOCODE_CLI is honored outside the agent',
+    pass: cliOverride({ OCTOCODE_CLI: agentBundle }) === agentBundle });
   selfChecks.push({ name: 'CLI failure preserves structured stdout with empty stderr',
     pass: commandFailure({ stderr: Buffer.from(''), stdout: Buffer.from('{"error":"contract drift"}') }) === '{"error":"contract drift"}' });
   selfChecks.push({ name: 'CLI failure preserves both output streams',

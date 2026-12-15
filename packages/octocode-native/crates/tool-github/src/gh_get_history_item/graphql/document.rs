@@ -1,6 +1,6 @@
 //! The GraphQL documents of the pull-request fast path: the first-page
 //! read and each connection's continuation.
-use super::GraphqlWants;
+use super::{GraphqlWants, Section};
 
 /// One paged PR connection: its response key, the field (with its alias)
 /// it selects, its page-size variable, the node fields, and where the PR
@@ -96,6 +96,10 @@ pub(super) fn summary_document() -> String {
     )
 }
 
+/// The header fields only a `stats` row states (labels, dates, branches,
+/// sizes, who merged, review threads), as the projection reads them.
+const STATS_HEADER: &str = "url isDraft createdAt updatedAt closedAt mergedBy { login } baseRefName headRefName additions deletions labels(first:100){ pageInfo{ hasNextPage } nodes{ name } } reviewThreads{ totalCount }";
+
 /// The pull-request document for the collections GraphQL serves, and the
 /// page size variable each collection binds. The body is selected only when
 /// the read shows it (`body`); a row without it leaves `body` unknown, not
@@ -150,17 +154,29 @@ fn pull_request_selection(
     wants: &GraphqlWants,
     suffix: &str,
 ) -> (String, Vec<(&'static str, u32)>) {
-    let mut selections: Vec<String> = [
-        "number title url state isDraft author { login }",
-        "baseRefName baseRefOid headRefName headRefOid createdAt updatedAt closedAt mergedAt mergedBy { login } mergeCommit { oid }",
-        "comments { totalCount } changedFiles additions deletions",
-        // Totals only: an alias keeps the count apart from a paged
-        // `commits(first:)` selection of the same connection.
-        "commitsCount: commits { totalCount } reviewThreads { totalCount }",
-    ]
-    .map(str::to_owned)
-    .into();
-    if wants.body {
+    // Section reads keep the identity, state and commit pins. Their counts
+    // size REST fallbacks too, even when GraphQL skips the filtered nodes.
+    let mut selections = vec![
+        "number title state author { login } baseRefOid headRefOid mergedAt mergeCommit { oid }"
+            .to_owned(),
+    ];
+    // `stats` states the header a stats-only read does: its row is built
+    // from this selection, so every field it reads is selected here.
+    let stats = wants.sections.has(Section::Stats);
+    if stats {
+        selections.push(STATS_HEADER.to_owned());
+    }
+    if wants.sections.lists_files() || stats {
+        selections.push("changedFiles".to_owned());
+    }
+    if wants.sections.has(Section::Comments) || stats {
+        selections.push("comments { totalCount }".to_owned());
+    }
+    if wants.commits || stats {
+        // Distinguish the total from the paged commits connection.
+        selections.push("commitsCount: commits { totalCount }".to_owned());
+    }
+    if wants.sections.has(Section::Body) || stats {
         selections.push("body".to_owned());
     }
     let mut variables = Vec::new();

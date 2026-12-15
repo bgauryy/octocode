@@ -35,6 +35,7 @@ export interface CommunicationCliCommand {
   title?: string;
   flags: readonly CommunicationCliFlag[];
   source: 'mcp';
+  parsePayload(payload: unknown): unknown;
   schema?: never;
   inputSchema: CommunicationJsonSchema;
   outputSchema?: CommunicationJsonSchema;

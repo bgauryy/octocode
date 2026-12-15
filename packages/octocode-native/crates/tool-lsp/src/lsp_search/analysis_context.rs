@@ -17,38 +17,45 @@ pub(super) fn annotate_diagnostics(
         context(row)["diagnostics"] = json!("unavailable");
         return;
     };
-    let errors = super::render::items(items)
-        .iter()
-        .filter(|item| item.get("severity").and_then(Value::as_str) == Some("error"))
-        .collect::<Vec<_>>();
-    let anchor_errors = errors
-        .iter()
-        .filter(|item| {
-            let start = item.get("line").and_then(Value::as_u64);
-            let end = super::locations::place_last_line(item);
-            matches!((start, end), (Some(start), Some(end)) if start <= u64::from(anchor_line) && u64::from(anchor_line) <= end)
-        })
-        .count();
+    let mut error_count = 0usize;
+    let mut anchor_errors = 0usize;
+    let mut first_anchor = None;
+    let line = u64::from(anchor_line);
+    for item in super::render::items(items) {
+        if item.get("severity").and_then(Value::as_str) != Some("error") {
+            continue;
+        }
+        error_count += 1;
+        let start = item.get("line").and_then(Value::as_u64);
+        let end = super::locations::place_last_line(item);
+        if matches!((start, end), (Some(start), Some(end)) if start <= line && line <= end) {
+            anchor_errors += 1;
+            first_anchor.get_or_insert(item);
+        }
+    }
     let assessment = context(row);
-    assessment["diagnostics"] = json!(if errors.is_empty() {
+    assessment["diagnostics"] = json!(if error_count == 0 {
         "noErrorsReported"
     } else {
         "errors"
     });
-    assessment["errorCount"] = json!(errors.len());
+    assessment["errorCount"] = json!(error_count);
     assessment["anchorErrorCount"] = json!(anchor_errors);
-    if errors.is_empty() {
+    if error_count == 0 {
         return;
     }
-    mark_anchor_line_errors(row, items, anchor_line);
-    if anchor_errors == 0 || row.get("status").and_then(Value::as_str) != Some("empty") {
+    if let Some(first) = first_anchor
+        && row.get("status").and_then(Value::as_str) == Some("empty")
+    {
+        mark_anchor_line_errors(row, first, anchor_line, anchor_errors - 1);
+    } else {
         octocode_runtime_base::response::paging::mark_partial(
             row,
             octocode_runtime_base::response::paging::PartialReason::DocumentAnalysisErrors,
             &[format!(
                 "{} in this document may hide uses elsewhere. Coverage is incomplete.",
                 octocode_engine::text::counted(
-                    errors.len(),
+                    error_count,
                     "error diagnostic",
                     "error diagnostics"
                 )

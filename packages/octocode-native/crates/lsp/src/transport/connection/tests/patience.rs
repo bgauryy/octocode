@@ -467,3 +467,41 @@ fn dropping_an_extended_request_still_sends_cancel() {
 }
 
 mod activity;
+
+/// A supplemental report never borrows a long caller's whole deadline,
+/// even on a busy server, and drops the request as soon as its budget ends.
+#[test]
+fn optional_work_obeys_silence_local_ceiling_and_caller_deadline() {
+    paused(|clock| async move {
+        let base = Duration::from_millis(BASE_MS.into());
+        for (busy, caller, expected) in [
+            (false, None, base),
+            (
+                true,
+                None,
+                base * crate::transport::patience::CEILING_FACTOR,
+            ),
+            (true, Some(base / 2), base / 2),
+        ] {
+            let (connection, mut server) = connect_watched(
+                busy.then(|| cpu_clock(Duration::from_secs)),
+                ProgressTracker::new(clock.lsp()),
+                &clock,
+            );
+            let started = clock.now();
+            let work = connection.request("textDocument/diagnostic", Value::Null, 5 * BASE_MS);
+            let result = with_caller_deadline(
+                caller.map(|limit| started + limit + DEADLINE_RESERVE),
+                connection.wait_for_optional(BASE_MS, work),
+            )
+            .await;
+            assert!(result.is_none());
+            assert_eq!(clock.elapsed(started), expected);
+            let id = server.read_message().await["id"].clone();
+            let cancel = server.read_message().await;
+            assert_eq!(cancel["method"], "$/cancelRequest");
+            assert_eq!(cancel["params"]["id"], id);
+            assert!(connection.is_alive());
+        }
+    });
+}

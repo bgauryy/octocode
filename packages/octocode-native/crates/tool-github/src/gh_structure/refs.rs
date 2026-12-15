@@ -8,7 +8,7 @@ use octocode_github::{NamedRef, RefMatch, TagRef};
 /// so a listing reads no tag's commit. Both lists are read whole, so the
 /// first page states each one's size (`summary`), and a page lists them
 /// interleaved ([`merged`]) from its row offset, as many as the row's share
-/// of the response page holds ([`super::listing::fit_rows`]), at most
+/// of the response page holds ([`crate::gh_shared::search::fit_rows`]), at most
 /// `limit` of each. A listing resolves no ref, so it states no `commitSha`:
 /// one beside the tags would read as theirs. With `ref`,
 /// return only that ref's commit and `refKind`; with a glob `ref`
@@ -244,13 +244,17 @@ pub(super) async fn refs(
         renamed_warning: renamed_warning.as_deref(),
         glob: pattern.is_some(),
     };
-    let shown = super::listing::fit_rows(candidates, rest.len(), window, |shown| {
-        octocode_runtime_base::response::read_share::published_row_chars(
-            ToolId::GhStructure,
-            &page.build(shown),
-        )
-    });
-    let mut value = page.build(shown);
+    let mut value = crate::gh_shared::search::fit_rows(
+        candidates,
+        window,
+        |shown| page.build(shown),
+        |value| {
+            octocode_runtime_base::response::read_share::published_row_chars(
+                ToolId::GhStructure,
+                value,
+            )
+        },
+    );
     // A glob reads every ref, so an empty first page is the answer: the
     // empty status and the lists state it, and the listing without the glob
     // is the recovery. No warning restates them.

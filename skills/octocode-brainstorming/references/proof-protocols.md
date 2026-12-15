@@ -1,4 +1,4 @@
-Load when asked to prove, demonstrate, validate or substantiate a claim, or when choosing what evidence would settle a deciding question. Use this menu in steps 4–5, then assess the result in step 8.
+Load when asked to prove, demonstrate, validate or substantiate a claim, or when choosing what evidence would settle a deciding question. Choose the standard before gathering evidence. Revisit it before concluding. For a thesis, deduction or counterexample, start with the [argument checks](argument-checks.md).
 
 # Choose how to establish the claim
 
@@ -8,7 +8,7 @@ First state the exact proposition, scope, premises and decision it serves. Choos
 
 | Claim or need | Protocol | Required evidence and limit |
 |---|---|---|
-| Precise research question | **PICO(T), PECO or SPIDER; FINER gate** | Bound the question and check feasibility/relevance using [research questions](research-questions.md#research-question). These frame inquiry; they do not prove an answer. |
+| Precise research question | **PICO(T), PECO or SPIDER; FINER gate** | Bound the question and check feasibility/relevance against the population, comparison and outcome. These frame inquiry; they do not prove an answer. |
 | Mathematical, logical or modeled invariant | **Deductive proof, counterexample or exhaustive finite verification** | State premises/domain, give a valid derivation or checkable certificate, and check every case if claiming exhaustive coverage. A counterexample defeats a universal claim; sampled tests cannot prove one. Model checking proves a property of the stated model/bounds, with implementation correspondence still to establish. |
 | A documented fact or source claim | **Claim–evidence verification** | Open the primary source's deciding span, verify its exact wording/version and scope, and seek counterevidence. A source saying X establishes what it says; its authority alone does not prove X's empirical truth. |
 | Reproducible behavior or defect | **Given–When–Then; reproduce–isolate–regress** | Specify state, exact trigger and observable outcome; preserve a minimal reproducer, baseline and regression check. A green test covers the exercised case and oracle, not every input or the cause. |
@@ -20,7 +20,7 @@ First state the exact proposition, scope, premises and decision it serves. Choos
 | Robustness of a surviving explanation | **Triangulation and boundary testing** | Test a predicted limit and use methods/instruments with different failure modes. Explain shared assumptions; multiple sources copied from one origin are one evidence line. |
 | Generalization or resistance to analyst bias | **Prospective protocol, holdout and independent/adversarial replication** | Freeze the analysis before fresh outcomes, disclose changes, and replicate using an independent analyst, dataset or environment as appropriate. A second model agreeing is not empirical replication. Formal preregistration additionally requires a registry. |
 
-Select the smallest adequate combination. For a causal performance claim, a useful sequence is bounded question → rival mechanisms → prospective measurements → controlled perturbation → uncertainty analysis → orthogonal replication. A source lookup needs much less. Follow the [hypothesis protocol](hypothesis-testing.md) for the experimental design and its methodological sources; these engineering combinations are procedures to evaluate, not proven improvements in this skill.
+Select the smallest adequate combination. For a causal performance claim, a useful sequence is bounded question → rival mechanisms → prospective measurements → controlled perturbation → uncertainty analysis → orthogonal replication. A source lookup needs much less. For experimental design, use the prospective protocol in `octocode-hypothesis` when installed. Without it, record rival predictions, controls and outcome rules before seeing results.
 
 ## Deliver the proof or evidence case
 

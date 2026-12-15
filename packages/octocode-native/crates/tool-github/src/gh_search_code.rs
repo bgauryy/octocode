@@ -44,11 +44,19 @@ use search_page::search_page;
 /// such a row lists its path only, with no line read or fragment.
 pub(crate) type Withholds<'a> = &'a (dyn Fn(&str) -> bool + Sync);
 
-/// Refs `query` resolves unconditionally before scanning its hits: a
-/// repo-scoped search pinned to a `ref` resolves both that ref (`line_commit`)
-/// and the default-branch head (`index_head`).
+/// A likely file can answer the entire row at its pinned commit. Delay
+/// index-only lookups until we know the probe needed an indexed fallback.
+fn defer_index(query: &GhSearchCodeQuery) -> bool {
+    query
+        .path
+        .as_deref()
+        .is_some_and(|path| code_output::file_scope(path).is_some())
+}
+
+/// Refs resolved before scanning hits: the pinned ref and, for a likely
+/// index read, the default-branch head.
 pub fn warm_targets(query: &serde_json::Value) -> Vec<crate::gh_shared::WarmTarget> {
-    let Ok(query) = serde_json::from_value::<GhSearchCodeQuery>(query.clone()) else {
+    let Ok(query) = <GhSearchCodeQuery as serde::Deserialize>::deserialize(query) else {
         return Vec::new();
     };
     let (Some(repo), Some(reference)) = (query.repo.as_ref(), code_output::requested_ref(&query))
@@ -65,7 +73,7 @@ pub fn warm_targets(query: &serde_json::Value) -> Vec<crate::gh_shared::WarmTarg
     if pinned.resolves() {
         targets.push(pinned);
     }
-    if query.index_head.is_none() {
+    if query.index_head.is_none() && !defer_index(&query) {
         targets.push(crate::gh_shared::WarmTarget {
             owner: query.owner.to_string(),
             repo: repo.to_string(),
@@ -79,10 +87,10 @@ pub fn warm_targets(query: &serde_json::Value) -> Vec<crate::gh_shared::WarmTarg
 /// Repository metadata `query` reads unconditionally (`default_branch` and
 /// `archived` when pinned to a `ref`).
 pub fn warm_repository(query: &serde_json::Value) -> Option<(String, String)> {
-    let query = serde_json::from_value::<GhSearchCodeQuery>(query.clone()).ok()?;
+    let query = <GhSearchCodeQuery as serde::Deserialize>::deserialize(query).ok()?;
     let repo = query.repo.as_ref()?;
     code_output::requested_ref(&query)?;
-    Some((query.owner.to_string(), repo.to_string()))
+    (!defer_index(&query)).then(|| (query.owner.to_string(), repo.to_string()))
 }
 
 /// Run one ghSearchCode row. `window` is the row's share of the response
@@ -113,8 +121,10 @@ pub async fn run(
         Some(context)
             if error.reason == Some(octocode_github::ProviderErrorReason::SearchWindowExceeded) =>
         {
-            let window_last =
-                SearchWindow::PageEnd.last_page(per_search(query, limit(query), Ask::First));
+            let window_last = SearchWindow::PageEnd.last_page(per_search(
+                limit(query),
+                query::scopes(query, Ask::First).len(),
+            ));
             let first = search_page(provider, query, 1, limit(query), context, withholds, None)
                 .await
                 .ok();
@@ -188,7 +198,7 @@ pub async fn run(
 }
 
 /// A search the code-search quota refused whose `path` names one file (its
-/// last part has an extension) also leads to reading that file for the same
+/// scope passes [`code_output::file_scope`]) also leads to reading that file for the same
 /// terms: a file read spends none of the code-search quota. The search ran
 /// only because the read before it could not type the path
 /// ([`search_page::search_page`]: a file over the scan bound, a failed read,
@@ -199,32 +209,25 @@ fn with_file_read(
     query: &GhSearchCodeQuery,
     withholds: Withholds<'_>,
 ) -> GhFailure {
-    let row = serde_json::to_value(query).unwrap_or_default();
-    let (Some(repo), Some(path)) = (row["repo"].as_str(), row["path"].as_str()) else {
+    let Some(file) = query
+        .path
+        .as_deref()
+        .and_then(|path| code_output::file_scope(path))
+    else {
         return failure;
     };
-    if withholds(path.trim_matches('/')) {
+    if withholds(file.path) {
         return failure;
     }
-    let names_file = path
-        .rsplit('/')
-        .next()
-        .and_then(|name| name.rfind('.'))
-        .is_some_and(|at| at > 0);
-    let terms = Some(query::wanted(query)).filter(|terms| !terms.is_empty());
-    let (true, Some(terms)) = (names_file, terms) else {
+    // Use the same ref, alternatives and case rules as an empty file search.
+    let Some(read) = leads::file_scope_read(query, file.path) else {
         return failure;
     };
-    let read = json!({"owner": row["owner"], "repo": repo, "path": path, "matchString": terms});
     let mut calls = failure
         .calls
         .take()
         .map_or_else(|| json!({}), |calls| *calls);
-    calls["readFile"] = octocode_runtime_base::response::result::Continuation::related(
-        ToolId::GhGetFileContent,
-        read,
-    )
-    .build();
+    calls["readFile"] = read;
     failure.calls = Some(Box::new(calls));
     failure
 }
@@ -253,8 +256,8 @@ fn limit(query: &GhSearchCodeQuery) -> usize {
 /// number, and the merged page holds at most `per`. A search lists at least one file, so more searches
 /// than `per` merge into more than `per` files: the page then shows `per`
 /// of them a part ([`execute_within`]).
-fn per_search(query: &GhSearchCodeQuery, per: usize, ask: Ask) -> usize {
-    (per / query::scopes(query, ask).len().max(1)).max(1)
+fn per_search(per: usize, searches: usize) -> usize {
+    (per / searches.max(1)).max(1)
 }
 
 /// [`execute_within`] with no response window: every row of the page.
@@ -280,22 +283,21 @@ async fn execute_within(
     withholds: Withholds<'_>,
     window: Option<usize>,
 ) -> Result<ToolData, ProviderError> {
-    let one = |query: GhSearchCodeQuery| async move {
-        one_search(provider, &query, context, security, withholds, window).await
-    };
+    let one = |query| one_search(provider, query, context, security, withholds, window);
     let Some(spelled) = spelled::read(query) else {
-        return one(query.clone()).await;
+        return one(query).await;
     };
     let as_text = if spelled.alone {
         None
     } else {
-        let page = one(query.clone()).await?;
-        if page.status != Some("empty") {
+        let page = one(query).await?;
+        // A partial search cannot establish that the literal spelling is absent.
+        if page.status != Some("empty") || page.data["isPartial"] == true {
             return Ok(page);
         }
         Some(page)
     };
-    match (one(spelled.query).await, as_text) {
+    match (one(&spelled.query).await, as_text) {
         (Ok(mut page), _) => {
             octocode_runtime_base::response::paging::push_warnings(
                 &mut page.data,
@@ -340,16 +342,22 @@ async fn one_search(
     let withholds: Withholds<'_> = &judge;
     let current = saturating_usize(query.page.get());
     let per = limit(query);
-    SearchWindow::PageEnd.reject(current, per_search(query, per, Ask::First))?;
+    SearchWindow::PageEnd.reject(
+        current,
+        per_search(per, query::scopes(query, Ask::First).len()),
+    )?;
     // A ref search's lines are read at the ref's commit. It resolves before
     // the index search is sent: a ref that names no branch, tag or commit
     // fails the row with no code search spent or waited for. The
     // default-branch head its index warning names resolves beside it.
-    let (commit, index_head) = futures_util::future::join(
-        code_output::line_commit(provider, query, context),
-        code_output::index_head(provider, query, context),
-    )
-    .await;
+    let line_commit = code_output::line_commit(provider, query, context);
+    let index = code_output::index_head(provider, query, context);
+    let (commit, index_head) = if defer_index(query) {
+        (line_commit.await, None)
+    } else {
+        let (commit, head) = futures_util::future::join(line_commit, index).await;
+        (commit, Some(head))
+    };
     if let (Some(Err(error)), Some(repo), Some(reference)) = (
         commit.as_ref(),
         query.repo.as_deref(),
@@ -384,7 +392,7 @@ async fn one_search(
             Rerun::Stands(metadata) => checked = metadata,
         }
     }
-    let data = data?;
+    let mut data = data?;
     // A page past the last holds no files of a search that has results.
     let past_end = data.fetched == 0 && data.total > 0 && current > data.pages;
     let mut items = code_output::files(&data.items, query, security)?;
@@ -411,6 +419,9 @@ async fn one_search(
     // next part of the same page.
     let (mut resolution, unshown) = match plan {
         Some(mut plan) => {
+            if let Some(read) = &mut data.read {
+                plan.reuse_probe(read, context, security)?;
+            }
             let endpoint = provider.transport.endpoint();
             // A capped page is never shown whole: its rows have a part's room.
             let room = part::budget(window, |continues| {
@@ -456,22 +467,27 @@ async fn one_search(
     let continues_page = within.is_some();
     let more = more_pages || continues_page;
     if resolution.is_none() {
-        code_output::index_commits(&mut items, &data.items, query);
-        // A page without lines still says which of its rows the ref lacks.
-        resolution = code_output::verify_at_ref(
-            provider, query, &items, commit, context, security, withholds,
-        )
-        .await?;
+        if let (Some(read), [row]) = (&data.read, items.as_mut_slice()) {
+            // A successful file probe is itself the membership check at this commit.
+            row["commitSha"] = json!(read.commit);
+        } else {
+            code_output::index_commits(&mut items, &data.items, query);
+            // A page without lines still says which of its rows the ref lacks.
+            resolution = code_output::verify_at_ref(
+                provider, query, &items, commit, context, security, withholds,
+            )
+            .await?;
+        }
     }
     let resolved_sha = resolution
         .as_ref()
         .and_then(|resolution| resolution.sha.clone());
     let reads = code_output::shape_files(&mut items, query, withholds, resolution);
     disclose_reads(&mut value, &reads, context);
-    // Rows of identical evidence merge into one; the page counts files.
+    // Adjacent rows with identical evidence can merge. The page counts files.
     let shown_files = items.len();
     code_output::merge_identical(&mut items);
-    value["files"] = json!(items);
+    value["files"] = serde_json::Value::Array(items);
     let fields = field_names(&query.fields);
     pick_rows(&mut value, "files", &row_id(&fields), &fields);
     repo_commits::state(&mut value);
@@ -487,10 +503,13 @@ async fn one_search(
     // on its own); the head the first page read rides the continuation.
     // A page read from the file its path names matched and listed lines at
     // one commit: no index scope to state.
-    let head = if items.is_empty() || data.read.is_some() {
+    let head = if shown_files == 0 || data.read.is_some() {
         None
     } else {
-        index_head?
+        match index_head {
+            Some(head) => head?,
+            None => code_output::index_head(provider, query, context).await?,
+        }
     };
     // The rest of a part's page is the same page again (`add_next` names
     // the page after the one it is given), carrying what its parts showed.
@@ -510,7 +529,7 @@ async fn one_search(
     // read of the rest.
     let hits_unlisted = reads.holds_back_hits();
     add_reads(&mut value, reads);
-    if !items.is_empty() && data.read.is_none() {
+    if shown_files > 0 && data.read.is_none() {
         code_output::disclose_index_ref(provider, &mut value, query, resolved_sha, head, context)
             .await?;
     }

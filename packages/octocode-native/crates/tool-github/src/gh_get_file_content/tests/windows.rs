@@ -403,3 +403,189 @@ async fn saved_windows_reacquire_only_the_pinned_commit() {
         server.verify().await;
     }
 }
+
+#[tokio::test]
+async fn partial_declaration_reads_offer_only_the_missing_lines_at_the_same_commit() {
+    let server = MockServer::builder().start().await;
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let body = format!(
+        "{}fn choose() -> bool {{\n{}    false }}\n",
+        "\n".repeat(408),
+        "    // explain the fallback\n".repeat(109)
+    );
+    mount_json(
+        &server,
+        "/api/v3/repos/a/b/contents/decision.rs",
+        200,
+        json!({"type":"file","encoding":"base64","content":STANDARD.encode(&body)}),
+    )
+    .await;
+    let provider = mock_provider(&server, RetryPolicy::default());
+    let base = json!({"owner":"a","repo":"b","path":"decision.rs","ref":sha,"view":"content","ranges":[{"startLine":409,"endLine":430}]});
+    let mut query = base.clone();
+    for disjoint in [false, true] {
+        if disjoint {
+            query["ranges"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"startLine":450,"endLine":500}));
+        }
+        let result = read(&provider, query.clone()).await;
+        let file = result.file;
+        assert!(!file.content.content.as_deref().unwrap().contains("false"));
+        let expected = if disjoint {
+            json!([{"startLine":431,"endLine":449},{"startLine":501,"endLine":519}])
+        } else {
+            json!([{"startLine":431,"endLine":519}])
+        };
+        let warnings = file.content.warnings.join(" ");
+        assert!(
+            warnings.contains("409-519")
+                && warnings.contains(if disjoint { "431-449" } else { "431-519" }),
+            "{warnings}"
+        );
+        let next = file.calls.expect("tail")["read"]["input"]["queries"][0].clone();
+        assert_eq!(next["ranges"], expected);
+        assert_eq!(next["ref"], sha);
+        assert_eq!(next["view"], "content");
+        let tail = read(&provider, next).await.file;
+        assert!(tail.content.content.as_deref().unwrap().contains("false"));
+        assert!(tail.calls.is_none(), "no loop");
+    }
+    let mut compact = base.clone();
+    compact["view"] = json!("compact");
+    let result = read(&provider, compact).await.file;
+    assert!(result.content.content.as_deref().unwrap().contains("409"));
+    assert!(result.content.warnings.join(" ").contains("431-519"));
+    let exact = result.calls.expect("exact")["read"]["input"]["queries"][0].clone();
+    assert_eq!(exact["view"], "content");
+    assert_eq!(exact["ref"], sha);
+    let exact = read(&provider, exact).await.file;
+    assert!(exact.content.content.as_deref().unwrap().contains("false"));
+    assert!(
+        exact
+            .content
+            .content
+            .as_deref()
+            .unwrap()
+            .contains("// explain")
+    );
+
+    // A complete compact selection already answers the request. Repeating
+    // the entire block as a required exact read wastes a call.
+    let complete = read(
+        &provider,
+        json!({"owner":"a","repo":"b","path":"decision.rs","ref":sha,
+        "view":"compact","ranges":[{"startLine":409,"endLine":519}]}),
+    )
+    .await
+    .file;
+    assert!(complete.calls.is_none(), "complete compact selection");
+    assert!(
+        !complete
+            .content
+            .warnings
+            .iter()
+            .any(|w| w.contains("Unread"))
+    );
+
+    let mut clipped = base.clone();
+    clipped["ranges"][0]["endLine"] = json!(500);
+    let query = serde_json::from_value(clipped).unwrap();
+    let first = execute_default_regex(&provider, &query, &default_context(), Some(1600))
+        .await
+        .unwrap()
+        .file;
+    let calls = first.calls.unwrap();
+    let page = calls["nextPage"]["input"]["queries"][0].clone();
+    let tail = calls["read"]["input"]["queries"][0].clone();
+    assert_eq!(tail["ranges"], json!([{"startLine":501,"endLine":519}]));
+    assert_eq!(tail["ref"], sha);
+    let rest = read(&provider, page).await.file;
+    assert_eq!(rest.content.source_line_ranges.last().unwrap().end, 500);
+    let mut block = base;
+    block["block"] = json!(true);
+    let query = serde_json::from_value(block).unwrap();
+    let first = execute_default_regex(&provider, &query, &default_context(), Some(1600))
+        .await
+        .unwrap()
+        .file;
+    let end = first.content.source_line_ranges.last().unwrap().end;
+    assert!(
+        first
+            .content
+            .warnings
+            .join(" ")
+            .contains(&format!("{}-519", end + 1)),
+        "{:?}",
+        first.content.warnings
+    );
+    let calls = first.calls.unwrap();
+    assert!(calls.get("read").is_none());
+    let page = calls["nextPage"]["input"]["queries"][0].clone();
+    assert_eq!(page["ref"], sha);
+    let rest = read(&provider, page).await.file;
+    assert_eq!(rest.content.source_line_ranges[0].start, end + 1);
+    assert!(rest.content.content.as_deref().unwrap().contains("false"));
+}
+
+#[tokio::test]
+async fn an_unknown_block_boundary_does_not_claim_a_parsed_tail() {
+    let server = MockServer::builder().start().await;
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let body = "choose\n    entry\n    fallback\n";
+    mount_json(
+        &server,
+        "/api/v3/repos/a/b/contents/decision.unknown",
+        200,
+        json!({"type":"file","encoding":"base64","content":STANDARD.encode(body)}),
+    )
+    .await;
+    let provider = mock_provider(&server, RetryPolicy::default());
+    let first = read(&provider,json!({"owner":"a","repo":"b","path":"decision.unknown","ref":sha,"view":"content","ranges":[{"startLine":1,"endLine":2}],"block":true})).await.file;
+    assert!(first.content.blocks.is_empty());
+    assert!(!first.content.warnings.is_empty());
+    let next = first.calls.unwrap()["read"]["input"]["queries"][0].clone();
+    assert_eq!(next["ref"], sha);
+    let rest = read(&provider, next).await.file;
+    assert!(rest.content.content.unwrap().contains("fallback"));
+}
+
+#[tokio::test]
+async fn a_later_page_declaration_still_offers_its_unselected_tail() {
+    let server = MockServer::builder().start().await;
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let body = format!(
+        "{}fn choose() -> bool {{\n{}    false }}\n",
+        "const _: bool = true;\n".repeat(408),
+        "    // explain the fallback\n".repeat(109)
+    );
+    mount_json(
+        &server,
+        "/api/v3/repos/a/b/contents/later.rs",
+        200,
+        json!({"type":"file","encoding":"base64","content":STANDARD.encode(&body)}),
+    )
+    .await;
+    let provider = mock_provider(&server, RetryPolicy::default());
+    for view in ["content", "compact"] {
+        let query =
+            serde_json::from_value(json!({"owner":"a","repo":"b","path":"later.rs","ref":sha,
+            "view":view,"ranges":[{"startLine":1,"endLine":500}]}))
+            .unwrap();
+        let first = execute_default_regex(&provider, &query, &default_context(), Some(1600))
+            .await
+            .unwrap()
+            .file;
+        let calls = first.calls.unwrap();
+        assert!(calls.get("nextPage").is_some(), "{view}");
+        assert!(
+            first.content.warnings.join(" ").contains("501-519"),
+            "{view}"
+        );
+        let tail = &calls["read"]["input"]["queries"][0];
+        assert_eq!(tail["ref"], sha);
+        assert_eq!(tail["view"], "content");
+        assert_eq!(tail["ranges"], json!([{"startLine":501,"endLine":519}]));
+    }
+}

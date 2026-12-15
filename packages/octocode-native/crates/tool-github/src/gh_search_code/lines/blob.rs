@@ -5,19 +5,22 @@ use octocode_engine::num::saturating_u32;
 use octocode_runtime_base::response::numbered::{Mark, push_row};
 use octocode_tools_shared::source_view::extraction::MATCH_MARGIN;
 use octocode_tools_shared::source_view::pagination::MIN_BYTE_PAGE;
+use std::borrow::Cow;
 use std::cell::OnceCell;
 
-/// Lazy per-line lowercase cache so non-matching lines never allocate a `String`.
+// Allocate memo slots only for blocks touched by the keyword or goal scan.
+const BLOCK_LINES: usize = 128;
+type Block<'a> = OnceCell<Vec<OnceCell<Cow<'a, str>>>>;
+
 pub(super) struct Lowered<'a> {
     raw: &'a [&'a str],
-    lines: Vec<OnceCell<String>>,
+    blocks: Vec<Block<'a>>,
 }
 
 impl<'a> Lowered<'a> {
     pub(super) fn new(raw: &'a [&'a str]) -> Self {
-        let mut lines = Vec::with_capacity(raw.len());
-        lines.resize_with(raw.len(), OnceCell::new);
-        Self { raw, lines }
+        let blocks = raw.chunks(BLOCK_LINES).map(|_| OnceCell::new()).collect();
+        Self { raw, blocks }
     }
 }
 
@@ -27,9 +30,22 @@ impl LoweredLines for Lowered<'_> {
     }
 
     fn line(&self, index: usize) -> &str {
-        self.lines[index]
-            .get_or_init(|| self.raw[index].to_lowercase())
-            .as_str()
+        let block = index / BLOCK_LINES;
+        let lines = self.blocks[block].get_or_init(|| {
+            let len = (self.raw.len() - block * BLOCK_LINES).min(BLOCK_LINES);
+            (0..len).map(|_| OnceCell::new()).collect()
+        });
+        lines[index % BLOCK_LINES].get_or_init(|| {
+            let line = self.raw[index];
+            if line
+                .bytes()
+                .all(|b| b.is_ascii() && !b.is_ascii_uppercase())
+            {
+                Cow::Borrowed(line)
+            } else {
+                Cow::Owned(line.to_lowercase())
+            }
+        })
     }
 }
 
@@ -97,6 +113,14 @@ pub(in crate::gh_search_code) struct Declared {
     pub(in crate::gh_search_code) end_line: u32,
     pub(in crate::gh_search_code) kind: String,
     pub(in crate::gh_search_code) name: String,
+}
+
+impl Declared {
+    /// Several hits can point at the same declaration. The hit number
+    /// is deliberately absent from its identity.
+    pub(in crate::gh_search_code) fn key(&self) -> (u32, u32, &str, &str) {
+        (self.line, self.end_line, &self.kind, &self.name)
+    }
 }
 
 /// The `kind` a Markdown section is listed by, as localSearch lists it.

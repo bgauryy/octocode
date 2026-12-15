@@ -133,11 +133,35 @@ fn a_quota_refused_search_of_a_file_leads_to_reading_it() {
     let row = &calls["readFile"]["input"]["queries"][0];
     assert_eq!(row["path"], "docs/Lifecycle.md", "{calls}");
     assert_eq!(row["matchString"], json!(["onRequest"]), "{calls}");
-    let folder = super::with_file_read(refused(), &query("docs"), &readable);
-    assert!(folder.calls.is_none(), "{:?}", folder.calls);
+    for path in ["docs", "docs/v1.2"] {
+        let folder = super::with_file_read(refused(), &query(path), &readable);
+        assert!(folder.calls.is_none(), "{:?}", folder.calls);
+    }
     // A path the policy withholds is never offered as a read: its read is
     // refused, so the lead cannot help.
     let withheld = |_: &str| true;
     let refused_read = super::with_file_read(refused(), &query("docs/Lifecycle.md"), &withheld);
     assert!(refused_read.calls.is_none(), "{:?}", refused_read.calls);
+}
+
+#[test]
+fn a_provider_gap_read_keeps_the_search_ref_and_literal_alternatives() {
+    use octocode_github::{ProviderError, ProviderErrorKind};
+    let refused = crate::gh_shared::GhFailure::new(
+        ProviderError::new(ProviderErrorKind::RateLimited, "quota"),
+        "quota",
+    );
+    let query = serde_json::from_value(json!({"owner":"o","repo":"r","ref":SHA,
+        "keywords":["parseURL"],"matchString":["lexer","parser"],"path":"src/read.rs"}))
+    .expect("query");
+    let failure = super::with_file_read(refused, &query, &|_| false);
+    let calls = failure.calls.expect("a read");
+    let row = &calls["readFile"]["input"]["queries"][0];
+    assert_eq!(row["ref"], SHA, "{calls}");
+    assert_eq!(
+        row["matchString"],
+        json!(["parseURL", "lexer", "parser"]),
+        "{calls}"
+    );
+    assert_eq!(row["caseMode"], "insensitive", "{calls}");
 }

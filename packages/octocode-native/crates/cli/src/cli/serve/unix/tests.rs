@@ -170,12 +170,12 @@ impl Fixture {
             .execute(
                 admission,
                 tool.into(),
-                input,
+                input.clone(),
                 octocode_native::runtime::Channel::Mcp,
             )
             .await;
         runtime.close().await;
-        let result = octocode_native::runtime::error::mcp_result(tool, result).expect("answered");
+        let result = crate::cli::mcp_server::reply(tool, result, &input).expect("answered");
         (result.text, result.is_error)
     }
 

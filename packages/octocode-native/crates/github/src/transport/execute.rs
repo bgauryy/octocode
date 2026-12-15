@@ -2,6 +2,7 @@
 //! per-operation failure accounting.
 use reqwest::header::HeaderValue;
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::time::Duration;
 use url::Url;
 
@@ -16,7 +17,7 @@ use super::{
     ResponsePage, Reuse, SavedAnswer, worth_keeping,
 };
 use crate::budget::{CircuitCause, GitHubResource, now_ms};
-use crate::{Partition, ProviderError, ProviderErrorKind};
+use crate::{ProviderError, ProviderErrorKind};
 
 /// Disclosed reuse window for every search answer, whatever cache policy GitHub
 /// states ([`SavedAnswer::search_reuse`]). Hits remain leads; source reads verify
@@ -68,8 +69,7 @@ pub(super) struct Fill {
     pub(super) answer: Option<ResponsePage>,
 }
 
-/// Whether GitHub said this answer lacks results: `incomplete_results` on a
-/// search, or organizations SAML enforcement withheld. A non-search body is
+/// Whether GitHub reported `incomplete_results` on a search. A non-search body is
 /// source data: its own JSON fields have no provider-envelope meaning.
 fn is_partial(page: &ResponsePage, resource: GitHubResource) -> bool {
     #[derive(Deserialize)]
@@ -77,28 +77,23 @@ fn is_partial(page: &ResponsePage, resource: GitHubResource) -> bool {
         #[serde(default)]
         incomplete_results: bool,
     }
-    !page.sso_partial_organizations().is_empty()
-        || (matches!(
-            resource,
-            GitHubResource::Search | GitHubResource::CodeSearch
-        ) && serde_json::from_slice::<Search>(&page.body)
-            .is_ok_and(|page| page.incomplete_results))
+    matches!(
+        resource,
+        GitHubResource::Search | GitHubResource::CodeSearch
+    ) && serde_json::from_slice::<Search>(&page.body).is_ok_and(|page| page.incomplete_results)
 }
 
 /// Whether a REST `url` reads one pull request or something under it: what the
 /// lifetime GitHub states there is about.
 fn names_pull_request(url: &Url) -> bool {
-    let Some(segments) = url.path_segments() else {
+    let Some(mut segments) = url.path_segments() else {
         return false;
     };
-    let segments = segments.collect::<Vec<_>>();
-    let Some(at) = segments.iter().position(|segment| *segment == "repos") else {
-        return false;
-    };
-    matches!(
-        segments.get(at + 3..).unwrap_or_default(),
-        ["pulls", number, ..] if number.bytes().all(|byte| byte.is_ascii_digit())
-    )
+    segments.any(|s| s == "repos")
+        && segments.nth(2) == Some("pulls")
+        && segments.next().is_some_and(|number| {
+            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+        })
 }
 
 /// `page`, the answer GitHub just gave an identical request of this wave
@@ -109,8 +104,7 @@ pub(super) fn joined(
     page: ResponsePage,
     context: &RequestContext,
 ) -> ResponsePage {
-    context.journal.record_page(spec, &page);
-    context.journal.record_answered_now(&request_key(spec));
+    context.journal.record_response(spec, &page, true);
     context.record_proven(&spec.url);
     context.record_answered(&spec.url);
     page
@@ -135,7 +129,7 @@ impl GitHubTransport {
                 fill.started = true;
                 // Hold the first turn through the cache write. On cancellation,
                 // dropping the future releases it just as completion does.
-                let result = self.execute_uncoordinated(spec.clone(), context).await;
+                let result = self.execute_uncoordinated(&spec, context).await;
                 if let Ok((page, true)) = &result
                     && self.shares_in_flight(&spec, page)
                 {
@@ -147,17 +141,16 @@ impl GitHubTransport {
             // Wait only once for this wave's fill. When it failed or could not
             // be cached, followers send independently, never in a network convoy.
         }
-        self.execute_uncoordinated(spec, context)
+        self.execute_uncoordinated(&spec, context)
             .await
             .map(|(page, _)| page)
     }
 
-    /// The fill a request may join: a GET, or a GraphQL read of one pull
-    /// request, with nothing its own continuation already answers.
+    /// Share eligible reads only when their own continuation has no answer.
     pub(super) fn fill_key(&self, spec: &RequestSpec, context: &RequestContext) -> Option<FillKey> {
         if self.answers.is_none()
             || !(matches!(spec.method, HttpMethod::Get)
-                || spec.reads_pull_request
+                || spec.sharing != super::GraphQlSharing::None
                 || spec.reads_search)
             || spec.kept_by_caller
             || context.journal_answers(spec)
@@ -177,34 +170,25 @@ impl GitHubTransport {
     /// answer the origin forbids anyone to keep (`no-store`, `Vary: *`) is
     /// asked again by each.
     pub(super) fn shares_in_flight(&self, spec: &RequestSpec, page: &ResponsePage) -> bool {
-        let headers = page
-            .headers
-            .iter()
-            .filter_map(|(name, value)| {
-                Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
-            })
-            .collect::<Vec<_>>();
         page.status == 200
             && !page.redirected
-            && !super::saved::forbids_reuse(&headers)
-            && (spec.reads_pull_request || self.is_search(spec))
+            && (spec.sharing != super::GraphQlSharing::None || self.is_search(spec))
+            && !page.forbids_reuse()
     }
 
     /// One request outside any fill, and whether GitHub answered it just
     /// now without a redirect (an answer a waiting identical request shares).
     async fn execute_uncoordinated(
         &self,
-        spec: RequestSpec,
+        spec: &RequestSpec,
         context: &RequestContext,
     ) -> Result<(ResponsePage, bool), ProviderError> {
         let mut followed = Vec::new();
-        let mut route = self.route(&spec, context);
-        let mut sent = route
-            .as_ref()
-            .map_or_else(|| spec.clone(), |(routed, _, _)| routed.clone());
-        let replayed = route.is_some() && self.answers_unasked(&sent, context);
+        let mut route = self.route(spec, context);
+        let mut sent = route.as_ref().map_or(spec, |(routed, _, _)| routed);
+        let replayed = route.is_some() && self.answers_unasked(sent, context);
         let mut result = self
-            .execute_counted(sent.clone(), context, &mut 0, &mut followed)
+            .execute_counted(sent, context, &mut 0, &mut followed)
             .await;
         // A kept route that leads nowhere is forgotten with its rename, and
         // the request asks under the name it was given, as it did before the
@@ -216,23 +200,23 @@ impl GitHubTransport {
                 .is_err_and(|error| error.kind == ProviderErrorKind::NotFound)
             && let Some((_, key, _)) = &route
             && self
-                .route_is_stale(&spec, &sent, context, &mut followed)
+                .route_is_stale(spec, sent, context, &mut followed)
                 .await
         {
             if let (Some(store), Some(scope)) = (&self.answers, self.answer_scope(context)) {
                 store.forget(&scope, key);
             }
             context.forget_rename(&spec.url);
-            route = None;
             sent = spec;
+            route = None;
             result = self
-                .execute_counted(sent.clone(), context, &mut 0, &mut followed)
+                .execute_counted(sent, context, &mut 0, &mut followed)
                 .await;
         }
         if result
             .as_ref()
             .is_err_and(|error| error.kind == ProviderErrorKind::NotFound)
-            && context.awaits_repository(&request_key(&sent))
+            && context.awaits_repository(&request_key(sent))
         {
             self.prove_repository(&sent.url, context, &mut followed)
                 .await;
@@ -251,11 +235,11 @@ impl GitHubTransport {
         }
         self.keep_proved_missing(context);
         if let Some((_, _, Some(observed_ms))) = &route {
-            context.record_reused(&request_key(&sent), *observed_ms);
+            context.record_reused(&request_key(sent), *observed_ms);
         }
         if matches!(sent.method, HttpMethod::Get) {
             if from_origin {
-                self.keep(&sent, &page, context);
+                self.keep(sent, &page, context);
                 // A rename just followed: the answer is its target's own,
                 // which a routed repeat asks for directly.
                 let target = followed.iter().find_map(|(old, new)| {
@@ -276,7 +260,7 @@ impl GitHubTransport {
                     page.redirected = true;
                 }
             }
-            self.learn_pull_request_lifetime(&sent, &page, context);
+            self.learn_pull_request_lifetime(sent, &page, context);
         }
         page.redirected |= route.is_some();
         let answered_now = asked && !page.redirected;
@@ -369,7 +353,7 @@ impl GitHubTransport {
         revalidate: bool,
     ) -> Result<Obtained, ProviderError> {
         let result = self
-            .obtain(spec.clone(), context, &mut 0, followed, revalidate)
+            .obtain(&spec, context, &mut 0, followed, revalidate)
             .await;
         if let Ok(obtained) = &result
             && obtained.from_origin
@@ -381,6 +365,9 @@ impl GitHubTransport {
 
     /// Keeps the rename routes this call followed for later requests.
     fn keep_routes(&self, followed: &[(Url, Url)], context: &RequestContext) {
+        if followed.is_empty() {
+            return;
+        }
         if let (Some(store), Some(scope)) = (&self.answers, self.answer_scope(context)) {
             for (old, new) in followed {
                 store.save(&scope, &route_key(old), route_answer(old, new, now_ms()));
@@ -449,7 +436,7 @@ impl GitHubTransport {
     /// Execute within the enclosing operation's shared physical-attempt budget.
     pub(super) async fn execute_counted(
         &self,
-        spec: RequestSpec,
+        spec: &RequestSpec,
         context: &RequestContext,
         attempt: &mut u8,
         followed: &mut Vec<(Url, Url)>,
@@ -461,21 +448,21 @@ impl GitHubTransport {
     /// saved answer it would otherwise replay unasked.
     async fn obtain(
         &self,
-        spec: RequestSpec,
+        spec: &RequestSpec,
         context: &RequestContext,
         attempt: &mut u8,
         followed: &mut Vec<(Url, Url)>,
         revalidate: bool,
     ) -> Result<Obtained, ProviderError> {
         // A resumed continuation's evidence answers what it recorded.
-        if let Some(answer) = context.journal.replay(&spec) {
+        if let Some(answer) = context.journal.replay(spec) {
             return answer.map(|page| Obtained {
                 page,
                 from_origin: false,
                 asked: false,
             });
         }
-        let mut saved = self.saved(&spec, context);
+        let mut saved = self.saved(spec, context);
         if revalidate
             && let Some(saved) = &mut saved
             && matches!(saved.reuse, Reuse::Pinned | Reuse::Fresh | Reuse::Window)
@@ -483,18 +470,21 @@ impl GitHubTransport {
         {
             saved.reuse = Reuse::Ask(name, value);
         }
-        let mut sent = spec.clone();
+        let mut sent = Cow::Borrowed(spec);
         if let Some(saved) = &saved {
             match &saved.reuse {
                 Reuse::Pinned | Reuse::Fresh | Reuse::Window => {
                     context.check()?;
+                    if let Some(stats) = context.budget.stats() {
+                        stats.count_reused();
+                    }
                     // A cached answer proves no current repository or commit access.
                     if let Some(error) = &saved.saved.answer.not_found {
-                        context.journal.record(&spec, &Err(error.clone()));
+                        context.journal.record_missing(spec, error);
                         return Err(error.clone());
                     }
                     let page = page_of(&saved.saved.answer);
-                    context.journal.record_page(&spec, &page);
+                    context.journal.record_page(spec, &page);
                     if saved.reuse == Reuse::Window {
                         context.record_reused(&saved.request, saved.saved.observed_ms);
                     }
@@ -506,7 +496,7 @@ impl GitHubTransport {
                 }
                 Reuse::Ask(name, value) => {
                     if let Ok(value) = HeaderValue::from_str(value) {
-                        sent.headers.insert(name.clone(), value);
+                        sent.to_mut().headers.insert(name.clone(), value);
                     }
                 }
                 Reuse::Spent => {}
@@ -526,21 +516,22 @@ impl GitHubTransport {
             store.revoked(&scope);
         }
         let result = self.settle(result, saved, context);
-        let page = result
-            .as_ref()
-            .map(|obtained| obtained.page.clone())
-            .map_err(Clone::clone);
-        context.journal.record(&spec, &page);
         match &result {
-            Ok(obtained) if obtained.asked => {
-                context.journal.record_answered_now(&request_key(&spec));
-                context.record_proven(&spec.url);
-                if !obtained.page.redirected {
-                    context.record_answered(&spec.url);
+            Ok(obtained) => {
+                context
+                    .journal
+                    .record_response(spec, &obtained.page, obtained.asked);
+                if obtained.asked {
+                    context.record_proven(&spec.url);
+                    if !obtained.page.redirected {
+                        context.record_answered(&spec.url);
+                    }
                 }
             }
-            Ok(_) => {}
-            Err(error) => self.hold_missing(&spec, error, context),
+            Err(error) => {
+                context.journal.record_missing(spec, error);
+                self.hold_missing(spec, error, context);
+            }
         }
         self.keep_proved_missing(context);
         if let (Err(error), Some(cause)) = (&result, failed)
@@ -561,6 +552,18 @@ impl GitHubTransport {
         context: &RequestContext,
     ) -> Result<Obtained, ProviderError> {
         match (result, saved) {
+            (Ok(page), Some(saved))
+                if page.status == 304 && page.headers.contains_key("x-github-sso") =>
+            {
+                // A restricted confirmation cannot authorize the previous full body.
+                if let Some(store) = &self.answers {
+                    store.forget(&saved.scope, &saved.request);
+                }
+                Err(ProviderError::new(
+                    ProviderErrorKind::Permission,
+                    "GitHub SSO restricted revalidation. Authorize the token and retry.",
+                ))
+            }
             (Ok(page), Some(mut saved)) if page.status == 304 => {
                 let headers = page
                     .headers
@@ -623,8 +626,7 @@ impl GitHubTransport {
     fn saved(&self, spec: &RequestSpec, context: &RequestContext) -> Option<Saved> {
         let store = self.answers.as_ref()?;
         if !matches!(spec.method, HttpMethod::Get)
-            && !spec.reads_pull_request
-            && !spec.reads_search
+            && !spec.cacheable_graphql()
             && !spec.reads_objects
         {
             return None;
@@ -671,8 +673,7 @@ impl GitHubTransport {
             return false;
         };
         if !matches!(spec.method, HttpMethod::Get)
-            && !spec.reads_pull_request
-            && !spec.reads_search
+            && !spec.cacheable_graphql()
             && !spec.reads_objects
         {
             return false;
@@ -693,27 +694,13 @@ impl GitHubTransport {
     }
 
     /// Whether this transport keeps answers at all: what makes a read
-    /// another request proved worth seeding ([`Self::seed`]).
+    /// another request proved worth keeping ([`Self::keep`]).
     pub(crate) fn keeps_answers(&self) -> bool {
         self.answers.is_some()
     }
 
-    /// Keeps `page` as the answer to `spec`, which another request of this
-    /// credential proved to be what GitHub answers it byte for byte (a
-    /// GraphQL read of the same immutable object), as if `spec` had been
-    /// sent; whether it now answers `spec` with nothing sent.
-    pub(crate) fn seed(
-        &self,
-        spec: &RequestSpec,
-        page: &ResponsePage,
-        context: &RequestContext,
-    ) -> bool {
-        self.keep(spec, page, context);
-        self.answers_unasked(spec, context)
-    }
-
     /// Keep reusable origin answers. Partial or SAML-withheld answers are not cached.
-    pub(super) fn keep(&self, spec: &RequestSpec, page: &ResponsePage, context: &RequestContext) {
+    pub(crate) fn keep(&self, spec: &RequestSpec, page: &ResponsePage, context: &RequestContext) {
         let Some(store) = &self.answers else {
             return;
         };
@@ -721,15 +708,7 @@ impl GitHubTransport {
             return;
         };
         let request = request_key(spec);
-        let cache_headers = page
-            .headers
-            .iter()
-            .filter(|(name, _)| matches!(name.as_str(), "cache-control" | "vary"))
-            .filter_map(|(name, value)| {
-                Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
-            })
-            .collect::<Vec<_>>();
-        if super::saved::forbids_reuse(&cache_headers) {
+        if page.forbids_reuse() {
             store.forget(&scope, &request);
             return;
         }
@@ -823,15 +802,7 @@ impl GitHubTransport {
 
     /// Answers of one API origin and exact credential: never another's.
     fn answer_scope(&self, context: &RequestContext) -> Option<String> {
-        let origin = self.endpoint.rest(&[]).ok()?;
-        let secret = context
-            .resolved_credential()
-            .map(crate::ResolvedCredential::secret);
-        Some(
-            Partition::new(origin.as_str(), secret)
-                .identity()
-                .to_owned(),
-        )
+        Some(context.answer_scope(self.endpoint.rest(&[]).ok()?))
     }
 
     /// Whether `spec` is a search, which answers again within
@@ -857,7 +828,11 @@ impl GitHubTransport {
     /// for a read of a pull request, what GitHub states for that pull request
     /// over REST once this key has seen it, else [`PULL_REQUEST_REUSE_WINDOW`].
     fn reuse_window(&self, spec: &RequestSpec, context: &RequestContext) -> Option<Duration> {
-        spec.reads_pull_request.then(|| {
+        if spec.sharing == super::GraphQlSharing::Listing {
+            // Only when the origin supplied no validator or lifetime.
+            return Some(PULL_REQUEST_REUSE_WINDOW);
+        }
+        (spec.sharing == super::GraphQlSharing::PullRequest).then(|| {
             self.key_state(context.resolved_credential())
                 .pull_request_lifetime()
                 .unwrap_or(PULL_REQUEST_REUSE_WINDOW)
@@ -876,20 +851,15 @@ impl GitHubTransport {
         if page.status != 200 || !names_pull_request(&spec.url) {
             return;
         }
-        let Some(answer) = answer_of(&request_key(spec), page) else {
-            return;
-        };
         self.key_state(context.resolved_credential())
-            .learn_pull_request_max_age(
-                super::saved::stated_max_age(&answer.headers).unwrap_or_default(),
-            );
+            .learn_pull_request_max_age(page.stated_max_age().unwrap_or_default());
     }
 
     /// The attempts of one request; `failed` is the circuit-breaker cause of
     /// the last attempt, cleared whenever GitHub answers without one.
     async fn run_attempts(
         &self,
-        spec: RequestSpec,
+        spec: Cow<'_, RequestSpec>,
         context: &RequestContext,
         failed: &mut Option<CircuitCause>,
         attempt: &mut u8,

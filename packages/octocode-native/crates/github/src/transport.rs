@@ -56,6 +56,16 @@ impl Default for RetryPolicy {
     }
 }
 
+/// Which equivalent GraphQL reads may share a response. Live issue state
+/// can join a concurrent request but never reuses a previous call's answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GraphQlSharing {
+    None,
+    Concurrent,
+    PullRequest,
+    Listing,
+}
+
 #[derive(Clone, Debug)]
 pub struct RequestSpec {
     pub method: HttpMethod,
@@ -65,11 +75,7 @@ pub struct RequestSpec {
     /// The repository file this request reads when its URL names none (a blob).
     /// Included in [`evidence::request_key`] and exposed by [`requested_file`].
     file: Option<String>,
-    /// A read of one pull request by a route with no validator (GraphQL): the
-    /// only GraphQL answer kept, since something later says how long it
-    /// stands, the lifetime GitHub states for that pull request's REST read
-    /// ([`GitHubTransport::reuse_window`]).
-    reads_pull_request: bool,
+    sharing: GraphQlSharing,
     /// A GraphQL read that is part of a search's answer (repositories counted
     /// by a query, facts of the pull requests a search page lists): kept and
     /// reused as a REST search's answer is, for the search window
@@ -96,7 +102,7 @@ impl RequestSpec {
             body: None,
             headers: HeaderMap::new(),
             file: None,
-            reads_pull_request: false,
+            sharing: GraphQlSharing::None,
             reads_search: false,
             reads_objects: false,
             kept_by_caller: false,
@@ -110,7 +116,7 @@ impl RequestSpec {
             body: Some(body),
             headers: HeaderMap::new(),
             file: None,
-            reads_pull_request: false,
+            sharing: GraphQlSharing::None,
             reads_search: false,
             reads_objects: false,
             kept_by_caller: false,
@@ -142,9 +148,17 @@ impl RequestSpec {
         self
     }
 
+    fn cacheable_graphql(&self) -> bool {
+        self.reads_search
+            || matches!(
+                self.sharing,
+                GraphQlSharing::PullRequest | GraphQlSharing::Listing
+            )
+    }
+
     /// This query reads one pull request.
     pub(crate) fn reading_pull_request(mut self) -> Self {
-        self.reads_pull_request = true;
+        self.sharing = GraphQlSharing::PullRequest;
         self
     }
 
@@ -296,6 +310,9 @@ impl GraphQlError {
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct GraphQlPage {
+    /// An aliased batch cannot create reusable answers when its HTTP response forbids it.
+    #[serde(skip)]
+    pub restricted: bool,
     pub data: Option<Value>,
     #[serde(default)]
     pub errors: Vec<GraphQlError>,

@@ -161,7 +161,7 @@ async fn a_retry_reuses_the_connection_after_reading_the_error_body() {
         validator: None,
     };
     let budget = RequestBudget::with_timeout(Duration::from_secs(60), 1024);
-    let response = SystemArtifactHttp::shared()
+    let response = SystemArtifactHttp::isolated()
         .with_retries(1)
         .get(request, &budget)
         .await

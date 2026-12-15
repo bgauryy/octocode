@@ -316,7 +316,7 @@ test('section collection retains native file-level unresolved sources when redun
     root = join(dir, 'source'),
     out = join(dir, 'output');
   mkdirSync(root);
-  const file = 'entry#variant.ts';
+  const file = 'entry#variant.rs';
   writeFileSync(join(root, file), 'run();');
   const fake = join(dir, 'native.cjs');
   writeFileSync(
@@ -327,11 +327,18 @@ const input=JSON.parse(args.find(x=>x.startsWith('{'))??'{}');
 const file=${JSON.stringify(file)},root=process.env.WORKSPACE_ROOT;
 if(args[0]==='config')console.log(JSON.stringify({key:'WORKSPACE_ROOT',value:root}));
 else if(args[0]==='graphBuild')console.log(JSON.stringify({results:[{index:0,data:{graph:'snapshot',root,counts:{nodes:1,edges:0}}}]}));
-else console.log(JSON.stringify({results:input.queries.map((row,index)=>({index,data:{graph:{id:'snapshot',root},rows:row.operation==='find'?[{id:file,kind:'file'}]:row.operation==='unresolved'?[{from:file,targetName:'run',line:1,reason:'other'},{from:file+'#f',path:file,targetName:'run',line:2,reason:'other'}]:[],summary:{health:{},byDetector:{}}}}))}));
+else {
+ const gaps = [
+   {from:file,targetName:'run',line:1,reason:'other'},
+   {from:file+'#f',path:file,targetName:'run',line:2,reason:'other'},
+   ...['lib::module::run','x.run','run'].map(targetName=>({from:file+'#f',path:file,targetName,line:3,reason:'member-unknown-receiver-in-repo'})),
+ ];
+ console.log(JSON.stringify({results:input.queries.map((row,index)=>({index,data:{graph:{id:'snapshot',root},rows:row.operation==='find'?[{id:file,kind:'file'}]:row.operation==='unresolved'?gaps.filter(g=>row.reasons.includes(g.reason)):[],summary:{health:{},byDetector:{}}}}))}));
+}
 `
   );
   const entry = new URL('../src/runtime/section.ts', import.meta.url).href;
-  const script = `import {buildSection} from ${JSON.stringify(entry)};const result=await buildSection(process.env.WORKSPACE_ROOT,{out:process.env.TEST_OUT,crossPackages:new Set(['@x/lib']),maxTargets:2,graphBatch:4});console.log(JSON.stringify(result.unresolvedCalls));`;
+  const script = `import {buildSection} from ${JSON.stringify(entry)};const result=await buildSection(process.env.WORKSPACE_ROOT,{out:process.env.TEST_OUT,cross:true,maxTargets:2,graphBatch:4});console.log(JSON.stringify(result.unresolvedCalls));`;
   const result = spawnSync(
     process.execPath,
     ['--input-type=module', '-e', script],
@@ -349,5 +356,64 @@ else console.log(JSON.stringify({results:input.queries.map((row,index)=>({index,
   assert.deepEqual(JSON.parse(result.stdout), [
     { from: file, file, targetName: 'run', line: 1, reason: 'other' },
     { from: `${file}#f`, file, targetName: 'run', line: 2, reason: 'other' },
+    {
+      from: `${file}#f`,
+      file,
+      targetName: 'lib::module::run',
+      line: 3,
+      reason: 'member-unknown-receiver-in-repo',
+    },
   ]);
+});
+
+test('an unknown receiver gap binds only through an explicit workspace crate path', () => {
+  const gap = targetName =>
+    call(targetName, 'member-unknown-receiver-in-repo', {
+      from: 'main.rs#main',
+      file: 'main.rs',
+    });
+  const rows = bindCalls({
+    chunks,
+    cross: [
+      {
+        source: 'app/main.rs',
+        target: 'lib/module.rs',
+        via: 'relative',
+        sourceChunk: 'app',
+        targetChunk: 'lib',
+        targetBuilt: true,
+      },
+    ],
+    datas: new Map([
+      [
+        'lib',
+        {
+          declarations: [
+            declaration('module.rs', 'run'),
+            declaration('module.rs', 'Scene.open', 'method'),
+          ],
+        },
+      ],
+      [
+        'app',
+        {
+          unresolvedCalls: [
+            'lib::module::run',
+            'Scene::open',
+            'other::run',
+            'x.run',
+            'run',
+          ].map(gap),
+        },
+      ],
+    ]),
+    crateItem: name =>
+      name === 'lib::module::run'
+        ? { file: 'lib/module.rs', rest: ['run'] }
+        : null,
+  });
+  assert.deepEqual(
+    rows.map(row => [row.target, row.count, row.resolution]),
+    [['lib/module.rs#run', 1, ['stitched-import', 'crate-path']]]
+  );
 });

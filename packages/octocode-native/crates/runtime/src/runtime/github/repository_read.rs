@@ -264,21 +264,24 @@ impl RepositoryRead for RepositoryReader<'_> {
                         .full_name
                         .split_once('/')
                         .unwrap_or((owner, &item.name));
+                    // securityCheck's legacy RepoFacts uses concrete counts and
+                    // flags. Keep its defaults at this adapter only.
                     let facts = RepoFacts {
                         owner: named_owner.to_owned(),
                         name: named.to_owned(),
                         url: item.html_url.clone(),
-                        stars: item.stargazers_count,
-                        forks: item.forks_count,
+                        stars: item.stargazers_count.unwrap_or_default(),
+                        forks: item.forks_count.unwrap_or_default(),
                         pushed_at: item.pushed_at.clone(),
-                        archived: item.archived,
-                        fork: item.fork,
+                        archived: item.archived.unwrap_or_default(),
+                        fork: item.fork.unwrap_or_default(),
                         visibility: Visibility::of(item.private, &item.visibility),
                         default_branch: item.default_branch.clone(),
                         license: item
                             .license
-                            .as_ref()
-                            .and_then(|license| license.spdx_id.clone()),
+                            .and_then(|license| license.0)
+                            .and_then(|license| license.spdx_id)
+                            .and_then(|spdx| spdx.0),
                     };
                     if request.followed_rename(owner, repo) {
                         RepoRead::Moved(facts)

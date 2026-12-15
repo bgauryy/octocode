@@ -45,11 +45,13 @@ export async function exportHtml(run: string, output: string) {
   ]);
   let html = template;
   for (const [tag, file] of template.matchAll(
-    /<link rel="stylesheet" href="([\w.-]+\.css)">/g
+    /<link\s+rel="stylesheet"\s+href="([\w.-]+\.css)"\s*\/?\s*>/gi
   )) {
     const css = await asset(file);
     html = html.replace(tag, () => `<style>${css}</style>`);
   }
+  if (/<link\b[^>]*\bstylesheet\b/i.test(html))
+    throw new Error('Cannot export standalone HTML with external stylesheets');
   html = html.replace(/<section id="(?:chat|wiki)"[^>]*><\/section>/g, '');
   const [before, after] = html.split(
     '<script type="module" src="live.js"></script>'

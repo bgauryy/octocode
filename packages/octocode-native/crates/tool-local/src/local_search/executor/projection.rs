@@ -164,33 +164,31 @@ fn project_files(
         .filter(|(f, rows, _)| {
             layout.list || rows.start.min(f.matches.len()) < rows.end.min(f.matches.len())
         })
-        .map(|(f, rows, facts)| {
+        .map(|(mut f, rows, facts)| {
             // One key per file, its line and column set per row.
-            let mut key = (f.path.clone(), 0, 0);
+            let mut key = (f.path, 0, 0);
             let end = rows.end.min(f.matches.len());
             let start = rows.start.min(end);
-            let mut page_rows = f.matches[start..end].iter().collect::<Vec<_>>();
+            let mut page_rows = f.matches[start..end].iter_mut().collect::<Vec<_>>();
             page_rows.sort_by_key(|m| (m.line, m.column));
+            // Read each window before moving the hit's value into its output row.
+            let mut hits = Vec::new();
             let shown = page_rows
                 .into_iter()
-                .inspect(|m| {
-                    (key.1, key.2) = (m.line, m.column);
+                .map(|matched| {
+                    (key.1, key.2) = (matched.line, matched.column);
                     if redacted.contains(&key) {
                         shown_redacted += 1;
                     }
+                    if let Some(context) = layout.merge_context {
+                        hits.push(HitWindow::of(matched, context));
+                    }
+                    project_match(matched, match_only)
                 })
-                .map(|matched| project_match(matched, match_only))
                 .collect::<Vec<_>>();
             let shown = match layout.merge_context {
                 Some(context) => {
-                    // The shown hits' windows as this page verified them,
-                    // and the windows of the file's other hits that border
-                    // them: the lines each holds.
-                    let mut hits = f.matches[start..end]
-                        .iter()
-                        .map(|m| HitWindow::of(m, context))
-                        .chain(facts.neighbours.iter().copied())
-                        .collect::<Vec<_>>();
+                    hits.extend_from_slice(&facts.neighbours);
                     // One window per start line: the one covering most lines,
                     // so a neighbour never trims a line a match covers.
                     hits.sort_unstable_by_key(|hit| {
@@ -223,7 +221,7 @@ fn project_files(
                 .then_some(f.term_counts),
                 pagination: file_pagination(layout, facts.total, span),
                 next: None,
-                path: f.path,
+                path: key.0,
                 match_keys: Vec::new(),
                 lines: f.source.and_then(|source| source.lines),
             }

@@ -489,7 +489,8 @@ async fn a_body_preview_shows_no_raw_token_and_no_partial_marker() {
                     "operation": "pullRequest",
                     "owner": "o",
                     "repo": "r",
-                    "number": 1
+                    "number": 1,
+                    "sections": ["stats"]
                 }"#,
             ),
         )

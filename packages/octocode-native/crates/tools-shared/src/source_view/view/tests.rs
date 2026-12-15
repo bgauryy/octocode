@@ -1,4 +1,5 @@
 use super::*;
+use crate::source_view::types::HITS_RANGES_PER_READ;
 use octocode_contract_types::{ErrorCode, LocalFetchQuery};
 use octocode_runtime_base::execution::cancel::NeverCancel;
 use octocode_runtime_base::security::ContentSecurity;
@@ -214,4 +215,95 @@ fn a_crlf_source_marks_its_line_pages_and_states_the_ending_once() {
     let mixed = format!("{crlf}tail\n");
     let plain = fetch_window(&mixed, &q, 200);
     assert!(!plain.crlf && note(&plain) == 0, "{:?}", plain.warnings);
+}
+
+/// A paged match read whose `[hits]` index names declarations leads to one
+/// `ranges` read of exactly those spans (`next.readSpans`), and that read
+/// returns each span's lines and no other.
+#[test]
+fn a_hits_index_leads_to_a_ranges_read_of_its_declarations() {
+    let function = |name: &str| {
+        format!(
+            "function {name}() {{\n  let a = 1;\n  let b = 2;\n  let c = 3;\n  return needle;\n  let d = 4;\n  let e = 5;\n}}\n"
+        )
+    };
+    let source: String = (0..12)
+        .map(|i| format!("{}{}", filler(5), function(&format!("fn_{i}"))))
+        .collect();
+    let q = query(json!({"matchString": ["needle"], "contextLines": {"before": 3, "after": 3}}));
+    let result = fetch_window(&source, &q, 1_000);
+    let index = result.outline.as_deref().expect("hits index");
+    assert!(index.starts_with(HITS_MARKER), "{index}");
+    assert!(
+        result.pagination.as_ref().is_some_and(|page| page.has_more),
+        "{:?} {}",
+        result.pagination,
+        result.content.as_deref().map_or(0, str::len)
+    );
+    let lead = result
+        .next
+        .and_then(|next| next.read_spans.into_iter().next())
+        .expect("readSpans lead");
+    assert!(local_fetch_query::has_ranges(&lead.query));
+    assert!(!local_fetch_query::has_matches(&lead.query));
+    let read = fetch_window(&source, &lead.query, 100_000);
+    assert!(read.error.is_none(), "{read:?}");
+    let body = read.content.expect("content");
+    assert!(
+        body.contains("function fn_0") && body.contains("function fn_11"),
+        "{body}"
+    );
+    assert!(!body.contains("filler_1 "), "{body}");
+}
+
+/// An index of more spans than one `ranges` read holds leads to numbered
+/// reads (`readSpans`, `readSpans2`, …) that together cover each span once.
+#[test]
+fn hits_leads_chunk_the_spans_and_cover_each_once() {
+    let count = HITS_RANGES_PER_READ * 2 + 50;
+    let source: String = (0..count)
+        .map(|i| {
+            format!(
+                "function fn_{i}() {{\n  let a = 1;\n  let b = 2;\n  let c = 3;\n  return needle;\n  let d = 4;\n  let e = 5;\n}}\n"
+            )
+        })
+        .collect();
+    let q = query(json!({"matchString": ["needle"], "contextLines": {"before": 3, "after": 3}}));
+    let result = fetch_window(&source, &q, 24_000);
+    let index = result.outline.as_deref().expect("hits index");
+    let rows = index
+        .lines()
+        .skip(1)
+        .filter(|row| row.contains(':'))
+        .count();
+    assert_eq!(rows, count, "the index lists every span");
+    let next = result.next.expect("leads");
+    assert_eq!(
+        next.read_spans.len(),
+        count.div_ceil(HITS_RANGES_PER_READ),
+        "one read per full chunk of spans, plus the remainder"
+    );
+    let wire = serde_json::to_value(&next).expect("serializes");
+    for n in 1..=next.read_spans.len() {
+        let name = if n == 1 {
+            "readSpans".to_owned()
+        } else {
+            format!("readSpans{n}")
+        };
+        assert!(wire.get(&name).is_some(), "{name} in {wire}");
+    }
+    let mut starts: Vec<usize> = next
+        .read_spans
+        .iter()
+        .flat_map(|read| local_fetch_query::line_ranges(&read.query))
+        .map(|range| range.start)
+        .collect();
+    assert!(
+        next.read_spans
+            .iter()
+            .all(|read| local_fetch_query::line_ranges(&read.query).len() <= HITS_RANGES_PER_READ)
+    );
+    starts.sort_unstable();
+    starts.dedup();
+    assert_eq!(starts.len(), count, "every span once");
 }

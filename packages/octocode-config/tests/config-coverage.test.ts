@@ -30,6 +30,10 @@ const NOT_CONFIGURATION = new Map([
   ],
   ['OCTOCODE_CLI', 'skill scripts: which local CLI to run'],
   [
+    'OCTOCODE_CODING_AGENT',
+    'set by the Octocode Coding Agent shell alongside its own OCTOCODE_CLI bundle',
+  ],
+  [
     'OCTOCODE_GRAPH_STDIO',
     'test/debug seam for forcing or disabling the persistent octocode-mcp serve --stdio worker',
   ],
@@ -196,7 +200,7 @@ describe('the configuration contract is complete', () => {
 describe('what derives from the contract', () => {
   it('search.mjs defaults match the endpoints the contract documents', () => {
     const script = readFileSync(
-      `${ROOT}/skills/octocode-brainstorming/scripts/search.mjs`,
+      `${ROOT}/skills/common/scripts/search.mjs`,
       'utf8'
     );
     const endpoints = Object.entries(contract.environment)

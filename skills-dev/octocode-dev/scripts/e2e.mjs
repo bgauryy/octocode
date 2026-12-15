@@ -23,6 +23,7 @@ import {
 import { writeFixtures } from './e2e/fixtures.mjs';
 import { localCases } from './e2e/local.mjs';
 import { githubCases } from './e2e/github.mjs';
+import { releaseCases } from './e2e/releases.mjs';
 import { scorecardCases } from './e2e/scorecard.mjs';
 import { ghHistoryCases } from './e2e/gh-history.mjs';
 import { localRankingCases } from './e2e/local-ranking.mjs';
@@ -40,7 +41,7 @@ walked (dev walk), answers compared with the fixture text, \`gh api\`, the npm r
   --tier github  GitHub readers, artifactSearch, securityCheck, ghCloneRepo; provider answers come from the tape
                  (\`dev tape\`), and one it does not hold is asked once (needs \`gh auth token\` and the network)
   --tier all     both
-  --only A,B     only the cases of these tools (coverage is then not judged)
+  --only A,B     only these tools or groups, e.g. --only releases for registry-to-Git checks (no coverage gate)
   --offline      fail on an answer the tape does not hold instead of asking for it
   --live         ask the providers for everything: the check that what is recorded is still true
   --keep         keep the run's home, workspace and temp folders (the ledger is always kept)
@@ -58,7 +59,12 @@ const TIERS = {
     ...securityCases,
     ...graphMapCases,
   ],
-  github: [...githubCases, ...ghHistoryCases, ...scorecardCases],
+  github: [
+    ...githubCases,
+    ...ghHistoryCases,
+    ...scorecardCases,
+    ...releaseCases,
+  ],
 };
 
 export async function main(argv = process.argv.slice(2)) {
