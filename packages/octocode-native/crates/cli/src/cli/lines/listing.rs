@@ -547,8 +547,9 @@ fn take_count(fields: &mut Map<String, Value>, key: &str) -> Option<u64> {
 }
 
 /// Fields as words: `key value` for a scalar (`key true`, `key false`) or a list of
-/// scalars, `key (words)` for a nested object, a page block as its count
-/// ([`page`]); JSON only for a list of objects or lists.
+/// scalars, `next.<value>` for a `readHits` channel reference, `key (words)` for a
+/// nested object, a page block as its count ([`page`]); JSON only for a list of
+/// objects or lists.
 pub(super) fn words(fields: &Map<String, Value>) -> String {
     if let Some(page) = page(fields) {
         return page;
@@ -556,6 +557,14 @@ pub(super) fn words(fields: &Map<String, Value>) -> String {
     fields
         .iter()
         .map(|(key, value)| match value {
+            Value::String(text)
+                if key == "readHits"
+                    && text
+                        .strip_prefix("readHits")
+                        .is_some_and(|suffix| suffix.bytes().all(|b| b.is_ascii_digit())) =>
+            {
+                format!("next.{text}")
+            }
             Value::String(text) => format!("{key} {}", one_line(text)),
             Value::Object(inner) if inner.is_empty() => format!("{key} {{}}"),
             Value::Object(inner) => match page(inner) {

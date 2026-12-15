@@ -691,6 +691,48 @@ fn gh_search_code_prints_rg_lines_with_declarations_context_and_unresolved_files
     );
 }
 
+#[test]
+fn gh_search_code_read_hits_channel_prints_as_next_reference() {
+    let query =
+        json!({"queries": [{"owner": "vitejs", "repo": "vite", "keywords": ["createServer"]}]});
+    let output = published(json!({
+        "results": [{
+            "index": 0,
+            "data": {
+                "files": [
+                    {
+                        "path": "src/a.ts",
+                        "matches": ["10\texport function createServer() {"],
+                        "matchedLines": [20, 30],
+                        "readHits": "readHits"
+                    },
+                    {
+                        "path": "src/b.ts",
+                        "matches": ["5\tcreateServer()"],
+                        "matchedLines": [15],
+                        "readHits": "readHits2"
+                    }
+                ],
+                "commitSha": "9339ca99a43c550b5ee36e2afe524d1c90413461"
+            }
+        }]
+    }));
+    let lines = render(ToolId::GhSearchCode, &output, &query, None).expect("lines");
+    assert!(
+        lines
+            .out
+            .contains("a.ts  [matchedLines 20,30 next.readHits]"),
+        "{}",
+        lines.out
+    );
+    assert!(
+        lines.out.contains("b.ts  [matchedLines 15 next.readHits2]"),
+        "{}",
+        lines.out
+    );
+    assert!(!lines.out.contains("readHits readHits"), "{}", lines.out);
+}
+
 /// A localSearch span equal to the command's one pattern leaves out its
 /// `value` (the request states it): it prints as the same span holding the
 /// pattern does, beside a span spelled otherwise that keeps its own.
