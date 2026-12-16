@@ -5,30 +5,86 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { hermeticEnv } from '../../../test-utils/hermetic-env.ts';
-import { checkBinaryVersion, renderFormula } from './brew-formula.mjs';
+import { checkBinaryVersion, platformRelease, renderFormula } from './brew-formula.mjs';
 import { ROOT } from './lib/workspaces.mjs';
+import { McpSession } from '../../../packages/octocode-native/scripts/upgrade-path-lib.mjs';
+import { resolveNativeBinaryPath } from '../../../packages/octocode-native/bin/resolve-binary.cjs';
 
-test('the generated Homebrew smoke query executes against the built CLI', () => {
+test('Homebrew follows the launcher release and rejects a missing or mismatched platform pin', () => {
+  const name = '@octocodeai/octocode-native-darwin-arm64';
+  const launcher = { version: '20.3.2', optionalDependencies: { [name]: '20.3.2' } };
+  assert.equal(platformRelease(launcher, 'darwin-arm64'), name);
+  assert.throws(() => platformRelease(launcher, 'darwin-x64'), /darwin-x64/);
+  launcher.optionalDependencies[name] = '20.1.0';
+  assert.throws(() => platformRelease(launcher, 'darwin-arm64'), /20\.3\.2/);
+});
+
+test('the generated formula exercises the standalone CLI and Rust MCP server without Node on PATH', () => {
   const artifact = { url: 'https://registry.example.test/native.tgz', sha256: 'a'.repeat(64) };
   const formula = renderFormula({ macos: { arm: artifact, intel: artifact }, linux: { arm: artifact, intel: artifact } });
   const query = /query = '([^']+)'/.exec(formula)?.[1];
-  assert.ok(query, 'the formula emits its executable smoke request');
-  // Formula, class and installed command carry the binary's name.
+  const initialize = /request = '([^']+)'/.exec(formula)?.[1];
+  assert.ok(query && initialize, 'the formula emits CLI and MCP requests');
   assert.match(formula, /^class OctocodeMcp < Formula$/m);
-  assert.match(formula, /^    bin\.install "octocode-mcp"$/m);
+  assert.match(formula, /^ {4}bin\.install "octocode-mcp"$/m);
   assert.match(formula, /shell_output\("#\{bin\}\/octocode-mcp --version"\)/);
   const directory = mkdtempSync(path.join(tmpdir(), 'octocode-brew-test-'));
   const env = hermeticEnv(process.env, 'brew-formula');
-  try {
-    writeFileSync(path.join(directory, 'notes.txt'), 'alpha\nneedle beta\n');
-    const result = spawnSync(process.execPath, [path.join(ROOT, 'packages/octocode-mcp/dist/index.js'), 'localSearch', query, '--json'], {
-      cwd: directory, env: { ...env, OCTOCODE_ENABLE_LOCAL: 'true' }, encoding: 'utf8', timeout: 30_000,
+  const binary = resolveNativeBinaryPath();
+  const run = (args, input) => {
+    const result = spawnSync(binary, args, {
+      cwd: directory, env: { ...env, PATH: directory, OCTOCODE_STORAGE_MODE: 'memory' },
+      input, encoding: 'utf8', timeout: 30_000,
     });
     assert.equal(result.status, 0, result.stdout + result.stderr);
-    const output = JSON.parse(result.stdout);
-    assert.deepEqual(output.results[0].data.files[0].matches.map(({ line, value }) => ({ line, value })), [{ line: 2, value: 'needle beta' }]);
+    return JSON.parse(result.stdout);
+  };
+  try {
+    writeFileSync(path.join(directory, 'notes.txt'), 'alpha\nneedle beta\n');
+    const reply = run(['localFetch', query, '--json']);
+    assert.match(reply.results[0].data.content, /2:needle beta/);
+    const { result } = run(['mcp'], `${initialize}\n`);
+    assert.equal(result.serverInfo.name, 'octocode-mcp');
+    assert.ok(result.capabilities.tools);
   } finally {
     rmSync(directory, { recursive: true, force: true });
+    rmSync(env.OCTOCODE_HOME, { recursive: true, force: true });
+  }
+});
+
+test('the npm launcher and the installed native binary serve the same MCP tools and calls', async () => {
+  const { resolveInstalledNativeBin } = await import('@octocodeai/octocode-mcp/native');
+  const binary = resolveInstalledNativeBin();
+  assert.equal(binary, resolveNativeBinaryPath());
+  const env = {
+    ...hermeticEnv(process.env, 'mcp-distribution'),
+    OCTOCODE_TOOLS_PRESET: 'local',
+    OCTOCODE_STORAGE_MODE: 'memory',
+  };
+  const cwd = mkdtempSync(path.join(tmpdir(), 'octocode-mcp-test-'));
+  const probe = async (command, args) => {
+    const session = new McpSession(command, args, { cwd, env });
+    try {
+      const init = await session.initialize(30_000);
+      assert.ok(init.result, session.stderr);
+      const list = await session.request('tools/list', {});
+      assert.ok(list.result?.tools.some(tool => tool.name === 'localFetch'), session.stderr);
+      const call = await session.request('tools/call', {
+        name: 'localFetch', arguments: { queries: [{ path: 'notes.txt' }] },
+      });
+      assert.ok(call.result && !call.result.isError, session.stderr);
+      assert.match(JSON.stringify(call.result.content), /needle beta/);
+      return { server: init.result.serverInfo, tools: list.result.tools, content: call.result.content };
+    } finally {
+      await session.close(1000);
+    }
+  };
+  try {
+    writeFileSync(path.join(cwd, 'notes.txt'), 'needle beta\n');
+    const npm = await probe(process.execPath, [path.join(ROOT, 'packages/octocode-mcp/out/octocode-mcp')]);
+    assert.deepEqual(await probe(binary, ['mcp']), npm);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
     rmSync(env.OCTOCODE_HOME, { recursive: true, force: true });
   }
 });

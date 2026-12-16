@@ -3,7 +3,7 @@
 //! declarations behind heritage-scan locations. Every relation is matched
 //! by name from tree-sitter facts, never resolved.
 use super::facts::{File, each_file, range_value};
-use octocode_engine::lsp::types::LspCodeSnippet;
+use octocode_lsp::types::LspCodeSnippet;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 

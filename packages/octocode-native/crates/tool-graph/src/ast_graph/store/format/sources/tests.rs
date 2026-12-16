@@ -112,7 +112,7 @@ fn all_variants_and_order_roundtrip_with_full_validation() {
     let encoded = encode(&value, &NeverCancel).unwrap();
     let decoded = decode(&encoded, &NeverCancel).unwrap();
     assert_eq!(decoded, value);
-    assert_eq!(decoded.descriptors, descriptors);
+    assert_eq!(*decoded.descriptors, descriptors);
     for (i, expected) in origins.iter().enumerate() {
         let origin = decoded
             .origin(i as u32, &mut ProjectionBudget::default(), &NeverCancel)

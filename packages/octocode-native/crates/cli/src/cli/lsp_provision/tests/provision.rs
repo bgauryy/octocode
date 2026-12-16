@@ -49,17 +49,21 @@ fn a_lock_file_left_by_a_crashed_installer_does_not_block() {
 fn a_lock_held_past_the_wait_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
     let lock = dir.path().join(".lock");
-    let _held = hold(&lock);
+    let held = hold(&lock);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime");
-    let taken = runtime.block_on(acquire_or_wait(
-        lock,
-        Duration::from_millis(150),
-        Duration::from_millis(25),
-    ));
-    assert!(taken.is_none());
+    let take = || {
+        runtime.block_on(acquire_or_wait(
+            lock.clone(),
+            Duration::from_millis(150),
+            Duration::from_millis(25),
+        ))
+    };
+    assert!(take().is_none(), "held by another");
+    drop(held);
+    assert!(take().is_some(), "free again");
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -29,6 +29,18 @@ impl Surface {
             .find(|surface| surface.as_str() == name)
     }
 
+    /// Whether a route of this surface follows its configuration files as
+    /// they change: a CLI call runs under the files as they are, so its
+    /// route re-resolves when one changes; an MCP session's runtime reads
+    /// them once at start (a changed setting applies when MCP restarts),
+    /// so its warm route stays the one resolved then.
+    pub(super) const fn rereads_config(self) -> bool {
+        match self {
+            Self::Cli => true,
+            Self::Mcp => false,
+        }
+    }
+
     /// The configuration surface of a runtime for this one.
     pub(super) const fn runtime(self) -> RuntimeSurface {
         match self {

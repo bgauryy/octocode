@@ -165,3 +165,17 @@ fn scoped_policy_and_roundtrip_quotes() {
         value
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn workspace_scope_rejects_symlinked_octocode_directory() {
+    let (_root, path) = fixture();
+    let real = path.parent().unwrap().join("real");
+    fs::create_dir(&real).unwrap();
+    let linked = path.parent().unwrap().join(".octocode");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let ws_env = linked.join(".env");
+    let err = edit_scoped_env(&ws_env, "CUSTOM_KEY", Some("one"), true, None).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    assert!(!real.join(".env").exists());
+}

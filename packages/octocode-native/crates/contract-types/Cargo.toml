@@ -7,16 +7,24 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Tool wire types generated from the Octocode tool contract"
+autobins = false
+autotests = false
+autoexamples = false
+autobenches = false
 
 # No doctests (the generated doc comments are not examples) and no unit tests.
 [lib]
 doctest = false
 test = false
 
+[[test]]
+name = "query_branches"
+path = "tests/query_branches.rs"
+
 [dependencies]
 octocode-contract-base = { path = "../contract-base" }
 # Generated contract types use ECMAScript pattern validation.
-regress = "0.12"
+regress = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

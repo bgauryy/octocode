@@ -257,7 +257,9 @@ pub(super) fn is_config_file(path: &str) -> bool {
         || wrapped_pattern(name, ".stylelintrc")
         || wrapped_pattern(name, ".renovaterc")
         || wrapped_pattern(name, ".env")
-        || (name.starts_with("eslint.config.") && matches!(&name[14..], "js" | "cjs" | "mjs"))
+        || name
+            .strip_prefix("eslint.config.")
+            .is_some_and(|ext| matches!(ext, "js" | "cjs" | "mjs"))
         || (name.starts_with("tsconfig.") && name.ends_with(".json"))
         || [".csproj", ".fsproj", ".vbproj", ".sln", ".gemspec"]
             .iter()

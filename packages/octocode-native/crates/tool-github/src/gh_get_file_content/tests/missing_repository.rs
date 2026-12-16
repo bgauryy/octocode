@@ -105,7 +105,7 @@ async fn a_missing_owner_is_named_and_no_lead_asks_for_it() {
         .expect_err("missing owner");
         assert_eq!(
             failure.message,
-            octocode_tools_shared::gh_shared::owner_not_found_message("a"),
+            crate::gh_shared::owner_not_found_message("a"),
             "{repo}"
         );
         let calls = failure.calls.as_deref().cloned().unwrap_or_default();

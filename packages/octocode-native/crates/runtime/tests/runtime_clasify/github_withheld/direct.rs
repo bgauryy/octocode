@@ -1,9 +1,8 @@
-//! A read without classification sends nothing to a provider and returns the
-//! same row, yet what it fetched of a credential-named file stays in this
-//! process: nothing of it on disk, and its pages still walk losslessly.
+//! Direct credential reads are denied before fetch or storage; ordinary reads
+//! retain their pagination and storage guarantees.
 
-use super::{MARKER, RAW_FILE, SHA, files_holding, github, opted_in};
-use crate::support::{self, Run as _, Workspace};
+use super::{MARKER, RAW_FILE, SHA, contents_reads, files_holding, github};
+use crate::support::{self, Run as _, Workspace, github_api};
 use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path, path_regex};
@@ -14,15 +13,17 @@ fn read(file: &str) -> Value {
 }
 
 #[tokio::test]
-async fn a_direct_read_of_a_credential_file_leaves_no_copy_and_the_same_row() {
+async fn a_direct_read_of_a_credential_file_is_denied_before_fetch() {
     let github = github().await;
-    let settings = opted_in(&github);
+    let settings = github_api(&github);
 
     // The control: any other name is kept, so this scan does see a copy.
     let kept = Workspace::new();
     let runtime = kept.runtime(&settings);
     let plain = support::run(&runtime, "ghGetFileContent", read("docs/notes.txt")).await;
+    assert_eq!(plain.status(), "success");
     runtime.close().await;
+    let reads = contents_reads(&github).await;
     assert!(
         files_holding(&kept.home, MARKER)
             .iter()
@@ -47,15 +48,17 @@ async fn a_direct_read_of_a_credential_file_leaves_no_copy_and_the_same_row() {
         let workspace = Workspace::new();
         let runtime = workspace.runtime(&settings);
         let row = support::run(&runtime, "ghGetFileContent", read(file)).await;
-        assert_eq!(row.status(), "success", "{file}: {}", row.data());
-        for field in ["content", "commitSha", "totalLines"] {
-            assert_eq!(
-                row.data()[field],
-                plain.data()[field],
-                "{file}: {field} is unchanged"
-            );
-        }
-        assert!(row.data()["content"].to_string().contains(MARKER));
+        assert_eq!(
+            row.data()["errorCode"],
+            "pathPolicyDenied",
+            "{file}: {}",
+            row.data()
+        );
+        assert_eq!(
+            contents_reads(&github).await,
+            reads,
+            "no denied file was fetched"
+        );
         runtime.close().await;
         assert_eq!(
             files_holding(&workspace.home, MARKER),
@@ -68,13 +71,13 @@ async fn a_direct_read_of_a_credential_file_leaves_no_copy_and_the_same_row() {
 /// A file too large for one page: the same runtime, and a new runtime per page
 /// (each CLI call is its own), both reach every line exactly once.
 #[tokio::test]
-async fn a_walk_over_a_credential_file_stays_lossless_with_nothing_on_disk() {
+async fn a_memory_only_walk_stays_lossless_with_nothing_on_disk() {
     let github: MockServer = github().await;
     let body = (1..=3000)
         .map(|n| format!("line {n:04} {MARKER}\n"))
         .collect::<String>();
     Mock::given(method("GET"))
-        .and(path_regex("/contents/\\.env$"))
+        .and(path_regex("/contents/notes\\.txt$"))
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("etag", "\"v1\"")
@@ -83,11 +86,12 @@ async fn a_walk_over_a_credential_file_stays_lossless_with_nothing_on_disk() {
         .with_priority(1)
         .mount(&github)
         .await;
-    let settings = opted_in(&github);
+    let mut settings = github_api(&github).to_vec();
+    settings.push(("OCTOCODE_STORAGE_MODE", "memory".to_owned()));
     for restart_each_page in [false, true] {
         let workspace = Workspace::new();
         let mut runtime = workspace.runtime(&settings);
-        let mut input = json!({"queries":[read(".env")]});
+        let mut input = json!({"queries":[read("notes.txt")]});
         let (mut lines, mut pages, mut refused) = (Vec::new(), 0, false);
         loop {
             pages += 1;
@@ -95,7 +99,7 @@ async fn a_walk_over_a_credential_file_stays_lossless_with_nothing_on_disk() {
             let result = runtime
                 .run("walk".into(), "ghGetFileContent".into(), input.clone())
                 .await;
-            // The opt-in keeps saved work in memory: a new runtime refuses
+            // Memory storage keeps saved work in this process: a new runtime refuses
             // the cursor honestly rather than resuming from disk.
             if restart_each_page && pages > 1 {
                 let error = result.expect_err("saved work ends with its runtime");
@@ -129,7 +133,11 @@ async fn a_walk_over_a_credential_file_stays_lossless_with_nothing_on_disk() {
             continue;
         }
         let expected = (1..=3000)
-            .map(|n| format!("{n}\tline {n:04} {MARKER}"))
+            .map(|n| {
+                octocode_runtime_base::response::numbered::fixture_rows(&format!(
+                    "{n}\tline {n:04} {MARKER}"
+                ))
+            })
             .collect::<Vec<_>>();
         assert_eq!(lines, expected, "restart_each_page={restart_each_page}");
         assert_eq!(
@@ -216,20 +224,21 @@ async fn walked(
 }
 
 /// The blob's request names no file, so only the caller can say which file it
-/// holds: the bytes of a credential-named one stay in this process, the row and
-/// its walk unchanged.
+/// holds. A denied file must never reach that route, including after a
+/// readable file with the same blob was cached.
 #[tokio::test]
-async fn a_blob_read_of_a_credential_file_leaves_no_copy_and_the_same_row() {
+async fn a_blob_read_of_a_credential_file_is_denied_before_fetch() {
     let body = (1..=3000)
         .map(|n| format!("line {n:04} {MARKER}\n"))
         .collect::<String>();
     for too_large in [true, false] {
         let github = past_the_contents_limit(too_large, &body).await;
-        let settings = opted_in(&github);
+        let settings = github_api(&github);
 
         // The control: any other name is kept, so this scan does see a copy.
         let kept = Workspace::new();
-        let (plain, row) = walked(&kept, &settings, "notes.txt").await;
+        let _ = walked(&kept, &settings, "notes.txt").await;
+        let before = github.received_requests().await.expect("requests").len();
         assert!(
             files_holding(&kept.home, MARKER)
                 .iter()
@@ -239,11 +248,19 @@ async fn a_blob_read_of_a_credential_file_leaves_no_copy_and_the_same_row() {
 
         for file in [".env", "sub/.env"] {
             let workspace = Workspace::new();
-            let (lines, first) = walked(&workspace, &settings, file).await;
-            assert_eq!(lines, plain, "{file}: every line, once");
-            for field in ["content", "commitSha", "totalLines"] {
-                assert_eq!(first[field], row[field], "{file}: {field} is unchanged");
-            }
+            let runtime = workspace.runtime(&settings);
+            let row = support::run(&runtime, "ghGetFileContent", read(file)).await;
+            assert_eq!(
+                row.data()["errorCode"],
+                "pathPolicyDenied",
+                "{file}: {}",
+                row.data()
+            );
+            assert_eq!(
+                github.received_requests().await.expect("requests").len(),
+                before
+            );
+            runtime.close().await;
             assert_eq!(
                 files_holding(&workspace.home, MARKER),
                 Vec::<String>::new(),

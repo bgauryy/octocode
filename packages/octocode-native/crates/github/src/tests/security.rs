@@ -65,6 +65,11 @@ async fn a_commit_reads_as_its_signature_and_a_hash_github_cannot_resolve_as_non
         .expect("read")
         .expect("found");
     assert!(signed.verified);
+    assert_eq!(
+        server.received_requests().await.unwrap()[0].url.query(),
+        Some("per_page=1"),
+        "signature reads need no patch pages"
+    );
     assert_eq!(signed.verification_reason.as_deref(), Some("valid"));
     let bare = github
         .commit_read("o", "r", "unsigned", &context())

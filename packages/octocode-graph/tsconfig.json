@@ -7,7 +7,7 @@
     "moduleResolution": "NodeNext",
     "target": "ESNext",
     "lib": ["ESNext"],
-    // `octocode-mcp/native` ships JavaScript only: its types are inferred from the workspace build.
+    // `@octocodeai/octocode-mcp/native` ships JavaScript only: its types are inferred from the workspace build.
     "allowJs": true,
     "allowImportingTsExtensions": true,
     "rewriteRelativeImportExtensions": true,

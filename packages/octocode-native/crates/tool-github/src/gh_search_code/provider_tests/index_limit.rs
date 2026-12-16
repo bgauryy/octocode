@@ -55,8 +55,8 @@ async fn search(
 
 /// The fact replaces the old free-text hint: a file-name search, a name
 /// fragment, a content search and an empty page all state the same
-/// boundary, in bytes; an empty page also states complete coverage, and a
-/// page of hits only its boundary.
+/// boundary, in bytes; an empty page also states partial coverage (the
+/// index proves no absence), and a page of hits only its boundary.
 #[tokio::test]
 async fn every_searched_page_states_the_index_limit_as_coverage() {
     for (query, names) in [
@@ -102,8 +102,8 @@ async fn every_searched_page_states_the_index_limit_as_coverage() {
         );
         let hits = !names.is_empty();
         assert_eq!(
-            coverage.get("state") == Some(&json!("complete")),
-            !hits,
+            coverage.get("state"),
+            (!hits).then(|| json!("partial")).as_ref(),
             "{query}: {}",
             out.data
         );
@@ -166,15 +166,19 @@ fn coverage_states_the_index_limit_only_where_the_host_differs() {
         octocode_github::GitHubEndpoint::new(url::Url::parse(base).expect("url")).expect("endpoint")
     };
     assert_eq!(
-        super::super::page_facts::coverage(false, true, &endpoint("https://api.github.com")),
-        Some(json_fixture(r#"{"state": "complete"}"#))
+        super::super::page_facts::coverage(true, &endpoint("https://api.github.com")),
+        Some(json_fixture(r#"{"state": "partial"}"#))
     );
     assert_eq!(
-        super::super::page_facts::coverage(false, false, &endpoint("https://api.github.com")),
+        super::super::page_facts::coverage(false, &endpoint("https://api.github.com")),
         None
     );
     assert_eq!(
-        super::super::page_facts::coverage(true, true, &endpoint("https://ghe.example.com/api/v3")),
+        super::super::page_facts::coverage(true, &endpoint("https://ghe.example.com/api/v3")),
         Some(json!({"state":"partial","indexLimit":{"maxFileBytes":5*1024*1024}}))
+    );
+    assert_eq!(
+        super::super::page_facts::coverage(false, &endpoint("https://ghe.example.com/api/v3")),
+        Some(json!({"indexLimit":{"maxFileBytes":5*1024*1024}}))
     );
 }

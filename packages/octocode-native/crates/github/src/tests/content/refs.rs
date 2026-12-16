@@ -158,16 +158,70 @@ async fn a_tag_exists_only_as_a_tag_ref() {
         .await;
     assert_eq!(
         transport
-            .tag_commit("a", "b", "pkg/v1.2.3", &context)
+            .tag_commit("a", "b", "pkg/v1.2.3", None, &context)
             .await
             .expect("tag read"),
         Some("3".repeat(40))
     );
     assert_eq!(
         transport
-            .tag_commit("a", "b", "1.2.3", &context)
+            .tag_commit("a", "b", "1.2.3", None, &context)
             .await
             .expect("tag read"),
         None
     );
+}
+
+/// A missing tag its caller keeps for a lifetime (the registry answer that
+/// named the version) is asked once within it, with nothing sent for a
+/// repeat; past it GitHub is asked again, so a tag pushed since is found.
+/// A replay of the kept answer does not extend it. A caller that names no
+/// lifetime asks every time.
+#[tokio::test]
+async fn a_missing_tag_is_kept_for_the_lifetime_its_caller_names() {
+    let server = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/git/ref/tags/1.2.3"))
+        .respond_with(
+            ResponseTemplate::new(404).set_body_json(json_fixture(r#"{"message": "Not Found"}"#)),
+        )
+        .mount(&server)
+        .await;
+    let mut transport = anonymous_transport(&mock_endpoint(&server));
+    let memory = Arc::new(crate::tests::saved_answers::Memory::default());
+    transport.set_saved_answers(Some(memory.clone()));
+    let context = || with_token("t", Duration::from_secs(5), 1 << 20);
+    let lifetime = Duration::from_secs(300);
+    let asked = || async { server.received_requests().await.expect("recorded").len() };
+    for _ in 0..3 {
+        let found = transport
+            .tag_commit("a", "b", "1.2.3", Some(lifetime), &context())
+            .await
+            .expect("tag read");
+        assert_eq!(found, None);
+    }
+    assert_eq!(asked().await, 1, "kept within its lifetime");
+    memory.age_all(lifetime);
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/git/ref/tags/1.2.3"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "ref": "refs/tags/1.2.3", "object": {"sha": "4".repeat(40), "type": "commit"}
+        })))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let pushed = transport
+        .tag_commit("a", "b", "1.2.3", Some(lifetime), &context())
+        .await
+        .expect("tag read");
+    assert_eq!(pushed, Some("4".repeat(40)), "past the lifetime, found");
+    assert_eq!(asked().await, 2);
+    for _ in 0..2 {
+        let missing = transport
+            .tag_commit("a", "b", "9.9.9", None, &context())
+            .await
+            .expect("tag read");
+        assert_eq!(missing, None);
+    }
+    assert_eq!(asked().await, 4, "no lifetime, nothing kept");
 }

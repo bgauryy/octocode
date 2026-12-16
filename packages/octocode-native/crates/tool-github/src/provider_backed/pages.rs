@@ -1,10 +1,10 @@
 //! Search paging conformance: one table of the page outcomes every GitHub
 //! search tool shares.
+use crate::gh_shared::test_support::{default_context, one_shot_provider};
 use crate::{gh_search_code, gh_search_history, gh_search_repo};
 use octocode_runtime_base::security::scan::Passthrough;
 use octocode_test_support::json_fixture;
 use octocode_test_support::mock_http::mount_json;
-use octocode_tools_shared::gh_shared::test_support::{default_context, one_shot_provider};
 use serde_json::{Value, json};
 use wiremock::MockServer;
 
@@ -27,7 +27,7 @@ pub(super) async fn page_data(server: &MockServer, tool: &str, row: Value) -> Va
         }
         "ghSearchRepo" => {
             let query = serde_json::from_value(row).expect("ghSearchRepo query");
-            gh_search_repo::execute(&one_shot_provider(server), &query, &context)
+            gh_search_repo::execute(&one_shot_provider(server), &query, &context, None)
                 .await
                 .expect("ghSearchRepo page")
                 .data
@@ -87,7 +87,7 @@ async fn a_page_past_the_end_is_out_of_range_not_an_empty_search() {
         ),
         (
             "ghSearchRepo",
-            json_fixture(r#"{"operation": "search", "keywords": ["x"], "page": 9}"#),
+            json_fixture(r#"{"operation": "search", "keywords": ["x"], "rowOffset": 400}"#),
             "repositories",
             Some(12),
         ),

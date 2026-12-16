@@ -58,7 +58,7 @@ impl std::fmt::Debug for WalkClock {
 /// within a tenth of the budget and within what is left of it, so slow
 /// storage overshoots the budget by about one short chunk rather than a
 /// fixed file count. An untimed scan runs maximal chunks.
-pub(crate) struct ScanPacer {
+pub struct ScanPacer {
     clock: WalkClock,
     started: std::time::Instant,
     budget: Option<std::time::Duration>,
@@ -68,7 +68,7 @@ pub(crate) struct ScanPacer {
 impl ScanPacer {
     /// A pacer whose budget starts now on `clock`; `budget: None` never
     /// stops the scan.
-    pub(crate) fn new(budget: Option<std::time::Duration>, clock: WalkClock) -> Self {
+    pub fn new(budget: Option<std::time::Duration>, clock: WalkClock) -> Self {
         Self {
             started: clock.now(),
             clock,
@@ -78,7 +78,7 @@ impl ScanPacer {
     }
 
     /// Whether the budget is spent; never before the first chunk ran.
-    pub(crate) fn spent(&self) -> bool {
+    pub fn spent(&self) -> bool {
         self.evaluated > 0 && self.budget.is_some_and(|budget| self.elapsed() >= budget)
     }
 
@@ -88,12 +88,12 @@ impl ScanPacer {
     }
 
     /// Candidates the next chunk evaluates.
-    pub(crate) fn next_chunk(&self) -> usize {
+    pub fn next_chunk(&self) -> usize {
         chunk_files(self.budget, self.evaluated, self.elapsed())
     }
 
     /// Count `files` more candidates as evaluated.
-    pub(crate) fn record(&mut self, files: usize) {
+    pub fn record(&mut self, files: usize) {
         self.evaluated += files;
     }
 }

@@ -1,5 +1,7 @@
 // The graph query language over one data.json (pure functions; the server, the channel, this CLI and the offline
 // viewer's worker share it).
+//   evidence <file>                 measured file observations from attached traces, coverage and profiles
+//   overview [n|all]               coverage and ranked multi-file communities with their leading files
 //   search <text> [--files|--symbols] [--all] [--kind|--lang|--role|--path <v>] [--exported] [--param|--returns <type>]
 //          [--provider]   files and symbols: name matches first, then BM25F over their documents
 //   context <file|symbol...> [--tokens N] [--from K]   what surrounds them, by personalized PageRank, cut to a budget
@@ -35,10 +37,11 @@ import { about, search } from './query-search.ts';
 import { context, CONTEXT_TOKENS } from './query-context.ts';
 import { critical } from './query-critical.ts';
 import { region } from './query-flow.ts';
-import { nearest, readQuery } from './query-forgiving.ts';
+import { bare, nearest, readQuery } from './query-forgiving.ts';
 import { hopsText, reach, why, type Hop } from './query-reach.ts';
 import { hubs } from './query-hubs.ts';
 import { bundle } from './bundle.ts';
+import { evidence } from './query-evidence.ts';
 import { hot } from './profile.ts';
 import { formatBytes, grouped, isGroupRow } from './query-group.ts';
 import type { NextCalls, Op, OpResult, QueryArgs, Row } from './query-ops.ts';
@@ -50,6 +53,8 @@ export type { QueryData } from './query-index.ts';
 export type { OpResult, Row } from './query-ops.ts';
 
 export const OPS: Record<string, Op> = {
+  overview: ops.overview,
+  evidence,
   search,
   about,
   context,
@@ -75,7 +80,7 @@ export const OPS: Record<string, Op> = {
   hot,
 };
 export const HINT =
-  'search <text> [--files|--symbols] [--all] [--kind|--lang|--role|--path <value>] [--exported] [--param|--returns <type>] [--unsigned] [--provider] · about <file|symbol> · context <file|symbol...> [--tokens N] [--from K] · critical functions|points [n|all] · critical path [<file>] [--up] · region <entry> <outcome> · files <file...> · impact <file...> [depth N] · deps|dependents <file...> [depth N] · path <a> <b> [--hops] [--avoid <file|dir>...] · cycle [<file>] · order <file> · trace <file|file#symbol> <pattern> · community <file|id> · callers|callees <file#symbol|name> · top <metric> [n|all] · links [<file>] [--unresolved|--stale] [--rule md-link|md-path|md-cite|md-symbol|manifest|tsconfig|contract|md-contract|agent] · reach <entry...> [--eager] [--forbid <file|dir|pkg:name>...] · why <entry> <file|pkg:name> [--eager] · hubs [n|all] [<dir>] · hubs <file> · path <a> <b> --all [n] · bundle [<output>] [--diff] · hot [files|functions] [n|all] [--from <file>] [--heap] · --runtime · --eager · --count · --group dir|dir:N|chunk|package|depth · --tests · --imports · --weak';
+  'overview [n|all] · evidence <file> · search <text> [--files|--symbols] [--all] [--kind|--lang|--role|--path <value>] [--exported] [--param|--returns <type>] [--unsigned] [--provider] · about <file|symbol> · context <file|symbol...> [--tokens N] [--from K] · critical functions|points [n|all] · critical path [<file>] [--up] · region <entry> <outcome> · files <file...> · impact <file...> [depth N] · deps|dependents <file...> [depth N] · path <a> <b> [--hops] [--avoid <file|dir>...] · cycle [<file>] · order <file> · trace <file|file#symbol> <pattern> · community <file|id> · callers|callees <file#symbol|name> · top <metric> [n|all] · links [<file>] [--unresolved|--stale] [--rule md-link|md-path|md-cite|md-symbol|manifest|tsconfig|contract|md-contract|agent] · reach <entry...> [--eager] [--forbid <file|dir|pkg:name>...] · why <entry> <file|pkg:name> [--eager] · hubs [n|all] [<dir>] · hubs <file> · path <a> <b> --all [n] · bundle [<output>] [--diff] · hot [files|functions|paths] [n|all] [--from <file>] [--cpu|--heap] [--workload NAME] · --runtime · --eager · --count · --group dir|dir:N|chunk|package|depth · --tests · --imports · --weak';
 
 const SPACE = /\s/;
 
@@ -203,6 +208,7 @@ function candidateRows(tokens: string[], error: QueryError): Candidate[] {
 
 /** What the answer covers: the export root, its snapshot and the coverage it recorded. */
 export interface QueryScope {
+  scopes?: string[];
   root: string | null;
   snapshot: string | null;
   isPartial: boolean | null;
@@ -241,6 +247,7 @@ export function runQuery(D: QueryData, text: unknown): QueryResult {
   const q = textOf(text).trim();
   const coverage = D.coverage ?? D.snapshot;
   const scope: QueryScope = {
+    ...(D.coverage?.scopes && { scopes: D.coverage.scopes }),
     root: D.section ?? null,
     snapshot: D.snapshot?.id ?? null,
     isPartial: coverage?.isPartial ?? null,
@@ -276,8 +283,16 @@ export function runQuery(D: QueryData, text: unknown): QueryResult {
     scope,
     ...(D.callStats?.lsp === 'pending' && { lspStatus: 'pending' as const }),
   };
+  if (op === 'help' || op === '?') {
+    return {
+      ok: true,
+      ...base,
+      ...empty(),
+      summary: `Forms: ${HINT}`,
+    };
+  }
   if (reading.candidates) {
-    const error = `unknown query "${tokenize(q)[0]}": several queries are that close; re-run one`;
+    const error = `${reading.reason ?? `unknown query "${tokenize(q)[0]}": several queries are that close`}; re-run one`;
     return {
       ok: false,
       ...base,
@@ -354,51 +369,69 @@ export function runQuery(D: QueryData, text: unknown): QueryResult {
       return full;
     });
   };
-  try {
-    return answer(run, tokens, reading.notes);
-  } catch (error) {
-    if (error instanceof PageError)
+  // A name is looked up as written first. One that is unknown and in no id is read without the punctuation around it
+  // (`runQuery?`, `(a.ts)`, each such name in turn); one still unknown may be misspelled: one near name is read in its
+  // place, several are offered.
+  const attempt = (words: string[], notes: string[]): QueryResult => {
+    try {
+      return answer(run, words, notes);
+    } catch (error) {
+      if (error instanceof PageError)
+        return {
+          ok: false,
+          ...base,
+          ...empty(),
+          error: error.message,
+          summary: error.message,
+        };
+      if (!(error instanceof QueryError)) throw error;
+      const unknown = !error.candidates.length && error.arg ? error.arg : null;
+      const plain = unknown === null ? null : bare(unknown);
+      // Each retry drops one name's punctuation for good (bare is idempotent), so the retries end.
+      if (
+        unknown !== null &&
+        plain !== null &&
+        plain !== unknown &&
+        words.includes(unknown)
+      )
+        return attempt(
+          words.map(t => (t === unknown ? plain : t)),
+          [...notes, `dropped punctuation from "${unknown}"`]
+        );
+      const near =
+        op !== 'evidence' && unknown !== null ? nearNames(D, unknown) : [];
+      if (near.length === 1 && unknown !== null) {
+        try {
+          return answer(
+            run,
+            words.map(t => (t === unknown ? near[0] : t)),
+            [...notes, `no name is "${unknown}": read as ${near[0]}`]
+          );
+        } catch (retry) {
+          if (!(retry instanceof QueryError)) throw retry;
+        }
+      }
+      const candidates = error.candidates.length
+        ? candidateRows(words, error)
+        : near.map(id => ({
+            id,
+            query: words.map(t => (t === unknown ? id : t)).join(' '),
+          }));
+      const message =
+        near.length > 1
+          ? `${error.message}; these names are close`
+          : error.message;
       return {
         ok: false,
         ...base,
+        error: message,
+        ...(candidates.length ? { candidates } : {}),
         ...empty(),
-        error: error.message,
-        summary: error.message,
+        summary: message,
       };
-    if (!(error instanceof QueryError)) throw error;
-    // An unknown name nothing contains may be misspelled: one near name is read in its place, several are offered.
-    const near =
-      !error.candidates.length && error.arg ? nearNames(D, error.arg) : [];
-    if (near.length === 1 && error.arg) {
-      const words = tokens.map(t => (t === error.arg ? near[0] : t));
-      try {
-        return answer(run, words, [
-          ...reading.notes,
-          `no name is "${error.arg}": read as ${near[0]}`,
-        ]);
-      } catch (retry) {
-        if (!(retry instanceof QueryError)) throw retry;
-      }
     }
-    const candidates = error.candidates.length
-      ? candidateRows(tokens, error)
-      : near.map(id => ({
-          id,
-          query: tokens.map(t => (t === error.arg ? id : t)).join(' '),
-        }));
-    const message =
-      near.length > 1
-        ? `${error.message}; these names are close`
-        : error.message;
-    return {
-      ok: false,
-      ...base,
-      error: message,
-      ...(candidates.length ? { candidates } : {}),
-      ...empty(),
-      summary: message,
-    };
-  }
+  };
+  return attempt(tokens, reading.notes);
 }
 
 // Files (by path or file name) and symbols (by name) nearest a misspelled argument, as ids a query accepts.
@@ -463,6 +496,7 @@ function rowLine(r: Row) {
     : null;
   const tags = [
     r.role ?? null,
+    r.relation && typeof r.query === 'string' ? `→ ${r.query}` : null,
     r.component != null ? `group ${r.component + 1}` : null,
     r.depth != null ? `d${r.depth}` : null,
     r.rank != null ? `#${r.rank}` : null,
@@ -483,6 +517,9 @@ function rowLine(r: Row) {
       ? `${r.callers} caller${r.callers === 1 ? '' : 's'} in ${r.callerFiles ?? '?'} file${r.callerFiles === 1 ? '' : 's'}, ${r.transitiveCallers ?? '?'} transitive`
       : null,
     r.parts ? `cuts off ${r.value}, parts ${r.parts.join('/')}` : null,
+    r.nextCall
+      ? `→ ${r.nextCall.target}  ${r.nextCall.via} ${r.nextCall.confidence}${r.nextCall.lines.length ? ` at ${r.nextCall.lines.join(',')}` : ''}`
+      : null,
     r.fromEntry != null
       ? `${r.mustPass ? 'must pass  ' : ''}+${r.fromEntry}/−${r.toOutcome}`
       : null,
@@ -490,7 +527,7 @@ function rowLine(r: Row) {
     r.bytes !== undefined ? formatBytes(r.bytes as number | null) : null,
     typeof r.cost === 'string' ? r.cost : null,
     typeof r.importers === 'number'
-      ? `${r.importers} importer${r.importers === 1 ? '' : 's'} × ${r.closureBytes != null ? `${formatBytes(Number(r.closureBytes))} (${String(r.closureFiles)} files) = ${formatBytes(Number(r.value))} loaded across importers` : `${String(r.closureFiles)} files (sizes missing)`}`
+      ? `${r.importers} importer${r.importers === 1 ? '' : 's'} × ${r.closureBytes != null ? `${formatBytes(Number(r.closureBytes))} (${String(r.closureFiles)} files) = ${formatBytes(Number(r.value))} modeled across importers` : `${String(r.closureFiles)} files (sizes missing)`}`
       : null,
     typeof r.verdict === 'string' ? r.verdict : null,
     Array.isArray(r.names) && r.names.length
@@ -527,6 +564,103 @@ function rowLine(r: Row) {
   return `${location}${tags.length ? `  ${tags.join('  ')}` : ''}`;
 }
 
+/**
+ * A page's rows as printed: without a field every row restates, which the legend line names once with the rule
+ * that rebuilds it. Each rule holds for the whole page or is not used: a row with a `symbol` states its `id` unless
+ * every such row's `symbol` is `id#…` (no `id` holding a `#`); a row with an `id` states its `label` unless every
+ * such row's is the last segment of `id`; a `loc` states its `path` unless every `loc` on the page is at `id`; a
+ * row with a `symbol` states its `name` unless every such row's `symbol` is `id#name` or `id#Parent.name` (an
+ * overload's with `@<n>` after it); a row states its `rank` unless every row's is its number in the answer; and
+ * `chunk` unless every row shares it.
+ */
+function leanRows(rows: unknown[], from: number) {
+  type Fields = Record<string, unknown>;
+  const isRow = (row: unknown): row is Fields =>
+    !!row && typeof row === 'object' && !Array.isArray(row);
+  const objects = rows.filter(isRow);
+  const text = (value: unknown) => (typeof value === 'string' ? value : null);
+  const plainId = (row: Fields) => {
+    const id = text(row.id);
+    return id !== null && !id.includes('#') ? id : null;
+  };
+  const bySymbol = objects.filter(row => text(row.symbol) !== null);
+  const located = objects.filter(row => isRow(row.loc));
+  const rules = {
+    id: bySymbol.every(row => {
+      const id = plainId(row);
+      return id !== null && text(row.symbol)!.startsWith(`${id}#`);
+    }),
+    label: objects
+      .filter(row => text(row.id) !== null)
+      .every(row => row.label === text(row.id)!.split('/').pop()),
+    locPath: located.every(
+      row => text(row.id) !== null && (row.loc as Fields).path === row.id
+    ),
+    name: bySymbol.every(row => {
+      const id = plainId(row);
+      const symbol = text(row.symbol)!;
+      return (
+        id !== null &&
+        typeof row.name === 'string' &&
+        symbol.startsWith(`${id}#`) &&
+        symbol
+          .slice(id.length + 1)
+          .replace(/@\d+$/, '')
+          .split('.')
+          .pop() === row.name
+      );
+    }),
+    rank: rows.every((row, at) => isRow(row) && row.rank === from + at + 1),
+  };
+  const chunks = new Set(objects.map(row => row.chunk));
+  const chunk =
+    objects.length > 1 &&
+    objects.length === rows.length &&
+    chunks.size === 1 &&
+    typeof objects[0].chunk === 'string'
+      ? objects[0].chunk
+      : null;
+  const left = new Set<string>();
+  const drop = (row: Fields, field: string, rule: string) => {
+    if (field in row) {
+      delete row[field];
+      left.add(rule);
+    }
+  };
+  const printed = rows.map(entry => {
+    if (!isRow(entry)) return entry;
+    const row = { ...entry };
+    if (rules.id && text(row.symbol) !== null)
+      drop(row, 'id', 'id (symbol before #)');
+    // A row without an `id` keeps its `label`: nothing rebuilds it.
+    if (rules.label && text(entry.id) !== null)
+      drop(row, 'label', 'label (the last segment of id)');
+    if (rules.locPath && isRow(row.loc)) {
+      const loc = { ...row.loc };
+      drop(loc, 'path', 'loc.path (id)');
+      row.loc = loc;
+    }
+    if (rules.name && text(row.symbol) !== null)
+      drop(
+        row,
+        'name',
+        'name (the last . segment of symbol after id#, before an overload @n)'
+      );
+    if (rules.rank) drop(row, 'rank', 'rank (the row number)');
+    if (chunk !== null) delete row.chunk;
+    return row;
+  });
+  // The rule that rebuilds `id` comes first: the others read it.
+  const named = [...left].sort(
+    (a, b) => Number(b.startsWith('id ')) - Number(a.startsWith('id '))
+  );
+  const legend = [
+    ...(named.length ? [`omit ${named.join(', ')}`] : []),
+    ...(chunk !== null ? [`chunk ${JSON.stringify(chunk)} on every row`] : []),
+  ].join('; ');
+  return { printed, legend: legend ? `rows ${legend}` : null };
+}
+
 /** Plain text of a result: the summary, every row with its location, links or candidates. */
 export function formatResult(r: QueryResult) {
   const lines = [`${r.ok ? '' : 'error: '}${r.summary ?? r.error ?? ''}`];
@@ -536,14 +670,12 @@ export function formatResult(r: QueryResult) {
     lines.unshift(`read as: ${r.readAs.query}  (${r.readAs.notes.join('; ')})`);
   if (r.scope?.isPartial)
     lines.push(
-      `Partial graph coverage. ${r.scope.partialReasons.join(', ')}`.trim()
+      `Partial graph coverage. ${r.scope.partialReasons.join(', ')}${r.scope.scopes ? ` in ${r.scope.scopes.join(', ')}` : ''}`.trim()
     );
   if (r.lspStatus === 'pending') lines.push('LSP confirmation pending.');
+  // An unverified status with nothing changed on disk stays in `freshness` (JSON): a constant line says nothing.
+  // What disk shows changed (staleFiles, changedDirs) is a warning with the refresh route.
   const freshness = r.freshness as { status?: string } | undefined;
-  if (freshness?.status === 'unverified')
-    lines.push(
-      'Source freshness unverified; refresh before relying on current code.'
-    );
   if (freshness?.status === 'stale')
     lines.push(
       'Source files changed or are missing; this answer uses the saved graph.'
@@ -554,10 +686,15 @@ export function formatResult(r: QueryResult) {
     lines.push(
       `read: octocode-mcp localFetch '${JSON.stringify(next.read.input)}'`
     );
+  if (next?.countercheck)
+    lines.push(`Check for a bypass: ${next.countercheck}`);
   if (next?.confirm)
     lines.push(
+      'Confirm against current source. References may be registrations. Check the binding before counting a call.',
       `confirm: octocode-mcp lspSearch '${JSON.stringify(next.confirm.input)}'`
     );
+  if (next?.importers)
+    lines.push(`importers (file leads only): ${next.importers}`);
   if (next?.query) lines.push(`more: ${next.query}`);
   if (r.pagination) {
     // A delivery page can contain only nodes, edges or operation-specific metadata. Print each evidence value
@@ -580,26 +717,62 @@ export function formatResult(r: QueryResult) {
       'freshness',
       'warnings',
     ]);
-    for (const [field, value] of Object.entries(r)) {
-      if (described.has(field) || value === undefined) continue;
-      if (Array.isArray(value)) {
-        for (const entry of value)
-          lines.push(`  ${field}: ${JSON.stringify(entry)}`);
-      } else lines.push(`  ${field}: ${JSON.stringify(value)}`);
-    }
     const page = r.pagination as {
       from: number;
       shown: number;
       total: number;
       oversized?: boolean;
     };
+    for (const [field, value] of Object.entries(r)) {
+      if (described.has(field) || value === undefined) continue;
+      if (Array.isArray(value)) {
+        const { printed, legend } =
+          field === 'rows'
+            ? leanRows(value, page.from)
+            : { printed: value, legend: null };
+        if (legend) lines.push(`  ${legend}`);
+        for (const entry of printed)
+          lines.push(`  ${field}: ${JSON.stringify(entry)}`);
+      } else lines.push(`  ${field}: ${JSON.stringify(value)}`);
+    }
     lines.push(
       `evidence: ${page.from + (page.shown ? 1 : 0)}–${page.from + page.shown} of ${page.total}${page.oversized ? '; indivisible value or routing metadata exceeds the token budget' : ''}`
     );
     return lines.join('\n');
   }
   for (const x of r.rows ?? []) lines.push(`  ${rowLine(x)}`);
-  for (const step of asList(r.steps)) lines.push(`  ${JSON.stringify(step)}`);
+  const steps = asList<Record<string, unknown>>(r.steps);
+  if (steps.length) {
+    const stepPaths = steps.flatMap(step =>
+      ['source', 'target', 'path']
+        .map(k => (typeof step[k] === 'string' ? step[k].split('#')[0] : ''))
+        .filter(p => p.includes('/'))
+    );
+    const sharedPrefix = commonDirPrefix(stepPaths);
+    if (sharedPrefix && steps.length >= 2) {
+      lines.push(`  witness pathPrefix: ${sharedPrefix}`);
+      const trimPrefix = (v: unknown) =>
+        typeof v === 'string' && v.startsWith(sharedPrefix)
+          ? v.slice(sharedPrefix.length)
+          : v;
+      for (const step of steps) {
+        lines.push(
+          `  ${JSON.stringify({
+            ...step,
+            ...(step.source !== undefined && {
+              source: trimPrefix(step.source),
+            }),
+            ...(step.target !== undefined && {
+              target: trimPrefix(step.target),
+            }),
+            ...(step.path !== undefined && { path: trimPrefix(step.path) }),
+          })}`
+        );
+      }
+    } else {
+      for (const step of steps) lines.push(`  ${JSON.stringify(step)}`);
+    }
+  }
   for (const c of asList<{ source: string; target: string; evidence: unknown }>(
     r.crossings
   ))
@@ -660,4 +833,21 @@ export function formatResult(r: QueryResult) {
 // Op-specific lists a result may carry (steps, crossings, links), typed by the op that wrote them.
 function asList<T = unknown>(value: unknown): T[] {
   return Array.isArray(value) ? (value as T[]) : [];
+}
+
+function commonDirPrefix(paths: string[]): string {
+  if (paths.length < 2) return '';
+  const dirs = paths.map(p => {
+    const idx = p.lastIndexOf('/');
+    return idx > 0 ? p.slice(0, idx + 1) : '';
+  });
+  if (dirs.some(d => !d)) return '';
+  let prefix = dirs[0];
+  for (let i = 1; i < dirs.length && prefix; i++) {
+    while (prefix && !dirs[i].startsWith(prefix)) {
+      const prev = prefix.lastIndexOf('/', prefix.length - 2);
+      prefix = prev >= 0 ? prefix.slice(0, prev + 1) : '';
+    }
+  }
+  return prefix;
 }

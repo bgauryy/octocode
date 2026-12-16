@@ -190,6 +190,9 @@ pub(super) enum View {
     /// One row per advisory, with what decides an upgrade: what the summary
     /// counts and ranks.
     Brief,
+    /// [`Self::Brief`] of a commit row: each row also names the
+    /// repositories and commits that fix it ([`super::record::commit_brief`]).
+    CommitBrief,
     /// Each source's record as read: the `advisory` operation, and the
     /// `details` view of every row.
     Whole,
@@ -221,10 +224,14 @@ pub(super) fn into_row(mut data: Value, results: &[SourceResult], view: View) ->
         .collect::<Vec<_>>();
     if results.iter().all(|result| result.resume.is_none()) {
         data["advisories"] = match view {
-            View::Brief => {
+            View::Brief | View::CommitBrief => {
+                let brief = match view {
+                    View::CommitBrief => super::record::commit_brief,
+                    _ => super::record::group_brief,
+                };
                 let mut rows = super::record::advisory_groups(&advisories)
                     .iter()
-                    .map(|group| super::record::group_brief(group))
+                    .map(|group| brief(group))
                     .collect::<Vec<_>>();
                 super::record::most_severe_first(&mut rows);
                 Value::Array(rows)

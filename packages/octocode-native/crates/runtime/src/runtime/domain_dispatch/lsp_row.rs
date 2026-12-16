@@ -8,22 +8,24 @@ impl DomainDispatcher {
         context: &ExecutionContext,
         egress: bool,
     ) -> Result<DomainResult, ExecutionError> {
+        // The session uses lspSearch: from now on a row that names a file
+        // warms its server (`lsp.prewarm`).
+        prewarm::open(&self.lsp_execution_config);
         let query: LspSearchQuery = match dispatch::parse_query(query) {
             Ok(query) => query,
             Err(row) => return Ok(*row),
         };
         let requested = lsp_search_query::path(&query).map(str::to_owned);
-        let judged = std::sync::Arc::new(octocode_runtime_base::security::JudgedFiles::default());
         self.handle.block_on(async {
             match within_request(
                 context,
                 self.reply_budget,
-                octocode_tool_lsp::lsp_search::execute_judged(
+                octocode_tool_lsp::lsp_search::execute(
                     query,
                     context,
                     &self.lsp_pool,
                     self.local_paths(ToolId::LspSearch, egress),
-                    (&self.lsp_execution_config, std::sync::Arc::clone(&judged)),
+                    &self.lsp_execution_config,
                     local_response_window(ToolId::LspSearch, context, self.limits.auto_page_chars),
                     &self.lsp_answers,
                 ),
@@ -33,7 +35,9 @@ impl DomainDispatcher {
                 Ok(mut data) => {
                     octocode_tool_lsp::lsp_search::wire::lean(&mut data, requested.as_deref());
                     let mut row = dispatch::value_result(data);
-                    row.judged = judged.leaves();
+                    // Sources and the server's text are served as written;
+                    // the path policy withheld credential files already.
+                    row.judged = octocode_runtime_base::security::JudgedLeaves::as_written();
                     Ok(row)
                 }
                 Err(failure) => {

@@ -72,9 +72,7 @@ async fn commit_listing_page_two_is_the_providers_next_page() {
     .await
     .expect("page 2");
     let shas = |data: &Value| {
-        data["commits"]
-            .as_array()
-            .expect("commits")
+        crate::gh_search_history::lines::parse::rows(data, "commits")
             .iter()
             .map(|row| row["commitSha"].as_str().unwrap_or_default().to_owned())
             .collect::<Vec<_>>()
@@ -128,7 +126,11 @@ async fn a_proxied_listing_with_a_foreign_next_link_pages_by_its_own_origin() {
     let one = execute(&provider, &first, &default_context(), &Passthrough)
         .await
         .expect("the page is read, not refused");
-    assert_eq!(one["commits"][0]["commitSha"], "a1", "{one}");
+    assert_eq!(
+        crate::gh_search_history::lines::parse::row(&one, "commits", 0)["commitSha"],
+        "a1",
+        "{one}"
+    );
     let next = one["next"]["nextPage"]["input"]["queries"][0].clone();
     assert_eq!(next["page"], 2, "{one}");
     let two = execute(
@@ -139,7 +141,11 @@ async fn a_proxied_listing_with_a_foreign_next_link_pages_by_its_own_origin() {
     )
     .await
     .expect("page 2");
-    assert_eq!(two["commits"][0]["commitSha"], "b1", "{two}");
+    assert_eq!(
+        crate::gh_search_history::lines::parse::row(&two, "commits", 0)["commitSha"],
+        "b1",
+        "{two}"
+    );
 }
 
 /// An uncapped search count is the exact `total`; a count past GitHub's

@@ -14,8 +14,16 @@ export const USAGE =
   'Usage: node packages/octocode-native/scripts/upgrade-path.mjs --packages <dir> ' +
   '[--from octocode-mcp@<v>] --json <out.json> [--keep]';
 
-/** The package names the `--from` list may pin: the one package, the MCP server and the CLI. */
-export const LAUNCHERS = ['octocode-mcp'];
+/** The launcher package names the `--from` list may pin: the scoped package (v20+) and the legacy unscoped one (v19). */
+export const LAUNCHERS = ['@octocodeai/octocode-mcp', 'octocode-mcp'];
+
+/** The command (and `--from` / report key) both package names install. */
+export const LAUNCHER_BIN = 'octocode-mcp';
+
+/** The registry package that published `version` of the launcher: scoped from v20, unscoped before. */
+export function launcherPackage(version) {
+  return Number.parseInt(version, 10) >= 20 ? LAUNCHERS[0] : LAUNCHERS[1];
+}
 
 export function parseArgs(argv) {
   const options = { packages: null, from: {}, json: null, keep: false, help: false };
@@ -37,7 +45,7 @@ export function parseArgs(argv) {
   return options;
 }
 
-/** `octocode-mcp@19.1.0` → { 'octocode-mcp': '19.1.0' }. */
+/** `octocode-mcp@19.1.0` or `@octocodeai/octocode-mcp@20.3.2` → { 'octocode-mcp': '<version>' }. */
 export function parseFrom(text) {
   const from = {};
   for (const entry of text.split(',').map(part => part.trim()).filter(Boolean)) {
@@ -47,7 +55,7 @@ export function parseFrom(text) {
     if (!LAUNCHERS.includes(name) || !version) {
       throw new Error(`--from entry '${entry}' must be <${LAUNCHERS.join('|')}>@<version>`);
     }
-    from[name] = version;
+    from[LAUNCHER_BIN] = version;
   }
   return from;
 }
@@ -66,7 +74,7 @@ export function findTarballs(names, suffix) {
     }
     return { file: hits[0][0], version: hits[0][1][1] };
   };
-  const mcp = pick(new RegExp(`^octocode-mcp-${VERSION}\\.tgz$`), 'octocode-mcp');
+  const mcp = pick(new RegExp(`^(?:octocodeai-)?octocode-mcp-${VERSION}\\.tgz$`), 'octocode-mcp');
   const platform = pick(new RegExp(`^octocodeai-octocode-native-${suffix}-${VERSION}\\.tgz$`), `${suffix} platform`);
   const versions = new Set([mcp.version, platform.version]);
   if (versions.size !== 1) throw new Error(`tarball versions differ: ${[...versions].join(', ')}`);

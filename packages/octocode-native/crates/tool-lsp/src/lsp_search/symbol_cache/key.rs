@@ -2,7 +2,7 @@
 //! answer depends on.
 
 use super::*;
-use octocode_engine::lsp::pool::canonical_lsp_key;
+use octocode_lsp::pool::canonical_lsp_key;
 
 /// An entry's identity in the store.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -62,6 +62,29 @@ pub(in crate::lsp_search) fn workspace_key(
             Op::WorkspaceSymbol.name(),
             config.workspace_root,
             query,
+            fingerprint
+        ]),
+    )
+}
+
+/// The key of the definition the server `identity` names gives at the
+/// zero-based `at` of `path`, over the workspace `fingerprint` digests (the
+/// anchor file's stamp among them).
+pub(in crate::lsp_search) fn definition_key(
+    identity: &str,
+    config: &LspLanguageServerConfig,
+    path: &str,
+    at: (u32, u32),
+    fingerprint: &str,
+) -> Key {
+    keyed(
+        identity,
+        &json!([
+            Op::Definition.name(),
+            config.workspace_root,
+            path,
+            at.0,
+            at.1,
             fingerprint
         ]),
     )

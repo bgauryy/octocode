@@ -16,6 +16,7 @@ mod long_lines;
 mod member_context;
 mod placeholders;
 mod ranking;
+mod rg_command;
 mod row_windows;
 mod sources;
 
@@ -46,13 +47,14 @@ fn a_page_rereads_only_the_files_it_shows() {
     execute_local_search(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         &ls_query(
-            serde_json::json!({"path": path, "matchString": ["needle"], "limit": 1}),
+            serde_json::json!({"path": path, "matchString": ["needle"]}),
             None,
         ),
         &policy,
         &security,
         &NeverCancel,
-        None,
+        // The smallest window: page 1 shows one row.
+        Some(1),
     )
     .expect("first page");
     assert_eq!(reread().len(), 1, "only the shown file: {:?}", reread());

@@ -4,7 +4,7 @@
 // (../contract.generated.d.ts); these types describe what this package derives and saves from them.
 import type { Load } from '../loads.ts';
 import type { BytesEvidence, BytesMethod } from './package-bytes.ts';
-import type { Relation } from '../relations.ts';
+import type { Observation } from '../relations.ts';
 
 /** Graph binding confidence, as graphQuery states it. */
 export type Confidence = 'high' | 'medium' | 'low';
@@ -191,6 +191,7 @@ export interface WorkspaceExternals {
 }
 
 export interface Coverage extends Partial {
+  scopes?: string[];
   bindingScope?: 'repository' | 'partitioned';
   files: number;
   imports: number;
@@ -263,6 +264,8 @@ export interface Chunk {
 
 /** A chunk as data.json records it. */
 export interface ChunkRow extends Chunk {
+  /** The native query pin for retained snapshots. Frozen copies have no reusable path. */
+  native?: { path: string; graph: string };
   built: boolean;
 }
 
@@ -411,7 +414,7 @@ export interface Enrichment {
   baseSha256: string;
   kinds: string[];
   providers: Record<string, unknown>[];
-  relations: Relation[];
+  relations: Observation[];
 }
 
 /** The stitched data.json (and stitched.json, its checkpoint before LSP, checks and final metrics). */
@@ -452,6 +455,10 @@ export type LspMode = 'smart' | 'all' | 'off';
 export interface RunOptions {
   jobs: number;
   ingestJobs: number;
+  /** Disjoint directories relative to the repository. Absent for a normal build. */
+  scopes?: string[];
+  /** Refuse an oversized source inventory before starting native graph ingestion. */
+  maxFiles?: number;
   lsp: LspMode;
   whole: boolean;
   exclude: string[];

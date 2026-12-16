@@ -32,7 +32,7 @@ fn match_string_patch_view_keeps_only_match_patch() {
         .text;
     assert_eq!(
         view,
-        "@@ -1,22 +1,22 @@ fn main\r\n18\t line 18\r\n19\t line 19\r\n20\t line 20\r\n21\t-old Needle\r\n21\t+new needle\r\n22\t line 1\r\n23\t line 2\r\n24\t line 3\r\n"
+        "@@ -1,22 +1,22 @@ fn main\r\n18  line 18\r\n19  line 19\r\n20  line 20\r\n21 -old Needle\r\n21 +new needle\r\n22  line 1\r\n23  line 2\r\n24  line 3\r\n"
     );
     assert!(match_patch(&patch, "absent", 3, None).is_none());
     // contextLines 0: only the hit lines, under their hunk's header.
@@ -40,7 +40,7 @@ fn match_string_patch_view_keeps_only_match_patch() {
         match_patch(&patch, "needle", 0, None)
             .map(|found| found.text)
             .as_deref(),
-        Some("@@ -1,22 +1,22 @@ fn main\r\n21\t-old Needle\r\n21\t+new needle\r\n")
+        Some("@@ -1,22 +1,22 @@ fn main\r\n21 -old Needle\r\n21 +new needle\r\n")
     );
     // A generated one-line diff keeps only the text around each hit.
     let long = format!(
@@ -54,7 +54,7 @@ fn match_string_patch_view_keeps_only_match_patch() {
     assert_eq!(
         clipped,
         format!(
-            "@@ -1 +1 @@\n1\t+{}PointerEvent{}\r\n",
+            "@@ -1 +1 @@\n1 +{}PointerEvent{}\r\n",
             "a".repeat(1_000),
             "b".repeat(1_000)
         )
@@ -79,7 +79,7 @@ fn a_hunk_prints_its_header_once_and_runs_in_it_are_separated() {
     let found = match_patch(patch, "needle", 0, None).expect("hits");
     assert_eq!(
         found.text.trim_end(),
-        "@@ -1,12 +1,12 @@ fn f\n2\t+one needle\n--\n9\t+two needle\n@@ -40,2 +40,2 @@ fn g\n41\t+three needle"
+        "@@ -1,12 +1,12 @@ fn f\n2 +one needle\n--\n9 +two needle\n@@ -40,2 +40,2 @@ fn g\n41 +three needle"
     );
     let lines = found.text.lines().collect::<Vec<_>>();
     assert!(
@@ -101,34 +101,38 @@ fn a_one_sided_run_numbers_each_line_on_its_own_side() {
     let view = |patch: &str, needle: &str| match_patch(patch, needle, 0, None).expect("hit").text;
     assert_eq!(
         view(patch, "needle add"),
-        "@@ -8,6 +8,7 @@ fn f\n12\t+needle add\n"
+        "@@ -8,6 +8,7 @@ fn f\n12 +needle add\n"
     );
     assert_eq!(
         view(patch, "needle gone"),
-        "@@ -8,6 +8,7 @@ fn f\n12\t-needle gone\n"
+        "@@ -8,6 +8,7 @@ fn f\n12 -needle gone\n"
     );
     let deleted = "@@ -1,3 +0,0 @@\n-one\n-needle\n-three\n";
-    assert_eq!(view(deleted, "needle"), "@@ -1,3 +0,0 @@\n2\t-needle\n");
+    assert_eq!(view(deleted, "needle"), "@@ -1,3 +0,0 @@\n2 -needle\n");
     let added = "@@ -0,0 +1,2 @@\n+one\n+needle\n";
-    assert_eq!(view(added, "needle"), "@@ -0,0 +1,2 @@\n2\t+needle\n");
+    assert_eq!(view(added, "needle"), "@@ -0,0 +1,2 @@\n2 +needle\n");
 }
 
 /// Every patch view numbers its new side: kept and added lines carry
-/// their new-file line, removed lines and `\ No newline` markers a bare
-/// tab; headers (and their enclosing-symbol heading) stay verbatim, and
-/// dropping the gutter restores the raw patch.
+/// their new-file line, removed lines their old-file line; `\ No newline`
+/// markers and headers (and their enclosing-symbol heading) stay verbatim,
+/// and dropping the gutter (digits and one space) restores the raw patch.
 #[test]
 fn patches_number_the_new_side_and_keep_hunk_headers() {
     let patch = "@@ -84,4 +84,4 @@ cfg_io_util! {\n \n-    old\r\n+    new\r\n     const X: usize = 1;\n@@ -1 +0,0 @@\n-gone\n\\ No newline at end of file\n@@ -0,0 +7,2 @@ impl A\n+a\n+b";
     let numbered = number_patch(patch);
     assert_eq!(
         numbered,
-        "@@ -84,4 +84,4 @@ cfg_io_util! {\n84\t \n85\t-    old\r\n85\t+    new\r\n86\t     const X: usize = 1;\n@@ -1 +0,0 @@\n1\t-gone\n\t\\ No newline at end of file\n@@ -0,0 +7,2 @@ impl A\n7\t+a\n8\t+b"
+        "@@ -84,4 +84,4 @@ cfg_io_util! {\n84  \n85 -    old\r\n85 +    new\r\n86      const X: usize = 1;\n@@ -1 +0,0 @@\n1 -gone\n\\ No newline at end of file\n@@ -0,0 +7,2 @@ impl A\n7 +a\n8 +b"
     );
     let raw = numbered
         .split_inclusive('\n')
-        .map(|line| match line.split_once('\t') {
-            Some((_, text)) if !line.starts_with("@@") => text,
+        .map(|line| match line.split_once(' ') {
+            Some((number, text))
+                if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                text
+            }
             _ => line,
         })
         .collect::<String>();
@@ -136,6 +140,34 @@ fn patches_number_the_new_side_and_keep_hunk_headers() {
     // Not a hunk stream (a line-filtered `+N:` view, empty): unchanged.
     assert_eq!(number_patch("+3: x"), "+3: x");
     assert_eq!(number_patch(""), "");
+}
+
+/// The gutter is the line's number and one space, a character a published
+/// page never escapes: numbering adds exactly the digits and the space to
+/// each numbered line of the escaped patch, and a `\ No newline` marker,
+/// which no number goes with, stays as GitHub sent it.
+#[test]
+fn the_patch_gutter_costs_its_digits_and_one_unescaped_space() {
+    let patch = "@@ -84,4 +84,4 @@ cfg_io_util! {\n \n-    old \"q\"\t\r\n+    new\r\n     const X: usize = 1;\n@@ -1 +0,0 @@\n-gone\n\\ No newline at end of file\n@@ -0,0 +7,2 @@ impl A\n+a\n+b";
+    let numbered = number_patch(patch);
+    let escaped = |text: &str| serde_json::to_string(text).expect("json").chars().count();
+    let mut gutters = 0;
+    for (line, raw) in numbered.lines().zip(patch.lines()) {
+        if line.starts_with("@@") || raw.starts_with('\\') {
+            assert_eq!(line, raw, "headers and markers stay verbatim");
+            continue;
+        }
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        assert!(digits > 0, "{line:?} opens with its number");
+        assert_eq!(
+            &line[digits..digits + 1],
+            " ",
+            "{line:?}: one space after the number"
+        );
+        assert_eq!(&line[digits + 1..], raw, "{line:?} then the raw line");
+        gutters += digits + 1;
+    }
+    assert_eq!(escaped(&numbered), escaped(patch) + gutters);
 }
 
 /// A hunk with GitHub's 3 context lines around a hit at line 53 of a
@@ -165,12 +197,12 @@ fn match_context_past_the_hunk_widens_from_the_head_text() {
     assert!(
         found
             .text
-            .starts_with("@@ -50,7 +50,7 @@ fn f\n44\t line 44\n"),
+            .starts_with("@@ -50,7 +50,7 @@ fn f\n44  line 44\n"),
         "{}",
         found.text
     );
-    assert!(found.text.ends_with("63\t line 63\n"), "{}", found.text);
-    assert!(found.text.contains("53\t-old 53\n53\t+new needle 53\n"));
+    assert!(found.text.ends_with("63  line 63\n"), "{}", found.text);
+    assert!(found.text.contains("53 -old 53\n53 +new needle 53\n"));
     let narrow = match_patch(&patch, "needle", 3, Some(&head)).expect("hit");
     assert_ne!(narrow.text, found.text);
     // A head that disagrees with the diff is not this diff's head.
@@ -190,7 +222,7 @@ fn head_context_after_the_last_hunk_keeps_line_boundaries() {
     let found = match_patch(patch, "needle", 6, Some(&head)).expect("hit");
     assert_eq!(
         found.text,
-        "@@ -50,7 +50,7 @@ fn f\n48\t line 48\n49\t line 49\n50\t line 50\n51\t line 51\n52\t line 52\n53\t-old 53\n53\t+new needle 53\n54\t line 54\n55\t line 55\n56\t line 56\n57\t line 57\n58\t line 58\n59\t line 59\n"
+        "@@ -50,7 +50,7 @@ fn f\n48  line 48\n49  line 49\n50  line 50\n51  line 51\n52  line 52\n53 -old 53\n53 +new needle 53\n54  line 54\n55  line 55\n56  line 56\n57  line 57\n58  line 58\n59  line 59\n"
     );
 }
 
@@ -285,7 +317,7 @@ fn match_string_defaults_to_the_contract_context_and_one_page_of_hit_files() {
     let hits = history_patch_view(patch, "a.rs", &hits_only);
     assert_eq!(
         (hits.text.as_str(), hits.narrowed, hits.clipped.len()),
-        ("@@ -1,3 +1,3 @@\n2\t-old miri\n2\t+new miri\n", true, 0)
+        ("@@ -1,3 +1,3 @@\n2 -old miri\n2 +new miri\n", true, 0)
     );
     assert_eq!(
         file_page_size(&query, true),
@@ -295,11 +327,12 @@ fn match_string_defaults_to_the_contract_context_and_one_page_of_hit_files() {
     assert_eq!(file_page_size(&explicit, true), 5);
 }
 
-/// A `matchString` file row counts the hits its window shows
-/// (`matchCount`), so "every hit shown" is checkable; a row the needle
-/// matched by path only carries none.
+/// A `matchString` file row counts its file's hits (`matchCount`) on the
+/// window that starts its patch, even when that window is cut: a reader of
+/// page 1 knows how many hits the walk holds. A row the needle matched by
+/// path only carries none, and a window that continues a file states none.
 #[test]
-fn history_b_match_string_rows_count_the_hits_they_show() {
+fn history_b_match_string_rows_count_the_files_hits_where_the_patch_starts() {
     let patch =
         "@@ -1,9 +1,9 @@ fn f\n a\n-old needle\n+new needle\n b\n c\n d\n e\n f\n+NEEDLE again\n";
     let query = patch_request(json_fixture(
@@ -317,7 +350,6 @@ fn history_b_match_string_rows_count_the_hits_they_show() {
     );
     assert_eq!(page.rows[0]["matchCount"], 3, "{}", page.rows[0]);
     assert!(page.rows[1].get("matchCount").is_none(), "{}", page.rows[1]);
-    // A window cut between hits counts only the hits it shows.
     let shown = |offset: usize| {
         let query = with_budget(
             patch_request(
@@ -326,21 +358,21 @@ fn history_b_match_string_rows_count_the_hits_they_show() {
             75,
         );
         let page = shape_patch_page(vec![file("hit.rs", patch)], &query);
-        (
-            page.rows[0]["matchCount"].as_u64().unwrap_or(0),
-            page.cursor,
-        )
+        (page.rows[0].get("matchCount").cloned(), page.cursor)
     };
     let (first, cursor) = shown(0);
-    let mut total = first;
+    assert_eq!(
+        first,
+        Some(json!(3)),
+        "the cut first window states every hit"
+    );
     let mut offset = cursor;
+    assert!(offset.is_some(), "the first window is cut");
     while let Some(at) = offset {
         let (count, next) = shown(at);
-        total += count;
+        assert_eq!(count, None, "a continuing window restates no count");
         offset = next;
     }
-    assert!(first < 3, "the first window is cut: {first}");
-    assert_eq!(total, 3);
 }
 
 /// A long patch line keeps every keyword window at the keyword itself,
@@ -425,7 +457,7 @@ fn match_windows_keep_the_source_hunk_headers_verbatim() {
                     under = line;
                     continue;
                 }
-                let (number, text) = line.split_once('\t').expect("numbered line");
+                let (number, text) = line.split_once(' ').expect("numbered line");
                 if text.starts_with(['+', '-']) || header_of.contains_key(line) {
                     assert_eq!(header_of.get(line), Some(&under), "{line:?} in {case}");
                 } else {
@@ -471,4 +503,37 @@ fn a_header_only_hit_shows_only_the_hunks_whose_header_holds_it() {
     let every = patch_request(json_fixture(r#"{"matchString": ["@@"]}"#));
     let whole = history_patch_view(patch, "a.rs", &every);
     assert!(whole.text.contains("export class Server"), "{}", whole.text);
+}
+
+/// A literal `matchString` that holds regex syntax and matches no line as
+/// text reads as a regex, as on a file read: `^\+` keeps only added lines,
+/// and the read says so. Naming `regexEngine` keeps the text reading.
+#[test]
+fn a_regex_shaped_match_string_that_matches_no_text_reads_as_a_regex() {
+    let patch = "@@ -1,4 +1,4 @@\n a\n-gone\n+new\n+newer\n b\n";
+    let view = match_patch(patch, r"^\+", 0, None)
+        .expect("regex fallback")
+        .text;
+    assert_eq!(view, "@@ -1,4 +1,4 @@\n2 +new\n3 +newer\n");
+    let request = patch_request(json!({"matchString":[r"^\+"]}));
+    let matcher = request.matcher.as_deref().expect("matcher");
+    assert!(matcher.matches("+new"));
+    let warnings = matcher.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains(r"^\\+"), "{warnings:?}");
+    let literal = patch_request(json!({"matchString":[r"^\+"],"regexEngine":"literal"}));
+    let literal = literal.matcher.as_deref().expect("matcher");
+    assert!(!literal.matches("+new"));
+    assert!(literal.warnings().is_empty());
+}
+
+#[test]
+fn repeated_match_views_keep_each_files_coverage() {
+    let query = patch_request(json!({"matchString":["needle"]}));
+    let patch = "@@ -1 +1 @@\n-before\n+needle\n";
+    let other = format!("{patch}@@ -50 +50 @@\n-old\n+new\n");
+    let page = shape_patch_page([file("a", patch), file("b", &other)], &query);
+    assert_eq!(page.rows[1]["samePatchAs"], "a");
+    assert_eq!(page.rows[1]["fullPatchChars"], other.chars().count());
+    assert_eq!(page.rows[1]["matchCount"], 1);
 }

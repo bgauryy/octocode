@@ -1,4 +1,4 @@
-use octocode_contract_types::AstSearchQuerySymbols;
+use octocode_contract_types::StructureSearchQuerySymbols;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::policy::discovery::WalkSkips;
 use octocode_tools_shared::leads::skipped;
@@ -10,14 +10,14 @@ use serde_json::Value;
 /// outlinable file), and `includeSkipped` (as `match` and the text tools
 /// offer it) is the same scope with exactly their causes lifted. Nothing
 /// behind them is read, as ripgrep leaves `-u` to its user.
-pub(super) fn note_skipped(q: &AstSearchQuerySymbols, walked: &WalkSkips, out: &mut Value) {
+pub(super) fn note_skipped(q: &StructureSearchQuerySymbols, walked: &WalkSkips, out: &mut Value) {
     if out["status"] != "empty" {
         return;
     }
-    let Some(disclosure) = skipped::unsearched_ledger(walked) else {
+    let Some(disclosure) = skipped::unsearched_ledger(ToolId::StructureSearch, walked) else {
         return;
     };
-    let lead = skipped::lead(ToolId::AstSearch, q, &disclosure.causes);
+    let lead = skipped::lead(ToolId::StructureSearch, q, &disclosure.causes);
     skipped::attach(out, &disclosure, lead);
     // The response keeps the first leads of `next`: the text fallback goes
     // after the leads that lift what the outline skipped.

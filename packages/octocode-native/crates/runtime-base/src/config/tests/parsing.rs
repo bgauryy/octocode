@@ -52,12 +52,14 @@ fn shell_directory_labels_preserve_identity_and_effective_environment() {
 fn dotenv_edge_behavior() {
     assert_eq!(
         parse_env(Some(
-            " export URL = x?a=1&b=2\r\nA=one\nA=two\nINLINE=v # kept\nLEFT=\"abc"
+            "\u{FEFF} export URL = x?a=1&b=2\r\nA=one\nA=two\nINLINE=v # kept\nLEFT=\"abc\nNEST=\"'v'\"\nSINGLE=\""
         )),
         BTreeMap::from([
             ("A".into(), "two".into()),
             ("INLINE".into(), "v # kept".into()),
-            ("LEFT".into(), "abc".into()),
+            ("LEFT".into(), "\"abc".into()),
+            ("NEST".into(), "'v'".into()),
+            ("SINGLE".into(), "\"".into()),
             ("URL".into(), "x?a=1&b=2".into())
         ])
     );
@@ -68,7 +70,14 @@ fn config_parser_is_comment_json_not_full_json5() {
     assert!(
         load_config(&FileInput::Read {
             path: p.clone(),
-            text: "{\"x\":\"https://x/*y*/?q=//z\",}".into()
+            text: "\u{FEFF}{\"x\":\"https://x/*y*/?q=//z\",}".into()
+        })
+        .success
+    );
+    assert!(
+        load_config(&FileInput::Read {
+            path: p.clone(),
+            text: "\u{FEFF}   ".into()
         })
         .success
     );
@@ -76,6 +85,20 @@ fn config_parser_is_comment_json_not_full_json5() {
         !load_config(&FileInput::Read {
             path: p.clone(),
             text: "{'x':1}".into()
+        })
+        .success
+    );
+    assert!(
+        !load_config(&FileInput::Read {
+            path: p.clone(),
+            text: "{\"x\":1} /* unterminated".into()
+        })
+        .success
+    );
+    assert!(
+        load_config(&FileInput::Read {
+            path: p.clone(),
+            text: "// don't trip on apostrophe\n{\"x\":1}".into()
         })
         .success
     );

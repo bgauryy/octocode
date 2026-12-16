@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { Script } from 'node:vm';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { build, COLLECTIONS, routeGraph, sharedAssets, sharedTargets } from '../build.mjs';
@@ -52,6 +53,13 @@ test('staged skills render independently and exclude the private source package'
   const target = join(root, 'installed');
   stageSkills(source, target);
   assert.equal(existsSync(join(target, 'common')), false);
+  const modules = dir => {
+    const lib = join(dir, 'example/scripts/lib/report');
+    return readdirSync(lib).map(file => readFileSync(join(lib, file)).length);
+  };
+  const original = modules(source), staged = modules(target);
+  assert.ok(staged.length < original.length, 'staging should combine renderer modules');
+  assert.ok(staged.reduce((a, b) => a + b) < original.reduce((a, b) => a + b), 'staged renderer should be smaller');
   rmSync(source, { recursive: true });
   const markdown = join(root, 'report.md');
   const html = join(root, 'report.html');
@@ -61,8 +69,13 @@ test('staged skills render independently and exclude the private source package'
   const page = readFileSync(html, 'utf8');
   assert.match(page, /Evidence survives installation/);
   assert.match(page, /<dialog id="modal"/);
-  assert.match(page, /modal.showModal\(\)/);
-  assert.match(page, /modalTrigger\?\.focus\(\)/);
+  // Check the emitted client without depending on its local variable names.
+  const client = page.match(/<script>([\s\S]*?)<\/script>/)[1];
+  assert.doesNotThrow(() => new Script(client));
+  assert.match(client, /\.showModal\(\)/);
+  assert.match(client, /\.close\(\)[,;][\w$]+\?\.focus\(\)/);
+  const selfTest = spawnSync(process.execPath, [join(target, 'example/scripts/render-report.mjs'), '--self-test'], { cwd: root, encoding: 'utf8' });
+  assert.equal(selfTest.status, 0, selfTest.stderr);
   assert.match(page, /\.skip:focus/);
   assert.equal(existsSync(join(target, 'example/references/report-output.md')), true);
   assert.equal(existsSync(join(target, 'example/references/evidence.md')), true);

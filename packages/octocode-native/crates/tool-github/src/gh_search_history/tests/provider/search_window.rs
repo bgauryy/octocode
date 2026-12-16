@@ -108,8 +108,8 @@ async fn cap_is_terminal_only_after_the_last_reachable_page() {
         // (the read's own inputs), and the read targets it.
         assert_eq!(
             (
-                &data["pullRequests"][0]["owner"],
-                &data["pullRequests"][0]["repo"]
+                &crate::gh_search_history::lines::parse::row(&data, "pullRequests", 0)["owner"],
+                &crate::gh_search_history::lines::parse::row(&data, "pullRequests", 0)["repo"]
             ),
             (&json!("acme"), &json!("widget")),
             "{data}"

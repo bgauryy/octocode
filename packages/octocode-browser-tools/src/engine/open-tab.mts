@@ -49,41 +49,37 @@ export async function openSelectedTab(
   const tab = await newTabTarget(chrome, url, note);
   const id = tab.openedTabId;
   if (!id || !tab.targetWsUrl) throw new Error('Chrome returned no tab');
-  // The stealth setup logs findings to stdout; open's stdout carries the result line only.
-  // oxlint-disable-next-line eslint/no-console -- stdout is open's result protocol
-  const stdout = console.log;
-  // oxlint-disable-next-line eslint/no-console -- stdout is open's result protocol
-  console.log = console.error;
-  let cdp;
-  try {
-    cdp = await connectCDP(tab.targetWsUrl, { targetInfo: tab.targetInfo });
-    const visualGroup = resolveVisualGroupForTab(port, id);
-    if (visualGroup) await installOctocodeTabUx(cdp, visualGroup);
-    await confirmTabLoaded(cdp, note);
-    await chrome.activate(id);
-    const reached = await stealthThenNavigate(
-      cdp,
-      tab.pendingNavigate ?? null,
-      {
-        log: note,
-        note,
-      }
-    );
-    if (visualGroup) await installOctocodeTabUx(cdp, visualGroup);
-    // A redirect may have left the allowlist; the tab is closed below with this error.
-    const violation = reached && originViolation(reached, allowOrigins);
-    if (violation)
-      throw new Error(`The page redirected to ${reached}. ${violation}`);
-    return id;
-  } catch (error) {
-    // A tab that never loaded its URL would only mislead later commands.
-    await chrome.close(id);
-    throw error;
-  } finally {
-    cdp?.close();
-    // oxlint-disable-next-line eslint/no-console -- restores stdout
-    console.log = stdout;
-  }
+  const targetWsUrl = tab.targetWsUrl;
+  return withStdoutOnStderr(async () => {
+    let cdp;
+    try {
+      cdp = await connectCDP(targetWsUrl, { targetInfo: tab.targetInfo });
+      const visualGroup = resolveVisualGroupForTab(port, id);
+      if (visualGroup) await installOctocodeTabUx(cdp, visualGroup);
+      await confirmTabLoaded(cdp, note);
+      await chrome.activate(id);
+      const reached = await stealthThenNavigate(
+        cdp,
+        tab.pendingNavigate ?? null,
+        {
+          log: note,
+          note,
+        }
+      );
+      if (visualGroup) await installOctocodeTabUx(cdp, visualGroup);
+      // A redirect may have left the allowlist; the tab is closed below with this error.
+      const violation = reached && originViolation(reached, allowOrigins);
+      if (violation)
+        throw new Error(`The page redirected to ${reached}. ${violation}`);
+      return id;
+    } catch (error) {
+      // A tab that never loaded its URL would only mislead later commands.
+      await chrome.close(id);
+      throw error;
+    } finally {
+      cdp?.close();
+    }
+  });
 }
 
 async function waitForPageTarget(

@@ -295,7 +295,7 @@ fn paged_regex_read_past_the_match_limit_keeps_its_search_lead() {
 }
 
 /// A list item that does not compile as a regex is named by index and text
-/// (`"def post("` in a `regex:"rust"` list), on both regex engines.
+/// (`"def post("` in a `regexEngine:"rust"` list), on both regex engines.
 #[test]
 fn invalid_regex_items_are_named_by_index() {
     let t = Fixture::new();

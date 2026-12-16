@@ -55,7 +55,7 @@ pub enum BinaryVerdict {
 pub const SNIFF_BYTES: usize = 8192;
 
 /// The one binary definition: a NUL byte, or a dense run of C0 control
-/// bytes (over 5% of the first [`SNIFF_BYTES`], [`text_control`] bytes and
+/// bytes (over 5% of the first [`SNIFF_BYTES`], `text_control` bytes and
 /// ANSI CSI sequences aside). UTF-8 validity is an encoding question, not a
 /// binary one: Latin-1 and other 8-bit text is text ([`decode`]).
 pub fn sniff(bytes: &[u8]) -> BinaryVerdict {
@@ -139,10 +139,19 @@ pub(super) fn decode_unicode(bytes: &[u8]) -> Option<Cow<'_, str>> {
             .ok()
             .map(Cow::Owned)
     } else {
-        std::str::from_utf8(&bytes[super::bom_len(bytes)..])
+        simdutf8::basic::from_utf8(&bytes[super::bom_len(bytes)..])
             .ok()
             .map(Cow::Borrowed)
     }
+}
+
+/// Whether a file whose first NUL byte follows `prefix` is binary: the NUL
+/// lies in the first block [`sniff`] reads (ripgrep's rule that a NUL in the
+/// first buffer makes a file binary), or the bytes before it are binary by
+/// that sniff. A NUL past the first block cuts a text file, which a search
+/// reads up to the NUL. `prefix` holds the bytes before the NUL.
+pub fn is_binary_before_nul(prefix: &[u8]) -> bool {
+    prefix.len() < SNIFF_BYTES || sniff(prefix) == BinaryVerdict::Binary
 }
 
 /// Whole-source binary validation, including late NULs and malformed declared UTF-16.
@@ -214,7 +223,7 @@ impl<'a> Decoded<'a> {
     /// at a later line): no byte-order mark can lead them, so every U+FEFF
     /// they hold is text.
     pub fn interior(bytes: &'a [u8]) -> Self {
-        if let Ok(text) = std::str::from_utf8(bytes) {
+        if let Ok(text) = simdutf8::basic::from_utf8(bytes) {
             return Self {
                 text: Cow::Borrowed(text),
                 charset: Charset::Utf8,
@@ -249,7 +258,7 @@ fn latin1_text(bytes: &[u8]) -> bool {
 /// of the bytes before it.
 pub fn interior_offset(bytes: &[u8], raw: usize) -> usize {
     let raw = raw.min(bytes.len());
-    if std::str::from_utf8(bytes).is_ok() {
+    if simdutf8::basic::from_utf8(bytes).is_ok() {
         raw
     } else if latin1_text(bytes) {
         raw + bytes[..raw].iter().filter(|byte| !byte.is_ascii()).count()
@@ -280,7 +289,7 @@ pub enum Decoding {
     /// Any 8-bit text: UTF-8, BOM-marked UTF-16, else Latin-1 or lossy UTF-8
     /// with a warning ([`decode`]). For readers that show text.
     Lenient,
-    /// Only UTF-8 and BOM-marked UTF-16 ([`decode_unicode`]). For readers
+    /// Only UTF-8 and BOM-marked UTF-16 (`decode_unicode`). For readers
     /// that parse or sync the text and must not infer a legacy encoding.
     Unicode,
 }
@@ -381,6 +390,8 @@ pub fn read_regular(path: &Path, limit: u64) -> Result<Source, ReadError> {
 /// ([`Settling`]): one a write moved under is made again from a fresh open,
 /// and a file that keeps changing fails as [`changed_while_read`].
 fn read_bounded(path: &Path, limit: u64, unfollowed: bool) -> Result<Source, ReadError> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    read_watch::note(path);
     let mut settling = Settling::default();
     loop {
         let file = open_nonblocking(path, unfollowed).map_err(ReadError::Io)?;
@@ -402,9 +413,87 @@ fn read_bounded(path: &Path, limit: u64, unfollowed: bool) -> Result<Source, Rea
             },
         )?;
         match settling.settled(&file, &opened) {
-            Settled::Stable(metadata) => return Ok(Source { bytes, metadata }),
+            Settled::Stable(metadata) => {
+                return Ok(Source {
+                    bytes,
+                    metadata: *metadata,
+                });
+            }
             Settled::Again => {}
             Settled::Unsettled => return Err(ReadError::Io(changed_while_read())),
+        }
+    }
+}
+
+/// Tests: the files a bounded read ([`read_source`], [`read_regular`]) opened
+/// under a root a test watches ([`read_watch::Watch`]), whichever crate read
+/// them: a test above the engine counts the sources a call read. Nothing is
+/// recorded while no test watches.
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod read_watch {
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// How many watches are open: a read checks this alone while none is.
+    static OPEN: AtomicUsize = AtomicUsize::new(0);
+    /// Each open watch's root and the files read under it.
+    static WATCHES: Mutex<Vec<(PathBuf, BTreeSet<PathBuf>)>> = Mutex::new(Vec::new());
+
+    /// The files read under one root while this lives.
+    pub struct Watch(PathBuf);
+
+    impl Watch {
+        /// Watches `root` (canonicalized when it resolves).
+        #[must_use]
+        pub fn under(root: &Path) -> Self {
+            let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+            WATCHES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((root.clone(), BTreeSet::new()));
+            OPEN.fetch_add(1, Ordering::SeqCst);
+            Self(root)
+        }
+
+        /// How many distinct files were read under the root so far.
+        #[must_use]
+        pub fn files(&self) -> usize {
+            WATCHES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .find(|(root, _)| *root == self.0)
+                .map_or(0, |(_, read)| read.len())
+        }
+    }
+
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            let mut watches = WATCHES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(at) = watches.iter().position(|(root, _)| *root == self.0) {
+                watches.remove(at);
+            }
+            OPEN.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    pub(super) fn note(path: &Path) {
+        if OPEN.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        for (root, read) in WATCHES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter_mut()
+        {
+            if path.starts_with(root.as_path()) {
+                read.insert(path.clone());
+            }
         }
     }
 }

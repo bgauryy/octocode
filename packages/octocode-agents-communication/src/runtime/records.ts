@@ -60,11 +60,30 @@ export function fetch(host: RecordsHost, session: string, value: FetchInput): Co
     if (through < after) throw new ValidationError('through must be at least after');
     const conditions = ['r.path IN (SELECT value FROM json_each(?))', 'r.id>?', 'r.id<=?', VISIBILITY];
     const args: SqlValue[] = [shared, after, through, session, session, session, session];
-    for (const [field, column] of [['recordId', 'id'], ['type', 'type'], ['from', 'from'], ['to', 'to'], ['branch', 'branch']] as const) {
+    for (const [field, column] of [['recordId', 'id'], ['type', 'type'], ['from', 'from'], ['branch', 'branch']] as const) {
       const expected = value[field];
       if (expected !== undefined) {
         conditions.push(`r."${column}"=?`);
         args.push(expected);
+      }
+    }
+    if (value.to !== undefined) {
+      if (value.to === '*' || value.to.startsWith('topic:')) {
+        conditions.push('r."to"=?');
+        args.push(value.to);
+      } else {
+        const recipients = query(
+          host.db,
+          'SELECT id FROM sessions WHERE workspace IN (SELECT value FROM json_each(?)) AND (id=? OR name=?)',
+          [shared, value.to, value.to],
+        ).map(row => rowText(row, 'id'));
+        if (recipients.length <= 1) {
+          conditions.push('r."to"=?');
+          args.push(recipients[0] ?? value.to);
+        } else {
+          conditions.push('r."to" IN (SELECT value FROM json_each(?))');
+          args.push(compact(recipients));
+        }
       }
     }
     if ('types' in value) {

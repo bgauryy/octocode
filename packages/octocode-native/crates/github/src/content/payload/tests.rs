@@ -40,8 +40,12 @@ fn a_submodule_marker_takes_precedence_over_the_file_type() {
 
 #[test]
 fn a_null_submodule_url_does_not_reclassify_a_regular_file() {
-    let body = br#"{"type":"file","submodule_git_url":null,"encoding":"base64","content":""}"#;
-    assert!(parse_content_payload(body, "empty.rs").is_ok());
+    let body = br#"{"type":"file","submodule_git_url":null,"encoding":"base64","content":"aGk="}"#;
+    let payload = parse_content_payload(body, "hi.rs").expect("a file");
+    assert_eq!(
+        decode_content(payload.encoding.as_deref(), payload.content).expect("content"),
+        b"hi"
+    );
 }
 
 #[test]
@@ -72,4 +76,22 @@ fn a_symlink_answer_names_its_target() {
         .expect("a link is no file");
     // The repository path it reaches: what a read names instead.
     assert!(error.message.contains("\"real.txt\""), "{}", error.message);
+}
+
+#[test]
+fn base64_accepts_only_line_wrapping_and_preserves_binary_bytes() {
+    for encoded in ["AP+A", "A\rP+\r\nA\n"] {
+        assert_eq!(
+            decode_content(Some("base64"), Some(encoded.to_owned())).unwrap(),
+            [0, 255, 128]
+        );
+    }
+    for invalid in ["AP +A", "AP\t+A", "AP-A", "AP?A"] {
+        assert_eq!(
+            decode_content(Some("base64"), Some(invalid.to_owned()))
+                .unwrap_err()
+                .kind,
+            ProviderErrorKind::Decode
+        );
+    }
 }

@@ -3,11 +3,10 @@ use octocode_runtime_base::policy::path::{PathPolicy, PathPolicyConfig};
 use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
 
-fn policy(allow: bool) -> PathPolicy {
+fn policy() -> PathPolicy {
     let root = tempfile::tempdir().expect("root");
     PathPolicy::new(PathPolicyConfig {
         workspace_root: Some(root.path().to_path_buf()),
-        allow_credential_files: allow,
         ..Default::default()
     })
     .expect("policy")
@@ -33,7 +32,7 @@ fn row() -> Value {
 #[test]
 fn leads_to_withheld_files_are_dropped_with_one_warning() {
     let mut data = row();
-    drop_withheld_reads(&mut data, &policy(false));
+    drop_withheld_reads(&mut data, &policy());
     let text = data.to_string();
     assert!(!text.contains("\"path\":\".ssh/config\""), "{text}");
     assert_eq!(
@@ -63,7 +62,7 @@ fn a_container_the_pass_empties_goes_with_its_last_lead() {
         "calls": [read(&[".ssh/config"])],
         "kept": {"empty": {}, "none": []}
     });
-    drop_withheld_reads(&mut data, &policy(false));
+    drop_withheld_reads(&mut data, &policy());
     let text = data.to_string();
     assert!(data.get("next").is_none(), "no next:{{}}: {text}");
     assert!(data.get("calls").is_none(), "no calls:[]: {text}");
@@ -80,23 +79,6 @@ fn a_container_the_pass_empties_goes_with_its_last_lead() {
     );
     assert!(
         text.contains("3 ghGetFileContent read row(s) were dropped from leads"),
-        "{text}"
-    );
-}
-
-#[test]
-fn the_opt_in_keeps_credential_name_leads_never_sensitive_directories() {
-    let mut data = row();
-    drop_withheld_reads(&mut data, &policy(true));
-    let text = data.to_string();
-    assert_eq!(
-        data["files"][0]["related"].as_array().map(Vec::len),
-        Some(2),
-        "{text}"
-    );
-    assert!(!text.contains(".ssh/config"), "{text}");
-    assert!(
-        text.contains("2 ghGetFileContent read row(s) were dropped from leads"),
         "{text}"
     );
 }

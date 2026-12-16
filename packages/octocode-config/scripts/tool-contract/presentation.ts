@@ -1,27 +1,33 @@
 // CLI and MCP discovery content, rendered once here so the native binary
-// serves `tools/list`, `initialize`, `schema`, `catalog` field lists and
-// `<tool> --help` without Node. Every schema view is a core Zod schema emitted
-// once as JSON: `query` is the row MCP lists, and each
-// `--select operation=X` that operation's row. Execution takes one canonical JSON envelope.
+// serves `tools/list`, `initialize`, `schema` and `<tool> --help` without
+// Node. Every schema view is a core Zod schema emitted once as JSON: `query`
+// is the row MCP lists, and each `--select operation=X` that operation's row.
+// Build compact text from the actual MCP envelope. The programmatic query
+// view keeps core's standalone row export, including its own definition scope.
+import { descriptionExample, fieldSummary, toolSummary } from '@octocodeai/mcp-to-cli/presentation';
 import {
   AGENT_TEXT,
   MCP_INSTRUCTION_PARTS,
+  RESEARCH_ROUTING,
 } from '@octocodeai/octocode-core/mcp';
 import {
   buildOutputPresentationSchemas,
   continuationMeanings,
   DIRECT_TOOL_DEFINITIONS,
+  gatedViews,
   getPublicToolCatalog,
   operationRows,
   publishedInputSchema,
-  publishedJson,
-  publishedRow,
   publishedRowSchema,
   selectedRowSchemas,
-  sentForms,
-  rowVariants,
   toolVariants,
 } from '@octocodeai/octocode-core/schema';
+import {
+  renderSignature,
+  signatureLegend,
+  queryRow,
+  type SignatureNotation,
+} from './compact-schema.ts';
 import { toolPackage } from '../../src/contracts/tool-package.ts';
 import { outputFields } from './output-view.ts';
 
@@ -31,9 +37,6 @@ type Definition = (typeof DIRECT_TOOL_DEFINITIONS)[number];
 
 /** Widest one-line help example; a longer one prints one field per line. */
 const EXAMPLE_WIDTH = 100;
-/** Fields a `catalog` row lists: more for a tool with one row form. */
-const CATALOG_FIELDS_SINGLE = 8;
-const CATALOG_FIELDS_PER_FORM = 6;
 
 function exampleJson(example: Json): string {
   const line = JSON.stringify(example);
@@ -64,7 +67,7 @@ const shellQuote = (text: string): string =>
   `'${text.replaceAll("'", `'\\''`)}'`;
 
 /** What follows clap's help for `<tool> --help`: required fields and one runnable example (workspace-relative, from the variant's Zod `examples` meta). */
-export function toolHelpSection(definition: Definition): string {
+function toolHelp(definition: Definition, outputSchema: unknown) {
   const { name } = definition;
   const cli = toolPackage(name);
   const variants = toolVariants(definition);
@@ -72,11 +75,27 @@ export function toolHelpSection(definition: Definition): string {
   const jsonExamples = variants.flatMap(variant =>
     variant.example ? [variant.example] : []
   );
-  lines.push('Examples:');
-  for (const example of jsonExamples)
-    lines.push(
-      `  ${cli} ${name} ${shellQuote(exampleJson({ queries: [example] }))}`
-    );
+  const invocation = (input: Json) =>
+    `  ${cli} ${name} ${shellQuote(exampleJson(input))}`;
+  const examples = jsonExamples.map(example => invocation({ queries: [example] }));
+  const described = descriptionExample(definition.description);
+  const quick = described && definition.inputSchema.safeParse(described.input).success
+    ? invocation(described.input)
+    : examples[0];
+  const query = fieldSummary(publishedRowSchema(definition));
+  const result = outputSchema
+    ? fieldSummary(outputSchema, ['results', '', 'data'], true)
+    : '';
+  const fields = [
+    'Query fields:',
+    query,
+    ...(result ? ['', 'Key fields in results[].data (--json, vary by form):', result] : []),
+    '',
+    `Fields: ${cli} schema ${name}`,
+  ];
+  if (!quick) throw new Error(`${name}: missing help example`);
+  const shortHelp = ['Example:', quick, '', ...fields].join('\n');
+  lines.push('Examples:', ...examples);
   lines.push('', AGENT_TEXT.helpInput, queriesPerCall(definition));
   const [only] = variants;
   if (only && variants.length === 1) {
@@ -85,7 +104,15 @@ export function toolHelpSection(definition: Definition): string {
       `Required: ${only.requires.join(', ') || 'none; every field is optional.'}`
     );
   } else if (variants.length > 1) {
-    lines.push('', 'Required fields, by operation:');
+    // A tool whose forms are views and field sets (localFetch) takes no
+    // operation: its rows are named by form, as `--view variants` names them.
+    const byOperation = variants.every(
+      variant => variant.operations.length > 0
+    );
+    lines.push(
+      '',
+      `Required fields, by ${byOperation ? 'operation' : 'form'}:`
+    );
     // Each row names every operation it takes, so none is left unlisted.
     // Variants that differ only in their example (one per ecosystem) share
     // one row: the examples above show them. A form whose operations another
@@ -130,119 +157,160 @@ export function toolHelpSection(definition: Definition): string {
       `Each form's example: ${cli} schema ${name} --view variants`
     );
   }
-  lines.push('', `Fields: ${cli} schema ${name}`);
-  return lines.join('\n');
+  lines.push('', ...fields);
+  return { shortHelp, help: lines.join('\n') };
 }
 
-/**
- * The `catalog` row's compact field list: each row form's published fields,
- * required first (`*`) then optional (`?`), truncated with `…`; forms are
- * joined by ` | ` and led by the operation they take: `[operation:"match",
- * path*, rule*, …] | …`. The operation is a field of the row, never a wrapper.
- */
-export function compactFields(definition: Definition): string {
-  const shown = new Set(
-    rowVariants(publishedRow(definition)).flatMap(row => Object.keys(row.shape))
-  );
-  const forms = toolVariants(definition);
-  const max =
-    forms.length === 1 ? CATALOG_FIELDS_SINGLE : CATALOG_FIELDS_PER_FORM;
-  const variants = sentForms(definition);
-  // The field whose values tell the forms apart: operation, else the one
-  // whose values differ between forms (artifactSearch `ecosystem`).
-  const valuesOf = (
-    schema: Parameters<typeof publishedJson>[0] | undefined
-  ): string[] => {
-    const json = schema ? publishedJson(schema) : {};
-    return Array.isArray(json.enum)
-      ? json.enum.map(String)
-      : typeof json.const === 'string'
-        ? [json.const]
-        : [];
-  };
-  const [first] = variants;
-  const selector =
-    !first || variants.length < 2
-      ? undefined
-      : (['operation', ...Object.keys(first.shape)].find(field => {
-          const sets = variants.map(variant =>
-            valuesOf(variant.shape[field]).join('|')
-          );
-          return sets.every(Boolean) && new Set(sets).size > 1;
-        }) ??
-        (variants.some(variant => 'operation' in variant.shape)
-          ? 'operation'
-          : undefined));
-  return variants
-    .map((variant, index) => {
-      const requires = forms[index]?.requires ?? [];
-      const fields = Object.entries(variant.shape)
-        .filter(
-          ([field, schema]) =>
-            shown.has(field) &&
-            field !== selector &&
-            !('not' in publishedJson(schema))
-        )
-        .map(([field]) => ({ field, required: requires.includes(field) }))
-        .toSorted(
-          (left, right) =>
-            Number(right.required) - Number(left.required) ||
-            left.field.localeCompare(right.field)
-        );
-      const listed = fields
-        .slice(0, max)
-        .map(({ field, required }) => `${field}${required ? '*' : '?'}`);
-      if (fields.length > max) listed.push('…');
-      const values = selector ? valuesOf(variant.shape[selector]) : [];
-      const optional = selector && requires.includes(selector) ? '' : '?';
-      const lead = values.length
-        ? [
-            `${selector}${optional}:${values.map(value => JSON.stringify(value)).join('|')}`,
-          ]
-        : [];
-      return `[${[...lead, ...listed].join(', ')}]`;
-    })
-    .join(' | ');
+/** Store text once for CLI and MCP resources. Full catalogs share a legend. */
+function helpFor(schema: Json, used?: Set<SignatureNotation>) {
+  const { signature, notations } = renderSignature(schema);
+  for (const notation of notations) used?.add(notation);
+  return { signature, legend: signatureLegend(notations) };
 }
 
-/** One `schema` view: the tool's description beside one emitted row schema. */
+/** One `schema` view: a description beside one emitted row schema. */
 const view = (
   definition: Definition,
+  description: string,
   querySchema: Json,
   extra: Json = {}
 ): Json => ({
   name: definition.name,
-  description: definition.description,
+  description,
   querySchema,
   ...extra,
 });
 
+/**
+ * An MCP contract view core's text names: one operation's input row
+ * (`{operation}` names each) or a tool's output fields. Native serves each
+ * as a resource and prints each with `schema`.
+ */
+const CONTRACT_VIEW =
+  /octocode:\/\/contract\/(?:input\/(\w+)\/(\{operation\}|\w+)|output\/(\w+))/g;
+const ANY_RESOURCE = /octocode:\/\/\S*[^\s.,;)]/;
+
+/**
+ * `text` as a CLI reader gets it: each contract view named by the command
+ * that prints it. A resource no command prints fails generation, so no CLI
+ * text sends its reader to a read it cannot run.
+ */
+function forCli(text: string): string {
+  const cli = text.replace(
+    CONTRACT_VIEW,
+    (_, input: string | undefined, operation: string, output: string) =>
+      input
+        ? `${toolPackage(input)} schema ${input} --select operation=${operation === '{operation}' ? '<operation>' : operation}`
+        : `${toolPackage(output)} schema ${output} --view output`
+  );
+  const left = ANY_RESOURCE.exec(cli);
+  if (left)
+    throw new Error(`No CLI command prints ${left[0]}, named in: ${text}`);
+  return cli;
+}
+
+/**
+ * `description` as one operation's own view prints it (the MCP resource of
+ * that operation, `schema --select`): without each sentence that names that
+ * very view as a further read. The view is read on both channels, so a
+ * resource left in it fails generation.
+ */
+function withoutSelfRead(
+  description: string,
+  name: string,
+  selection: string
+): string {
+  const operation = /^operation=([^,]+)/.exec(selection)?.[1];
+  const self = new RegExp(
+    `octocode://contract/input/${name}/(?:\\{operation\\}${operation ? `|${operation}\\b` : ''})`
+  );
+  let text = description;
+  for (let found = self.exec(text); found; found = self.exec(text)) {
+    const before = text.slice(0, found.index);
+    const sentence = Math.max(
+      before.lastIndexOf('\n') + 1,
+      before.includes('. ') ? before.lastIndexOf('. ') + 2 : 0
+    );
+    const after = text.slice(found.index + found[0].length);
+    const rest = /^[^\n]*?(?:\.(?: |$)|(?=\n)|$)/.exec(after)![0];
+    text = `${before.slice(0, sentence)}${after.slice(rest.length)}`.trimEnd();
+  }
+  const left = ANY_RESOURCE.exec(text);
+  if (left)
+    throw new Error(
+      `${name} ${selection}: an operation view is read on both channels and names no resource: ${left[0]}`
+    );
+  return text;
+}
+
 /** A tool's MCP listing and CLI schema views share the exact public input contract. */
-function rendered(definition: Definition) {
+function rendered(definition: Definition, used: Set<SignatureNotation>) {
   const { name } = definition;
+  // An MCP host lists core's text as written; a tool no MCP host lists (the
+  // graph package's CLI commands) is read only on the CLI.
+  const listed = toolPackage(name) === 'octocode-mcp';
+  const cliDescription = forCli(definition.description);
+  const mcpDescription = listed ? definition.description : cliDescription;
   const inputSchema = publishedInputSchema(definition);
   const row = publishedRowSchema(definition);
+  // The input and row a host serves while the tools named by its keys
+  // (sorted, joined with ",") are unlisted: no gated operation they run.
+  const gated = gatedViews(definition);
+  const gatedViewsOf = Object.keys(gated).length ? { gatedViews: gated } : {};
+  const selections = selectedRowSchemas(definition);
   return {
+    // What an agent reads for each row below: the query row, each gated
+    // row by its key, and each selection by its key.
+    lean: {
+      query: helpFor(queryRow(inputSchema), used),
+      ...(Object.keys(gated).length && {
+        gated: Object.fromEntries(
+          Object.entries(gated).map(([key, gatedView]) => [
+            key,
+            helpFor(queryRow(gatedView.inputSchema), used),
+          ])
+        ),
+      }),
+      selections: Object.fromEntries(
+        Object.entries(selections).map(([selected, schema]) => [
+          selected,
+          helpFor(schema),
+        ])
+      ),
+    },
     views: {
-      query: view(definition, row, { inputSchema }),
+      query: view(definition, cliDescription, row, {
+        inputSchema,
+        ...gatedViewsOf,
+      }),
       variants: {
         name,
-        description: definition.description,
+        description: cliDescription,
         variants: toolVariants(definition),
       },
     },
     selections: Object.fromEntries(
-      Object.entries(selectedRowSchemas(definition)).map(
-        ([selected, schema]) => [selected, view(definition, schema)]
-      )
+      Object.entries(selections).map(([selected, schema]) => [
+        selected,
+        view(
+          definition,
+          withoutSelfRead(definition.description, name, selected),
+          schema
+        ),
+      ])
     ),
     mcp: {
       title: definition.title,
-      description: definition.description,
+      description: mcpDescription,
       // Clauses a host drops from the description when it does not list the tool each names.
       ...(definition.gatedClauses && { gatedClauses: definition.gatedClauses }),
       ...(definition.annotations && { annotations: definition.annotations }),
       inputSchema,
+      // Operations a host drops when it does not list the tool each names.
+      ...(definition.gatedOperations && {
+        gatedOperations: definition.gatedOperations,
+      }),
+      ...gatedViewsOf,
     },
   };
 }
@@ -274,31 +342,38 @@ export function buildCliPresentation(): Json {
   const catalog = getPublicToolCatalog();
   // The enforcement IR carries no prose; each presentation schema brings its own $defs.
   const outputSchemas = buildOutputPresentationSchemas();
+  const used = new Set<SignatureNotation>();
+  const tools = DIRECT_TOOL_DEFINITIONS.map(definition => {
+    const { name } = definition;
+    const outputSchema = outputSchemas[name];
+    return {
+      name,
+      title: definition.title,
+      variantNames: Object.keys(operationRows(definition)),
+      summary: toolSummary(forCli(definition.description)).replace(/\.$/, ''),
+      ...toolHelp(definition, outputSchema),
+      // `schema <tool> --view output`: one copy, whichever row form is served.
+      output: outputSchema
+        ? withNextChannels(name, outputFields(outputSchema, {}))
+        : {},
+      ...rendered(definition, used),
+    };
+  });
   return {
     fingerprint: catalog.fingerprint,
     // MCP `initialize` and the CLI catalog serve these parts, composed for the enabled tools:
-    // head, the routes whose `needs` are all enabled, body, then the enabled tools' blocks.
+    // Head, applicable tips, heading if routes follow, enabled routes, body, then the enabled tool blocks.
     instructions: MCP_INSTRUCTION_PARTS,
+    // The skill uses every route. Native hosts filter by MCP availability.
+    researchRouting: RESEARCH_ROUTING,
     // Core's other agent text: the CLI catalog's notes and the MCP resource descriptions.
     agentText: {
       cliNotes: AGENT_TEXT.cliNotes,
       resources: AGENT_TEXT.resources,
     },
-    tools: DIRECT_TOOL_DEFINITIONS.map(definition => {
-      const { name } = definition;
-      const outputSchema = outputSchemas[name];
-      return {
-        name,
-        title: definition.title,
-        variantNames: Object.keys(operationRows(definition)),
-        fields: compactFields(definition),
-        help: toolHelpSection(definition),
-        // `schema <tool> --view output`: one copy, whichever row form is served.
-        output: outputSchema
-          ? withNextChannels(name, outputFields(outputSchema, {}))
-          : {},
-        ...rendered(definition),
-      };
-    }),
+    // The legend an output of several tools' signatures states once: every
+    // notation its rows (query and gated) use.
+    signatureLegend: signatureLegend(used),
+    tools,
   };
 }

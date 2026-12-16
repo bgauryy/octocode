@@ -362,6 +362,27 @@ fn a_dynamic_specifier_is_disclosed_and_binds_nothing() {
     assert_eq!(lines, 2, "{out}");
 }
 
+/// `import(expr)` is disclosed as `require(expr)` is, and one whose path a
+/// constant holds links its file.
+#[test]
+fn a_dynamic_import_with_a_computed_path_is_disclosed() {
+    let temp = fixture(&[
+        ("lib/util.ts", "export const k = 1;\n"),
+        (
+            "a.ts",
+            "const util = './lib/util';\nexport const load = () => import(util);\nexport const any = (name: string) => import(`./lib/${name}`);\n",
+        ),
+    ]);
+    let root = ingested(&temp);
+    assert_eq!(files(&ask(root, "deps", Some("a.ts"))), ["lib/util.ts"]);
+    let out = ask(root, "diagnostics", Some("unsupported-linking"));
+    let rows = out["rows"].as_array().expect("rows");
+    assert_eq!(rows.len(), 1, "{out}");
+    assert_eq!(rows[0]["line"], 3, "{out}");
+    let message = rows[0]["message"].as_str().expect("message");
+    assert!(message.contains("non-literal-specifier"), "{out}");
+}
+
 /// Node gives an ESM importer each name a CommonJS module assigns as
 /// `exports.k`: a named import of that key reaches its declaration.
 #[test]

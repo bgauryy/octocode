@@ -8,29 +8,6 @@ tokio::task_local! {
     static CANONICAL: RefCell<HashMap<String, String>>;
 }
 
-tokio::task_local! {
-    /// The sources this request judged whole, and the texts it showed of
-    /// them (see [`judged_files`]).
-    static JUDGED: std::sync::Arc<octocode_runtime_base::security::JudgedFiles>;
-}
-
-/// Run one request whose rows show their sources as `files` judges them.
-pub(in super::super) async fn with_judged_files<F: std::future::Future>(
-    files: std::sync::Arc<octocode_runtime_base::security::JudgedFiles>,
-    request: F,
-) -> F::Output {
-    JUDGED.scope(files, request).await
-}
-
-/// The sources this request judged whole: inside [`with_judged_files`] the
-/// request's own, so a file many rows quote is judged once and the output
-/// gate honors what they show. Outside it (blocking workers, tests) a new
-/// one, whose texts the gate judges as any other leaf.
-pub(in super::super) fn judged_files()
--> std::sync::Arc<octocode_runtime_base::security::JudgedFiles> {
-    JUDGED.try_with(std::sync::Arc::clone).unwrap_or_default()
-}
-
 /// Run one request with its own canonical-path memo.
 pub(in super::super) async fn with_canonical_memo<F: std::future::Future>(request: F) -> F::Output {
     CANONICAL.scope(RefCell::default(), request).await
@@ -87,8 +64,7 @@ pub(in super::super) fn canonical(path: &str) -> String {
 /// or a workspace manifest, which [`search_root`] scans to.
 pub(super) fn has_project_boundary(anchor: &Path) -> bool {
     anchor_dir(anchor).ancestors().any(|dir| {
-        dir.join(".git").exists()
-            || octocode_engine::lsp::workspace::is_workspace_manifest_root(dir)
+        dir.join(".git").exists() || octocode_lsp::workspace::is_workspace_manifest_root(dir)
     })
 }
 
@@ -125,9 +101,7 @@ pub(super) fn sibling_projects(
         .filter(|entry| !octocode_engine::search::walk::is_hidden_name(&entry.file_name()))
         .map(|entry| entry.path())
         .filter(|path| path != root && path.is_dir())
-        .filter(|path| {
-            octocode_engine::lsp::workspace::project_root_of_dir(path).as_deref() == Some(path)
-        })
+        .filter(|path| octocode_lsp::workspace::project_root_of_dir(path).as_deref() == Some(path))
         .filter_map(|path| authorized(&path))
         .filter(|path| {
             !stopped() && holds_file_of(path, (include, name), policy.global_ignore(), stopped)
@@ -185,7 +159,7 @@ pub(super) fn search_root(anchor: &Path, server_root: &str, policy: &PathPolicy)
         .or_else(|| {
             start
                 .ancestors()
-                .filter(|dir| octocode_engine::lsp::workspace::is_workspace_manifest_root(dir))
+                .filter(|dir| octocode_lsp::workspace::is_workspace_manifest_root(dir))
                 .last()
         })
         .map_or_else(|| PathBuf::from(server_root), Path::to_path_buf);
@@ -243,8 +217,8 @@ pub(in super::super) fn widest_authorized_dir(start: &Path, policy: &PathPolicy)
 /// `*.ext` globs of the markup whose scripts `language_id`'s server cannot
 /// read unaided: only JavaScript runs in a script region.
 pub(super) fn markup_include(language_id: Option<&str>) -> Vec<String> {
-    use octocode_engine::signatures::languages::SCRIPT_BEARING_MARKUP;
-    if !octocode_engine::lsp::family::is_typescript_family(language_id) {
+    use octocode_syntax::signatures::languages::SCRIPT_BEARING_MARKUP;
+    if !octocode_lsp::family::is_typescript_family(language_id) {
         return Vec::new();
     }
     SCRIPT_BEARING_MARKUP
@@ -256,19 +230,17 @@ pub(super) fn markup_include(language_id: Option<&str>) -> Vec<String> {
 /// Whether `file` is script-bearing markup by its extension.
 pub(super) fn is_markup(file: &str) -> bool {
     let extension = octocode_engine::text::extension_of(file, true, "");
-    octocode_engine::signatures::languages::SCRIPT_BEARING_MARKUP.contains(&extension.as_str())
+    octocode_syntax::signatures::languages::SCRIPT_BEARING_MARKUP.contains(&extension.as_str())
 }
 
 /// `*.ext` globs of every grammar in `language_id`'s family; the anchor's
 /// own extension for a language the registry does not know.
 pub(super) fn family_include(language_id: Option<&str>, anchor: &Path) -> Vec<String> {
     let family: Vec<&str> = match language_id {
-        Some(id) => {
-            octocode_engine::lsp::family::family_of(id).map_or_else(|| vec![id], <[&str]>::to_vec)
-        }
+        Some(id) => octocode_lsp::family::family_of(id).map_or_else(|| vec![id], <[&str]>::to_vec),
         None => Vec::new(),
     };
-    let mut globs = octocode_engine::signatures::languages::all_entries()
+    let mut globs = octocode_syntax::signatures::languages::all_entries()
         .iter()
         .filter(|entry| entry.language_id.is_some_and(|id| family.contains(&id)))
         .flat_map(|entry| entry.extensions.iter())
@@ -292,7 +264,7 @@ impl super::Scope {
         workspace_root: Option<&str>,
         policy: &PathPolicy,
         language_id: Option<&str>,
-        discovery: &octocode_engine::lsp::config::LspDiscoveryOptions,
+        discovery: &octocode_lsp::config::LspDiscoveryOptions,
     ) -> Self {
         let anchor_path = Path::new(anchor);
         let wide = search_root(anchor_path, server_root, policy);
@@ -319,27 +291,27 @@ impl super::Scope {
     /// Follow what the request's server loads. rust-analyzer whose effective
     /// options turn build scripts off loads no file of the Cargo cache
     /// directories it leaves out
-    /// ([`octocode_engine::lsp::workspace::UnloadedCargoCaches`]), so the
+    /// ([`octocode_lsp::workspace::UnloadedCargoCaches`]), so the
     /// scope walk does not enter them. Its own default runs build scripts:
     /// only an explicit `false` turns them off.
     pub(in super::super) fn serve_with(
         mut self,
-        config: &octocode_engine::lsp::types::LspLanguageServerConfig,
+        config: &octocode_lsp::types::LspLanguageServerConfig,
     ) -> Self {
         self.cargo_caches_unloaded = config.language_id.as_deref() == Some("rust")
             && config.initialization_options.as_ref().and_then(|options| {
-                octocode_engine::lsp::lookup_section(options, "cargo.buildScripts.enable")
+                octocode_lsp::lookup_section(options, "cargo.buildScripts.enable")
             }) == Some(&serde_json::Value::Bool(false));
         self
     }
 
     /// The language server root of `file` as this request's discovery finds
-    /// it ([`octocode_engine::lsp::config::workspace_root_for_file`]).
+    /// it ([`octocode_lsp::config::workspace_root_for_file`]).
     pub(in super::super) fn project_root_of(
         &self,
         file: &str,
     ) -> octocode_engine::error::Result<String> {
-        octocode_engine::lsp::config::workspace_root_for_file(file, &self.discovery)
+        octocode_lsp::config::workspace_root_for_file(file, &self.discovery)
     }
 
     /// Find the projects beside an unbounded scope's root, once (those that

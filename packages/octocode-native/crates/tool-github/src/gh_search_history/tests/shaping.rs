@@ -45,11 +45,13 @@ fn reaction_rankings_and_picked_fields_keep_the_provider_count() {
                     listed: false,
                     has_more: false,
                     list_total: None,
+                    end_cursor: None,
                 };
                 let paging = super::shape::Paging::new(&page, 1, 10);
                 let value = super::shape::shape(&query, page, &paging, String::new());
                 assert_eq!(
-                    value[collection][0].get("reactionCount"),
+                    crate::gh_search_history::lines::parse::row(&value, collection, 0)
+                        .get("reactionCount"),
                     count.filter(|_| keep).map(Value::from).as_ref(),
                     "{operation} {selection} {count:?}: {value}",
                 );
@@ -60,7 +62,7 @@ fn reaction_rankings_and_picked_fields_keep_the_provider_count() {
 
 #[test]
 fn pull_request_rows_normalize_merged_state_from_list_and_search_shapes() {
-    let listed = map_pr(json_fixture(
+    let listed = map_pr(&json_fixture(
         r#"{
             "number": 1,
             "title": "listed",
@@ -77,7 +79,7 @@ fn pull_request_rows_normalize_merged_state_from_list_and_search_shapes() {
     assert_eq!(listed["author"], "dev");
     assert_eq!(listed["commentsCount"], 2);
 
-    let searched = map_pr(json_fixture(
+    let searched = map_pr(&json_fixture(
         r#"{
             "number": 2,
             "title": "searched",
@@ -92,7 +94,7 @@ fn pull_request_rows_normalize_merged_state_from_list_and_search_shapes() {
     assert_eq!(searched["state"], "merged");
     assert_eq!(searched["mergedAt"], "2026-09-20T11:00:00Z");
 
-    let closed = map_pr(json_fixture(
+    let closed = map_pr(&json_fixture(
         r#"{
             "number": 3,
             "title": "closed",
@@ -114,7 +116,7 @@ fn pull_request_rows_normalize_merged_state_from_list_and_search_shapes() {
 fn merge_commits_are_marked() {
     let commit = |parents: serde_json::Value| {
         map_commit_list(
-            json!({"sha":"abc","commit":{"message":"x","author":{"name":"Dev"}},
+            &json!({"sha":"abc","commit":{"message":"x","author":{"name":"Dev"}},
             "parents": parents}),
         )
     };
@@ -130,9 +132,10 @@ fn merge_commits_are_marked() {
     assert!(commit(json!([])).get("merge").is_none());
 }
 
-/// Row diet: commit authors are a login (else name) without email, list
-/// rows drop the message body, issue rows drop updatedAt and empty
-/// labels, PR rows drop empty labels and zero comment counts.
+/// Row diet: a commit author is its login, else the email the author
+/// filter takes back (the name only without either); list rows drop the
+/// message body, issue rows drop updatedAt and empty labels, PR rows drop
+/// empty labels and zero comment counts.
 #[test]
 fn history_rows_carry_no_emails_or_empty_fields() {
     let raw = json_fixture(
@@ -151,25 +154,27 @@ fn history_rows_carry_no_emails_or_empty_fields() {
             "committer": {"login": "web-flow"}
         }"#,
     );
-    for row in [
-        octocode_tools_shared::gh_shared::commit::row(&raw),
-        map_commit_list(raw.clone()),
-    ] {
-        assert_eq!(row["author"], "dev", "{row}");
-        octocode_runtime_base::test_support::checks::assert_absent(&row, "@");
-        assert!(row.get("messageBody").is_none(), "{row}");
-        assert!(row.get("committer").is_none(), "{row}");
-    }
-    let nameless = json_fixture(
+    let row = map_commit_list(&raw);
+    assert_eq!(row["author"], "dev", "{row}");
+    octocode_runtime_base::test_support::checks::assert_absent(&row, "@");
+    assert!(row.get("messageBody").is_none(), "{row}");
+    assert!(row.get("committer").is_none(), "{row}");
+    let unlinked = json_fixture(
         r#"{
             "sha": "abc",
             "commit": {
                 "message": "x",
-                "author": {"name": "Dev", "email": "d@e.f"}
+                "author": {"name": "Jun Yang", "email": "jy@e.f"},
+                "committer": {"name": "Jun Yang", "email": "jy@e.f"}
             }
         }"#,
     );
-    assert_eq!(map_commit_list(nameless)["author"], "Dev");
+    let row = map_commit_list(&unlinked);
+    assert_eq!(row["author"], "jy@e.f", "the email filters.author takes");
+    assert!(row.get("committer").is_none(), "the same person: {row}");
+    let emailless =
+        json_fixture(r#"{"sha": "abc", "commit": {"message": "x", "author": {"name": "Dev"}}}"#);
+    assert_eq!(map_commit_list(&emailless)["author"], "Dev");
     let other = json_fixture(
         r#"{
             "sha": "abc",
@@ -182,8 +187,8 @@ fn history_rows_carry_no_emails_or_empty_fields() {
             "committer": {"login": "b"}
         }"#,
     );
-    assert_eq!(map_commit_list(other)["committer"], "b");
-    let issue = map_issue(json_fixture(
+    assert_eq!(map_commit_list(&other)["committer"], "b");
+    let issue = map_issue(&json_fixture(
         r#"{
                 "number": 1,
                 "title": "t",
@@ -196,7 +201,7 @@ fn history_rows_carry_no_emails_or_empty_fields() {
     ));
     // No labels is no field; `updatedAt` is the page's to keep or drop.
     assert!(issue.get("labels").is_none(), "{issue}");
-    let by_update = map_issue(json_fixture(
+    let by_update = map_issue(&json_fixture(
         r#"{
                 "number": 1,
                 "updated_at": "u",
@@ -205,7 +210,7 @@ fn history_rows_carry_no_emails_or_empty_fields() {
     ));
     assert_eq!(by_update["updatedAt"], "u");
     assert_eq!(by_update["labels"], json_fixture(r#"["bug"]"#));
-    let pr = map_pr(json_fixture(
+    let pr = map_pr(&json_fixture(
         r#"{
             "number": 1,
             "title": "t",
@@ -250,14 +255,14 @@ fn row_dates_are_utc() {
         }"#,
     );
     assert_eq!(
-        octocode_tools_shared::gh_shared::commit::row(&commit)["committedAt"],
+        crate::gh_shared::commit::row(&commit)["committedAt"],
         "2024-02-29T23:30:00Z"
     );
     assert_eq!(
-        map_commit_list(commit)["committedAt"],
+        map_commit_list(&commit)["committedAt"],
         "2024-02-29T23:30:00Z"
     );
-    let pr = map_pr(json_fixture(
+    let pr = map_pr(&json_fixture(
         r#"{
             "number": 1,
             "state": "closed",
@@ -268,7 +273,7 @@ fn row_dates_are_utc() {
     ));
     assert_eq!(pr["createdAt"], "2024-01-01T11:00:00Z", "{pr}");
     assert_eq!(pr["mergedAt"], "2024-01-01T23:30:00Z", "{pr}");
-    let issue = map_issue(json_fixture(
+    let issue = map_issue(&json_fixture(
         r#"{
                 "number": 1,
                 "created_at": "2024-01-01T10:00:00Z",
@@ -294,14 +299,14 @@ fn a_squash_headline_names_its_pull_request_once() {
         ("fix (#abc)", None),
     ] {
         for row in [
-            octocode_tools_shared::gh_shared::commit::row(&commit(message)),
-            map_commit_list(commit(message)),
+            crate::gh_shared::commit::row(&commit(message)),
+            map_commit_list(&commit(message)),
         ] {
             // The headline states the number; the row adds no copy of it.
             assert!(row.get("prNumber").is_none(), "{row}");
             let headline = row["messageHeadline"].as_str().unwrap_or_default();
             assert_eq!(
-                octocode_tools_shared::gh_shared::commit::headline_pull_request(headline),
+                crate::gh_shared::commit::headline_pull_request(headline),
                 number,
                 "{message}: {row}"
             );
@@ -314,22 +319,23 @@ fn a_squash_headline_names_its_pull_request_once() {
 #[test]
 fn issue_rows_carry_the_stated_comment_count() {
     let issue = |comments: u64| {
-        map_issue(json!({"number":1,"title":"t","state":"open","comments":comments}))
+        map_issue(&json!({"number":1,"title":"t","state":"open","comments":comments}))
     };
     assert_eq!(issue(105)["commentsCount"], 105);
     assert_eq!(issue(0)["commentsCount"], 0);
-    let unstated = map_issue(json_fixture(
+    let unstated = map_issue(&json_fixture(
         r#"{"number": 1, "title": "t", "state": "open"}"#,
     ));
     assert!(unstated.get("commentsCount").is_none(), "{unstated}");
 }
 
-/// A row drops what its query already says: the filtered `state`, and a
-/// merged row's `createdAt` unless the rows are sorted by creation.
+/// A row drops what its query already says, the filtered `state`, and keeps
+/// its `createdAt` beside `mergedAt`: the date a creation-ordered list (the
+/// default) is sorted by.
 #[test]
-fn rows_drop_the_filtered_state_and_a_merged_rows_created_at() {
+fn rows_drop_the_filtered_state_and_keep_a_merged_rows_created_at() {
     let merged = || {
-        map_pr(json_fixture(
+        map_pr(&json_fixture(
             r#"{
                 "number": 1,
                 "title": "t",
@@ -341,19 +347,18 @@ fn rows_drop_the_filtered_state_and_a_merged_rows_created_at() {
         ))
     };
     let mut row = merged();
-    super::rows::drop_implied(&mut row, Some("merged"), false, &[]);
+    super::rows::drop_implied(&mut row, Some("merged"), &[]);
     assert!(row.get("state").is_none(), "{row}");
-    assert!(row.get("createdAt").is_none(), "{row}");
+    assert_eq!(row["createdAt"], "2026-09-19T10:00:00Z");
     assert_eq!(row["mergedAt"], "2026-09-20T10:00:00Z");
     // A key the caller picked is what they asked for: it stays.
     let mut row = merged();
     let picked = ["state", "createdAt"].map(String::from);
-    super::rows::drop_implied(&mut row, Some("merged"), false, &picked);
+    super::rows::drop_implied(&mut row, Some("merged"), &picked);
     assert_eq!(row["state"], "merged");
-    assert_eq!(row["createdAt"], "2026-09-19T10:00:00Z");
     // `closed` also lists merged PRs: their state stays.
     let mut row = merged();
-    super::rows::drop_implied(&mut row, Some("closed"), true, &[]);
+    super::rows::drop_implied(&mut row, Some("closed"), &[]);
     assert_eq!(row["state"], "merged");
     assert_eq!(row["createdAt"], "2026-09-19T10:00:00Z");
 }
@@ -382,30 +387,6 @@ fn fields_keep_the_row_id_then_the_picked_keys_in_request_order() {
         pick_fields(row, &["number"], &[]),
         json_fixture(r#"{"number": 1, "title": "t", "state": "open", "author": "a"}"#)
     );
-}
-
-/// `since`/`until` filter pull requests on their created date, so the rows
-/// show it beside `mergedAt`: otherwise a merged row dated outside the window
-/// looks like a filter bug.
-#[test]
-fn rows_filtered_on_the_created_window_keep_created_at() {
-    let window = parse(
-        r#"{"operation":"pullRequest","owner":"a","repo":"b","filters":{"isMerged":true,"createdAt":{"from":"2026-09-01T00:00:00Z"}}}"#,
-    );
-    assert!(super::shape::keeps_created(
-        &search(&window).expect("query")
-    ));
-    let plain =
-        parse(r#"{"operation":"pullRequest","owner":"a","repo":"b","filters":{"isMerged":true}}"#);
-    assert!(!super::shape::keeps_created(
-        &search(&plain).expect("query")
-    ));
-    let qualifier = parse(
-        r#"{"operation":"pullRequest","owner":"a","repo":"b","filters":{"createdAt":{"from":"2026-01-02T00:00:00Z"}}}"#,
-    );
-    assert!(super::shape::keeps_created(
-        &search(&qualifier).expect("query")
-    ));
 }
 
 /// Saved history rows carry the repository required to read their item.
@@ -471,6 +452,7 @@ fn the_search_terms_are_said_only_where_the_rows_do_not_explain_the_answer() {
             listed: false,
             has_more: false,
             list_total: None,
+            end_cursor: None,
         };
         let paging = super::shape::Paging::new(&page, 1, 10);
         super::shape::shape(&query, page, &paging, "fix is:pr repo:o/r".to_owned())
@@ -487,7 +469,11 @@ fn the_search_terms_are_said_only_where_the_rows_do_not_explain_the_answer() {
         )
     };
     let hit = shaped(vec![row()], false);
-    assert_eq!(hit["pullRequests"][0]["number"], 1, "{hit}");
+    assert_eq!(
+        crate::gh_search_history::lines::parse::row(&hit, "pullRequests", 0)["number"],
+        1,
+        "{hit}"
+    );
     assert!(hit.get("effectiveQuery").is_none(), "{hit}");
     let empty = shaped(Vec::new(), false);
     assert_eq!(empty["effectiveQuery"], "fix is:pr repo:o/r", "{empty}");
@@ -533,6 +519,7 @@ fn shaped_page(row: Value, items: Vec<Value>) -> Value {
         listed: false,
         has_more: false,
         list_total: None,
+        end_cursor: None,
     };
     let paging = super::shape::Paging::new(&page, 1, 10);
     super::shape::shape(&query, page, &paging, String::new())
@@ -560,11 +547,20 @@ fn keyword_commit_rows_carry_the_committer_and_the_merge_mark() {
     let mut picked = search.clone();
     picked["fields"] = json!(["commitSha", "committer", "author"]);
     let value = shaped_page(picked, vec![item.clone()]);
-    assert_eq!(value["commits"][0]["committer"], "b", "{value}");
-    assert_eq!(value["commits"][0]["author"], "a", "{value}");
+    assert_eq!(
+        crate::gh_search_history::lines::parse::row(&value, "commits", 0)["committer"],
+        "b",
+        "{value}"
+    );
+    assert_eq!(
+        crate::gh_search_history::lines::parse::row(&value, "commits", 0)["author"],
+        "a",
+        "{value}"
+    );
     let value = shaped_page(search, vec![item]);
-    assert_eq!(value["commits"][0]["merge"], true, "{value}");
-    assert!(value["commits"][0].get("committer").is_none(), "{value}");
+    let row = crate::gh_search_history::lines::parse::row(&value, "commits", 0);
+    assert_eq!(row["merge"], true, "{value}");
+    assert!(row.get("committer").is_none(), "{value}");
 }
 
 /// `updatedAt` is offered by `fields` on pull requests and issues: a pick
@@ -589,7 +585,9 @@ fn a_picked_updated_at_is_returned_and_a_default_row_keeps_it_only_when_sorted_b
                 .expect("row")
                 .extend(selection.as_object().expect("selection").clone());
             let value = shaped_page(row, vec![item.clone()]);
-            value[collection][0].get("updatedAt").cloned()
+            crate::gh_search_history::lines::parse::row(&value, collection, 0)
+                .get("updatedAt")
+                .cloned()
         };
         assert_eq!(
             updated(json!({"fields": ["title", "updatedAt"]})),
@@ -608,4 +606,98 @@ fn a_picked_updated_at_is_returned_and_a_default_row_keeps_it_only_when_sorted_b
             "{operation}: a pick without it"
         );
     }
+}
+
+/// The last page of a REST list states the list's exact size: the pages of
+/// `limit` rows before it and its own rows. A middle page knows no size.
+#[test]
+fn the_last_page_of_a_list_states_its_exact_total() {
+    let query = search(&parse(
+        r#"{"operation":"commit","owner":"o","repo":"r","path":"src"}"#,
+    ))
+    .expect("query");
+    let page = |items: usize, has_more: bool| octocode_github::HistoryPage {
+        total_count: 0,
+        incomplete_results: false,
+        items: (0..items)
+            .map(|n| json!({"sha": format!("{n:040}"), "commit": {"message": "m"}}))
+            .collect(),
+        warnings: Vec::new(),
+        listed: true,
+        has_more,
+        list_total: None,
+        end_cursor: None,
+    };
+    let last = page(2, false);
+    let paging = super::shape::Paging::new(&last, 3, 5);
+    let value = super::shape::shape(&query, last, &paging, String::new());
+    assert_eq!(value["pagination"]["total"], 12, "{value}");
+    assert_eq!(value["pagination"]["offset"], 10, "{value}");
+    let middle = page(5, true);
+    let paging = super::shape::Paging::new(&middle, 2, 5);
+    let value = super::shape::shape(&query, middle, &paging, String::new());
+    assert!(value["pagination"].get("total").is_none(), "{value}");
+}
+
+#[test]
+fn a_projected_page_keeps_its_position_and_scans_the_body_before_picking_titles() {
+    let query = search(&parse(
+        r#"{"operation":"pullRequest","owner":"o","repo":"r","fields":["title"],"limit":1}"#,
+    ))
+    .unwrap();
+    let mut page = octocode_github::HistoryPage {
+        listed: true,
+        has_more: true,
+        list_total: Some(2),
+        end_cursor: Some("provider-position".into()),
+        items: vec![
+            json!({"number":8,"title":"rotate c7Tvo+hBKqFYY+kv5ZJr3J1TWDtk","body":"key = \"c7Tvo+hBKqFYY+kv5ZJr3J1TWDtk\""}),
+        ],
+        ..Default::default()
+    };
+    rows::sanitize_items(&mut page.items, &ContextOnly).unwrap();
+    let paging = super::shape::Paging::new(&page, 1, 1);
+    let out = super::shape::shape(&query, page, &paging, String::new());
+    let next = &out["calls"]["nextPage"]["input"]["queries"][0];
+    assert_eq!(next["page"], 2, "{out}");
+    assert_eq!(next["after"], "provider-position");
+    assert_eq!(next["fields"], json!(["title"]));
+    assert!(!out.to_string().contains("c7Tvo+hB"));
+    assert!(!out.to_string().contains("key ="));
+}
+
+#[test]
+fn matching_display_names_do_not_hide_a_distinct_picked_committer() {
+    let query =
+        json!({"operation":"commit","owner":"o","repo":"r","fields":["author","committer"]});
+    let mut item = json!({
+        "sha":"abc",
+        "author":{"login":"a"}, "committer":{"login":"b"},
+        "commit":{
+            "message":"test",
+            "author":{"name":"Dev","email":"a@example.test"},
+            "committer":{"name":"Dev","email":"b@example.test"}
+        }
+    });
+    for (author, committer) in [("a", "b"), ("a@example.test", "b@example.test")] {
+        let value = shaped_page(query.clone(), vec![item.clone()]);
+        let row = crate::gh_search_history::lines::parse::row(&value, "commits", 0);
+        assert_eq!(row["author"], author, "{value}");
+        assert_eq!(row["committer"], committer, "{value}");
+        item["author"] = Value::Null;
+        item["committer"] = Value::Null;
+    }
+}
+
+#[test]
+fn commit_identity_uses_the_best_available_filter_value() {
+    let mut item = json!({
+        "sha":"abc", "commit":{"message":"test","author":{"name":"Dev"},"committer":{"name":"Dev"}}
+    });
+    assert!(map_commit_list(&item).get("committer").is_none());
+    item["author"] = json!({"login":"a"});
+    item["committer"] = json!({"login":"b"});
+    item["commit"]["author"]["email"] = json!("shared@example.test");
+    item["commit"]["committer"]["email"] = json!("shared@example.test");
+    assert_eq!(map_commit_list(&item)["committer"], "b");
 }

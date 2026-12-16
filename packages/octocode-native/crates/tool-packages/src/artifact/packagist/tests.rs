@@ -47,7 +47,7 @@ async fn packagist_exact_rows_state_the_release_day_and_requirements() {
     let state = ArtifactProviderState::default();
     let page = packagist(&q, &state, &client).await.expect("packagist");
     let item = &page.artifacts[0];
-    assert_eq!(item.published_at.as_deref(), Some("2026-09-29"));
+    assert_eq!(item.published_at.as_deref(), Some("2026-09-29T19:21:12Z"));
     assert_eq!(
         item.dependencies,
         Some(vec![
@@ -104,7 +104,7 @@ async fn packagist_latest_is_the_newest_stable_release_with_its_inherited_fields
     let item = &page.artifacts[0];
     assert_eq!(item.version.as_deref(), Some("v8.1.11"));
     assert_eq!(item.source_ref.as_deref(), Some(sha("b").as_str()));
-    assert_eq!(item.published_at.as_deref(), Some("2026-10-01"));
+    assert_eq!(item.published_at.as_deref(), Some("2026-10-01T00:00:00Z"));
     assert_eq!(item.dependencies, Some(vec!["php >=8.2".to_owned()]));
     // Inherited from the complete first entry, and removed by `__unset`.
     assert_eq!(item.description.as_deref(), Some("kept"));

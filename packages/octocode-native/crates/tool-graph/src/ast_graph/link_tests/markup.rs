@@ -65,7 +65,7 @@ fn dependents_names_markup_importers_it_holds_no_edge_for() {
     );
     let stats = ask(root, "stats", None);
     let not_linked = &stats["scan"]["markupNotLinked"];
-    for kind in octocode_engine::signatures::languages::SCRIPT_BEARING_MARKUP
+    for kind in octocode_syntax::signatures::languages::SCRIPT_BEARING_MARKUP
         .iter()
         .filter(|kind| **kind != "htm")
     {

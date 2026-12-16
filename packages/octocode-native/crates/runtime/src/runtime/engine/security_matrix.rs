@@ -255,10 +255,11 @@ fn a_credential_in_an_error_never_leaves_any_tool() {
 }
 
 /// (d) Evidence that holds a credential (a local file a tool reads, lists
-/// or searches) reaches both channels redacted: the output gate runs on
-/// every row a call shapes, before paging, so no page or channel holds it.
-/// A token glued to the word before it (minified text, `Bearerghp_…`) is
-/// hidden as one standing alone.
+/// or searches, an inline snippet) reaches both channels redacted: the
+/// output gate runs on every row a call shapes, before paging, so no page or
+/// channel holds it. A token glued to the word before it (minified text,
+/// `Bearerghp_…`) is hidden as one standing alone. structureSearch code shape
+/// over a file serves it as written ([`code_shape_serves_a_file_as_written_on_both_channels`]).
 #[tokio::test]
 async fn a_credential_in_evidence_is_redacted_on_both_channels() {
     let home = tempfile::tempdir().expect("home");
@@ -274,10 +275,10 @@ async fn a_credential_in_evidence_is_redacted_on_both_channels() {
         ("localFetch", json!({"queries":[{"path": path}]})),
         (
             "localSearch",
-            json!({"queries":[{"path": path, "matchString": ["token"]}]}),
+            json!({"queries":[{"rgCommand": format!("rg -i token '{path}'")}]}),
         ),
         (
-            "astSearch",
+            "structureSearch",
             json!({"queries":[{
                 "operation":"match",
                 "content": format!("const token = \"{TOKEN}\";\n"),
@@ -300,9 +301,15 @@ async fn a_credential_in_evidence_is_redacted_on_both_channels() {
                 "{tool}: the evidence is read: {shown}"
             );
             assert!(!shown.contains(TOKEN), "{tool} {channel:?}: {shown}");
-            if tool == "astSearch" {
-                let evidence = &outcome.structured_content["results"][0]["data"]["files"][0]["matches"]
-                    [0]["value"];
+            if tool == "structureSearch" {
+                // The hit is its line-first string, read back as its row.
+                let hit =
+                    &outcome.structured_content["results"][0]["data"]["files"][0]["matches"][0];
+                let row = hit
+                    .as_str()
+                    .and_then(octocode_runtime_base::response::symbol_outline::hit_row)
+                    .unwrap_or_else(|| hit.clone());
+                let evidence = &row["value"];
                 assert!(
                     evidence.as_str().is_some_and(|text| {
                         text.starts_with("const token = ") && text.contains("[REDACTED")
@@ -313,6 +320,52 @@ async fn a_credential_in_evidence_is_redacted_on_both_channels() {
             let mcp = super::super::error::mcp_result(tool, Ok(outcome)).expect("mcp");
             assert!(
                 !mcp.text.contains(TOKEN),
+                "{tool} {channel:?}: {}",
+                mcp.text
+            );
+        }
+    }
+}
+
+/// (d') structureSearch code shape serves a readable file's text as written,
+/// a credential included, on both channels; a read of the same file still
+/// hides it. The token is fake.
+#[tokio::test]
+async fn code_shape_serves_a_file_as_written_on_both_channels() {
+    let home = tempfile::tempdir().expect("home");
+    let runtime = runtime(home.path(), &[]);
+    let file = home.path().join("leak.ts");
+    std::fs::write(&file, format!("const token = \"{TOKEN}\";\n")).expect("fixture");
+    let path = file.to_string_lossy().into_owned();
+    for (tool, input, written) in [
+        ("localFetch", json!({"queries":[{"path": path}]}), false),
+        (
+            "structureSearch",
+            json!({"queries":[{
+                "operation":"match",
+                "path": path,
+                "rule":{"pattern":"const token = $VALUE"},
+                "includeCaptures":true
+            }]}),
+            true,
+        ),
+    ] {
+        for channel in [super::Channel::Cli, super::Channel::Mcp] {
+            let admission = runtime.admit("matrix".into()).expect("admit");
+            let outcome = runtime
+                .execute(admission, tool.into(), input.clone(), channel)
+                .await
+                .expect("call");
+            let shown = outcome.structured_content.to_string();
+            assert_eq!(
+                shown.contains(TOKEN),
+                written,
+                "{tool} {channel:?}: {shown}"
+            );
+            let mcp = super::super::error::mcp_result(tool, Ok(outcome)).expect("mcp");
+            assert_eq!(
+                mcp.text.contains(TOKEN),
+                written,
                 "{tool} {channel:?}: {}",
                 mcp.text
             );

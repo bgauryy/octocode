@@ -20,7 +20,7 @@ fn a_cursor_of_another_build_is_stale_with_a_restart_lead() {
         .expect("snapshot");
     let page_two = |snapshot: &str| {
         let next = ls_query(
-            serde_json::json!({"snapshot": snapshot, "page": 2}),
+            serde_json::json!({"snapshot": snapshot, "scanOffset": 1}),
             Some(&request),
         );
         search_in(&next, &policy, &security, Some(6_000))

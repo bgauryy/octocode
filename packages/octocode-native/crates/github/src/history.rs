@@ -4,6 +4,9 @@ use serde_json::Value;
 #[derive(Clone, Debug)]
 pub struct HistoryRequest {
     pub query: String,
+    /// Issue search alone: read `query` with nested AND, OR and parentheses
+    /// (`advanced_search`), which the classic search only ranks by.
+    pub advanced: bool,
     pub page: usize,
     pub per_page: usize,
     pub sort: Option<String>,
@@ -31,9 +34,11 @@ pub struct HistoryPage {
     pub has_more: bool,
     /// A REST list's exact row count, when known: a complete first page, or
     /// the last page GitHub links when the same list is read one row per page
-    /// ([`GitHubTransport::list_size`]). `None` for a search, a later page, or
+    /// ([`GitHubTransport::list_size`], or the page itself when it is one row). `None` for a search, a later page, or
     /// a provider that links no last page.
     pub list_total: Option<usize>,
+    /// Private GitHub connection position, present only on projected pages with a successor.
+    pub end_cursor: Option<String>,
 }
 #[derive(Clone, Debug)]
 pub struct PullListRequest {
@@ -57,28 +62,66 @@ impl GitHubTransport {
     ) -> Result<HistoryPage, ProviderError> {
         let spec = self.commit_list_spec(r, committer)?;
         let url = spec.url.clone();
-        let page = self.read_commit_list(spec, context).await?;
-        Ok(self
-            .with_list_total(page, r.page, &url, context, "commit list")
-            .await)
+        self.with_list_total(
+            self.read_commit_list(spec, context),
+            r.page,
+            r.per_page,
+            &url,
+            context,
+            "commit list",
+        )
+        .await
     }
-    /// `page` with its list's exact size when it is page 1 of several: one
-    /// more request, the same list one row per page. A size read that fails
-    /// or names no last page leaves the total unstated, never the page.
+    /// The page `read` answers (with the last page its `Link` names), with
+    /// its list's exact size when it is page 1 of several. A page of one row
+    /// answers it itself: its last page is the row count. Any other page
+    /// takes one more request, the same list one row per page, sent beside
+    /// the page so the two cost one round trip. A page that is the whole list
+    /// states its own rows (the size read, if still out, is dropped); a page
+    /// that fails fails the read. A size read that fails or names no last
+    /// page leaves the total unstated, never the page.
     async fn with_list_total(
         &self,
-        mut page: HistoryPage,
+        read: impl std::future::Future<Output = Result<(HistoryPage, Option<usize>), ProviderError>>,
         number: usize,
+        per_page: usize,
         url: &reqwest::Url,
         context: &RequestContext,
         what: &str,
-    ) -> HistoryPage {
-        page.list_total = match (number, page.has_more) {
-            (1, false) => Some(page.items.len()),
-            (1, true) => self.list_size(url, context, what).await.ok().flatten(),
-            _ => None,
+    ) -> Result<HistoryPage, ProviderError> {
+        use futures_util::future::{Either, select};
+        if number != 1 {
+            return Ok(read.await?.0);
+        }
+        if per_page == 1 {
+            let (mut page, last) = read.await?;
+            page.list_total = if page.has_more {
+                last
+            } else {
+                Some(page.items.len())
+            };
+            return Ok(page);
+        }
+        let read = std::pin::pin!(read);
+        let size = std::pin::pin!(self.list_size(url, context, what));
+        let (mut page, size) = match select(read, size).await {
+            Either::Left((page, size)) => {
+                let (page, _) = page?;
+                if !page.has_more {
+                    let mut page = page;
+                    page.list_total = Some(page.items.len());
+                    return Ok(page);
+                }
+                (page, size.await)
+            }
+            Either::Right((size, read)) => (read.await?.0, size),
         };
-        page
+        page.list_total = if page.has_more {
+            size.ok().flatten()
+        } else {
+            Some(page.items.len())
+        };
+        Ok(page)
     }
     /// How many rows the REST list `url` names holds: read one row per page,
     /// GitHub's `Link` names the last page, which is the row count. A list
@@ -99,10 +142,12 @@ impl GitHubTransport {
         probe
             .query_pairs_mut()
             .clear()
-            .extend_pairs(kept)
+            // Match both list builders exactly. The URL is part of the
+            // request key, so a filtered one-row read can answer this probe.
             .append_pair("page", "1")
-            .append_pair("per_page", "1");
-        let (items, links): (Vec<Value>, _) = self
+            .append_pair("per_page", "1")
+            .extend_pairs(kept);
+        let (items, links): (Vec<serde::de::IgnoredAny>, _) = self
             .read_json_linked(RequestSpec::get(probe), context, what)
             .await?;
         Ok(match (links.last_page, links.has_more) {
@@ -144,18 +189,22 @@ impl GitHubTransport {
         &self,
         spec: RequestSpec,
         context: &RequestContext,
-    ) -> Result<HistoryPage, ProviderError> {
-        let (items, has_more): (Vec<Value>, bool) =
-            self.read_json(spec, context, "commit list").await?;
-        Ok(HistoryPage {
-            total_count: 0,
-            incomplete_results: false,
-            items,
-            warnings: Vec::new(),
-            listed: true,
-            has_more,
-            list_total: None,
-        })
+    ) -> Result<(HistoryPage, Option<usize>), ProviderError> {
+        let (items, links): (Vec<Value>, _) =
+            self.read_json_linked(spec, context, "commit list").await?;
+        Ok((
+            HistoryPage {
+                total_count: 0,
+                incomplete_results: false,
+                items,
+                warnings: Vec::new(),
+                listed: true,
+                has_more: links.has_more,
+                list_total: None,
+                end_cursor: None,
+            },
+            links.last_page,
+        ))
     }
     /// Confirms that `login` is a GitHub account the token can see
     /// (`GET /users/{login}`). GitHub's commit
@@ -221,21 +270,33 @@ impl GitHubTransport {
                 q.append_pair("base", base);
             }
         }
-        let (items, has_more): (Vec<Value>, bool) = self
-            .read_json(RequestSpec::get(url.clone()), context, "pull request list")
-            .await?;
-        let page = HistoryPage {
-            total_count: 0,
-            incomplete_results: false,
-            items,
-            warnings: Vec::new(),
-            listed: true,
-            has_more,
-            list_total: None,
+        let read = async {
+            let (items, links): (Vec<Value>, _) = self
+                .read_json_linked(RequestSpec::get(url.clone()), context, "pull request list")
+                .await?;
+            Ok((
+                HistoryPage {
+                    total_count: 0,
+                    incomplete_results: false,
+                    items,
+                    warnings: Vec::new(),
+                    listed: true,
+                    has_more: links.has_more,
+                    list_total: None,
+                    end_cursor: None,
+                },
+                links.last_page,
+            ))
         };
-        Ok(self
-            .with_list_total(page, request.page, &url, context, "pull request list")
-            .await)
+        self.with_list_total(
+            read,
+            request.page,
+            request.per_page,
+            &url,
+            context,
+            "pull request list",
+        )
+        .await
     }
     pub async fn search_issues(
         &self,
@@ -257,11 +318,12 @@ impl GitHubTransport {
         request: &HistoryRequest,
         context: &RequestContext,
     ) -> Result<HistoryPage, ProviderError> {
+        let query = crate::query_syntax::canonical_terms(&request.query);
         let spec = |page: usize, per_page: usize| -> Result<RequestSpec, ProviderError> {
             let mut url = self.endpoint().rest(&["search", kind])?;
             {
                 let mut q = url.query_pairs_mut();
-                q.append_pair("q", &request.query)
+                q.append_pair("q", &query)
                     .append_pair("page", &page.to_string())
                     .append_pair("per_page", &per_page.to_string());
                 if let Some(v) = &request.sort {
@@ -269,6 +331,9 @@ impl GitHubTransport {
                 }
                 if let Some(v) = &request.order {
                     q.append_pair("order", v);
+                }
+                if request.advanced {
+                    q.append_pair("advanced_search", "true");
                 }
             }
             let mut spec = RequestSpec::get(url);
@@ -306,6 +371,7 @@ impl GitHubTransport {
             listed: false,
             has_more: false,
             list_total: None,
+            end_cursor: None,
         })
     }
 }

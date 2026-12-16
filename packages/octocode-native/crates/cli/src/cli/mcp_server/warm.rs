@@ -20,9 +20,10 @@ pub(super) struct Warm {
 #[cfg(unix)]
 impl Warm {
     /// The session's route: through the warm server when this process's
-    /// storage is persistent and a socket can be used.
-    pub(super) fn resolve() -> Self {
-        let remote = crate::cli::serve::Remote::resolve(crate::cli::serve::Surface::Mcp, &mut None);
+    /// storage is persistent and a socket can be used, reusing the already-loaded
+    /// configuration from `config`.
+    pub(super) fn resolve(config: &octocode_runtime_base::config::ConfigOutput) -> Self {
+        let remote = crate::cli::serve::Remote::resolve_mcp_with_config(config);
         Self { remote }
     }
 
@@ -76,7 +77,7 @@ impl Warm {
 
 #[cfg(not(unix))]
 impl Warm {
-    pub(super) fn resolve() -> Self {
+    pub(super) fn resolve(_config: &octocode_runtime_base::config::ConfigOutput) -> Self {
         Self {}
     }
 

@@ -120,10 +120,10 @@ impl FileFilter<'_> {
     }
 }
 
-/// An `include` scope that kept some of the changed files: the item's
-/// `changedFileCount` counts them all.
-pub(super) fn include_kept_warning(kept: usize, loaded: usize) -> String {
-    format!("include kept {kept} of {loaded} changed files.")
+/// A file scope (`filters`: the names of the filters it holds) that kept
+/// some of the changed files: the item's `changedFileCount` counts them all.
+pub(super) fn scope_kept_warning(filters: &str, kept: usize, loaded: usize) -> String {
+    format!("{filters} kept {kept} of {loaded} changed files.")
 }
 
 /// `matchString` dropped `dropped` of `listed` `noun`s (changed files,
@@ -150,8 +150,8 @@ pub(super) fn match_removed_all_warning(listed: usize) -> String {
 
 /// A read's changed-file scope: the `include` globs (any-of) of a pull
 /// request, a commit or a comparison, read from the repository root in the
-/// local walks' dialect ([`crate::include_globs`]), and a pull request's
-/// `status`. Pages and counts then cover matching files only.
+/// local walks' dialect ([`crate::include_globs`]; a glob that names a
+/// folder keeps the files below it), and a pull request's `status`. Pages and counts then cover matching files only.
 pub(super) struct FileScope {
     pub(super) paths: Option<crate::include_globs::IncludeGlobs>,
     pub(super) status: Vec<String>,
@@ -180,13 +180,13 @@ impl FileScope {
         let previous = str_at(file, "/previous_filename");
         (self.status.is_empty() || self.status.iter().any(|s| s == status))
             && self.paths.as_ref().is_none_or(|globs| {
-                globs.matches(path, false) || previous.is_some_and(|p| globs.matches(p, false))
+                globs.matches_file(path) || previous.is_some_and(|p| globs.matches_file(p))
             })
     }
 }
 
 /// Scanned files a patch search skipped: selected and in scope, but GitHub
-/// sent no patch (too large, or omitted past the diff budget). Binary files
+/// sent no patch or sent a truncated patch with no match in its supplied text. Binary files
 /// hold no text to search. Only REST entries (with a blob `sha`) say
 /// anything about patches. Each is `(reason, path, removed)`: a removed
 /// file's text is at the base, not the head.
@@ -200,11 +200,19 @@ pub(super) fn unsearched_files(
     };
     files
         .iter()
-        .filter(|file| {
-            file.get("patch").is_none() && file.get("sha").is_some() && scope_only.matches(file)
-        })
         .filter_map(|file| {
-            let reason = missing_patch_reason(file).filter(|r| *r != "binary")?;
+            if file.get("sha").and_then(Value::as_str).is_none() || !scope_only.matches(file) {
+                return None;
+            }
+            let reason = if has_patch_text(file) {
+                let gap = patch_gap(file)?;
+                if filter.matches(file) {
+                    return None;
+                }
+                gap
+            } else {
+                missing_patch_reason(file).filter(|r| *r != "binary")?
+            };
             let path = str_at(file, "/filename")?;
             Some((
                 reason,

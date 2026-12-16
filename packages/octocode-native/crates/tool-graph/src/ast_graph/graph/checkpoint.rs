@@ -1,7 +1,7 @@
 //! Durable extraction progress and its spill files. Linking is rebuilt from verified facts.
 use super::*;
-use octocode_engine::fact_scan::GraphFactsView;
 use octocode_engine::graph::{GraphFactRustModule, GraphFactsTypedEntry};
+use octocode_syntax::fact_scan::GraphFactsView;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 
@@ -121,7 +121,7 @@ fn stricter_judgment(
         .iter()
         .find_map(|marker| source.find(marker.as_str()).map(|at| (at, marker)))?;
     let clean = source.replacen(marker.as_str(), HIDDEN, 1);
-    let edits = octocode_engine::security::Edits::of_pass([(at..at + marker.len(), HIDDEN.len())]);
+    let edits = octocode_security::Edits::of_pass([(at..at + marker.len(), HIDDEN.len())]);
     Some(octocode_runtime_base::security::JudgedText::judged_as(
         source,
         path,
@@ -216,7 +216,7 @@ impl Job<'_> {
     /// only the extraction is decoded here.
     pub(super) fn load(
         &self,
-        context: &octocode_engine::fact_scan::GraphFactsReuseContext<'_>,
+        context: &octocode_syntax::fact_scan::GraphFactsReuseContext<'_>,
     ) -> Option<GraphFactsTypedEntry> {
         let bytes = self.read(&self.target(context.relative_path)).ok()?;
         let (extraction, json_bytes) = artifact::decode(

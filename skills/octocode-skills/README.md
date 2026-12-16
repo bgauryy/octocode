@@ -19,7 +19,7 @@ For a README aimed at readers rather than a skill, use `octocode-documentation`.
 ## Install
 
 ```sh
-npx -y octocode-mcp skill install octocode-skills --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-skills --platform codex --project-dir .
 ```
 
 - `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`.
@@ -32,7 +32,7 @@ npx -y octocode-mcp skill install octocode-skills --platform codex --project-dir
 |---|---|---|
 | Node.js | Yes | The scripts need only Node. |
 | `git` | Only for `skill-sync.mjs --resolve-source` | Runs `git ls-remote` when a URL's ref is ambiguous. |
-| Octocode CLI (`octocode-mcp`) | For install | Installing fetched skills uses `npx -y octocode-mcp skill install --add`; `skill list` and `skill info <name>` find bundled skills. |
+| Octocode CLI (`octocode-mcp`) | For install | Installing fetched skills uses `npx -y @octocodeai/octocode-mcp skill install --add`; `skill list` and `skill info <name>` find bundled skills. |
 | GitHub sign-in | No | Needed only to read private sources. See [authentication](https://github.com/bgauryy/octocode/blob/main/docs/AUTHENTICATION.md). |
 | Display | For `render-report.mjs --open` | CI, or Linux with no display, keeps the page closed. |
 
@@ -52,7 +52,7 @@ This skill has no settings of its own and no API keys; it uses Octocode's [confi
 | `skill-review.mjs --commands`, `--tells`, `--sizes`, `--collections`, `--json` | Extra checks and output form. | Structural checks only |
 | `OCTOCODE_HOME` | Home folder for Octocode; `config home` prints the actual one. | `~/.octocode` |
 
-Check a value without printing secrets: `npx -y octocode-mcp config check KEY` exits 0 when set and 1 when unset. Where a value can live is in [configuration](references/configuration.md). `skill-sync.mjs --list-vendors` prints each host's skill folders.
+Check a value without printing secrets: `npx -y @octocodeai/octocode-mcp config check KEY` exits 0 when set and 1 when unset. Where a value can live is in [configuration](references/configuration.md). `skill-sync.mjs --list-vendors` prints each host's skill folders.
 
 ## What you get
 

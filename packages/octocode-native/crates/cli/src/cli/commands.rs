@@ -13,9 +13,15 @@ pub(super) struct ToolArgs {
     /// Read the JSON query from a file, or from stdin with `-`.
     #[arg(long, value_name = "FILE|-")]
     pub input: Option<std::path::PathBuf>,
-    /// Follow every page: send each reply's top-level `next` until none is left, then print one reply with the pages joined (rows of one index in order, `rowPart` pieces as one row). Row `next.*` calls stay listed; a failed page ends the walk, reported with its error and `next`.
+    /// Follow top-level `next` calls and join the pages. Stop on a failed page and show its error and `next`. Row-level `next.*` calls stay listed.
     #[arg(long)]
     pub all_pages: bool,
+    /// Compact JSON for one page. Single successes use data. Batches and failures retain their envelope.
+    #[arg(long, conflicts_with = "all_pages")]
+    pub lean: bool,
+    /// Run this call in this process (not on the warm server) and print one JSON line to stderr after the reply: the provider requests it sent and the reads it answered from saved answers, per provider. Adds nothing to the reply.
+    #[arg(long, conflicts_with = "all_pages")]
+    pub stats: bool,
     /// `clasify --content -`: stdin is the one query row's `content`
     /// ([`content_from_stdin`]); only that command defines the flag.
     #[arg(skip)]
@@ -43,6 +49,21 @@ fn content_from_stdin(tool: &str, command: clap::Command) -> clap::Command {
             .value_parser(["-"])
             .help("Read the one query row's `content` from stdin as UTF-8 text; the JSON comes from the argument or --input FILE"),
     )
+}
+
+/// The positional query of a tool whose query is one command line (core's
+/// `textQuery`): that line, or the JSON envelope every tool takes.
+fn text_query_arg(tool: &str, command: clap::Command) -> clap::Command {
+    let Some(field) =
+        ToolId::from_name(tool).and_then(octocode_runtime_base::contracts::text_query::field)
+    else {
+        return command;
+    };
+    command.mut_arg("args", |arg| {
+        arg.value_name("QUERY").help(format!(
+            "One query row's `{field}` command line, e.g. 'rg -c -F name src'; or a JSON envelope: {{\"queries\":[…]}} or {{\"cursor\":\"…\"}}"
+        ))
+    })
 }
 
 impl ToolArgs {
@@ -77,7 +98,8 @@ impl ToolArgs {
 }
 
 impl ToolArgs {
-    /// The positional JSON query: one argument that starts with `{`.
+    /// The positional query: a JSON envelope, or a text-query tool's
+    /// command line.
     pub(super) fn json_arg(&self) -> Option<&str> {
         match self.args.as_slice() {
             [only] => Some(only),
@@ -129,6 +151,14 @@ impl FromArgMatches for ToolCommand {
             ));
         };
         let mut args = ToolArgs::from_arg_matches(&sub_matches)?;
+        // Only the root parser provides the global --json flag. Tool-only
+        // parsers must work independently of their parent's option set.
+        if args.lean && matches!(sub_matches.try_get_one::<bool>("json"), Ok(Some(true))) {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::ArgumentConflict,
+                "select one output format, --lean or --json",
+            ));
+        }
         args.content_stdin = sub_matches
             .try_get_one::<String>(CONTENT_FLAG)
             .ok()
@@ -146,18 +176,24 @@ impl FromArgMatches for ToolCommand {
 impl Subcommand for ToolCommand {
     fn augment_subcommands(command: clap::Command) -> clap::Command {
         contract_tools().fold(command, |command, (name, about)| {
-            command.subcommand(content_from_stdin(
+            command.subcommand(text_query_arg(
                 name,
-                ToolArgs::augment_args(clap::Command::new(name)).about(about),
+                content_from_stdin(
+                    name,
+                    ToolArgs::augment_args(clap::Command::new(name)).about(about),
+                ),
             ))
         })
     }
 
     fn augment_subcommands_for_update(command: clap::Command) -> clap::Command {
         contract_tools().fold(command, |command, (name, about)| {
-            command.subcommand(content_from_stdin(
+            command.subcommand(text_query_arg(
                 name,
-                ToolArgs::augment_args_for_update(clap::Command::new(name)).about(about),
+                content_from_stdin(
+                    name,
+                    ToolArgs::augment_args_for_update(clap::Command::new(name)).about(about),
+                ),
             ))
         })
     }
@@ -199,8 +235,8 @@ pub(super) enum Command {
     Schema {
         /// Tool name, e.g. `localSearch`. Omit to list every enabled tool.
         tool: Option<String>,
-        /// View: query (default for a tool), variants or output; full for the catalog; flow for the tool-flow guide.
-        #[arg(long, value_parser = ["query", "variants", "output", "full", "flow"])]
+        /// View: query (default for a tool), variants or output; full for the catalog; flow for the tool-flow guide, routing for MCP host instructions.
+        #[arg(long, value_parser = ["query", "variants", "output", "full", "flow", "routing"])]
         view: Option<String>,
         /// Narrow the query view to one branch by a const field, e.g. `operation=symbols`.
         #[arg(long, value_name = "FIELD=VALUE", requires = "tool")]
@@ -245,12 +281,15 @@ pub(super) enum Command {
     },
 
     // ── Hidden commands (not part of the agent surface) ──────────────────────
-    /// Serve warm read-only tool calls for one workspace over a private socket.
+    /// Serve warm read-only tool calls for one workspace over a private socket or stdio pipe.
     #[command(hide = true)]
     Serve {
         /// Socket path.
+        #[arg(long, required_unless_present = "stdio", conflicts_with = "stdio")]
+        socket: Option<std::path::PathBuf>,
+        /// Multiplexed NDJSON stdio worker for pinned callers.
         #[arg(long)]
-        socket: std::path::PathBuf,
+        stdio: bool,
     },
 }
 
@@ -258,17 +297,18 @@ const SCHEMA_HELP: &str =
     "Discover tools and query fields: a tool's query view is the whole row it takes.
 
   octocode-mcp schema                         enabled tools and purposes
-  octocode-mcp schema <tool>                  compact query schema
+  octocode-mcp schema <tool>                  query fields as a typed signature
   octocode-mcp schema <tool> --select operation=symbols
-                                              one operation's query schema
+                                              one operation's fields
   octocode-mcp schema <tool> --select operation=match,view=content
                                               one form of that operation
   octocode-mcp schema <tool> --view variants  required fields and examples
   octocode-mcp schema <tool> --view output    what output fields and reasons mean
-  octocode-mcp schema --view full             fields, instructions and grammars
+  octocode-mcp schema --view full             instructions, grammars, every tool's fields
+  octocode-mcp schema --view routing          one hint for MCP hosts before tool discovery
   octocode-mcp schema --view flow             which tool, how little to ask for, recovery
 
-JSON: indented on a terminal, one line on a pipe.";
+Text: each signature follows a legend of the notation it uses. --json: the JSON Schema form, for programs.";
 
 /// How long an unused config view stays open.
 pub(super) const VIEW_IDLE_SECONDS: u64 = 900;

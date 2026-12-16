@@ -673,7 +673,87 @@
     }
   },
   {
-    "id": "graph-query.valid-24-drift",
+    "id": "graph-query.valid-24-impact",
+    "tool": "graphQuery",
+    "input": {
+      "queries": [
+        {
+          "operation": "impact",
+          "since": "main",
+          "confidence": "high"
+        }
+      ]
+    },
+    "accepted": true,
+    "normalized": {
+      "queries": [
+        {
+          "operation": "impact",
+          "path": ".",
+          "includeProvenance": false,
+          "limit": 50,
+          "since": "main",
+          "depth": 3,
+          "confidence": "high"
+        }
+      ]
+    }
+  },
+  {
+    "id": "graph-query.valid-25-map",
+    "tool": "graphQuery",
+    "input": {
+      "queries": [
+        {
+          "operation": "map"
+        }
+      ]
+    },
+    "accepted": true,
+    "normalized": {
+      "queries": [
+        {
+          "operation": "map",
+          "path": ".",
+          "includeProvenance": false,
+          "limit": 50
+        }
+      ]
+    }
+  },
+  {
+    "id": "graph-query.valid-26-map",
+    "tool": "graphQuery",
+    "input": {
+      "queries": [
+        {
+          "operation": "map",
+          "target": [
+            "src/a.ts",
+            "src/b.ts#run"
+          ],
+          "limit": 5
+        }
+      ]
+    },
+    "accepted": true,
+    "normalized": {
+      "queries": [
+        {
+          "operation": "map",
+          "path": ".",
+          "includeProvenance": false,
+          "limit": 5,
+          "target": [
+            "src/a.ts",
+            "src/b.ts#run"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "graph-query.valid-27-drift",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -697,7 +777,7 @@
     }
   },
   {
-    "id": "graph-query.valid-25-candidates",
+    "id": "graph-query.valid-28-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -721,7 +801,7 @@
     }
   },
   {
-    "id": "graph-query.valid-26-candidates",
+    "id": "graph-query.valid-29-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -751,7 +831,7 @@
     }
   },
   {
-    "id": "graph-query.valid-27-find",
+    "id": "graph-query.valid-30-find",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -776,7 +856,7 @@
     }
   },
   {
-    "id": "graph-query.valid-28-symbols",
+    "id": "graph-query.valid-31-symbols",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -798,7 +878,7 @@
     }
   },
   {
-    "id": "graph-query.valid-29-symbols",
+    "id": "graph-query.valid-32-symbols",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -829,7 +909,7 @@
     }
   },
   {
-    "id": "graph-query.valid-30-issues",
+    "id": "graph-query.valid-33-issues",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1199,6 +1279,19 @@
         {
           "operation": "impact",
           "since": "main",
+          "confidence": "none"
+        }
+      ]
+    },
+    "accepted": false
+  },
+  {
+    "id": "graph-query.invalid-26-map",
+    "tool": "graphQuery",
+    "input": {
+      "queries": [
+        {
+          "operation": "map",
           "confidence": "low"
         }
       ]
@@ -1206,7 +1299,33 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-26-candidates",
+    "id": "graph-query.invalid-27-map",
+    "tool": "graphQuery",
+    "input": {
+      "queries": [
+        {
+          "operation": "map",
+          "target": []
+        }
+      ]
+    },
+    "accepted": false
+  },
+  {
+    "id": "graph-query.invalid-28-map",
+    "tool": "graphQuery",
+    "input": {
+      "queries": [
+        {
+          "operation": "map",
+          "depth": 2
+        }
+      ]
+    },
+    "accepted": false
+  },
+  {
+    "id": "graph-query.invalid-29-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1218,7 +1337,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-27-symbols",
+    "id": "graph-query.invalid-30-symbols",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1231,7 +1350,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-28-issues",
+    "id": "graph-query.invalid-31-issues",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1246,7 +1365,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-29-issues",
+    "id": "graph-query.invalid-32-issues",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1259,7 +1378,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-30-issues",
+    "id": "graph-query.invalid-33-issues",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1272,7 +1391,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-31-candidates",
+    "id": "graph-query.invalid-34-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1285,7 +1404,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-32-candidates",
+    "id": "graph-query.invalid-35-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1299,7 +1418,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-33-candidates",
+    "id": "graph-query.invalid-36-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1313,7 +1432,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-34-candidates",
+    "id": "graph-query.invalid-37-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1327,7 +1446,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-35-candidates",
+    "id": "graph-query.invalid-38-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1343,7 +1462,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-36-candidates",
+    "id": "graph-query.invalid-39-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1357,7 +1476,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-37-candidates",
+    "id": "graph-query.invalid-40-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1371,7 +1490,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-38-candidates",
+    "id": "graph-query.invalid-41-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1385,7 +1504,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-39-candidates",
+    "id": "graph-query.invalid-42-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1401,7 +1520,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-40-candidates",
+    "id": "graph-query.invalid-43-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1415,7 +1534,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-41-candidates",
+    "id": "graph-query.invalid-44-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1429,7 +1548,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-42-candidates",
+    "id": "graph-query.invalid-45-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1443,7 +1562,7 @@
     "accepted": false
   },
   {
-    "id": "graph-query.invalid-43-candidates",
+    "id": "graph-query.invalid-46-candidates",
     "tool": "graphQuery",
     "input": {
       "queries": [
@@ -1758,8 +1877,7 @@
     "normalized": {
       "queries": [
         {
-          "path": "src/cache.ts",
-          "view": "content"
+          "path": "src/cache.ts"
         }
       ]
     }
@@ -1790,7 +1908,6 @@
       "queries": [
         {
           "path": "src/cache.ts",
-          "view": "content",
           "ranges": [
             {
               "startLine": 3,
@@ -1830,7 +1947,6 @@
       "queries": [
         {
           "path": "src/cache.ts",
-          "view": "content",
           "matchString": [
             "expire",
             "remove"
@@ -1929,11 +2045,9 @@
       "queries": [
         {
           "path": "src/cache.ts",
-          "view": "content",
           "matchString": [
             "expire"
           ],
-          "regexEngine": "literal",
           "caseMode": "smart",
           "ranges": [
             {
@@ -2033,11 +2147,9 @@
             "by": "traversal",
             "order": "asc"
           },
-          "page": 1,
           "matchString": [
             "expire"
           ],
-          "regexEngine": "literal",
           "caseMode": "smart",
           "wholeWord": false,
           "view": "content",
@@ -2050,7 +2162,7 @@
     }
   },
   {
-    "id": "local-search.unique",
+    "id": "local-search.match-only",
     "tool": "localSearch",
     "accepted": true,
     "input": {
@@ -2060,8 +2172,7 @@
           "matchString": [
             "expire"
           ],
-          "view": "matchOnly",
-          "unique": "count"
+          "view": "matchOnly"
         }
       ]
     },
@@ -2074,15 +2185,12 @@
             "by": "traversal",
             "order": "asc"
           },
-          "page": 1,
           "matchString": [
             "expire"
           ],
-          "regexEngine": "literal",
           "caseMode": "smart",
           "wholeWord": false,
-          "view": "matchOnly",
-          "unique": "count"
+          "view": "matchOnly"
         }
       ]
     }
@@ -2098,11 +2206,11 @@
           "matchString": [
             "expire"
           ],
-          "fileHas": [
-            "Cache"
+          "include": [
+            "*.ts"
           ],
-          "fileLacks": [
-            "deprecated"
+          "exclude": [
+            "vendor/**"
           ],
           "sort": {
             "by": "path",
@@ -2115,24 +2223,22 @@
       "queries": [
         {
           "path": "src",
+          "include": [
+            "*.ts"
+          ],
+          "exclude": [
+            "vendor/**"
+          ],
           "multiline": "off",
           "sort": {
             "by": "path",
             "order": "desc"
           },
-          "page": 1,
           "matchString": [
             "expire"
           ],
-          "regexEngine": "literal",
           "caseMode": "smart",
           "wholeWord": false,
-          "fileHas": [
-            "Cache"
-          ],
-          "fileLacks": [
-            "deprecated"
-          ],
           "view": "content",
           "contextLines": {
             "before": 0,
@@ -2143,7 +2249,7 @@
     }
   },
   {
-    "id": "local-search.unique-view",
+    "id": "local-search.no-rg-flag",
     "tool": "localSearch",
     "accepted": false,
     "input": {
@@ -2153,8 +2259,7 @@
           "matchString": [
             "expire"
           ],
-          "view": "files",
-          "unique": "list"
+          "limit": 5
         }
       ]
     }
@@ -2491,7 +2596,7 @@
   },
   {
     "id": "ast-search.ordinal-boundary-0",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "input": {
       "queries": [
         {
@@ -2508,7 +2613,6 @@
       "queries": [
         {
           "path": ".",
-          "page": 1,
           "operation": "match",
           "sort": {
             "by": "path",
@@ -2524,7 +2628,7 @@
   },
   {
     "id": "ast-search.ordinal-boundary-1",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "input": {
       "queries": [
         {
@@ -2541,7 +2645,6 @@
       "queries": [
         {
           "path": ".",
-          "page": 1,
           "operation": "match",
           "sort": {
             "by": "path",
@@ -2557,7 +2660,7 @@
   },
   {
     "id": "ast-search.ordinal-boundary-2",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "input": {
       "queries": [
         {
@@ -2574,7 +2677,6 @@
       "queries": [
         {
           "path": ".",
-          "page": 1,
           "operation": "match",
           "sort": {
             "by": "path",
@@ -2590,7 +2692,7 @@
   },
   {
     "id": "ast-search.ordinal-boundary-3",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "input": {
       "queries": [
         {
@@ -2607,7 +2709,6 @@
       "queries": [
         {
           "path": ".",
-          "page": 1,
           "operation": "match",
           "sort": {
             "by": "path",
@@ -2623,7 +2724,7 @@
   },
   {
     "id": "ast-search.ordinal-boundary-4",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "input": {
       "queries": [
         {
@@ -2639,7 +2740,7 @@
   },
   {
     "id": "ast-search.ordinal-boundary-5",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "input": {
       "queries": [
         {
@@ -2655,7 +2756,7 @@
   },
   {
     "id": "ast-search.ordinal-boundary-6",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "input": {
       "queries": [
         {
@@ -2671,7 +2772,7 @@
   },
   {
     "id": "ast-search.ordinal-boundary-7",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "input": {
       "queries": [
         {
@@ -2847,7 +2948,7 @@
           "questions",
           "first"
         ],
-        "message": "A box question needs an image: an image source or resource, or assets {<key>: {source}} named in content."
+        "message": "A box question needs an image: an image source or resource, or assets {<key>: {source}} named in content or a question."
       },
       {
         "path": [
@@ -2856,7 +2957,7 @@
           "questions",
           "last"
         ],
-        "message": "A box question needs an image: an image source or resource, or assets {<key>: {source}} named in content."
+        "message": "A box question needs an image: an image source or resource, or assets {<key>: {source}} named in content or a question."
       }
     ]
   },
@@ -2884,9 +2985,7 @@
           "sort": {
             "by": "relevance",
             "order": "desc"
-          },
-          "limit": 50,
-          "page": 1
+          }
         }
       ]
     }
@@ -2911,9 +3010,7 @@
           "sort": {
             "by": "relevance",
             "order": "desc"
-          },
-          "limit": 50,
-          "page": 1
+          }
         }
       ]
     }
@@ -3054,9 +3151,7 @@
           "sort": {
             "by": "stars",
             "order": "desc"
-          },
-          "limit": 50,
-          "page": 1
+          }
         }
       ]
     }
@@ -3087,9 +3182,7 @@
           "sort": {
             "by": "pushedAt",
             "order": "desc"
-          },
-          "limit": 50,
-          "page": 1
+          }
         }
       ]
     }
@@ -3348,8 +3441,7 @@
           "sort": {
             "by": "path",
             "order": "asc"
-          },
-          "limit": 300
+          }
         }
       ]
     }
@@ -3374,8 +3466,7 @@
           "operation": "refs",
           "owner": "o",
           "repo": "r",
-          "ref": "main",
-          "limit": 30
+          "ref": "main"
         }
       ]
     }
@@ -3438,8 +3529,7 @@
           "owner": "o",
           "repo": "r",
           "ref": "main",
-          "path": "src/a.ts",
-          "view": "content"
+          "path": "src/a.ts"
         }
       ]
     }
@@ -3467,11 +3557,9 @@
           "owner": "o",
           "repo": "r",
           "path": "src/a.ts",
-          "view": "content",
           "matchString": [
             "expire"
           ],
-          "regexEngine": "literal",
           "caseMode": "insensitive",
           "contextLines": {
             "before": 0,
@@ -3581,8 +3669,19 @@
   {
     "id": "clone.parent-segment",
     "tool": "ghCloneRepo",
-    "accepted": false,
+    "accepted": true,
     "input": {
+      "queries": [
+        {
+          "owner": "o",
+          "repo": "r",
+          "paths": [
+            "src/../outside"
+          ]
+        }
+      ]
+    },
+    "normalized": {
       "queries": [
         {
           "owner": "o",
@@ -3628,7 +3727,6 @@
         {
           "path": "src",
           "view": "paths",
-          "page": 1,
           "operation": "tree",
           "maxDepth": 2
         }
@@ -3663,7 +3761,6 @@
         {
           "path": "src",
           "view": "paths",
-          "page": 1,
           "operation": "files",
           "modifiedAt": {
             "from": "2026-01-01T00:00:00Z"
@@ -3739,39 +3836,6 @@
     }
   },
   {
-    "id": "relaxed.history.fields-any-operation",
-    "tool": "ghSearchHistory",
-    "accepted": true,
-    "input": {
-      "queries": [
-        {
-          "operation": "issue",
-          "owner": "o",
-          "repo": "r",
-          "fields": [
-            "mergedAt",
-            "messageHeadline"
-          ]
-        }
-      ]
-    },
-    "normalized": {
-      "queries": [
-        {
-          "operation": "issue",
-          "limit": 50,
-          "page": 1,
-          "fields": [
-            "mergedAt",
-            "messageHeadline"
-          ],
-          "owner": "o",
-          "repo": "r"
-        }
-      ]
-    }
-  },
-  {
     "id": "relaxed.repo.sort-order-only",
     "tool": "ghSearchRepo",
     "accepted": true,
@@ -3794,9 +3858,7 @@
           "sort": {
             "by": "pushedAt",
             "order": "asc"
-          },
-          "limit": 50,
-          "page": 1
+          }
         }
       ]
     }
@@ -3821,7 +3883,6 @@
         {
           "path": "src",
           "view": "paths",
-          "page": 1,
           "operation": "files",
           "sort": {
             "by": "path",
@@ -3852,8 +3913,7 @@
           "sort": {
             "by": "path",
             "order": "asc"
-          },
-          "limit": 300
+          }
         }
       ]
     }
@@ -3878,7 +3938,6 @@
       "queries": [
         {
           "path": "src/a.ts",
-          "view": "content",
           "ranges": [
             {
               "startLine": 5
@@ -3912,7 +3971,6 @@
           "owner": "o",
           "repo": "r",
           "path": "a.ts",
-          "view": "content",
           "ranges": [
             {
               "startLine": 5
@@ -3924,7 +3982,7 @@
   },
   {
     "id": "relaxed.ast.scope-line-only",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": true,
     "input": {
       "queries": [
@@ -3949,7 +4007,6 @@
       "queries": [
         {
           "path": "src/a.ts",
-          "page": 1,
           "operation": "match",
           "scope": {
             "start": {
@@ -4471,6 +4528,56 @@
     }
   },
   {
+    "id": "history-search.pr-fields",
+    "tool": "ghSearchHistory",
+    "accepted": true,
+    "input": {
+      "queries": [
+        {
+          "operation": "pullRequest",
+          "owner": "o",
+          "repo": "r",
+          "fields": [
+            "mergedAt",
+            "mergeCommitSha"
+          ]
+        }
+      ]
+    },
+    "normalized": {
+      "queries": [
+        {
+          "operation": "pullRequest",
+          "limit": 50,
+          "page": 1,
+          "fields": [
+            "mergedAt",
+            "mergeCommitSha"
+          ],
+          "owner": "o",
+          "repo": "r"
+        }
+      ]
+    }
+  },
+  {
+    "id": "history-search.foreign-operation-field",
+    "tool": "ghSearchHistory",
+    "accepted": false,
+    "input": {
+      "queries": [
+        {
+          "operation": "issue",
+          "owner": "o",
+          "repo": "r",
+          "fields": [
+            "mergedAt"
+          ]
+        }
+      ]
+    }
+  },
+  {
     "id": "history-item.pr",
     "tool": "ghGetHistoryItem",
     "accepted": true,
@@ -4521,7 +4628,6 @@
             "before": 0,
             "after": 0
           },
-          "regexEngine": "literal",
           "caseMode": "smart"
         }
       ]
@@ -4664,7 +4770,7 @@
   },
   {
     "id": "ast-search.valid-relations",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": true,
     "input": {
       "queries": [
@@ -4690,7 +4796,6 @@
       "queries": [
         {
           "path": "src/cache.ts",
-          "page": 1,
           "operation": "match",
           "sort": {
             "by": "path",
@@ -4715,7 +4820,7 @@
   },
   {
     "id": "ast-search.depth-boundary",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": true,
     "input": {
       "queries": [
@@ -4858,7 +4963,6 @@
       "queries": [
         {
           "path": "src/cache.ts",
-          "page": 1,
           "operation": "match",
           "sort": {
             "by": "path",
@@ -5000,7 +5104,7 @@
   },
   {
     "id": "ast-search.depth-overflow",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5144,7 +5248,7 @@
   },
   {
     "id": "ast-search.ordinal-overflow",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5160,7 +5264,7 @@
   },
   {
     "id": "ast-search.empty-relation",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5178,7 +5282,7 @@
   },
   {
     "id": "ast-search.empty-scope",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5204,7 +5308,7 @@
   },
   {
     "id": "ast-search.match",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": true,
     "input": {
       "queries": [
@@ -5223,7 +5327,6 @@
         {
           "path": "src",
           "parser": "typescript",
-          "page": 1,
           "operation": "match",
           "sort": {
             "by": "path",
@@ -5239,7 +5342,7 @@
   },
   {
     "id": "ast-search.syntax-tree",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": true,
     "input": {
       "queries": [
@@ -5253,7 +5356,6 @@
     "normalized": {
       "queries": [
         {
-          "page": 1,
           "operation": "syntaxTree",
           "namedOnly": false,
           "path": "src/cache.ts"
@@ -5263,7 +5365,7 @@
   },
   {
     "id": "ast-search.symbols",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": true,
     "input": {
       "queries": [
@@ -5284,7 +5386,6 @@
       "queries": [
         {
           "path": "src",
-          "page": 1,
           "operation": "symbols",
           "symbolFilter": {
             "terms": [
@@ -5299,7 +5400,7 @@
   },
   {
     "id": "ast-search.scope-order",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5325,7 +5426,7 @@
   },
   {
     "id": "ast-search.nth-child",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5341,7 +5442,7 @@
   },
   {
     "id": "ast-search.relational-field",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5360,7 +5461,7 @@
   },
   {
     "id": "ast-search.bare-field",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5377,7 +5478,7 @@
   },
   {
     "id": "ast-search.bare-stop",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5394,7 +5495,7 @@
   },
   {
     "id": "ast-search.rule-range",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5417,7 +5518,7 @@
   },
   {
     "id": "ast-search.utility-reference",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5433,7 +5534,7 @@
   },
   {
     "id": "ast-search.context-selector",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5451,7 +5552,7 @@
   },
   {
     "id": "ast-search.stop-utility",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5473,7 +5574,7 @@
   },
   {
     "id": "ast-search.nested-utility",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -5496,7 +5597,7 @@
   },
   {
     "id": "ast-search.wrapped-rule",
-    "tool": "astSearch",
+    "tool": "structureSearch",
     "accepted": false,
     "input": {
       "queries": [
@@ -6393,10 +6494,7 @@
           "source": {
             "tool": "localSearch",
             "query": {
-              "path": "src",
-              "matchString": [
-                "retry"
-              ]
+              "rgCommand": "rg retry src"
             }
           },
           "questions": {
@@ -6421,10 +6519,7 @@
           "source": {
             "tool": "localSearch",
             "query": {
-              "path": "src",
-              "matchString": [
-                "retry"
-              ]
+              "rgCommand": "rg retry src"
             }
           }
         }
@@ -6445,11 +6540,38 @@
           "source": {
             "tool": "localSearch",
             "query": {
+              "rgCommand": "rg retry src",
+              "owner": "o"
+            }
+          },
+          "questions": {
+            "relevant": {
+              "type": "noul",
+              "instructions": "Does the text require a restart?"
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "clasify.unit-source-structured-search",
+    "tool": "clasify",
+    "accepted": false,
+    "messages": [
+      "query is the row a direct localSearch call takes."
+    ],
+    "input": {
+      "queries": [
+        {
+          "operation": "evaluate",
+          "source": {
+            "tool": "localSearch",
+            "query": {
               "path": "src",
               "matchString": [
                 "retry"
-              ],
-              "owner": "o"
+              ]
             }
           },
           "questions": {
@@ -6557,6 +6679,283 @@
     }
   },
   {
+    "id": "clasify.each-file",
+    "tool": "clasify",
+    "accepted": false,
+    "diagnostics": true,
+    "input": {
+      "queries": [
+        {
+          "operation": "evaluate",
+          "source": {
+            "tool": "ghGetFileContent",
+            "query": {
+              "owner": "o",
+              "repo": "r",
+              "path": "src/cache.ts",
+              "ref": "main"
+            }
+          },
+          "questions": {
+            "relevant": {
+              "type": "noul",
+              "instructions": "Does the text require a restart?"
+            }
+          },
+          "each": true
+        }
+      ]
+    },
+    "issues": [
+      {
+        "path": [
+          "queries",
+          0,
+          "each"
+        ],
+        "message": "Use each with a content array or a tool that returns hits. Drop each for a file or URL."
+      }
+    ]
+  },
+  {
+    "id": "clasify.each-url",
+    "tool": "clasify",
+    "accepted": false,
+    "diagnostics": true,
+    "input": {
+      "queries": [
+        {
+          "operation": "evaluate",
+          "source": {
+            "url": "https://docs.example.org/guide#rotation"
+          },
+          "questions": {
+            "relevant": {
+              "type": "noul",
+              "instructions": "Does the text require a restart?"
+            }
+          },
+          "each": true
+        }
+      ]
+    },
+    "issues": [
+      {
+        "path": [
+          "queries",
+          0,
+          "each"
+        ],
+        "message": "Use each with a content array or a tool that returns hits. Drop each for a file or URL."
+      }
+    ]
+  },
+  {
+    "id": "clasify.collapse-file",
+    "tool": "clasify",
+    "accepted": true,
+    "diagnostics": false,
+    "input": {
+      "queries": [
+        {
+          "operation": "evaluate",
+          "source": {
+            "tool": "ghGetFileContent",
+            "query": {
+              "owner": "o",
+              "repo": "r",
+              "path": "src/cache.ts",
+              "ref": "main"
+            }
+          },
+          "questions": {
+            "relevant": {
+              "type": "noul",
+              "instructions": "Does the text require a restart?"
+            }
+          },
+          "collapse": true
+        }
+      ]
+    },
+    "normalized": {
+      "queries": [
+        {
+          "questions": {
+            "relevant": {
+              "type": "noul",
+              "instructions": "Does the text require a restart?"
+            }
+          },
+          "operation": "evaluate",
+          "source": {
+            "tool": "ghGetFileContent",
+            "query": {
+              "owner": "o",
+              "repo": "r",
+              "path": "src/cache.ts",
+              "ref": "main"
+            }
+          },
+          "collapse": true
+        }
+      ]
+    }
+  },
+  {
+    "id": "clasify.collapse-ranges",
+    "tool": "clasify",
+    "accepted": false,
+    "diagnostics": true,
+    "input": {
+      "queries": [
+        {
+          "operation": "evaluate",
+          "source": {
+            "tool": "localFetch",
+            "query": {
+              "path": "src/cache.ts",
+              "ranges": [
+                {
+                  "startLine": 1,
+                  "endLine": 5
+                }
+              ]
+            }
+          },
+          "questions": {
+            "relevant": {
+              "type": "noul",
+              "instructions": "Does the text require a restart?"
+            }
+          },
+          "collapse": true
+        }
+      ]
+    },
+    "issues": [
+      {
+        "path": [
+          "queries",
+          0,
+          "collapse"
+        ],
+        "message": "Collapse needs a whole local or GitHub file. Omit ranges or drop collapse."
+      }
+    ]
+  },
+  {
+    "id": "clasify.collapse-url",
+    "tool": "clasify",
+    "accepted": false,
+    "diagnostics": true,
+    "input": {
+      "queries": [
+        {
+          "operation": "evaluate",
+          "source": {
+            "url": "https://docs.example.org/guide#rotation"
+          },
+          "questions": {
+            "relevant": {
+              "type": "noul",
+              "instructions": "Does the text require a restart?"
+            }
+          },
+          "collapse": true
+        }
+      ]
+    },
+    "issues": [
+      {
+        "path": [
+          "queries",
+          0,
+          "collapse"
+        ],
+        "message": "Collapse needs a whole local or GitHub file. Omit ranges or drop collapse."
+      }
+    ]
+  },
+  {
+    "id": "clasify.collapse-hits",
+    "tool": "clasify",
+    "accepted": false,
+    "diagnostics": true,
+    "input": {
+      "queries": [
+        {
+          "operation": "evaluate",
+          "source": {
+            "tool": "localSearch",
+            "query": {
+              "rgCommand": "rg retry src"
+            }
+          },
+          "questions": {
+            "relevant": {
+              "type": "noul",
+              "instructions": "Does the text require a restart?"
+            }
+          },
+          "collapse": true
+        }
+      ]
+    },
+    "issues": [
+      {
+        "path": [
+          "queries",
+          0,
+          "collapse"
+        ],
+        "message": "Collapse needs a whole local or GitHub file. Omit ranges or drop collapse."
+      }
+    ]
+  },
+  {
+    "id": "clasify.disabled-switches",
+    "tool": "clasify",
+    "accepted": true,
+    "diagnostics": false,
+    "input": {
+      "queries": [
+        {
+          "operation": "evaluate",
+          "source": {
+            "url": "https://docs.example.org/guide#rotation"
+          },
+          "questions": {
+            "relevant": {
+              "type": "noul",
+              "instructions": "Does the text require a restart?"
+            }
+          },
+          "each": false,
+          "collapse": false
+        }
+      ]
+    },
+    "normalized": {
+      "queries": [
+        {
+          "questions": {
+            "relevant": {
+              "type": "noul",
+              "instructions": "Does the text require a restart?"
+            }
+          },
+          "operation": "evaluate",
+          "each": false,
+          "source": {
+            "url": "https://docs.example.org/guide#rotation"
+          },
+          "collapse": false
+        }
+      ]
+    }
+  },
+  {
     "id": "clasify.each-with-source",
     "tool": "clasify",
     "accepted": true,
@@ -6567,10 +6966,7 @@
           "source": {
             "tool": "localSearch",
             "query": {
-              "path": "src",
-              "matchString": [
-                "retry"
-              ]
+              "rgCommand": "rg retry src"
             }
           },
           "each": true,
@@ -6597,10 +6993,7 @@
           "source": {
             "tool": "localSearch",
             "query": {
-              "path": "src",
-              "matchString": [
-                "retry"
-              ]
+              "rgCommand": "rg retry src"
             }
           }
         }
@@ -6692,7 +7085,7 @@
           "questions",
           "where"
         ],
-        "message": "A box question needs an image: an image source or resource, or assets {<key>: {source}} named in content."
+        "message": "A box question needs an image: an image source or resource, or assets {<key>: {source}} named in content or a question."
       }
     ]
   },
@@ -6804,6 +7197,8 @@
     "tool": "clasify",
     "accepted": true,
     "input": {
+      "mainGoal": "Check restart",
+      "reasoning": "Inspect source",
       "queries": [
         {
           "operation": "evaluate",
@@ -6813,8 +7208,7 @@
               "type": "noul",
               "instructions": "Does the text require a restart?"
             }
-          },
-          "mainGoal": "Check restart"
+          }
         }
       ]
     },
@@ -6828,7 +7222,28 @@
             }
           },
           "operation": "evaluate",
+          "content": "Restart after rotating the credential."
+        }
+      ],
+      "mainGoal": "Check restart",
+      "reasoning": "Inspect source"
+    }
+  },
+  {
+    "id": "clasify.row-goal-undeclared",
+    "tool": "clasify",
+    "accepted": false,
+    "input": {
+      "queries": [
+        {
+          "operation": "evaluate",
           "content": "Restart after rotating the credential.",
+          "questions": {
+            "relevant": {
+              "type": "noul",
+              "instructions": "Does the text require a restart?"
+            }
+          },
           "mainGoal": "Check restart"
         }
       ]
@@ -7503,50 +7918,6 @@
   {
     "id": "structureSearch.old-snapshot",
     "tool": "structureSearch",
-    "input": {
-      "responseSnapshot": "saved"
-    },
-    "accepted": false
-  },
-  {
-    "id": "astSearch.resume",
-    "tool": "astSearch",
-    "input": {
-      "cursor": "returned-cursor"
-    },
-    "accepted": true,
-    "normalized": {
-      "cursor": "returned-cursor"
-    }
-  },
-  {
-    "id": "astSearch.resume-with-queries",
-    "tool": "astSearch",
-    "input": {
-      "cursor": "returned-cursor",
-      "queries": [
-        {}
-      ]
-    },
-    "accepted": false
-  },
-  {
-    "id": "astSearch.bare-row",
-    "tool": "astSearch",
-    "input": {},
-    "accepted": false
-  },
-  {
-    "id": "astSearch.empty-batch",
-    "tool": "astSearch",
-    "input": {
-      "queries": []
-    },
-    "accepted": false
-  },
-  {
-    "id": "astSearch.old-snapshot",
-    "tool": "astSearch",
     "input": {
       "responseSnapshot": "saved"
     },

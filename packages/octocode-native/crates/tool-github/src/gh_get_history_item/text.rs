@@ -1,10 +1,11 @@
-//! Text windows of history items (bodies, comments, reviews: always GitHub's
-//! verbatim text), and the `matchString` needle every content filter matches.
+//! Text windows of history items (bodies, comments, reviews: GitHub's text
+//! as a reader sees it, [`shown`]), and the `matchString` needle every
+//! content filter matches.
 use super::HistoryItemRequest;
 use super::remaining::BodyWindows;
 use super::util::string;
-use octocode_engine::security::{CONTENT_REDACTION_PREFIX, REDACTION_PREFIX};
 use octocode_runtime_base::response::cut::clean_cut;
+use octocode_security::{CONTENT_REDACTION_PREFIX, REDACTION_PREFIX};
 use serde_json::Value;
 
 /// The byte index of char `chars` in `value` (its end when past it).
@@ -86,10 +87,10 @@ pub(super) fn delivered_earlier(offset: Option<usize>, body_page: &Value) -> boo
         && body_page["hasMore"] != true
 }
 
-/// Window one item body, verbatim (GitHub's own text and character
-/// offsets: HTML comments, image links and emoji are evidence), noting its
-/// window on the page's `windows` (one shared `offset` continues every cut
-/// body).
+/// Window one item body as it entered the read ([`shown`]: image links,
+/// emoji and every character a reader sees are evidence, and offsets count
+/// that text), noting its window on the page's `windows` (one shared
+/// `offset` continues every cut body).
 pub(super) fn window_body(
     body: &str,
     offset: Option<usize>,
@@ -135,5 +136,6 @@ pub(super) fn shape_comment(
     (Value::Object(row), page)
 }
 
+pub(super) mod shown;
 #[cfg(test)]
 mod tests;

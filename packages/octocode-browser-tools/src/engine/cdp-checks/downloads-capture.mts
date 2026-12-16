@@ -20,6 +20,9 @@ import type { Payload, Session } from '../cdp-connection.mjs';
 import { errorMessage } from '../error-message.mjs';
 import { sanitizeName, saveIndex } from './evidence-io.mjs';
 
+/** How long the observer stays quiet after the last download event before it stops waiting. */
+const SETTLE_MS = 300;
+
 export type CapturedDownloadRow = {
   url: string;
   suggestedFilename: string;
@@ -29,6 +32,32 @@ export type CapturedDownloadRow = {
   state: 'completed' | 'canceled' | 'timeout';
   error?: string;
 };
+
+export type DownloadedFile = {
+  file: string;
+  suggestedFilename: string;
+  url?: string;
+  bytes: number;
+};
+
+/** The completed, stored downloads as the reply rows an agent reads first (absolute `file`). */
+export function downloadedFilesOf(
+  rows: CapturedDownloadRow[],
+  outputDir: string
+): DownloadedFile[] {
+  return rows.flatMap(row =>
+    row.state === 'completed' && row.file && typeof row.bytes === 'number'
+      ? [
+          {
+            file: join(outputDir, row.file),
+            suggestedFilename: row.suggestedFilename,
+            ...(row.url ? { url: row.url } : {}),
+            bytes: row.bytes,
+          },
+        ]
+      : []
+  );
+}
 
 type TrackedDownload = {
   guid: string;
@@ -49,9 +78,11 @@ export async function startPlanDownloads(
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const staging = mkdtempSync(join(outputDir, '.downloads-staging-'));
   const downloads = new Map<string, TrackedDownload>();
+  let lastEventAt = Date.now();
 
   const begun = (p: Payload) => {
     const guid = typeof p?.guid === 'string' ? p.guid : '';
+    lastEventAt = Date.now();
     if (!guid || downloads.has(guid)) return;
     downloads.set(guid, {
       guid,
@@ -67,6 +98,7 @@ export async function startPlanDownloads(
     const guid = typeof p?.guid === 'string' ? p.guid : '';
     const d = downloads.get(guid);
     if (!d) return;
+    lastEventAt = Date.now();
     if (typeof p?.receivedBytes === 'number') d.receivedBytes = p.receivedBytes;
     if (typeof p?.totalBytes === 'number') d.totalBytes = p.totalBytes;
     if (typeof p?.filePath === 'string') d.filePath = p.filePath;
@@ -110,13 +142,16 @@ export async function startPlanDownloads(
 
   return {
     async finish(): Promise<CapturedDownloadRow[]> {
-      // Allow downloads initiated by the last step up to 3s to finish writing.
-      const waitEnd = Date.now() + 3000;
+      // A download the last step started may begin a moment after the step returns: wait until
+      // none is in flight and no download event arrived for a quiet window, at most 3s.
+      const started = Date.now();
+      const waitEnd = started + 3000;
       while (
         Date.now() < waitEnd &&
-        [...downloads.values()].some(d => d.state === 'inProgress')
+        ([...downloads.values()].some(d => d.state === 'inProgress') ||
+          Date.now() - Math.max(lastEventAt, started) < SETTLE_MS)
       ) {
-        await sleep(80);
+        await sleep(40);
       }
       await cdp
         .send(method, { behavior: 'default', eventsEnabled: false })

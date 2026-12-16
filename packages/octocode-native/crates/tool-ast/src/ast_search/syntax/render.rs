@@ -2,7 +2,6 @@
 //! walk's diagnostics and partial reasons, pagination and the next page.
 use super::{SyntaxQuery, TreePage};
 use octocode_contract_types::ErrorCode;
-use octocode_engine::num::saturating_usize;
 use octocode_runtime_base::id::ToolId;
 use serde_json::json;
 
@@ -11,7 +10,12 @@ use serde_json::json;
 pub(super) fn render_tree_page(
     q: SyntaxQuery<'_>,
     display_path: Option<&str>,
-    TreePage { r, more, facts }: &TreePage,
+    TreePage {
+        r,
+        more,
+        next,
+        facts,
+    }: &TreePage,
     snapshot: &str,
 ) -> serde_json::Value {
     let provenance = q.provenance();
@@ -28,8 +32,7 @@ pub(super) fn render_tree_page(
         .collect::<Vec<_>>();
     // A walk's notes do not change between its pages: page 1 states them, and
     // a walk cut is stated where the listing stops (an error row keeps all).
-    let page = q.page();
-    let first_page = page == 1;
+    let first_page = !q.continues();
     let stated = |code: &str| {
         if is_walk_cut(code) {
             !*more
@@ -92,17 +95,20 @@ pub(super) fn render_tree_page(
     if !diagnostics.is_empty() {
         out["diagnostics"] = json!(diagnostics);
     }
-    if *more
+    if let Some(next) = next
         && let Some(lead) = octocode_runtime_base::response::collection::continued_page(
-            ToolId::AstSearch,
+            ToolId::StructureSearch,
             q.row(&[]),
-            "page",
-            saturating_usize(page) + 1,
+            "rowOffset",
+            *next,
             &[("snapshot", json!(snapshot))],
         )
     {
-        out["calls"] =
-            octocode_runtime_base::response::collection::walk_calls(ToolId::AstSearch, None, lead);
+        out["calls"] = octocode_runtime_base::response::collection::walk_calls(
+            ToolId::StructureSearch,
+            None,
+            lead,
+        );
     }
     if r.status == "partial" {
         use octocode_runtime_base::response::paging::{mark_partial, terminal_limit};
@@ -158,11 +164,11 @@ fn partial_reason(code: &str) -> Option<octocode_runtime_base::response::paging:
 
 /// One node's line alone, a plain string: what a row is unless provenance
 /// was asked for (only a provenance row has fields beside the line).
-pub(super) fn plain_node_row(n: &octocode_engine::structural::SyntaxTreeNode) -> serde_json::Value {
+pub(super) fn plain_node_row(n: &octocode_syntax::structural::SyntaxTreeNode) -> serde_json::Value {
     serde_json::Value::String(node_line(n))
 }
 
-fn node_line(n: &octocode_engine::structural::SyntaxTreeNode) -> String {
+fn node_line(n: &octocode_syntax::structural::SyntaxTreeNode) -> String {
     node_row(
         n.id,
         (n.field.as_deref(), &n.kind),
@@ -172,13 +178,14 @@ fn node_line(n: &octocode_engine::structural::SyntaxTreeNode) -> String {
     )
 }
 
-pub(super) fn node_page_row(n: &octocode_engine::structural::SyntaxTreeNode) -> serde_json::Value {
+pub(super) fn node_page_row(n: &octocode_syntax::structural::SyntaxTreeNode) -> serde_json::Value {
     let node = node_line(n);
     json!({"node": node, "sourceRange": {"startByte": n.source_span.start_byte, "endByte": n.source_span.end_byte}})
 }
 
-/// One node as `"<id> [<field>:]<kind> <startLine>:<startColumn>-<endLine>:<endColumn>
-/// ^<parentId>"` (1-based lines and columns, end exclusive). The grammar field
+/// One node as `"<id> [<field>:]<kind> <startLine>:<startColumn>-[<endLine>:]<endColumn>
+/// ^<parentId>"` (1-based lines and columns, end exclusive; `endLine` only
+/// when the node ends on another line). The grammar field
 /// the node fills in its parent prefixes its kind (`name:identifier`), as
 /// tree-sitter prints `name: (identifier)`; an anonymous token's kind is
 /// quoted (`"("`); the root has no parent.
@@ -204,7 +211,12 @@ fn node_row(
         octocode_runtime_base::num::one_based_column(start_column),
         octocode_runtime_base::num::one_based_column(end_column),
     );
-    let mut row = format!("{id} {kind} {start_line}:{start_column}-{end_line}:{end_column}");
+    // A node on one line states that line once.
+    let mut row = if start_line == end_line {
+        format!("{id} {kind} {start_line}:{start_column}-{end_column}")
+    } else {
+        format!("{id} {kind} {start_line}:{start_column}-{end_line}:{end_column}")
+    };
     if let Some(parent) = parent {
         row.push_str(&format!(" ^{parent}"));
     }

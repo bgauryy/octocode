@@ -31,6 +31,44 @@ impl GraphArity {
     }
 }
 
+/// A modifier a declaration's header writes that changes what a use of its
+/// name does: which object holds it (`static`), whether it has a body
+/// (`abstract`), and whether using it awaits, iterates, reads or assigns.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq, Ord, PartialOrd)]
+#[serde(rename_all = "camelCase")]
+pub enum GraphModifier {
+    Static,
+    Abstract,
+    Async,
+    Generator,
+    Getter,
+    Setter,
+}
+
+impl GraphModifier {
+    pub const ALL: [Self; 6] = [
+        Self::Static,
+        Self::Abstract,
+        Self::Async,
+        Self::Generator,
+        Self::Getter,
+        Self::Setter,
+    ];
+
+    /// The word an outline states it by.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Static => "static",
+            Self::Abstract => "abstract",
+            Self::Async => "async",
+            Self::Generator => "generator",
+            Self::Getter => "getter",
+            Self::Setter => "setter",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct GraphFactDeclaration {
@@ -88,6 +126,9 @@ pub struct GraphFactDeclaration {
     /// A Rust `async fn`: its return types are what its future yields.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub asynchronous: bool,
+    /// The modifiers its header writes, in [`GraphModifier`] order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub modifiers: Vec<GraphModifier>,
     /// A data member whose written type is a function type (Scala
     /// `A => B`, C# `Action`, C++ `std::function`): a call of it invokes it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -375,9 +416,12 @@ pub struct GraphFactRustModule {
 #[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct GraphFactCommonJs {
+    /// The path loaded; none where it is built at run time (`reason`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub specifier: Option<String>,
     pub line: u32,
+    /// `commonjs-require`, or `dynamic-import` for an `import(..)` whose path
+    /// is no string literal (a literal one is a [`GraphFactCall`]).
     pub kind: String,
     pub binding: String,
     #[serde(skip_serializing_if = "Option::is_none")]

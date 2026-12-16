@@ -25,6 +25,11 @@ export const parse = (text: string): unknown =>
  */
 export function toPointer(path: string): string {
   if (!path || path.startsWith('/')) return path;
+  if (!path.includes('.') && path.includes('/')) {
+    throw new Error(
+      `JSON pointer must start with / (got ${JSON.stringify(path)}; use "/${path}" or "${path.replace(/\//g, '.')}")`
+    );
+  }
   return `/${path
     .split('.')
     .map(part => part.replace(/~/g, '~0').replace(/\//g, '~1'))

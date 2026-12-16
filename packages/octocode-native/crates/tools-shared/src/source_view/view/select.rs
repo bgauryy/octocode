@@ -18,7 +18,23 @@ const MINIFIED_BYTES: usize = 8 * 1024;
 /// An average line this long is minified or generated text: no formatter
 /// writes lines this long, so an outline of it lists minifier names and a
 /// compact layout has no whitespace left to drop.
-const MINIFIED_LINE_BYTES: usize = 1_000;
+pub(super) const MINIFIED_LINE_BYTES: usize = 1_000;
+
+/// An average line this long is minified or generated text too when its
+/// spaces and tabs are at most [`MINIFIED_TIGHT_BLANK_PERCENT`] of its bytes
+/// other than newlines: a license banner's short lines pull a bundle's
+/// average under [`MINIFIED_LINE_BYTES`] (`lodash.min.js` averages 523 B).
+/// Over the 18,649 benchmark files of 8 KiB or more, this branch adds 32
+/// files, every one minified or generated: doc search indexes,
+/// `lodash.min.js`, `lodash.core.min.js` (3.4% blanks), `lodash.fp.min.js`,
+/// compiled bundles and generated data (`PublicSuffixPatterns.java`).
+pub(super) const MINIFIED_TIGHT_LINE_BYTES: usize = 200;
+
+/// Spaces and tabs, as a percentage of the bytes other than newlines, at
+/// most in tight minified text ([`MINIFIED_TIGHT_LINE_BYTES`]). Over the
+/// same corpus the files it adds hold at most 3.6% (`variables_11.js`, a doc
+/// search index), and the nearest hand-written file 5.3%.
+pub(super) const MINIFIED_TIGHT_BLANK_PERCENT: usize = 4;
 
 /// Minified text's lines and the bytes per line they average.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,41 +50,60 @@ const MINIFIED_BYTES_PER_WORD: usize = 20;
 
 /// Whether `text`, read at `path`, is minified code: a grammar parses its
 /// format (only then would an outline or a compact layout parse it), it is
-/// at least [`MINIFIED_BYTES`] long with lines averaging
-/// [`MINIFIED_LINE_BYTES`] or more, and those lines are dense with words
-/// ([`MINIFIED_BYTES_PER_WORD`]). One long line among many short ones is
-/// not, nor is a long comment, a string literal or a deeply nested line.
+/// at least [`MINIFIED_BYTES`] long, its lines are dense with words
+/// ([`MINIFIED_BYTES_PER_WORD`]), and they average [`MINIFIED_LINE_BYTES`]
+/// or more, or [`MINIFIED_TIGHT_LINE_BYTES`] or more with spaces and tabs at
+/// most [`MINIFIED_TIGHT_BLANK_PERCENT`] of the bytes other than newlines.
+/// One long line among many short ones is not, nor is a long comment, a
+/// string literal, a deeply nested line or long hand-written lines.
 pub(super) fn minified(text: &str, path: &str) -> Option<Minified> {
     if text.len() < MINIFIED_BYTES {
         return None;
     }
     let lines = super::super::extraction::line_count(text).max(1);
     let average = text.len() / lines;
-    if average < MINIFIED_LINE_BYTES {
+    if average < MINIFIED_TIGHT_LINE_BYTES {
         return None;
     }
     let extension = octocode_engine::text::extension_of(path, true, "");
-    octocode_engine::signatures::languages::find_entry(&extension)?;
-    // Runs of word bytes, as a lexer cuts identifiers and numbers.
-    let (mut words, mut in_word) = (0usize, false);
+    octocode_syntax::signatures::languages::find_entry(&extension)?;
+    // Runs of word bytes, as a lexer cuts identifiers and numbers, and the
+    // spaces, tabs and newlines between them.
+    let (mut words, mut in_word, mut blanks, mut newlines) = (0usize, false, 0usize, 0usize);
     for &byte in text.as_bytes() {
         let word = byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' || byte >= 0x80;
         words += usize::from(word && !in_word);
         in_word = word;
+        blanks += usize::from(matches!(byte, b' ' | b'\t'));
+        newlines += usize::from(byte == b'\n');
     }
-    (words.saturating_mul(MINIFIED_BYTES_PER_WORD) >= text.len())
-        .then_some(Minified { lines, average })
+    let tight = || {
+        blanks.saturating_mul(100)
+            <= (text.len() - newlines).saturating_mul(MINIFIED_TIGHT_BLANK_PERCENT)
+    };
+    (words.saturating_mul(MINIFIED_BYTES_PER_WORD) >= text.len()
+        && (average >= MINIFIED_LINE_BYTES || tight()))
+    .then_some(Minified { lines, average })
 }
 
-/// Apply the requested `view` to the extracted text. A match read
-/// stays verbatim evidence; an outline the file cannot give falls back to
-/// the compact view when compaction reads the file's grammar, else to the
-/// content view: a whitespace-only compact is near-raw text, not a smaller
-/// view of the code, and a source too large to parse is neither outlined
-/// nor compacted. A compact view of such a source is its content view too.
-/// Every fallback names the view served and the reason (`viewFallback`).
-/// Minified text gets neither view and is not parsed for one (`Err`):
-/// matchString selects from it.
+/// Why a compact block read is served exact: minifying would change a match
+/// the read selected.
+const EXACT_MATCHES: &str = "exact-matches";
+/// Why a compact block read is served exact: the text is minified already.
+const ALREADY_MINIFIED: &str = "already-minified";
+
+/// Apply the requested `view` to the extracted text. A match read searched
+/// the exact source: it is minified only while every match stays as the
+/// source has it ([`minified_matches`]), else served exact. An outline the
+/// file cannot give falls back to the compact view when compaction reads
+/// the file's grammar, else to the content view: a whitespace-only compact
+/// is near-raw text, not a smaller view of the code, and a source too large
+/// to parse is neither outlined nor compacted; that fallback names the view
+/// served and the reason (`viewFallback`). A compact read minifying cannot
+/// shrink (too large to lex, no smaller, already minified) is served exact:
+/// its row states no `minified`, which is all it needs to say. Minified
+/// text gets no outline and is not parsed for one (`Err`): matchString
+/// selects from it.
 pub(super) fn select_view(
     q: &LocalFetchQuery,
     ext: &mut super::super::extraction::Extraction,
@@ -77,16 +112,27 @@ pub(super) fn select_view(
 ) -> Result<View, Refused> {
     let requested = local_fetch_query::view(q);
     let selected = std::mem::take(&mut ext.text);
-    // matchString reads are verbatim source; the tool description says so,
-    // so the row carries no fallback notice. Byte windows address the
-    // selected view (a numbered walk pages an oversized line by view bytes),
-    // so they take no view of their own here.
+    // A compact block read served exact says so: the declaration it asked
+    // for is whole, but not minified.
+    let exact_block = |reason: &str| {
+        (requested == ReadView::Compact && local_fetch_query::block(q)).then(|| ViewFallback {
+            requested,
+            applied: ReadView::Content,
+            reason: reason.to_owned(),
+        })
+    };
     // Their preparation scanned the whole source (see `prepare_source`).
     if local_fetch_query::has_matches(q) {
+        let served = (requested == ReadView::Compact)
+            .then(|| minified_matches(q, ext, &selected, full_source, cancel))
+            .flatten();
         return Ok(View {
-            text: selected,
-            mode: None,
-            fallback: None,
+            mode: served.is_some().then_some(ReadView::Compact),
+            fallback: served
+                .is_none()
+                .then(|| exact_block(EXACT_MATCHES))
+                .flatten(),
+            text: served.unwrap_or(selected),
             note: None,
         });
     }
@@ -118,11 +164,12 @@ pub(super) fn select_view(
                 .collect::<Vec<_>>()
                 .join("; ");
             return View {
-                fallback: Some(ViewFallback {
-                    requested,
-                    applied: ReadView::Content,
-                    reason,
-                }),
+                fallback: (requested != ReadView::Compact || local_fetch_query::block(q))
+                    .then_some(ViewFallback {
+                        requested,
+                        applied: ReadView::Content,
+                        reason,
+                    }),
                 ..view(selected, None)
             };
         };
@@ -150,10 +197,13 @@ pub(super) fn select_view(
             (selected, None, ReadView::Content)
         };
         View {
-            // A fallback names a view served in place of the one requested:
-            // the requested view, served, is what the row's `view` says.
+            // A fallback names an outline served as text; a compact read
+            // served exact says so by stating no `minified`.
             fallback: reason
-                .filter(|_| applied != requested)
+                .filter(|_| {
+                    applied != requested
+                        && (requested != ReadView::Compact || local_fetch_query::block(q))
+                })
                 .map(|reason| ViewFallback {
                     requested,
                     applied,
@@ -165,6 +215,15 @@ pub(super) fn select_view(
     if requested != ReadView::Content
         && let Some(minified) = minified(&selected, local_fetch_query::path(q))
     {
+        // Minified text has no spare whitespace or layout to drop: a compact
+        // read is its exact text; an outline would list minifier names, so
+        // `symbols` is refused toward matchString.
+        if requested == ReadView::Compact {
+            return Ok(View {
+                fallback: exact_block(ALREADY_MINIFIED),
+                ..view(selected, None)
+            });
+        }
         return Err(Refused::Minified(minified));
     }
     Ok(match requested {
@@ -224,4 +283,48 @@ pub(super) fn select_view(
             }
         }
     })
+}
+
+#[cfg(test)]
+mod minified_tests;
+
+/// The minified view of a match read's selection, when it keeps every match
+/// as the source has it: on each selected line the read's patterns select
+/// the same texts, in order, in the exact and the minified line. A match in
+/// a comment, one whose spaces minifying drops and one minifying would
+/// create all fail that, and the read is served exact (`None`), as is a
+/// selection minifying cannot shrink, text already minified, a source too
+/// large to lex and a match in a line too long for any page (its byte
+/// windows address the exact line).
+fn minified_matches(
+    q: &LocalFetchQuery,
+    ext: &super::super::extraction::Extraction,
+    selected: &str,
+    full_source: &str,
+    cancel: &impl CancellationCheck,
+) -> Option<String> {
+    let path = local_fetch_query::path(q);
+    if !ext.match_windows.is_empty() || minified(selected, path).is_some() {
+        return None;
+    }
+    let source_lines = ext.source_lines.as_deref();
+    let rendered = compact::rendered(full_source, selected, path, source_lines, cancel)?;
+    if rendered.text.len() >= compact::content_bytes(selected, source_lines) {
+        return None;
+    }
+    let numbers = source_lines.map_or_else(
+        || (1..=selected.split_inclusive('\n').count()).collect(),
+        <[usize]>::to_vec,
+    );
+    let mut exact = String::with_capacity(selected.len());
+    for (line, _) in selected
+        .split_inclusive('\n')
+        .zip(&numbers)
+        .filter(|(_, number)| **number != super::super::extraction::OMISSION_LINE)
+    {
+        exact.push_str(line.trim_end_matches('\n'));
+        exact.push('\n');
+    }
+    super::super::extraction::spans::same_matches(q, &exact, &rendered.lines_of(&numbers))
+        .then_some(rendered.text)
 }

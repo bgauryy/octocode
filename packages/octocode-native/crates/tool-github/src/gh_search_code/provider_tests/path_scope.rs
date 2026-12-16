@@ -9,12 +9,12 @@ fn item(path: &str) -> serde_json::Value {
         "repository":{"full_name":"a/b","html_url":"https://x","url":"https://x"}})
 }
 
-/// Mount GitHub's answer to the search `q`: `items` of `total` matches,
-/// sent `times` times.
-async fn answer(server: &MockServer, q: &str, total: usize, items: &[&str], times: u64) {
+/// Mount GitHub's answer to the search `q` (its terms in any order): `items`
+/// of `total` matches, sent `times` times.
+async fn answer(server: &MockServer, q: &'static str, total: usize, items: &[&str], times: u64) {
     Mock::given(method("GET"))
         .and(path("/api/v3/search/code"))
-        .and(query_param("q", q))
+        .and(super::Terms(q))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "total_count":total,"incomplete_results":false,
             "items":items.iter().map(|path| item(path)).collect::<Vec<_>>()
@@ -86,10 +86,17 @@ async fn a_file_path_searches_that_file() {
     );
     // A root file is anchored at the root.
     let server = MockServer::builder().start().await;
-    answer(&server, "main path:Cargo.toml repo:a/b in:path", 0, &[], 1).await;
     answer(
         &server,
-        "main filename:Cargo.toml path:/ repo:a/b in:path",
+        r#"main path:"Cargo.toml" repo:a/b in:path"#,
+        0,
+        &[],
+        1,
+    )
+    .await;
+    answer(
+        &server,
+        r#"main filename:"Cargo.toml" path:/ repo:a/b in:path"#,
         1,
         &["Cargo.toml"],
         1,
@@ -125,7 +132,7 @@ async fn a_folder_path_searches_under_it_once() {
     .await;
     answer(
         &server,
-        r#"main filename:"docs/v1.2" path:docs repo:a/b in:path"#,
+        r#"main filename:"docs/v1.2" path:"docs" repo:a/b in:path"#,
         0,
         &[],
         0,
@@ -189,7 +196,9 @@ async fn a_file_path_in_one_repo_is_read_with_no_code_search() {
     assert_eq!(paths_of(&out), ["src/bin/main.rs"], "{}", out.data);
     assert_eq!(
         listing(&out.data["files"][0]),
-        json!(["2\tfn main() {"]),
+        json!([octocode_runtime_base::response::numbered::fixture_rows(
+            "2\tfn main() {"
+        )]),
         "{}",
         out.data
     );
@@ -223,10 +232,73 @@ async fn a_read_file_without_every_keyword_is_empty_and_complete() {
     );
 }
 
-/// A path the read types as a folder runs the folder search once, and an
+/// The empty answer of a file read whole names what failed, in the row's own
+/// fields and terms, and reads the terms the file does hold: keywords meant
+/// as alternatives, or a pattern sent where `matchString` is literal text,
+/// cost no second guess.
+#[tokio::test]
+async fn an_empty_file_row_names_what_failed_and_reads_what_the_file_holds() {
+    let cases = [
+        (
+            r#"{"keywords": ["run", "absent_term"]}"#,
+            "lacks `absent_term`",
+            Some(json!(["run"])),
+        ),
+        (
+            r#"{"keywords": ["run"], "matchString": ["fn .*run"]}"#,
+            "`fn .*run`",
+            Some(json!(["run"])),
+        ),
+        (
+            r#"{"keywords": ["run"], "extensions": ["ts"]}"#,
+            "extensions",
+            Some(json!(["run"])),
+        ),
+        (
+            r#"{"keywords": ["absent_term"]}"#,
+            "lacks `absent_term`",
+            None,
+        ),
+        (
+            r#"{"keywords": ["run", "NOT pub"]}"#,
+            "holds `pub`, which NOT excludes",
+            Some(json!(["run"])),
+        ),
+    ];
+    for (asked, failed, read) in cases {
+        let server = MockServer::builder().start().await;
+        no_code_search(&server).await;
+        mount_ref(&server, "HEAD").await;
+        mount_read(&server, "src/lib.rs", "pub fn run() {}\n").await;
+        let mut row = json!({"owner": "a", "repo": "b", "path": "src/lib.rs"});
+        let asked = json_fixture(asked);
+        for (field, value) in asked.as_object().expect("fields") {
+            row[field] = value.clone();
+        }
+        let out = search(&server, row).await;
+        let reason = out.data["coverage"]["reason"].as_str().unwrap_or_default();
+        assert!(reason.contains(failed), "{asked}: {reason}");
+        assert_eq!(
+            out.data.to_string().contains("extensions"),
+            asked.get("extensions").is_some(),
+            "only what failed is named: {}",
+            out.data
+        );
+        let offered = &out.data["related"][0]["input"]["queries"][0];
+        assert_eq!(offered.get("matchString").cloned(), read, "{}", out.data);
+        if read.is_some() {
+            assert_eq!(offered["ref"], TREE_SHA, "{offered}");
+        }
+    }
+}
+
+/// How often an empty folder search is asked: once in each spelling.
+const TWO_SPELLINGS: u64 = 2;
+
+/// A path the read types as a folder runs the folder search alone, and an
 /// empty one is the answer: no second search as a file.
 #[tokio::test]
-async fn a_read_folder_path_runs_one_folder_search() {
+async fn a_read_folder_path_runs_the_folder_search_alone() {
     let server = MockServer::builder().start().await;
     mount_ref(&server, "HEAD").await;
     mount_json(
@@ -250,15 +322,59 @@ async fn a_read_folder_path_runs_one_folder_search() {
         r#"main path:"docs/v1.2" repo:a/b in:file"#,
         0,
         &[],
-        1,
+        TWO_SPELLINGS,
     )
     .await;
     answer(
         &server,
-        r#"main filename:"docs/v1.2" path:docs repo:a/b in:file"#,
+        r#"main filename:"docs/v1.2" path:"docs" repo:a/b in:file"#,
         0,
         &[],
         0,
+    )
+    .await;
+    let out = search(
+        &server,
+        json_fixture(r#"{"owner": "a", "repo": "b", "keywords": ["main"], "path": "docs/v1.2"}"#),
+    )
+    .await;
+    assert!(paths_of(&out).is_empty(), "{}", out.data);
+}
+
+/// A folder needs no commit: the default branch's head is resolved beside
+/// its listing of the path's folder, and a folder there is searched without
+/// waiting for the head. Here the head's resolution is held past the call's
+/// deadline, and the one folder search still runs and answers the row.
+#[tokio::test]
+async fn a_folder_at_the_head_is_searched_without_waiting_for_its_commit() {
+    let server = MockServer::builder().start().await;
+    let held = default_context()
+        .budget
+        .deadline
+        .saturating_duration_since(std::time::Instant::now())
+        .saturating_mul(4);
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/commits/HEAD"))
+        .respond_with(Delayed::new(
+            held,
+            ResponseTemplate::new(200).set_body_string(TREE_SHA),
+        ))
+        .mount(&server)
+        .await;
+    mount_json(
+        &server,
+        "/api/v3/repos/a/b",
+        200,
+        json!({"full_name": "a/b", "default_branch": "main", "private": false, "archived": false}),
+    )
+    .await;
+    octocode_test_support::mock_http::list_in_trees(&server, "a", "b", "docs/v1.2/main.md").await;
+    answer(
+        &server,
+        r#"main path:"docs/v1.2" repo:a/b in:file"#,
+        0,
+        &[],
+        TWO_SPELLINGS,
     )
     .await;
     let out = search(
@@ -281,10 +397,17 @@ async fn a_withheld_path_is_never_read_to_type_it() {
         .expect(0)
         .mount(&server)
         .await;
-    answer(&server, "SECRET path:.env repo:a/b in:file", 0, &[], 1).await;
     answer(
         &server,
-        "SECRET filename:.env path:/ repo:a/b in:file",
+        r#"SECRET path:".env" repo:a/b in:file"#,
+        0,
+        &[],
+        TWO_SPELLINGS,
+    )
+    .await;
+    answer(
+        &server,
+        r#"SECRET filename:".env" path:/ repo:a/b in:file"#,
         0,
         &[],
         1,
@@ -410,8 +533,110 @@ async fn a_file_path_in_another_case_reads_the_file_it_names() {
     assert_eq!(paths_of(&out), ["lib/request.js"], "{}", out.data);
     assert_eq!(
         listing(&out.data["files"][0]),
-        json!(["1\tvar trust = 1;"]),
+        json!([octocode_runtime_base::response::numbered::fixture_rows(
+            "1\tvar trust = 1;"
+        )]),
         "{}",
         out.data
     );
+}
+
+/// A file over the read bound is never claimed absent (2026-12-04: a 7.6 MB
+/// header with `#endif` at line 71,629 answered "empty, coverage
+/// complete"): the row is partial for `fileTooLarge`, its coverage states
+/// the file's size, the bound and that none of it was scanned, and a
+/// ghGetFileContent `matchString` read at the commit checks it. No code
+/// search is spent on a file the index cannot hold.
+#[tokio::test]
+async fn a_file_over_the_read_bound_is_partial_with_its_size_and_a_read_that_checks_it() {
+    let server = MockServer::builder().start().await;
+    no_code_search(&server).await;
+    mount_ref(&server, "HEAD").await;
+    let context = default_context();
+    let bound = crate::gh_search_code::lines::read_bound(&context)
+        .budget
+        .max_body_bytes;
+    // The hit lies past the bound.
+    let body = format!("{}#endif\n", "x = 0;\n".repeat(bound / 7 + bound / 14));
+    assert!(body.len() > bound);
+    mount_read(&server, "include/big.h", &body).await;
+    octocode_test_support::mock_http::mount_folder_tree(
+        &server,
+        "/api/v3/repos/a/b",
+        TREE_SHA,
+        "include",
+        &json!([{"path": "include/big.h", "type": "file", "size": body.len()}]),
+    )
+    .await;
+    let out = search(
+        &server,
+        json!({"owner": "a", "repo": "b", "keywords": ["#endif"], "path": "include/big.h"}),
+    )
+    .await;
+    let data = &out.data;
+    assert_ne!(out.status, Some("empty"), "no absence is claimed: {data}");
+    assert_eq!(data["isPartial"], true, "{data}");
+    assert!(
+        data["partialReasons"].to_string().contains("fileTooLarge"),
+        "{data}"
+    );
+    assert_eq!(data["coverage"]["state"], "partial", "{data}");
+    let reason = data["coverage"]["reason"].as_str().unwrap_or_default();
+    for fact in [
+        "include/big.h",
+        &body.len().to_string(),
+        &bound.to_string(),
+        "none of it was scanned",
+    ] {
+        assert!(reason.contains(fact), "{fact} in {reason}");
+    }
+    let read = data
+        .pointer("/next/readHits")
+        .unwrap_or_else(|| panic!("a read that checks the file: {data}"));
+    assert_eq!(read["tool"], "ghGetFileContent", "{read}");
+    let row = &read["input"]["queries"][0];
+    assert_eq!(row["path"], "include/big.h", "{read}");
+    assert_eq!(row["ref"], TREE_SHA, "{read}");
+    assert_eq!(row["matchString"], json!(["#endif"]), "{read}");
+}
+
+#[tokio::test]
+async fn pinned_probe_serves_the_hit_without_fetching_the_file_twice() {
+    for fields in [json!(["matches"]), json!(["path"])] {
+        let server = MockServer::builder().start().await;
+        no_code_search(&server).await;
+        mount_ref(&server, "HEAD").await;
+        mount_read(&server, "src/lib.rs", "fn run() {}\n").await;
+        let out = search(
+            &server,
+            json!({"owner":"a","repo":"b","keywords":["run"],
+            "path":"src/lib.rs","ref":TREE_SHA,"fields":fields}),
+        )
+        .await;
+        let row = &out.data["files"][0];
+        assert_eq!(row["commitSha"], TREE_SHA, "{}", out.data);
+        if fields[0] == "matches" {
+            assert_eq!(
+                listing(row),
+                json!([octocode_runtime_base::response::numbered::fixture_rows(
+                    "1\tfn run() {}"
+                )])
+            );
+        }
+        let calls = server.received_requests().await.expect("requests");
+        assert!(
+            !calls
+                .iter()
+                .any(|call| call.url.path().ends_with("/commits/HEAD")),
+            "{calls:?}"
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| call.url.path().contains("/contents/"))
+                .count(),
+            1,
+            "{fields}: {calls:?}"
+        );
+    }
 }

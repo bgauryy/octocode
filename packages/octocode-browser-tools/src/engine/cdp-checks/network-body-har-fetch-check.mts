@@ -1,9 +1,20 @@
 import { writeFileSync } from 'fs';
 import { join } from 'path';
 import type { Session } from '../cdp-connection.mjs';
-import { errorMessage } from '../error-message.mjs';
-import { observeTargetEvents } from '../target-events.mjs';
+import { closedAt, errorMessage } from '../error-message.mjs';
+import { observeTargetEvents, within } from '../target-events.mjs';
+import {
+  captureBound,
+  captureGaps,
+  captureSetup,
+  capturedFailure,
+  noGaps,
+  printCaptureGaps,
+  stopCapture,
+  windowSettled,
+} from './live-har-wait.mjs';
 import { captureSubscriptions } from './capture-subscriptions.mjs';
+import { requestSessions } from './request-sessions.mjs';
 
 /** One request seen through CDP Network events. */
 type BodyRecord = {
@@ -110,54 +121,70 @@ function harEntry(record: BodyRecord, captured: Partial<CapturedBody>) {
   };
 }
 
-/** The hermetic fixture: answers the fixture API request and lets every other request through. */
+/**
+ * The hermetic fixture: answers the fixture API request and lets every other request through. A
+ * reply the capture's session ended (its bound, or the closed connection) is not an error of its
+ * own: the capture names it.
+ */
 function fulfillFixture(cdp: Session, on: Session['on']) {
-  on('Fetch.requestPaused', async ({ requestId, request }) => {
-    if (request.url.includes('/api/data')) {
-      await cdp.send('Fetch.fulfillRequest', {
-        requestId,
-        responseCode: 200,
-        responsePhrase: 'OK',
-        responseHeaders: [
-          { name: 'content-type', value: 'application/json' },
-          { name: 'access-control-allow-origin', value: '*' },
-        ],
-        body: Buffer.from(BODY).toString('base64'),
-      });
-    } else {
-      await cdp.send('Fetch.continueRequest', { requestId });
-    }
-  });
+  on('Fetch.requestPaused', ({ requestId, request }) =>
+    (request.url.includes('/api/data')
+      ? cdp.send('Fetch.fulfillRequest', {
+          requestId,
+          responseCode: 200,
+          responsePhrase: 'OK',
+          responseHeaders: [
+            { name: 'content-type', value: 'application/json' },
+            { name: 'access-control-allow-origin', value: '*' },
+          ],
+          body: Buffer.from(BODY).toString('base64'),
+        })
+      : cdp.send('Fetch.continueRequest', { requestId })
+    ).catch((error: unknown) => {
+      if (!capturedFailure(error)) throw error;
+    })
+  );
 }
 
 export async function run(cdp: Session) {
+  const waitMs = LIVE_URL ? WAIT_MS : 1500;
+  // Chrome's answers beyond the window (setup, bodies, worker audits, cleanup) wait no later than this.
+  const boundMs = captureBound('BODY_TIMEOUT_MS');
+  const deadline = Date.now() + waitMs + boundMs;
+  // A setup call unanswered at the bound spends it: the rest is not sent and the window skipped.
+  const setup = captureSetup(cdp, deadline);
+  let ran = false;
+  /** Records whose body read is still unanswered. */
+  const reading = new Set<BodyRecord>();
   const records = new Map<string, BodyRecord>();
-  const requestKey = (requestId: string, meta: { sessionId?: string }) =>
-    JSON.stringify([meta.sessionId || null, requestId]);
+  const sessions = requestSessions();
   const redirects: BodyRecord[] = [];
   // CDP reuses requestId across redirect hops. The record object identifies
-  // one hop, including same-URL redirects, while sessions retain separate records.
+  // one hop, including same-URL redirects; a request continued on another
+  // session (a worker's script) stays on its announcing session's record.
   const bodies = new Map<BodyRecord, CapturedBody>();
   const pending: Promise<void>[] = [];
   const subscriptions = captureSubscriptions(cdp);
   const on = subscriptions.on;
   let targetEvents: Awaited<ReturnType<typeof observeTargetEvents>> | undefined;
+  let gaps = noGaps();
   try {
-    if (!LIVE_URL) fulfillFixture(cdp, on);
+    if (!LIVE_URL) fulfillFixture(setup.session('fixture'), on);
     on(
       'Network.requestWillBeSent',
       (
         { requestId, request, type, frameId, redirectResponse },
         meta: { sessionId?: string } = {}
       ) => {
-        const prior = records.get(requestKey(requestId, meta));
+        const key = sessions.announce(requestId, meta.sessionId);
+        const prior = records.get(key);
         if (prior && redirectResponse) {
           prior.status = redirectResponse.status;
           prior.end = Date.now();
           prior.complete = true;
           redirects.push(prior);
         }
-        records.set(requestKey(requestId, meta), {
+        records.set(key, {
           requestId,
           frameId,
           sessionId: meta.sessionId,
@@ -170,7 +197,7 @@ export async function run(cdp: Session) {
       }
     );
     on('Network.responseReceived', ({ requestId, response }, meta = {}) => {
-      const record = records.get(requestKey(requestId, meta));
+      const record = records.get(sessions.keyOf(requestId, meta.sessionId));
       if (!record) return;
       record.status = response.status;
       record.statusText = response.statusText;
@@ -180,19 +207,23 @@ export async function run(cdp: Session) {
     });
     // Bodies are complete only after loadingFinished.
     on('Network.loadingFinished', ({ requestId }, meta = {}) => {
-      const record = records.get(requestKey(requestId, meta));
+      const record = records.get(sessions.keyOf(requestId, meta.sessionId));
       if (record) {
         record.end = Date.now();
         record.complete = true;
       }
       if (!record?.status || !wanted(record)) return;
+      // The body is held by the session that finished loading it.
+      const bodySession = meta.sessionId;
+      reading.add(record);
       pending.push(
-        cdp
-          .send('Network.getResponseBody', { requestId }, record.sessionId)
+        setup
+          .session('bodies')
+          .send('Network.getResponseBody', { requestId }, bodySession)
           .then(body => {
             bodies.set(record, {
               requestId,
-              sessionId: record.sessionId,
+              sessionId: bodySession,
               url: record.url,
               status: record.status,
               mimeType: record.mimeType,
@@ -204,47 +235,90 @@ export async function run(cdp: Session) {
             );
           })
           .catch((error: unknown) => {
-            const message = errorMessage(error);
+            // A body the closed connection could not read says so on its entry; the closure
+            // itself is named once, by the capture's session.
+            const closed = closedAt(error) !== undefined;
+            const message = closed
+              ? 'the connection closed before its body was read'
+              : errorMessage(error);
             bodies.set(record, {
               requestId,
-              sessionId: record.sessionId,
+              sessionId: bodySession,
               url: record.url,
               error: message,
             });
-            console.log(`[NETWORK_BODY_ERROR] ${record.url} ${message}`);
+            // A read the bound ended is named by the capture's session (see unanswered).
+            if (!capturedFailure(error))
+              console.log(`[NETWORK_BODY_ERROR] ${record.url} ${message}`);
           })
+          .finally(() => reading.delete(record))
       );
     });
 
     on('Network.loadingFailed', ({ requestId, errorText }, meta = {}) => {
-      const record = records.get(requestKey(requestId, meta));
+      const record = records.get(sessions.keyOf(requestId, meta.sessionId));
       if (record) {
         record.end = Date.now();
         record.complete = true;
         record.errorText = errorText;
       }
     });
-    await cdp.send('Runtime.enable');
-    await cdp.send('Network.enable');
-    await cdp.send('Page.enable');
+    await setup.send('Runtime.enable');
+    await setup.send('Network.enable');
+    await setup.send('Page.enable');
     if (!LIVE_URL)
-      await cdp.send('Fetch.enable', {
+      await setup.send('Fetch.enable', {
         patterns: [
           { urlPattern: '*example.test/api/data*', requestStage: 'Request' },
         ],
       });
-    targetEvents = await observeTargetEvents(cdp);
+    if (!setup.spent()) {
+      targetEvents = await observeTargetEvents(
+        cdp,
+        ['Network'],
+        undefined,
+        setup.bound
+      );
+      setup.adopt(targetEvents.unanswered());
+    }
     const html = `<script>fetch('${API_URL}').then(r=>r.json()).then(j=>document.body.textContent=JSON.stringify(j)).catch(e=>document.body.textContent=e.message)</script>`;
-    await cdp.send('Page.navigate', {
-      url: LIVE_URL || `data:text/html,${encodeURIComponent(html)}`,
-    });
-    await new Promise(r => setTimeout(r, LIVE_URL ? WAIT_MS : 1500));
+    const navigation = await setup.send<{ errorText?: string }>(
+      'Page.navigate',
+      { url: LIVE_URL || `data:text/html,${encodeURIComponent(html)}` }
+    );
+    if (navigation?.errorText)
+      console.log(
+        `[FINDING] NETWORK_BODY_NAVIGATION_FAILED ${JSON.stringify({ errorText: navigation.errorText })}`
+      );
+    if (!setup.spent()) {
+      setup.begin('window');
+      await new Promise(r => setTimeout(r, waitMs));
+      ran = true;
+    }
   } finally {
+    setup.begin('stop');
     try {
-      await targetEvents?.stop();
+      // Shared workers are checked against their own resource timing while still attached.
+      if (targetEvents)
+        gaps = await captureGaps(targetEvents, sessionId =>
+          [...redirects, ...records.values()]
+            .filter(record => record.sessionId === sessionId)
+            .map(record => record.url)
+        );
+      if (targetEvents) gaps = await stopCapture(targetEvents, gaps);
     } finally {
       subscriptions.dispose();
-      await Promise.allSettled(pending);
+      // A body still unread at the bound is named on its entry, not waited for.
+      await within(deadline, Promise.allSettled(pending));
+      for (const record of reading)
+        bodies.set(record, {
+          requestId: record.requestId,
+          sessionId: record.sessionId,
+          url: record.url,
+          error:
+            'Network.getResponseBody had no answer when the capture reached its bound',
+        });
+      gaps = setup.gaps(gaps);
     }
   }
   const entries = [...redirects, ...records.values()].map(r =>
@@ -252,8 +326,13 @@ export async function run(cdp: Session) {
   );
   const har = {
     coverage: {
-      targetEvents: targetEvents.coverage(),
+      boundMs,
+      // The window ran in full on an open connection, every related source was observed and
+      // setup was answered.
+      settled: windowSettled(ran, gaps),
+      targetEvents: targetEvents?.coverage() ?? null,
       pending: entries.filter(e => e._pending).length,
+      ...gaps,
     },
     log: {
       version: '1.2',
@@ -271,7 +350,10 @@ export async function run(cdp: Session) {
       mode: 0o600,
     }
   );
-  console.log(`[METRIC] HAR entries=${entries.length} bodies=${bodies.size}`);
+  console.log(
+    `[METRIC] HAR entries=${entries.length} bodies=${bodies.size}${gaps.sharedWorkersNotCaptured.length ? ` sharedWorkersNotCaptured=${gaps.sharedWorkersNotCaptured.length}` : ''}${gaps.unobserved.length ? ` unobserved=${gaps.unobserved.length}` : ''}${gaps.unanswered.length ? ` unanswered=${gaps.unanswered.length}` : ''}`
+  );
+  printCaptureGaps(gaps);
   console.log(`[ARTIFACT] HAR ${harPath}`);
   console.log(`[ARTIFACT] NETWORK_BODIES ${bodiesPath}`);
 }

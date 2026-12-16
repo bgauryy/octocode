@@ -20,11 +20,11 @@ fn recursive_and_same_file_calls_remain_visible_without_reexpanding_seeds() {
                 actual.sort();
                 assert_eq!(actual, expected, "{operation} {target}: {}", answer.value);
                 assert!(
-                    answer.value["rows"]
-                        .as_array()
-                        .unwrap()
+                    crate::ast_graph::test_support::stated_rows(&answer.value)
                         .iter()
-                        .all(|row| row["depth"] == 1)
+                        .all(|row| row["depth"] == 1),
+                    "{}",
+                    answer.value
                 );
             }
         }

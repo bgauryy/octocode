@@ -2,11 +2,11 @@
 //! the largest rows list a run of their hits, state `matchCount`, and their
 //! `readHits` read lists the rest, so every row of the page is shown.
 use super::*;
-use octocode_runtime_base::response::numbered::SEPARATOR;
+use octocode_runtime_base::response::numbered::numbered_row;
 use octocode_runtime_base::response::read_share::published_chars;
 
 /// `a/b`'s search of `files` (each `(name, body)`) at [`SHA`].
-async fn mount_files(server: &MockServer, files: &[(&str, String)]) {
+pub(super) async fn mount_files(server: &MockServer, files: &[(&str, String)]) {
     let items = files
         .iter()
         .map(|(name, _)| {
@@ -39,7 +39,7 @@ async fn mount_files(server: &MockServer, files: &[(&str, String)]) {
     }
 }
 
-fn row<'a>(data: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
+pub(super) fn row<'a>(data: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
     data["files"]
         .as_array()
         .and_then(|rows| rows.iter().find(|row| row["path"] == format!("src/{name}")))
@@ -50,8 +50,8 @@ fn row<'a>(data: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
 fn line(entry: &serde_json::Value) -> u64 {
     entry
         .as_str()
-        .and_then(|entry| entry.split_once(SEPARATOR))
-        .and_then(|(number, _)| number.parse().ok())
+        .and_then(numbered_row)
+        .map(|row| row.line)
         .expect("a numbered entry")
 }
 
@@ -105,12 +105,16 @@ async fn the_largest_row_lists_a_run_and_reads_the_rest() {
             row(&whole.data, name)["matches"],
             "{name}"
         );
-        assert!(small.get("matchCount").is_none(), "{name}: listed whole");
+        assert!(small.get("matchedLines").is_none(), "{name}: listed whole");
     }
     let busy = row(data, "busy.rs");
     let listed = busy["matches"].as_array().expect("a run of hits");
     assert!(!listed.is_empty() && listed.len() < 120, "{busy}");
-    assert_eq!(busy["matchCount"], hits, "{busy}");
+    assert_eq!(
+        u64::try_from(super::cut_reads::hit_count(busy)).ok(),
+        Some(hits),
+        "{busy}"
+    );
     let read = &data["next"]["readHits"];
     let input = &read["input"]["queries"][0];
     assert_eq!(read["tool"], "ghGetFileContent", "{read}");
@@ -349,4 +353,152 @@ async fn a_cut_markdown_row_lists_the_largest_run_that_fits() {
         "the row lists {listed} of {all} hits and leaves {} of {window} chars unused",
         window - chars
     );
+}
+
+/// File text as served: the scan the reads share, cloned per read.
+#[derive(Clone)]
+pub(super) struct Plain;
+
+impl octocode_runtime_base::security::scan::ContentScan for Plain {
+    fn sanitize(
+        &self,
+        text: &str,
+        _: &std::path::Path,
+    ) -> Result<(String, Vec<String>), (octocode_contract_types::ErrorCode, String)> {
+        Ok((text.to_owned(), Vec::new()))
+    }
+}
+
+/// Each numbered hit line `entries` (a row's `matches`) states that
+/// holds `needle`, by line number.
+fn hit_lines(entries: impl Iterator<Item = String>, needle: &str) -> Vec<(u64, String)> {
+    entries
+        .flat_map(|entry| {
+            entry
+                .lines()
+                .filter_map(numbered_row)
+                .filter(|row| row.text.contains(needle))
+                .map(|row| (row.line, row.text.to_owned()))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// A row cut at a small page loses no hit: the lines it lists plus every
+/// `readHits` read it offers (walked through ghGetFileContent at the same
+/// page, each read's own pages to their end) are exactly the hit lines the
+/// row at the default page lists, each once
+/// (docs/TOOL_DATA_CONTRACT.md#executable-continuations).
+#[tokio::test]
+async fn a_small_page_row_and_its_reads_rebuild_the_default_row_hits_once() {
+    let hits = 70_u64;
+    let busy = (1..=hits)
+        .map(|n| format!("ssize_t write_{n}(struct file *f, const char *buf); /* needle */\n"))
+        .collect::<String>();
+    let files = [("read_write.c", busy)];
+    let server = MockServer::builder().start().await;
+    mount_files(&server, &files).await;
+    let provider = one_shot_provider(&server);
+    let query: GhSearchCodeQuery =
+        serde_json::from_value(json!({"owner":"a","repo":"b","keywords":["needle"]}))
+            .expect("query");
+    let context = default_context();
+    let withholds = &octocode_runtime_base::policy::discovery::is_sensitive_repository_file;
+    let page = |window: usize| {
+        super::super::run(
+            &provider,
+            &query,
+            Ok(&context),
+            &Passthrough,
+            withholds,
+            Some(window),
+        )
+    };
+    let listed = |data: &serde_json::Value| {
+        data["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|row| row["matches"].as_array().cloned().unwrap_or_default())
+            .filter_map(|entry| entry.as_str().map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    let default_page = octocode_runtime_base::execution::RuntimeLimits::DEFAULT.auto_page_chars;
+    let whole = page(default_page).await.expect("default page").data;
+    assert!(
+        whole["next"].get("readHits").is_none(),
+        "the default page lists the row whole: {whole}"
+    );
+    let expected = hit_lines(listed(&whole).into_iter(), "needle");
+    assert_eq!(expected.len() as u64, hits, "{whole}");
+    for small in [2, 4].map(|part| default_page / part) {
+        let data = page(small).await.expect("small page").data;
+        let mut rebuilt = hit_lines(listed(&data).into_iter(), "needle");
+        let reads = data["next"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(name, _)| name.starts_with("readHits"))
+            .map(|(_, call)| call["input"].clone())
+            .collect::<Vec<_>>();
+        assert!(
+            !reads.is_empty(),
+            "a {small}-char page cuts the row: {data}"
+        );
+        for input in reads {
+            let mut read: octocode_contract_types::GhGetFileContentQuery =
+                serde_json::from_value(input["queries"][0].clone()).expect("a read query");
+            for pages in 1.. {
+                assert!(pages <= 50, "the read ends");
+                let out = crate::gh_get_file_content::run(
+                    &provider,
+                    &read,
+                    Ok(&context),
+                    Some(small),
+                    crate::gh_get_file_content::Shaping {
+                        security: Plain,
+                        context: octocode_runtime_base::execution::ExecutionContext {
+                            cancellation: octocode_io::cancellation::Cancellation::new(),
+                            deadline: None,
+                            response_window: None,
+                            github_credential: None,
+                        },
+                    },
+                    withholds,
+                )
+                .await
+                .expect("the read runs")
+                .expect("not withheld")
+                .data;
+                // A read's lines in order, numbered by the source ranges it
+                // states.
+                let numbers = out["sourceLineRanges"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|range| {
+                        let line = range["line"].as_u64().expect("range line");
+                        line..=range["endLine"].as_u64().unwrap_or(line)
+                    });
+                let text = out["content"].as_str().unwrap_or_default();
+                rebuilt.extend(
+                    numbers
+                        .zip(text.lines())
+                        .filter(|(_, line)| line.contains("needle"))
+                        .map(|(number, line)| (number, line.to_owned())),
+                );
+                let Some(next) = out.pointer("/next/nextPage/input") else {
+                    break;
+                };
+                let saved = octocode_runtime_base::contracts::validate_saved(
+                    "ghGetFileContent",
+                    next.clone(),
+                )
+                .expect("an executable page");
+                read = serde_json::from_value(saved["queries"][0].clone()).expect("next page");
+            }
+        }
+        rebuilt.sort();
+        assert_eq!(rebuilt, expected, "{small}: every hit line, once");
+    }
 }

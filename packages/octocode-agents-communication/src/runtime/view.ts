@@ -56,6 +56,14 @@ function decodeQuery(value: string): string {
   return decodeUtf8(Uint8Array.from(bytes));
 }
 
+/** URI component decoding without `+` -> space conversion, so standard base64 cursors keep literal `+`. */
+function decodeUri(value: string): string {
+  if (/%(?![0-9A-Fa-f]{2})/.test(value)) throw new ValidationError('Invalid percent encoding');
+  const bytes: number[] = [];
+  for (const [, hex, character] of value.matchAll(/%([0-9A-Fa-f]{2})|([^%])/gsu)) bytes.push(...(hex ? [Number.parseInt(hex, 16)] : Buffer.from(character!)));
+  return decodeUtf8(Uint8Array.from(bytes));
+}
+
 function api(store: StoreHost, route: string): viewData.ViewSummary | viewData.ViewPage {
   if (route === 'api/summary') return viewData.summary(store);
   const separator = route.indexOf('?');
@@ -70,8 +78,8 @@ function api(store: StoreHost, route: string): viewData.ViewSummary | viewData.V
     if (equals < 0) throw new ValidationError('Invalid query');
     const key = part.slice(0, equals);
     const value = part.slice(equals + 1);
-    if (key === 'after' && after === null) after = value;
-    else if (key === 'agent' && agent === null) agent = value;
+    if (key === 'after' && after === null) after = decodeUri(value);
+    else if (key === 'agent' && agent === null) agent = decodeQuery(value);
     else if ((key === 'q' || key === 'conversation' || key === 'status') && !(key in filters)) filters[key] = decodeQuery(value);
     else throw new ValidationError('Unknown or duplicate filter');
   }

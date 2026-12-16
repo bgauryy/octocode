@@ -73,3 +73,56 @@ async fn a_saved_answer_is_probed_to_decide_and_loaded_only_to_serve() {
     assert_eq!(requests(&server).await.len(), 1, "served unasked");
     assert!(store.loads.load(Ordering::SeqCst) > loads, "serving loads");
 }
+
+#[tokio::test]
+async fn filtered_count_probe_reuses_only_the_matching_one_row_read() {
+    let server = MockServer::start().await;
+    Mock::given(path("/api/v3/repos/a/b/commits"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("cache-control", "max-age=60")
+                .set_body_json(serde_json::json!([{"sha":"abc"}])),
+        )
+        .mount(&server)
+        .await;
+    let (transport, _, _) = keeping(&server);
+    let mut list = CommitListRequest {
+        owner: "a".into(),
+        repo: "b".into(),
+        branch: Some("topic/one".into()),
+        path: Some("src/lib.rs".into()),
+        author: None,
+        since: None,
+        until: None,
+        page: 1,
+        per_page: 1,
+    };
+    transport
+        .list_commits_by_committer(&list, None, &request("t"))
+        .await
+        .unwrap();
+    list.per_page = 20;
+    let probe = |list: &CommitListRequest| transport.commit_list_spec(list, None).unwrap().url;
+    assert_eq!(
+        transport
+            .list_size(&probe(&list), &request("t"), "commits")
+            .await
+            .unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        requests(&server).await.len(),
+        1,
+        "fresh one-row read supplies count"
+    );
+    list.path = Some("src/main.rs".into());
+    transport
+        .list_size(&probe(&list), &request("t"), "commits")
+        .await
+        .unwrap();
+    transport
+        .list_size(&probe(&list), &request("other"), "commits")
+        .await
+        .unwrap();
+    assert_eq!(requests(&server).await.len(), 3);
+}

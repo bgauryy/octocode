@@ -6,10 +6,9 @@
 use std::path::{Path, PathBuf};
 
 /// Files of the generated tool contract, relative to its `contract/` directory.
-pub(super) const CONTRACT_FILES: [&str; 6] = [
+pub(super) const CONTRACT_FILES: [&str; 5] = [
     "tool-contract.json",
     "contract-fixtures.json",
-    "provenance.json",
     "tool_types.rs",
     "tool_types_base.rs",
     "cli-presentation.json",

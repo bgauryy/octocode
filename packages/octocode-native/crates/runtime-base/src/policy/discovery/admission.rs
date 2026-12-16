@@ -71,7 +71,7 @@ pub struct WalkRules<'r> {
 }
 
 /// The one admission of a local walk (`localSearch`, `structureSearch`,
-/// `astSearch` symbols and match): the cached path-policy decision
+/// `structureSearch` symbols and match): the cached path-policy decision
 /// ([`DiscoveryWalk`]), links never followed, the rooted default prune with
 /// include lifting ([`crate::policy::prune::rooted_under`]), the generated-file excludes,
 /// and one skip ledger ([`WalkSkips`]) of what it left out. A tool supplies

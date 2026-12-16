@@ -3,7 +3,6 @@
 //! path exactly once, and no page drops a key path to stay in its window.
 
 use crate::support::{self, Workspace};
-use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
 
 /// Hits per fixture file: enough that a tiny window cuts the file many times.
@@ -36,6 +35,7 @@ fn page_rows(output: &Value) -> Vec<String> {
         "a page dropped key paths to keep its size: {output}"
     );
     let mut rows = Vec::new();
+    let output = &crate::support::hit_objects(output);
     let files = output["results"]
         .as_array()
         .into_iter()
@@ -47,9 +47,9 @@ fn page_rows(output: &Value) -> Vec<String> {
         for hit in file["matches"].as_array().into_iter().flatten() {
             rows.push(format!("{path}:{}", hit["line"]));
         }
-        for key in file["matchKeys"].as_array().into_iter().flatten() {
-            let key_path = key["keyPath"].as_str().expect("keyPath");
-            rows.push(format!("{path}:{}={key_path}", key["line"]));
+        for (line, key_path) in file["matchKeys"].as_object().into_iter().flatten() {
+            let key_path = key_path.as_str().expect("keyPath");
+            rows.push(format!("{path}:{line}={key_path}"));
         }
     }
     rows
@@ -77,8 +77,8 @@ async fn assert_key_paths_reachable_exactly_once(windows: &[usize]) {
     expected.sort();
     let runtime = workspace.runtime(&[]);
     for window in windows {
-        let seed = json!({"queries":[{"path":".","matchString":["needle"],"include":["*.json"],
-            "sort":{"by":"path","order":"asc"}}],"responseChars":window});
+        let seed = json!({"queries":[{"rgCommand":"rg -i --sort path -g '*.json' needle"}],
+            "responseChars":window});
         let walk = support::walk(&runtime, "localSearch", support::envelope(seed), page_rows).await;
         assert!(walk.queries.len() > 1, "window {window} must page");
         // Sorted rows, not a set: a row served twice differs from the fixture.
@@ -119,11 +119,7 @@ async fn key_paths_read_plainly_and_a_secret_shaped_name_in_one_is_hidden() {
     let manifest = support::run(
         &runtime,
         "localSearch",
-        json_fixture(
-            r#"{
-                "queries": [{"path": "Cargo.toml", "matchString": ["serde"]}]
-            }"#,
-        ),
+        json!({"queries": [{"rgCommand": "rg -i serde Cargo.toml"}]}),
     )
     .await;
     let rows = page_rows(&manifest.structured_content.clone().into_value());
@@ -139,11 +135,7 @@ async fn key_paths_read_plainly_and_a_secret_shaped_name_in_one_is_hidden() {
     let tokens = support::run(
         &runtime,
         "localSearch",
-        json_fixture(
-            r#"{
-                "queries": [{"path": "tokens.json", "matchString": ["needle"]}]
-            }"#,
-        ),
+        json!({"queries": [{"rgCommand": "rg -i needle tokens.json"}]}),
     )
     .await;
     let shown = tokens.structured_content.to_string();

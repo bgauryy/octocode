@@ -14,7 +14,8 @@
 //!
 //! The same scanner keeps each crate's top-level modules layered
 //! ([`LAYERS`] for this crate, [`BASE_LAYERS`] for `octocode-runtime-base`,
-//! [`ENGINE_LAYERS`] for `octocode-engine`): production code of a module never
+//! [`ENGINE_LAYERS`] for `octocode-engine`, [`SYNTAX_LAYERS`] for
+//! `octocode-syntax`): production code of a module never
 //! names a module of a higher layer, so the lower layers stay separable from
 //! the ones that drive them.
 
@@ -32,8 +33,8 @@ const LAYERS: &[&[&str]] = &[&["build_identity"], &["runtime"]];
 
 /// `octocode-runtime-base`'s top-level modules, lowest layer first: the
 /// identifiers and numbers, the contracts, policy, configuration and security,
-/// the request kernel (`execution`), response shaping, retained work and the
-/// providers.
+/// the request kernel (`execution`), response shaping and retained work. The
+/// providers are a crate of their own above it (`octocode-providers`).
 const BASE_LAYERS: &[&[&str]] = &[
     &[
         "civil_date",
@@ -50,14 +51,13 @@ const BASE_LAYERS: &[&[&str]] = &[
     &["execution"],
     &["response"],
     &["cache"],
-    &["providers"],
 ];
 
 /// `octocode-engine`'s top-level modules, lowest layer first: shared
-/// vocabulary and text below the DTOs (`types`), the DTOs below the parse and
-/// graph-fact engines, the parses below the compact view (`minify`), those below redaction, redaction below the text search
-/// that judges a long line while it holds it, and all of them below the
-/// language-server pool, structural matching and fact scans that compose them.
+/// vocabulary and text below the DTOs (`types`), the DTOs below the graph-fact
+/// model and the processes, and all of them below the text search. Redaction is
+/// its own crate (`octocode-security`), below this one; the parse engines are
+/// `octocode-syntax`, above it ([`SYNTAX_LAYERS`]).
 const ENGINE_LAYERS: &[&[&str]] = &[
     &[
         "contain",
@@ -76,12 +76,19 @@ const ENGINE_LAYERS: &[&[&str]] = &[
     &["text"],
     &["error", "graph"],
     &["process", "types"],
+    &["search"],
+];
+
+/// `octocode-syntax`'s top-level modules, lowest layer first: which grammar
+/// parses a source below the parses (`signatures`), the parses below the
+/// compact view (`minify`), and both below the structural matching and fact
+/// scans that compose them.
+const SYNTAX_LAYERS: &[&[&str]] = &[
+    &["grammar"],
     &["signatures"],
     // Compact views read comments and strings from the grammars' parses.
     &["minify"],
-    &["security"],
-    &["search"],
-    &["fact_scan", "lsp", "structural"],
+    &["fact_scan", "structural"],
 ];
 
 /// Whether `path` is mounted only for tests: it, or a module above it, is
@@ -222,7 +229,7 @@ const UPWARD: &str = "a module imports a higher layer; move the shared piece dow
 
 /// Production code never imports a higher layer: `id` and `num` below the
 /// contracts, the request kernel (`execution`) below response shaping, and
-/// response below providers (`octocode-runtime-base`); the build identity
+/// response below retained work (`octocode-runtime-base`); the build identity
 /// below the runtime engine that drives the tools.
 #[test]
 fn top_level_modules_import_only_lower_layers() {
@@ -239,12 +246,13 @@ fn top_level_modules_import_only_lower_layers() {
     );
 }
 
-/// The engine's modules form no cycle: each imports only its own and lower
-/// layers of [`ENGINE_LAYERS`].
+/// The engine's and the parse engines' modules form no cycle: each imports
+/// only its own and lower layers of [`ENGINE_LAYERS`] and [`SYNTAX_LAYERS`].
 #[test]
 fn engine_modules_import_only_lower_layers() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine/src");
-    let violations = upward_imports(&src, ENGINE_LAYERS);
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut violations = upward_imports(&crates.join("engine/src"), ENGINE_LAYERS);
+    violations.extend(upward_imports(&crates.join("syntax/src"), SYNTAX_LAYERS));
     assert!(
         violations.is_empty(),
         "{UPWARD}:\n  {}",

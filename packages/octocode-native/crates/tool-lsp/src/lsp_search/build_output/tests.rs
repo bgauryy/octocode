@@ -2,6 +2,8 @@
 //! emits `dist/**.d.ts` from `src`, and a host that imports it by name.
 use super::*;
 use octocode_runtime_base::policy::path::{PathPolicy, PathPolicyConfig};
+use octocode_tools_shared::import_resolution::aliases::config::parse_jsonc;
+use std::path::{Path, PathBuf};
 
 fn policy(root: &Path) -> PathPolicy {
     PathPolicy::new(PathPolicyConfig {
@@ -126,7 +128,7 @@ fn a_config_without_out_dir_emits_nothing_to_map() {
 #[test]
 fn jsonc_comments_and_trailing_commas_are_dropped_but_strings_kept() {
     let text = "{ \"a\": \"//not a comment\", /* x */ \"b\": [1, 2,], // tail\n }";
-    let value: Value = serde_json::from_str(&strip_jsonc(text)).expect("json");
+    let value = parse_jsonc(text).expect("json");
     assert_eq!(value["a"], "//not a comment");
     assert_eq!(value["b"], serde_json::json!([1, 2]));
 }
@@ -163,6 +165,60 @@ fn a_named_emit_config_beside_tsconfig_names_the_output() {
     );
     let paths = policy(root);
     let output = BuildOutput::containing(&emitted, &paths).expect("output");
+    assert_eq!(output.source_of(&emitted), Some(source.clone()));
+    assert_eq!(BuildOutput::of_source(&source, &paths), Some(output));
+}
+
+#[test]
+fn deep_extends_chains_and_cycles_resolve_without_fixed_depth_caps() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(
+        root,
+        "tsconfig.0.json",
+        r#"{"compilerOptions":{"outDir":"${configDir}/dist","rootDir":"${configDir}/src"}}"#,
+    );
+    for step in 1..=12 {
+        write(
+            root,
+            &format!("tsconfig.{step}.json"),
+            &format!(r#"{{"extends":"./tsconfig.{}"}}"#, step - 1),
+        );
+    }
+    write(root, "pkg/package.json", r#"{"name":"deep"}"#);
+    write(
+        root,
+        "pkg/tsconfig.json",
+        r#"{"extends":["../tsconfig.12.json","./tsconfig.cycle-a.json"]}"#,
+    );
+    write(
+        root,
+        "pkg/tsconfig.cycle-a.json",
+        r#"{"extends":"./tsconfig.cycle-b.json"}"#,
+    );
+    write(
+        root,
+        "pkg/tsconfig.cycle-b.json",
+        r#"{"extends":"./tsconfig.cycle-a.json"}"#,
+    );
+    let mut deep_rel = String::from("pkg/src");
+    let mut deep_dist = String::from("pkg/dist");
+    for level in 0..20 {
+        deep_rel.push_str(&format!("/d{level}"));
+        deep_dist.push_str(&format!("/d{level}"));
+    }
+    let source = write(
+        root,
+        &format!("{deep_rel}/leaf.ts"),
+        "export const x = 1;\n",
+    );
+    let emitted = write(
+        root,
+        &format!("{deep_dist}/leaf.d.ts"),
+        "export declare const x: number;\n",
+    );
+    let paths = policy(root);
+    let output = BuildOutput::containing(&emitted, &paths).expect("deep output");
     assert_eq!(output.source_of(&emitted), Some(source.clone()));
     assert_eq!(BuildOutput::of_source(&source, &paths), Some(output));
 }

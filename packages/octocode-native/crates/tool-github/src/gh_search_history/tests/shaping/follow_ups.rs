@@ -37,6 +37,7 @@ fn a_capped_search_omits_unchanged_narrowing_and_keeps_its_page_walk() {
             listed: false,
             has_more: false,
             list_total: None,
+            end_cursor: None,
         };
         let paging = super::shape::Paging::new(&page, at, 1);
         super::shape::shape(&query, page, &paging, String::new())
@@ -168,6 +169,7 @@ fn an_empty_search_hints_only_what_its_premise_holds() {
             listed: false,
             has_more: false,
             list_total: None,
+            end_cursor: None,
         };
         let paging = super::shape::Paging::new(&page, 1, 10);
         let value = super::shape::shape(&query, page, &paging, String::new());
@@ -205,4 +207,31 @@ fn an_empty_search_hints_only_what_its_premise_holds() {
         ),
         [super::leads::DROP_ONE_FILTER, super::leads::TERMS_ANDED]
     );
+}
+
+#[test]
+fn uncertain_evidence_never_promises_an_unavailable_rename_lead() {
+    let q = search(&parse(
+        r#"{"operation":"commit","owner":"o","repo":"r","path":"new","page":2}"#,
+    ))
+    .expect("search");
+    for parent in [None, Some("a".repeat(40))] {
+        let mut result = json!({});
+        let rename = fetch::RenameEnd {
+            commit: "b".repeat(40),
+            previous_path: "old".into(),
+            parent: parent.clone(),
+        };
+        leads::disclose_rename(&q, &mut result, &rename);
+        let warning = result["warnings"][0].as_str().expect("rename");
+        assert!(warning.contains("old"));
+        let related = result.pointer("/calls/olderPath/input/queries/0");
+        assert_eq!(warning.contains("related search"), related.is_some());
+        assert_eq!(related.is_some(), parent.is_some());
+        if let Some(row) = related {
+            assert_eq!(row["ref"].as_str(), parent.as_deref());
+            assert_eq!(row["path"], "old");
+            assert!(row.get("page").is_none());
+        }
+    }
 }

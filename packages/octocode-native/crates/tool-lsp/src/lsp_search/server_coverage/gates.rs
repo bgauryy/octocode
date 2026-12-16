@@ -184,14 +184,14 @@ pub(super) fn gated_files_mentioning(
         #[cfg(test)]
         GATE_READS.with(|reads| reads.set(reads.get() + 1));
         let path = Path::new(file);
-        // Only a file past the read cap leaves the check incomplete.
+        // Only a file past the shared LSP read cap leaves the check incomplete.
         let text = path
             .metadata()
-            .is_ok_and(|meta| meta.len() <= MAX_FILE_BYTES)
+            .is_ok_and(|meta| meta.len() <= octocode_lsp::MAX_LSP_SOURCE_BYTES)
             .then(|| {
                 octocode_tools_shared::source::read_bounded(
                     path,
-                    octocode_engine::num::saturating_usize(MAX_FILE_BYTES),
+                    octocode_engine::num::saturating_usize(octocode_lsp::MAX_LSP_SOURCE_BYTES),
                 )
                 .ok()
                 .and_then(|bytes| super::super::source::admitted_text(&bytes).ok())
@@ -220,7 +220,7 @@ thread_local! {
 /// A `cfg(not(feature …))` gate (also nested, `cfg(all(not(feature …)))`).
 pub(super) fn has_negated_feature_gate(text: &str) -> bool {
     text.match_indices("cfg").any(|(at, _)| {
-        let rest = text[at + 3..].trim_start();
+        let rest = text.get(at + 3..).unwrap_or_default().trim_start();
         rest.starts_with('(')
             && rest
                 .split(']')

@@ -33,9 +33,9 @@ impl<'a> Projector<'a> {
             })
             .collect::<HashSet<_>>();
         let included = includes.iter().map(|(_, to)| *to).collect::<HashSet<_>>();
-        let mut prototypes = HashMap::<Identity, Vec<u32>>::new();
-        let mut definitions = HashMap::<Identity, Vec<(u32, bool)>>::new();
-        let mut hidden = HashSet::new();
+        let mut prototypes = HashMap::<Identity, Vec<u32>>::default();
+        let mut definitions = HashMap::<Identity, Vec<(u32, bool)>>::default();
+        let mut hidden = HashSet::default();
         for (file, facts) in &built.facts {
             if link_family(self.lang(file)) != "system" {
                 continue;
@@ -71,7 +71,7 @@ impl<'a> Projector<'a> {
                     .push((id, internal));
             }
         }
-        let mut redundant = HashSet::new();
+        let mut redundant = HashSet::default();
         for (identity, declared) in &prototypes {
             let Some(defined) = definitions.get(identity) else {
                 continue;

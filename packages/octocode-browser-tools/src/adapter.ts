@@ -14,12 +14,13 @@ import {
   chromeCommands,
   chromeInstructions,
   chromeSchemaFor,
+  resolveGuideTopic,
 } from './contract/chrome.js';
 import manifest from '../package.json' with { type: 'json' };
 import { closeChromeSession, invoke } from './invocation.js';
 import { annotationRules } from './command-policy.js';
 export { annotationRules } from './command-policy.js';
-export { connectStdio, cliFromMcp, runCli } from '@octocodeai/mcp-to-cli';
+export { runCli } from '@octocodeai/mcp-to-cli';
 export { call, chrome, closeChrome } from './functions.js';
 export type { ChromeCommandName, CallOptions } from './functions.js';
 
@@ -31,6 +32,23 @@ const annotationsFor = (name: keyof typeof annotationRules) => {
     destructiveHint: kind === 'destructive',
     openWorldHint: openWorld,
   };
+};
+
+const normalizeCommandInput = (name: string, value: unknown): unknown => {
+  if (
+    name === 'schema' &&
+    value !== null &&
+    typeof value === 'object' &&
+    'topic' in value &&
+    typeof (value as Record<string, unknown>).topic === 'string'
+  ) {
+    const resolved = resolveGuideTopic(
+      (value as Record<string, unknown>).topic as string
+    );
+    if (resolved)
+      return { ...(value as Record<string, unknown>), topic: resolved };
+  }
+  return value;
 };
 
 export const spec = defineCli({
@@ -46,7 +64,7 @@ export const spec = defineCli({
       run: async (input, context) => {
         const result = await invoke(
           name,
-          chromeSchemaFor(name).parse(input),
+          chromeSchemaFor(name).parse(normalizeCommandInput(name, input)),
           context?.signal
         );
         // invoke() throws on failure (isError, text from failureSummary); only successes reach here.
@@ -95,7 +113,12 @@ const advertising = (server: Registrar): Registrar => ({
       {
         ...config,
         inputSchema: {
-          '~standard': { ...own, jsonSchema: { input, output: input } },
+          '~standard': {
+            ...own,
+            validate: (value: unknown) =>
+              own.validate(normalizeCommandInput(name, value)),
+            jsonSchema: { input, output: input },
+          },
         },
       },
       callback
@@ -103,8 +126,45 @@ const advertising = (server: Registrar): Registrar => ({
   },
 });
 
+type CommandRun = (typeof spec.commands)[number]['run'];
+/**
+ * `/cli --json` prints one shape on stdout, success or failure: `{structuredContent}` as MCP
+ * returns it. A failed call's payload (MCP's `isError` structured content; a failure without one
+ * gets `{summary, ok: false, error}`) goes to stdout, and the rethrown error carries only the
+ * human summary to stderr and the call's exit code.
+ */
+async function jsonFailureOnStdout(
+  run: CommandRun,
+  input: Parameters<CommandRun>[0],
+  context: Parameters<CommandRun>[1],
+  stdout: (text: string) => void
+) {
+  try {
+    return await run(input, context);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const own = (error as { structuredContent?: unknown } | undefined)
+      ?.structuredContent;
+    const structuredContent =
+      own !== null && typeof own === 'object' && !Array.isArray(own)
+        ? (own as Record<string, unknown>)
+        : { summary: `Failed: ${message}`, ok: false, error: message };
+    stdout(JSON.stringify({ structuredContent }));
+    const exitCode = (error as { exitCode?: unknown } | undefined)?.exitCode;
+    throw Object.assign(
+      Error(
+        typeof structuredContent.summary === 'string'
+          ? structuredContent.summary
+          : message
+      ),
+      typeof exitCode === 'number' ? { exitCode } : {}
+    );
+  }
+}
+
 export async function main(argv = process.argv.slice(2)) {
-  if (argv[0] !== '--mcp') {
+  const isMcp = argv[0] === '--mcp' || argv[0] === 'mcp';
+  if (!isMcp) {
     // Whole-input files/stdin avoid OS argument-size limits for large typed plans.
     if (argv.includes('--input')) {
       const at = argv.indexOf('--input'),
@@ -116,7 +176,13 @@ export async function main(argv = process.argv.slice(2)) {
         );
       const command = spec.commands.find(command => command.name === name);
       if (!command) throw Error(`Unknown command ${name}`);
-      const input = JSON.parse(readFileSync(path === '-' ? 0 : path, 'utf8'));
+      const rawInput = JSON.parse(
+        readFileSync(path === '-' ? 0 : path, 'utf8')
+      );
+      const input = normalizeCommandInput(name, rawInput) as Record<
+        string,
+        unknown
+      >;
       command.schema!.parse(input);
       argv = [
         name,
@@ -131,35 +197,66 @@ export async function main(argv = process.argv.slice(2)) {
         ...(argv.includes('--json') ? ['--json'] : []),
       ];
     }
+    if (argv[0] === 'schema') {
+      argv = argv.map((token, idx) => {
+        if (idx > 0 && argv[idx - 1] === '--topic') {
+          return resolveGuideTopic(token) ?? token;
+        }
+        if (token.startsWith('--topic=')) {
+          const raw = token.slice('--topic='.length);
+          return `--topic=${resolveGuideTopic(raw) ?? raw}`;
+        }
+        return token;
+      });
+    }
     const compact = argv.includes('--json');
+    const stdout = (text: string) =>
+      process.stdout.write(
+        `${JSON.stringify(
+          JSON.parse(text, (_key, value, context) =>
+            typeof value === 'number' && context?.source
+              ? JSON.rawJSON(context.source)
+              : value
+          )
+        )}\n`
+      );
     return runCli(
-      { ...spec, name: `${spec.name} /cli` },
+      {
+        ...spec,
+        name: `${spec.name} /cli`,
+        commands: compact
+          ? spec.commands.map(command => ({
+              ...command,
+              run: (input, context) =>
+                jsonFailureOnStdout(command.run, input, context, stdout),
+            }))
+          : spec.commands,
+      },
       argv,
       compact
-        ? {
-            stdout: text =>
-              process.stdout.write(
-                `${JSON.stringify(
-                  JSON.parse(text, (_key, value, context) =>
-                    typeof value === 'number' && context?.source
-                      ? JSON.rawJSON(context.source)
-                      : value
-                  )
-                )}\n`
-              ),
-            stderr: text => process.stderr.write(text),
-          }
+        ? { stdout, stderr: text => process.stderr.write(text) }
         : undefined
     );
   }
   const usage =
-    'Usage: octocode-browser-tools --mcp (all tools enabled; start from the workspace cwd)';
-  if (argv.length > 1) throw Error(usage);
+    'Usage: octocode-browser-tools --mcp [--browser-lifetime=server|host] (all tools enabled; start from the workspace cwd)';
+  const lifetime = argv[1] ?? '--browser-lifetime=server';
+  if (
+    argv.length > 2 ||
+    !['--browser-lifetime=server', '--browser-lifetime=host'].includes(lifetime)
+  )
+    throw Error(usage);
+  const browserLifetime =
+    lifetime === '--browser-lifetime=host' ? 'host' : 'server';
   // Stdio MCP speaks JSON-RPC on process.stdout; route console.log/info/debug/warn to stderr so no stray log can corrupt framing.
   const writeStderr = (...items: unknown[]) => {
-    process.stderr.write(
-      `${items.map(v => (typeof v === 'string' ? v : JSON.stringify(v))).join(' ')}\n`
-    );
+    try {
+      process.stderr.write(
+        `${items.map(v => (typeof v === 'string' ? v : JSON.stringify(v))).join(' ')}\n`
+      );
+    } catch {
+      // ENOSPC / EPIPE on stderr must never crash the MCP server.
+    }
   };
   Object.assign(globalThis.console, {
     log: writeStderr,
@@ -175,7 +272,7 @@ export async function main(argv = process.argv.slice(2)) {
   let stopping: Promise<void> | undefined;
   const stop = () => {
     stopping ??= (async () => {
-      await closeChromeSession();
+      await closeChromeSession(browserLifetime);
       await server.close().catch(() => {});
       process.exit(0);
     })();

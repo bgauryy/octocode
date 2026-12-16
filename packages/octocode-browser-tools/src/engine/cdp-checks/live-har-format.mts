@@ -26,8 +26,13 @@ export type ExtraInfo = { request: RequestExtra[]; response: ResponseExtra[] };
 /** One request live-har-monitor observed, built from CDP Network events. */
 export type NetworkRecord = {
   requestId: string;
+  /** The document load that owns the request; '' when none in the announcing frame does (a worker's script). */
+  loaderId?: string;
   frameId?: string;
+  /** The session that announced the request. */
   sessionId?: string | null;
+  /** The session that reported the response, when one did (a worker's script: the worker's). */
+  responseSessionId?: string | null;
   complete?: boolean;
   failed?: boolean;
   request?: {
@@ -82,34 +87,73 @@ export type PerformanceSnapshot = {
   longTasks?: unknown[];
 };
 
-/** The URL without credentials; secret-looking query values are redacted. */
+const SENSITIVE_URL_PARAM_RE = /token|key|secret|session|auth|password|code/i;
+const SENSITIVE_HASH_FRAGMENT_RE =
+  /(?:^|[?&#])(access_token|id_token|refresh_token|csrf_token|xsrf_token|api_?key|token|code|secret|password)=([^&#]*)/gi;
+
+function redactUrlFragment(hash: string): string {
+  if (!hash || hash === '#') return hash;
+  const body = hash.startsWith('#') ? hash.slice(1) : hash;
+  const redacted = body.replace(
+    SENSITIVE_HASH_FRAGMENT_RE,
+    (match, key: string) => {
+      const prefix =
+        match.startsWith('&') || match.startsWith('?') || match.startsWith('#')
+          ? match[0]
+          : '';
+      return `${prefix}${key}=[REDACTED]`;
+    }
+  );
+  return `#${redacted}`;
+}
+
+/** The URL without credentials; secret-looking query and hash fragment values are redacted. */
 export function safeUrl(raw: string | undefined) {
+  if (!raw) return '';
+  const isRelative = raw.startsWith('/') && !raw.startsWith('//');
   try {
-    const url = new URL(raw ?? '');
+    const url = isRelative
+      ? new URL(raw, 'http://octocode-relative.local')
+      : new URL(raw);
     url.username = '';
     url.password = '';
     // A snapshot of the keys: set() rewrites the list being redacted.
     const keys = Array.from(url.searchParams.keys());
     for (const key of keys) {
-      if (/token|key|secret|session|auth|password/i.test(key))
+      if (SENSITIVE_URL_PARAM_RE.test(key))
         url.searchParams.set(key, '[REDACTED]');
+    }
+    if (url.hash) {
+      url.hash = redactUrlFragment(url.hash);
+    }
+    if (isRelative) {
+      return `${url.pathname}${url.search}${url.hash}`;
     }
     return url.href;
   } catch {
-    return raw ?? '';
+    const hashAt = raw.indexOf('#');
+    if (hashAt >= 0) {
+      return `${raw.slice(0, hashAt)}${redactUrlFragment(raw.slice(hashAt))}`;
+    }
+    return raw;
   }
 }
 
 // CDP Network.Headers: header name to value, stringified for HAR. Credential headers keep their
-// name; the value is replaced by its length.
+// name; the value is replaced by its length. Location/Referer URLs have tokens redacted.
 function headerPairs(headers: Headers = {}) {
   return Object.entries(headers).map(([name, raw]) => {
     const value = String(raw);
+    const lower = name.toLowerCase();
     return {
       name,
       value: CREDENTIAL_NAME.test(name)
         ? `[redacted ${value.length} chars]`
-        : value,
+        : lower === 'location' ||
+            lower === 'referer' ||
+            lower === 'content-location'
+          ? safeUrl(value)
+          : value,
     };
   });
 }
@@ -187,6 +231,40 @@ function mimeToContent(mimeType = '', responseBody?: string) {
   };
 }
 
+/** The status of this hop's response headers as the network stack reported them (extra info). */
+const headersStatus = (record: NetworkRecord) =>
+  record.extraInfoCandidateIndex == null
+    ? undefined
+    : record.extras?.response[record.extraInfoCandidateIndex]?.statusCode;
+
+/** The answered status: the response event's, else the network stack's response headers'. */
+const answeredStatus = (record: NetworkRecord) =>
+  record.response?.status ?? headersStatus(record);
+
+/**
+ * Answered elsewhere: a worker's script (announced with no document loader in the page) whose
+ * response headers the network stack reported, while the response went to the worker's own
+ * target, which this capture does not observe (a shared worker). The body never reaches this
+ * capture's sessions, so the request is reported apart: neither pending nor in flight.
+ */
+export const isAnsweredElsewhere = (record: NetworkRecord) =>
+  !record.complete &&
+  !record.response &&
+  record.loaderId === '' &&
+  headersStatus(record) != null;
+
+/**
+ * Pending: neither a response nor a failure arrived while the monitor listened. A request whose
+ * response arrived and whose body was still loading is answered (`loading`), not pending; a failed
+ * request is complete.
+ */
+export const isPending = (record: NetworkRecord) =>
+  !record.complete && answeredStatus(record) == null;
+
+/** In flight: not finished or failed yet, including an answered request whose body is still loading. */
+export const isInFlight = (record: NetworkRecord) =>
+  !record.complete && !isAnsweredElsewhere(record);
+
 // A complete record always carries its end time; an open one runs until now.
 const durationOf = (record: NetworkRecord) =>
   Math.max(
@@ -230,13 +308,19 @@ function harResponse(record: NetworkRecord) {
     hopExtras(record).response?.headers
   );
   return {
-    status: response.status ?? (record.failed ? 0 : -1),
+    status: answeredStatus(record) ?? (record.failed ? 0 : -1),
     statusText: response.statusText ?? record.errorText ?? '',
     httpVersion: response.protocol ?? 'HTTP/2',
     cookies: harCookies('response', headers),
     headers: headerPairs(headers),
     content: mimeToContent(response.mimeType, record.responseBody),
-    redirectURL: response.headers?.location ?? '',
+    redirectURL: safeUrl(
+      headers.location ??
+        headers.Location ??
+        response.headers?.location ??
+        response.headers?.Location ??
+        ''
+    ),
     headersSize: -1,
     bodySize: response.encodedDataLength ?? record.encodedDataLength ?? -1,
   };
@@ -250,7 +334,12 @@ function harExtensions(record: NetworkRecord) {
     _requestId: record.requestId,
     _frameId: record.frameId ?? null,
     _sessionId: record.sessionId ?? null,
-    _pending: !record.complete,
+    ...(record.responseSessionId !== undefined &&
+    record.responseSessionId !== (record.sessionId ?? null)
+      ? { _responseSessionId: record.responseSessionId }
+      : {}),
+    _pending: isPending(record),
+    ...(isAnsweredElsewhere(record) ? { _answeredElsewhere: true } : {}),
     _failed: Boolean(record.failed),
     _errorText: record.errorText ?? null,
     _blockedReason: record.blockedReason ?? null,
@@ -347,18 +436,21 @@ const slowRow = (r: NetworkRecord) => ({
 const failureRow = (r: NetworkRecord) => ({
   url: safeUrl(r.request?.url ?? r.url),
   method: r.request?.method ?? r.method,
-  status: r.response?.status ?? 0,
+  status: answeredStatus(r) ?? 0,
   errorText: r.errorText ?? null,
   blockedReason: r.blockedReason ?? null,
   ...(r.responseBody !== undefined ? { responseBody: r.responseBody } : {}),
 });
 
+/** This window's exceptions and console errors; entries stamped before it are counted apart. */
 function eventCounts(events: MonitorEvent[]) {
+  const inWindow = events.filter(e => !e.beforeWindow);
   return {
-    exceptions: events.filter(e => e.kind === 'exception').length,
-    consoleErrors: events.filter(
+    exceptions: inWindow.filter(e => e.kind === 'exception').length,
+    consoleErrors: inWindow.filter(
       e => e.kind === 'console' && e.type === 'error'
     ).length,
+    beforeWindow: events.length - inWindow.length,
   };
 }
 
@@ -380,8 +472,12 @@ export function summarize(
   }
 ) {
   const completed = [...records.values()].filter(r => r.complete);
+  const pending = [...records.values()].filter(isPending).length;
+  const answeredElsewhere = [...records.values()].filter(
+    isAnsweredElsewhere
+  ).length;
   const failed = [...records.values()].filter(
-    r => r.failed || (r.response?.status ?? 0) >= 400
+    r => r.failed || (answeredStatus(r) ?? 0) >= 400
   );
   const slow = completed
     .map(slowRow)
@@ -394,7 +490,9 @@ export function summarize(
     counts: {
       requests: records.size,
       completed: completed.length,
-      pending: records.size - completed.length,
+      loading: records.size - completed.length - pending - answeredElsewhere,
+      pending,
+      answeredElsewhere,
       failed: failed.length,
       slow: slow.length,
       ...eventCounts(events),

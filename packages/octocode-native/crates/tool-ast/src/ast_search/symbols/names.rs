@@ -79,6 +79,21 @@ impl NameFilter {
     pub(super) fn hides(&self, name: &str) -> bool {
         self.entries.iter().any(|entry| entry.hides(name))
     }
+    /// The entries no row of `rows` (the declarations kept) matches.
+    pub(super) fn unmatched<'a>(
+        &self,
+        rows: impl Iterator<Item = &'a Value> + Clone,
+    ) -> Vec<String> {
+        self.entries
+            .iter()
+            .filter(|entry| {
+                !rows
+                    .clone()
+                    .any(|row| row_names(row).any(|name| entry.matches(name)))
+            })
+            .map(|entry| entry.text.clone())
+            .collect()
+    }
     /// Whether `source` spells some entry's text: a declaration whose name
     /// matches an entry spells it in the source.
     pub(super) fn spelled_in(&self, source: &str) -> bool {

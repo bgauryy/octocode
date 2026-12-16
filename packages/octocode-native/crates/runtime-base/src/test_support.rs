@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 // Contract, lead and page-walk checks; the integration tests include the same
 // file (tests/support), so both kinds of test assert one way.
+use crate::contracts::text_query::read_query;
 use crate::contracts::{partial_reasons, validate, validate_output};
 pub mod billing;
 pub mod checks;
@@ -33,6 +34,23 @@ pub mod checks;
 /// The build identity (hex, as a real one) tests mint and replay cursors
 /// under: they call the tools directly, without the runtime that passes its own.
 pub const BUILD_IDENTITY: &str = "feedfacecafebeef";
+
+/// What a file under the home holds as its store's readers see it: a cache
+/// entry or link with its compressed value inflated
+/// ([`crate::cache::CompressedCodec`]), any other file as it is. A test that
+/// scans the home for text it wrote scans these bytes, so a compressed copy
+/// is found as a plain one is.
+#[must_use]
+pub fn stored_bytes(file: Vec<u8>) -> Vec<u8> {
+    crate::cache::compressed::inflated_entry(&file).unwrap_or(file)
+}
+
+/// Inflate an `OCZ1`-framed store entry, mutate its inner value bytes in
+/// place, and re-encode a valid `OCZ1` frame behind the original header line.
+#[must_use]
+pub fn rewrite_stored_entry(file: &[u8], edit: impl FnOnce(&mut Vec<u8>)) -> Option<Vec<u8>> {
+    crate::cache::compressed::rewrite_entry(file, edit)
+}
 
 /// A fresh temporary directory, removed (with everything under it) on drop.
 /// `.0` is its path.
@@ -177,11 +195,18 @@ fn validate_test_input(
 fn publish_for_assertion(tool: &str, output: &Value) -> Value {
     let mut output = output.clone();
     crate::response::workflow_lead::drop_marks(&mut output);
+    // A listing's groups as the response stage publishes them.
+    if let Some(tool) = ToolId::from_name(tool) {
+        crate::response::hoist::folder_groups(tool, &mut output);
+    }
     crate::response::pages::publish_rows(&mut output);
     if checks::leads(&output)
         .iter()
         .all(|lead| lead.kind != "continue" || lead.query.get("cursor").is_some())
     {
+        let tool = ToolId::from_name(tool).expect("tool");
+        crate::response::continuations::write_published_text(&mut output, tool)
+            .expect("every published call has its written form");
         return output;
     }
     crate::response::continuations::finalize(
@@ -276,6 +301,12 @@ pub fn assert_lead_served(tool: ToolId, row: &Value, intended: impl Fn(&Value) -
 /// receives it: the sealed envelope through the response stage (notices,
 /// validation, paging) that every tool's rows pass.
 pub fn staged_response(tool: ToolId, rows: Vec<Value>) -> Value {
+    staged_response_at(tool, rows, 20_000)
+}
+
+/// [`staged_response`] at a `page`-char automatic response page: the first
+/// page a call answers with when its rows, as published, outgrow it.
+pub fn staged_response_at(tool: ToolId, rows: Vec<Value>, page: usize) -> Value {
     use crate::response::stage::{StageInput, respond, settle, state_call_notes};
     let queries = serde_json::json!({ "queries": rows.iter().map(|_| serde_json::json!({})).collect::<Vec<_>>() });
     let rows = rows
@@ -301,7 +332,7 @@ pub fn staged_response(tool: ToolId, rows: Vec<Value>) -> Value {
             structured,
             options: crate::response::page_model::ResponsePageOptions::default(),
             failure,
-            auto_page_chars: 20_000,
+            auto_page_chars: page,
             allow_auto_paging: true,
         },
         None,

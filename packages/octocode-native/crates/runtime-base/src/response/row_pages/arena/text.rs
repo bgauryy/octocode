@@ -130,6 +130,16 @@ fn narrow(
 }
 
 impl TextSplit {
+    /// Whether this split windows a string outside `inside` (a pointer in
+    /// the row it was planned in).
+    fn windows_outside(&self, inside: &str) -> bool {
+        self.pointers.iter().any(|pointer| {
+            pointer
+                .strip_prefix(inside)
+                .is_none_or(|rest| !rest.is_empty() && !rest.starts_with('/'))
+        })
+    }
+
     /// The context a window of string `string` shows beside it: the row
     /// with every windowed string emptied on the first part, the string's
     /// narrowed context on a later one.
@@ -143,6 +153,25 @@ impl TextSplit {
 }
 
 impl FragmentArena {
+    /// Whether `kind` is a string window of a split that also windows a
+    /// string outside `inside`: beside the context it was planned in, the
+    /// cut reached past the value at `inside`.
+    pub(in crate::response::row_pages) fn windows_outside(
+        &self,
+        kind: &FragmentKind,
+        inside: &str,
+    ) -> bool {
+        match kind {
+            FragmentKind::Text { split, .. } => self.texts[*split].windows_outside(inside),
+            FragmentKind::Joined { inner, .. } | FragmentKind::Continues { inner, .. } => {
+                self.windows_outside(inner, inside)
+            }
+            FragmentKind::Whole(_) | FragmentKind::Records { .. } | FragmentKind::Chunk { .. } => {
+                false
+            }
+        }
+    }
+
     /// Plan `row` (`row_chars` long, too large for its window) into string
     /// windows; gives the row back when it holds no string to cut.
     pub(in crate::response::row_pages) fn plan_text(

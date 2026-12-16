@@ -2,8 +2,8 @@ use crate::runtime::tool_output::ToolOutputOf;
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::id::ToolId;
 use octocode_test_support::json_fixture;
-use octocode_tools_shared::source_capture::page::RERUN_HINT;
-use octocode_tools_shared::source_capture::page::reader_failure;
+use octocode_tool_clasify::source_capture::page::RERUN_HINT;
+use octocode_tool_clasify::source_capture::page::reader_failure;
 use serde_json::json;
 
 /// A missing file's capture failure carries the reader's own leads and

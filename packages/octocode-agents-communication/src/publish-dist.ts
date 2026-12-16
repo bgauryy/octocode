@@ -67,6 +67,9 @@ export async function publishDist(staging: string, dist: string, onStep: Step = 
   }
   for (const path of files(dist).filter(file => !isChunk(file) && !moved.has(file))) {
     rmSync(join(dist, path));
+    for (let dir = dirname(join(dist, path)); dir !== dist && readdirSync(dir).length === 0; dir = dirname(dir)) {
+      rmSync(dir, { recursive: true });
+    }
     await onStep(`remove ${path}`);
   }
   const current = reachable(dist, fresh.filter(path => !isChunk(path)));

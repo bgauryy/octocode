@@ -92,7 +92,7 @@ async fn a_block_read_row_carries_path_commit_gutter_and_blocks() {
     assert_eq!(data["commitSha"], sha, "{data}");
     assert_eq!(
         data["blocks"],
-        json_fixture(r#"[{"symbolName": "main", "line": 7, "endLine": 10}]"#),
+        json_fixture(r#"[{"symbolName": "main", "kind": "function", "line": 7, "endLine": 10}]"#),
         "{data}"
     );
     let mut staged = serde_json::json!({"results":[{"index":0,"data":data.take()}]});
@@ -101,10 +101,11 @@ async fn a_block_read_row_carries_path_commit_gutter_and_blocks() {
         &mut staged,
     );
     let row = &staged["results"][0]["data"];
+    // The block's lines, the hit line selected and the rest its context.
     assert!(
-        row["content"]
-            .as_str()
-            .is_some_and(|text| text.starts_with("7\tfn main() {\n8\t")),
+        row["content"].as_str().is_some_and(|text| text.starts_with(
+            &octocode_runtime_base::response::numbered::fixture_rows("7-\tfn main() {\n8\t")
+        )),
         "{row}"
     );
     for echo in ["ref", "matchString", "block"] {

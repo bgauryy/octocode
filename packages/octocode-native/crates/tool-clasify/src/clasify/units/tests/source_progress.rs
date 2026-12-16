@@ -10,9 +10,10 @@ fn listed(files: usize) -> String {
 }
 
 /// A classified ghSearchCode row, as a caller sends it.
-fn walk_row() -> Row {
-    let rows = super::super::super::rows::parse_rows(&[json_fixture(
-        r#"{
+pub(super) fn walk_row() -> Row {
+    let rows = super::super::super::rows::parse_rows(
+        &[json_fixture(
+            r#"{
             "operation": "evaluate",
             "source": {
                 "tool": "ghSearchCode",
@@ -20,7 +21,9 @@ fn walk_row() -> Row {
             },
             "questions": {"hook": {"type": "noul", "instructions": "Calls a React hook."}}
         }"#,
-    )]);
+        )],
+        None,
+    );
     rows.into_iter().next().expect("one row")
 }
 
@@ -100,7 +103,9 @@ fn a_classified_walk_preserves_predicates_and_their_question_keys() {
     let mut query = walk_row().query;
     query["questions"] = json!({"p1":{"type":"noul","instructions":"Is a hook called?"}});
     query["predicates"] = json!(["Is the hook conditional?", "Is the hook in test code?"]);
-    let row = parse_rows(&[query.clone()]).pop().expect("predicate row");
+    let row = parse_rows(&[query.clone()], None)
+        .pop()
+        .expect("predicate row");
     let Some(NextPage::Call(call)) = next_page(&row, ToolId::GhSearchCode, &page_two(), 5, true)
     else {
         panic!("the predicate walk continues");
@@ -109,7 +114,7 @@ fn a_classified_walk_preserves_predicates_and_their_question_keys() {
     assert_eq!(next["questions"], query["questions"]);
     assert_eq!(next["predicates"], query["predicates"]);
     restored_gate(next.clone()).expect("the saved predicate request passes the input gate");
-    let resumed = parse_rows(&[next]).pop().expect("continued row");
+    let resumed = parse_rows(&[next], None).pop().expect("continued row");
     assert_eq!(resumed.keys, row.keys);
     assert_eq!(resumed.questions, row.questions);
 }
@@ -162,7 +167,9 @@ fn a_saved_source_page_admits_only_what_the_walk_has_left() {
     let (max, spent, needed) = (5, 4, 2);
     let mut query = walk_row().query;
     query["maxRequests"] = json!(max);
-    let row = parse_rows(&[query]).pop().expect("bounded source row");
+    let row = parse_rows(&[query], None)
+        .pop()
+        .expect("bounded source row");
     let Some(NextPage::Call(call)) =
         next_page(&row, ToolId::GhSearchCode, &page_two(), spent, true)
     else {
@@ -170,7 +177,7 @@ fn a_saved_source_page_admits_only_what_the_walk_has_left() {
     };
     let next = call.build()["input"]["queries"][0].clone();
     restored_gate(next.clone()).expect("the saved budget passes the input gate");
-    let resumed = parse_rows(&[next]).pop().expect("resumed row");
+    let resumed = parse_rows(&[next], None).pop().expect("resumed row");
     assert_eq!(resumed.budget(), Some(max - spent));
     let first_round = admission::Plan {
         first: needed,
@@ -192,10 +199,50 @@ fn a_saved_source_page_admits_only_what_the_walk_has_left() {
     assert_eq!(refusal["usage"]["walkCalls"], spent);
     let confirmed = refusal["next"]["confirm"]["input"]["queries"][0].clone();
     restored_gate(confirmed.clone()).expect("the confirmation preserves the cursor's state");
-    let row = parse_rows(&[confirmed]).pop().expect("confirmed row");
+    let row = parse_rows(&[confirmed], None).pop().expect("confirmed row");
     assert_eq!(row.max_requests, Some(spent + needed));
     assert_eq!(row.budget(), Some(needed));
     assert!(admission::admit(row.budget(), first_round, 1, 0).is_ok());
+}
+
+#[test]
+fn a_resumed_retry_spends_its_own_allowance_after_prior_pages() {
+    use super::super::super::rows::parse_rows;
+
+    let Some(NextPage::Call(call)) =
+        next_page(&walk_row(), ToolId::GhSearchCode, &page_two(), 4, true)
+    else {
+        panic!("the walk continues");
+    };
+    let parse = |query: Value| parse_rows(&[query], None).pop().expect("a source row");
+    let row = parse(call.build()["input"]["queries"][0].clone());
+    let mut judged = shape(
+        &row,
+        Vec::new(),
+        UnitAnswers {
+            answers: Vec::new(),
+            spends: Vec::new(),
+            refused: 0,
+            model: None,
+        },
+    );
+    judged.retries.push(Retry {
+        keys: vec!["src/hooks.ts:4".into()],
+        ceiling: 1,
+    });
+    judged.offer_retry(&row, true);
+    let retry = judged.output["next"]["retry"]["input"]["queries"][0].clone();
+    restored_gate(retry.clone()).expect("a saved retry passes the gate");
+    let retried = parse(retry);
+    assert_eq!(retried.source_progress, row.source_progress);
+    assert_eq!(retried.walk_requests, 4);
+    assert_eq!(retried.max_requests, Some(5));
+    assert_eq!(retried.budget(), Some(1));
+    assert!(
+        judged.output["warnings"][0]
+            .as_str()
+            .is_some_and(|warning| warning.contains("at most 1 request"))
+    );
 }
 
 #[test]
@@ -221,6 +268,8 @@ fn a_walk_reports_the_same_requests_its_cursor_carries_after_a_twin_transfer() {
             input_tokens: 0,
             output_tokens: 0,
             calls,
+            request_ids: Vec::new(),
+            reused_after: None,
         });
         judged.price.ceiling = Some(calls.max(1));
         let spend = walk_spend(&judged, before);
@@ -271,7 +320,11 @@ fn a_page_with_a_next_page_says_its_next_bills() {
         note.contains("139 of artifactSearch's rows remain"),
         "{note}"
     );
-    assert!(note.starts_with("The reply's next "), "{note}");
+    // A row split into parts shows this note on its first part, whose own
+    // next only shows the rest of the page, free: the note names the next
+    // that bills as the last part's.
+    assert!(note.contains("last part"), "{note}");
+    assert!(note.contains("free"), "{note}");
     for uncounted in [
         json!({}),
         json!({"pagination": {"offset": 20}}),
@@ -287,5 +340,69 @@ fn a_page_with_a_next_page_says_its_next_bills() {
         );
         // Without saved work the page's call is the row's related call.
         assert!(note.starts_with("The related[] call "), "{note}");
+    }
+}
+
+/// A localSearch row and its tool's next-page query: the tool's own decoding
+/// of `command` with the walk's private progress beside it.
+fn local_search_walk(command: &str) -> (Row, Map<String, Value>) {
+    let rows = super::super::super::rows::parse_rows(
+        &[json!({
+            "operation": "evaluate",
+            "source": {"tool": "localSearch", "query": {"rgCommand": command}},
+            "questions": {"drops": {"type": "noul", "instructions": "Drops a result."}}
+        })],
+        None,
+    );
+    let decoded = octocode_runtime_base::contracts::validate_built_query(
+        ToolId::LocalSearch.as_str(),
+        json!({"rgCommand": command}),
+    )
+    .expect("the command is a localSearch row");
+    let mut next = decoded.as_object().expect("a row").clone();
+    for (field, value) in [("snapshot", json!("walk:pin")), ("scanOffset", json!(26))] {
+        next.insert(field.to_owned(), value);
+    }
+    (rows.into_iter().next().expect("one row"), next)
+}
+
+/// What the tool reads for `row`'s source with its progress, canonical.
+fn read_search(source: &Value, progress: &Value) -> Value {
+    let mut query = source.clone();
+    if let (Some(fields), Some(progress)) = (query.as_object_mut(), progress.as_object()) {
+        fields.extend(progress.clone());
+    }
+    let mut read =
+        octocode_runtime_base::contracts::validate_built_query(ToolId::LocalSearch.as_str(), query)
+            .expect("the restored source is a localSearch row");
+    octocode_runtime_base::response::result::canonical_row(ToolId::LocalSearch, &mut read);
+    read
+}
+
+/// The row a walk's cursor restores reads exactly the search its tool named
+/// for the next page, whatever spelling the caller's command used: the
+/// tool binds its snapshot to that search, so any other spelling of it
+/// (`-F` before a term without regex syntax, `-n`) is refused as stale.
+#[test]
+fn a_walks_next_page_reads_the_search_its_tool_named() {
+    for command in [
+        "rg -n -C 2 -F 'let _ = ' -g '*.rs' src",
+        "rg -C 2 -F 'a.b(' src",
+        "rg -C 2 'let _ = ' src",
+    ] {
+        let (row, next) = local_search_walk(command);
+        let Some(NextPage::Call(call)) = next_page(&row, ToolId::LocalSearch, &next, 1, true)
+        else {
+            panic!("a resumable runtime continues the walk");
+        };
+        let restored = call.build()["input"]["queries"][0].clone();
+        let mut named = Value::Object(next.clone());
+        octocode_runtime_base::response::result::canonical_row(ToolId::LocalSearch, &mut named);
+        assert_eq!(
+            read_search(&restored["source"]["query"], &restored["sourceProgress"]),
+            named,
+            "{command}: {restored:#}"
+        );
+        restored_gate(restored.clone()).expect("a restored walk row passes the gate");
     }
 }

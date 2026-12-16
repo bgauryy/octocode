@@ -11,7 +11,8 @@ use octocode_runtime_base::security::ContentSecurity;
 /// redacted first for those.
 pub(in crate::structure_search) struct Ranking {
     order: Vec<usize>,
-    delivered: Vec<Option<(String, bool)>>,
+    /// Only file roots and sanitized replacements need storage beyond the walk.
+    overrides: Vec<Option<(String, bool)>>,
     /// The sort's key, whose value a names-only row states.
     key: Option<crate::structure_search::files::SortKey>,
 }
@@ -25,26 +26,27 @@ impl Ranking {
         (root, security): (&std::path::Path, &ContentSecurity),
         sort: &StructureSearchSort,
     ) -> Self {
-        let mut order = (0..entries.len())
-            .filter(|&at| !Row::is_root_dir(&entries[at], root))
-            .collect::<Vec<_>>();
-        let mut delivered = vec![None; entries.len()];
-        if matches!(
-            super::super::files::sort_key(sort),
-            Some(
-                crate::structure_search::files::SortKey::Path
-                    | crate::structure_search::files::SortKey::Name
-            )
-        ) {
+        let mut order = Vec::with_capacity(entries.len());
+        order.extend((0..entries.len()).filter(|&at| !Row::is_root_dir(&entries[at], root)));
+        use crate::structure_search::files::SortKey;
+        let key = super::super::files::sort_key(sort);
+        // A traversal or metadata sort only needs paths for the page it serves.
+        let mut overrides = Vec::new();
+        if matches!(key, Some(SortKey::Path | SortKey::Name)) {
             for &at in &order {
-                delivered[at] = Some(Row::listed_path(&entries[at], root, security));
+                if let Some(path) = Row::path_override(&entries[at], root, security) {
+                    if overrides.is_empty() {
+                        overrides.resize_with(entries.len(), || None);
+                    }
+                    overrides[at] = Some(path);
+                }
             }
         }
-        rank(&mut order, sort, entries, lines, &delivered);
+        rank(&mut order, sort, entries, lines, &overrides);
         Self {
             order,
-            delivered,
-            key: super::super::files::sort_key(sort),
+            overrides,
+            key,
         }
     }
 
@@ -55,7 +57,7 @@ impl Ranking {
 
     /// The rows of the ranked entries in `window`.
     pub(in crate::structure_search) fn rows(
-        &mut self,
+        &self,
         entries: &[FileSystemEntry],
         lines: &[Option<Lines>],
         (root, security): (&std::path::Path, &ContentSecurity),
@@ -65,9 +67,17 @@ impl Ranking {
         self.order[window.start.min(available)..window.end.min(available)]
             .iter()
             .map(|&at| {
-                let listed = self.delivered[at]
-                    .take()
-                    .unwrap_or_else(|| Row::listed_path(&entries[at], root, security));
+                use crate::structure_search::files::SortKey;
+                let listed = if matches!(self.key, Some(SortKey::Path | SortKey::Name)) {
+                    // Every ranked entry was checked. Keep overrides for overlapping pages.
+                    self.overrides
+                        .get(at)
+                        .and_then(Option::as_ref)
+                        .cloned()
+                        .unwrap_or_else(|| (entries[at].relative_path.clone(), false))
+                } else {
+                    Row::listed_path(&entries[at], root, security)
+                };
                 Row::of(
                     &entries[at],
                     listed,
@@ -121,14 +131,14 @@ pub(in crate::structure_search) fn digest_entry(
 /// Rank entries by `sort`; ties and traversal order keep the walk order (the
 /// sort is stable).
 /// An entry without the key (no content size, no line count) has nothing to
-/// rank by: after the ones that have it, in either direction. `delivered` holds
-/// each entry's path for path and name order.
+/// rank by: after the ones that have it, in either direction. Only overridden paths differ
+/// from the walk's relative paths for path and name order.
 fn rank(
     ranked: &mut [usize],
     sort: &StructureSearchSort,
     entries: &[FileSystemEntry],
     lines: &[Option<Lines>],
-    delivered: &[Option<(String, bool)>],
+    overrides: &[Option<(String, bool)>],
 ) {
     use crate::structure_search::files::SortKey as Key;
     use octocode_contract_types::SortOrder;
@@ -146,9 +156,18 @@ fn rank(
     let line = |at: usize| lines.get(at).copied().flatten();
     let not_file = |at: usize| EntryKind::from(entries[at].entry_type) != EntryKind::File;
     let modified = |at: usize| entries[at].modified_ms().unwrap_or(0.0);
-    let path = |at: usize| delivered[at].as_ref().map(|(path, _)| path.as_str());
-    let name =
-        |at: usize| path(at).map(|path| path.rsplit_once('/').map_or(path, |(_, name)| name));
+    let path = |at: usize| {
+        overrides
+            .get(at)
+            .and_then(Option::as_ref)
+            .map_or(entries[at].relative_path.as_str(), |(path, _)| {
+                path.as_str()
+            })
+    };
+    let name = |at: usize| {
+        let path = path(at);
+        path.rsplit_once('/').map_or(path, |(_, name)| name)
+    };
     ranked.sort_by(|&a, &b| match by {
         Key::TotalLines => Lines::class(line(a))
             .cmp(&Lines::class(line(b)))
@@ -160,8 +179,8 @@ fn rank(
                     .cmp(&content_size(&entries[b]).unwrap_or(0)),
             )
         }),
-        Key::Name => directed(name(a).cmp(&name(b))),
-        Key::Path => directed(path(a).cmp(&path(b))),
+        Key::Name => directed(name(a).cmp(name(b))),
+        Key::Path => directed(path(a).cmp(path(b))),
         Key::ModifiedAt => directed(modified(a).total_cmp(&modified(b))),
     });
 }

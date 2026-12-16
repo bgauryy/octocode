@@ -300,6 +300,12 @@ async fn content_directory_symlink_and_submodule_get_clear_errors() {
         dir.reason,
         Some(super::ProviderErrorReason::PathIsDirectory)
     );
+    // The parent tree the link check read lists `src` as a directory: no
+    // contents read is sent to learn it again.
+    assert_eq!(
+        requests_to(&server, "/api/v3/repos/a/b/contents/src").await,
+        0
+    );
     let link = read("link").await;
     assert!(link.message.contains("symlink"), "{}", link.message);
     assert!(link.message.contains("src/lib.rs"), "{}", link.message);

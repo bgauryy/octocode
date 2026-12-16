@@ -78,7 +78,7 @@ fn a_section_state_scopes_every_question_to_its_target() {
     let question = sent["question"].as_str().expect("section scope");
     assert!(question.contains("target"), "{question}");
     assert_eq!(
-        octocode_tools_shared::selection::section_question().and_then(serde_json::Value::as_str),
+        crate::selection::section_question().and_then(serde_json::Value::as_str),
         Some(question),
         "the contract's text, verbatim"
     );
@@ -929,35 +929,29 @@ fn classification_disclosures_captured_scope_survives_terminal_first_emission() 
     );
 }
 
-/// The JSON-escaped bytes of `text` as a provider request carries them.
-fn escaped_bytes(text: &str) -> usize {
-    serde_json::to_string(text).expect("json").len() - 2
-}
-
-/// A section sized for a byte window stays within it whatever the density
-/// of the characters JSON escapes: a source light in quotes and control
-/// characters beside a dense stretch is sized by the dense stretch's
-/// measured bytes, not by the source's average.
+/// A batch that reused answers states it once, from the usage it carries.
 #[test]
-fn a_section_dense_in_escaped_characters_stays_within_the_window() {
-    let light = "plain words ".repeat(400);
-    let dense = "\"\t\u{1}\\\n".repeat(300);
-    let text = format!("{light}{dense}{light}");
-    let room = 2_000;
-    let chars = capture::chars_within(&[text.as_str()], room);
-    assert!(chars >= 1, "{chars}");
-    let all: Vec<char> = text.chars().collect();
-    let worst = all
-        .windows(chars)
-        .map(|window| escaped_bytes(&window.iter().collect::<String>()))
-        .max()
-        .expect("a window");
+fn a_batch_that_reused_an_answer_warns_from_its_usage() {
+    let judged = |reused_after| crate::judgment::Judged {
+        answers: Vec::new(),
+        model: "jev-1".into(),
+        input_tokens: 0,
+        output_tokens: 0,
+        provider_calls: 0,
+        known_usage_calls: 0,
+        long_context_retry: None,
+        request_ids: Vec::new(),
+        reused_after,
+    };
+    let mut session = session();
+    let mut usage = ClassificationUsage::default();
+    usage.add(&Ok(judged(None)));
+    let fresh = emit(&mut session, &usage, None);
+    assert!(!fresh.to_string().contains("reused"), "{fresh}");
+    usage.add(&Ok(judged(Some(Duration::from_secs(4)))));
+    let reused = emit(&mut session, &usage, None);
     assert!(
-        worst <= room,
-        "{chars} chars overshoot the {room} byte window by {}",
-        worst - room
+        reused["warnings"].to_string().contains("reused"),
+        "{reused}"
     );
-    // Light text alone is not cut smaller than its bytes need.
-    let plain = capture::chars_within(&[light.as_str()], room);
-    assert_eq!(plain, room, "one byte per character");
 }

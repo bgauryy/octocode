@@ -198,14 +198,14 @@ fn definition_identity_treats_a_symlink_and_its_target_as_one() {
     std::fs::write(&target, "export function f() {}\n").expect("target");
     let link = root.join("link.ts");
     std::os::unix::fs::symlink(&target, &link).expect("symlink");
-    let snippet = |path: &std::path::Path| octocode_engine::lsp::types::LspCodeSnippet {
-        uri: octocode_engine::lsp::uri::path_to_uri(&path.to_string_lossy()).expect("uri"),
-        range: octocode_engine::lsp::types::LspRange {
-            start: octocode_engine::lsp::types::LspExactPosition {
+    let snippet = |path: &std::path::Path| octocode_lsp::types::LspCodeSnippet {
+        uri: octocode_lsp::uri::path_to_uri(&path.to_string_lossy()).expect("uri"),
+        range: octocode_lsp::types::LspRange {
+            start: octocode_lsp::types::LspExactPosition {
                 line: 0,
                 character: 16,
             },
-            end: octocode_engine::lsp::types::LspExactPosition {
+            end: octocode_lsp::types::LspExactPosition {
                 line: 0,
                 character: 17,
             },
@@ -304,7 +304,7 @@ fn relative_and_absolute_anchors_share_one_query_identity() {
             resolve_paths(
                 query,
                 &paths,
-                &octocode_engine::lsp::config::LspDiscoveryOptions::default()
+                &octocode_lsp::config::LspDiscoveryOptions::default()
             )
             .expect("valid"),
             canonical
@@ -331,14 +331,15 @@ fn resolved_symbol_receipt_shows_only_a_moved_anchor() {
     let named = query(serde_json::json!({
         "operation": "references", "path": uri, "symbolName": "foo", "line": 3
     }));
-    let column = serde_json::json!({"uri": uri, "foundAtCharacter": 5, "occurrence": 1});
-    let moved = serde_json::json!({"uri": uri, "foundAtCharacter": 5, "foundAtLine": 4, "lineDeviation": 1});
+    let column = serde_json::json!({"uri": uri, "foundAtColumn": 5, "occurrence": 1});
+    let moved =
+        serde_json::json!({"uri": uri, "foundAtColumn": 5, "foundAtLine": 4, "lineDeviation": 1});
     assert_eq!(public_resolved_symbol(&named, Some(column), uri), None);
     assert_eq!(
         public_resolved_symbol(&named, Some(moved), uri),
         Some(json_fixture(
             r#"{
-                "foundAtCharacter": 5,
+                "foundAtColumn": 5,
                 "foundAtLine": 4,
                 "lineDeviation": 1
             }"#

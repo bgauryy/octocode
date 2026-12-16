@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
-import { connectStdio } from '../../dist/runtime.js';
+import { connectStdio } from '../fixtures/mcp-client.mjs';
 import {
   formatWebMcpLine,
   isConsequentialWebMcpTool,
@@ -26,22 +26,36 @@ const chromeCandidates = [
 ];
 const skipChrome = !chromeCandidates.some(existsSync) && 'no Chrome installed';
 
-test('MCP instructions embed Web Agent Discovery Paths and WebMCP on the unified surface', async () => {
+test('MCP instructions point to the discovery paths guide and embed WebMCP on the unified surface', async () => {
   const client = await connectStdio({
     command: process.execPath,
     args: [bin, '--mcp'],
   });
   try {
     const instructions = client.getInstructions() ?? '';
+    // The full discovery list lives in the web-research guide; instructions name it.
+    const guide = (
+      await client.callTool({
+        name: 'schema',
+        arguments: { topic: 'web-research' },
+      })
+    ).content
+      .map(item => item.text ?? '')
+      .join('');
+    for (const path of [
+      '/.well-known/agent-card.json',
+      '/.well-known/mcp.json',
+      '/.well-known/agents.json',
+      '/.well-known/ard.json',
+      '/llms-full.txt',
+      '/agents.txt',
+      '/robots.txt',
+      '/.well-known/ai-plugin.json',
+    ])
+      assert.ok(guide.includes(path), `web-research guide missing: ${path}`);
     for (const expected of [
-      '/.well-known/agent-card.json (A2A v1.0 | Prod)',
-      '/.well-known/mcp.json (MCP | Active)',
-      '/.well-known/agents.json | /agents.json (Arazzo/A2A | Emerging)',
-      '/.well-known/ard.json (ARD v0.91 | Proposal)',
-      '/llms.txt | /llms-full.txt (llms.txt | De facto)',
-      '/agents.txt (agents.txt | Draft)',
-      '/robots.txt (RFC 9309 | Standard)',
-      '/.well-known/ai-plugin.json (OpenAI | Deprecated)',
+      'topic: "web-research"',
+      '/.well-known/agent-card.json',
       'WebMCP (In-Browser Client Tools — W3C Draft)',
       'document.modelContext',
       'form[toolname][tooldescription]',

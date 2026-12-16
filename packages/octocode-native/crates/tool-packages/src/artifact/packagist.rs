@@ -1,11 +1,12 @@
 //! Packagist: exact Composer releases and keyword discovery.
 mod exact;
 
-use super::http::{JSON, RegistryClient};
+use super::http::{JSON, RegistryClient, View};
 use super::util::{
-    commit_sha, coordinate_path, date_prefix, keyword_rows, keyword_url, license, object_for,
-    parse_url, repository_url, required, safe_url, string, total,
+    commit_sha, coordinate_path, keyword_rows, keyword_url, license, object_for, parse_url,
+    release_time, repository_url, required, safe_url, string, total,
 };
+use super::view::Shape;
 use super::{ArtifactError, ArtifactItem, ArtifactProviderPage, ArtifactProviderState};
 use crate::artifact::query::artifact_search_query;
 use octocode_contract_types::{ArtifactSearchQuery, ArtifactType};
@@ -32,6 +33,29 @@ pub(super) const ORDER: super::versions::VersionOrder = super::versions::Version
     prerelease: |value| !is_stable(value),
 };
 
+/// Whether `version` names a branch, which Packagist lists as a version:
+/// `dev-main`, or a numbered branch as `7.1.x-dev`. Its code moves, so it is
+/// no one release and has no place in the order of releases.
+pub(crate) fn is_branch(version: &str) -> bool {
+    let numbered = || {
+        let mut line = version
+            .strip_suffix("-dev")
+            .and_then(|line| line.strip_suffix(".x"))?;
+        while let Some(shorter) = line.strip_suffix(".x") {
+            line = shorter;
+        }
+        let line = line.strip_prefix('v').unwrap_or(line);
+        Some(
+            line.split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())),
+        )
+    };
+    version
+        .strip_prefix("dev-")
+        .is_some_and(|name| !name.is_empty())
+        || numbered() == Some(true)
+}
+
 /// Composer's `VersionParser::parseStability`: a version is stable unless it is
 /// a dev branch or ends in an alpha, beta or RC modifier. `patch`, `pl` and `p`
 /// modifiers are stable.
@@ -54,6 +78,37 @@ fn is_stable(version: &str) -> bool {
             )
     })
 }
+
+/// What a row reads of a p2 document ([`super::view`]): whether it is
+/// minified, and of each release only the fields [`composer_release`] states
+/// (a release also lists its dist, autoload, suggestions, dev requirements
+/// and more: two thirds of a large package's document). An `__unset` of a
+/// kept field is kept, so [`expanded`] expands the kept fields as Composer
+/// does.
+const RELEASES: Shape = Shape::Fields(&[
+    ("minified", Shape::Whole),
+    (
+        "packages",
+        Shape::Values(&Shape::Each(&Shape::Fields(&[
+            ("name", Shape::Whole),
+            ("version", Shape::Whole),
+            ("description", Shape::Whole),
+            ("license", Shape::Whole),
+            ("source", Shape::Whole),
+            ("repository", Shape::Whole),
+            ("homepage", Shape::Whole),
+            ("abandoned", Shape::Whole),
+            ("time", Shape::Whole),
+            ("require", Shape::Whole),
+        ]))),
+    ),
+]);
+
+/// A p2 document as [`RELEASES`] keeps it.
+const RELEASES_VIEW: View = View {
+    name: "packagist releases",
+    decode: |body| super::view::decode(RELEASES, body),
+};
 
 /// The p2 entry at `index` whole. A `composer/2.0` document is minified: only
 /// its first entry is complete, and each later one states what changed from the
@@ -115,7 +170,7 @@ fn composer(row: &serde_json::Map<String, Value>) -> Result<ArtifactItem, Artifa
 /// ones such as `php` included, as declared). A missing `require` declares none.
 fn composer_release(row: &serde_json::Map<String, Value>) -> Result<ArtifactItem, ArtifactError> {
     let mut artifact = composer(row)?;
-    artifact.published_at = date_prefix(row.get("time"));
+    artifact.published_at = release_time(row.get("time"));
     artifact.dependencies = Some(
         row.get("require")
             .and_then(Value::as_object)
@@ -142,7 +197,15 @@ pub(crate) async fn packagist(
             coordinate_path(&name)
         ))?;
         let mut response = client
-            .json(ArtifactType::Packagist, tagged_url, true, None, None, JSON)
+            .json_view(
+                ArtifactType::Packagist,
+                tagged_url,
+                true,
+                None,
+                None,
+                JSON,
+                RELEASES_VIEW,
+            )
             .await?;
         let mut entries = packagist_entries(response.as_ref(), &name)?;
         if entries.is_empty() {
@@ -151,7 +214,15 @@ pub(crate) async fn packagist(
                 coordinate_path(&name)
             ))?;
             response = client
-                .json(ArtifactType::Packagist, dev_url, true, None, None, JSON)
+                .json_view(
+                    ArtifactType::Packagist,
+                    dev_url,
+                    true,
+                    None,
+                    None,
+                    JSON,
+                    RELEASES_VIEW,
+                )
                 .await?;
             entries = packagist_entries(response.as_ref(), &name)?;
         }

@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 /// One entry of a directory as its listing read it.
 #[derive(Debug, Clone)]
-pub(crate) struct Child {
+pub struct Child {
     pub(crate) name: OsString,
     pub(crate) file_type: Option<fs::FileType>,
 }

@@ -5,8 +5,8 @@ home-directory resolution, `.env` policy, the configuration contract
 (Zod declaration emitting `config-contract.json`), and the generated tool contract. The CLI and MCP
 launchers, the VS Code extension, the Chrome DevTools, graph and agents-communication
 packages, and the standalone skills bundle it. The native runtime resolves
-settings from the same contract; `npx octocode-mcp config list` shows the result (inside
-this repository, `npx octocode-mcp` runs the workspace build).
+settings from the same contract; `npx @octocodeai/octocode-mcp config list` shows the result (inside
+this repository, `npx @octocodeai/octocode-mcp` runs the workspace build).
 
 The root entry uses Node builtins only. The `./schema` (research tools)
 subpath re-exports `@octocodeai/octocode-core` for interfaces.

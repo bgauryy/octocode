@@ -38,4 +38,19 @@ describe('getOctocodeHome', () => {
     vi.doUnmock('node:os');
     vi.resetModules();
   });
+
+  it('prefers env.HOME then env.USERPROFILE and expands leading ~ in OCTOCODE_HOME', () => {
+    expect(getOctocodeHome({ HOME: '/custom/user' })).toBe(
+      '/custom/user/.octocode'
+    );
+    expect(getOctocodeHome({ USERPROFILE: '/win/user' })).toBe(
+      '/win/user/.octocode'
+    );
+    expect(
+      getOctocodeHome({ HOME: '/custom/user', OCTOCODE_HOME: '~/my-octo' })
+    ).toBe('/custom/user/my-octo');
+    expect(getOctocodeHome({ HOME: '/custom/user', OCTOCODE_HOME: '~' })).toBe(
+      '/custom/user'
+    );
+  });
 });

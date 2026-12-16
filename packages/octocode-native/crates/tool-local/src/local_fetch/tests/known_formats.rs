@@ -19,9 +19,12 @@ fn served(name: &str, source: &str) -> String {
 
 #[test]
 fn a_url_query_value_is_hidden_in_a_code_file() {
-    let out = served("a.ts", "fetch(\"/x?token=abc123xyz&page=2\");\n");
+    let out = served("a.ts", "fetch(\"/x?access_token=abc123xyz&page=2\");\n");
     assert!(!out.contains("abc123xyz"), "{out}");
-    assert!(out.contains("?token=") && out.contains("&page=2"), "{out}");
+    assert!(
+        out.contains("?access_token=") && out.contains("&page=2"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -77,39 +80,30 @@ fn an_interpolation_default_is_hidden_and_its_variable_reads_as_written() {
 }
 
 #[test]
-fn a_backup_of_a_dotenv_file_hides_its_values_like_the_file() {
-    for name in ["config.env.bak", ".envrc.old", ".env.local.orig", ".env~"] {
-        let out = served(name, "export DB_PASS=s3cretValue77\nMODE=dev\n");
+fn a_backup_uses_the_same_known_secret_rules_as_the_original() {
+    for name in [
+        "config.env.bak",
+        ".envrc.old",
+        ".env.local.orig",
+        ".env~",
+        "config.yaml.bak",
+    ] {
+        let out = served(name, "DB_PASSWORD=s3cretValue77\nMODE=dev\n");
         assert!(!out.contains("s3cretValue77"), "{name}: {out}");
-        assert_eq!(out.lines().count(), 2, "{name}: {out}");
-        assert!(
-            out.contains("DB_PASS=[REDACTED-DOTENVVALUE]"),
-            "{name}: {out}"
-        );
+        assert!(out.contains("MODE=dev"), "{name}: {out}");
+        assert!(out.contains("DB_PASSWORD=[REDACTED-"), "{name}: {out}");
     }
-    let yaml = served("config.yaml.bak", "password: hunter2x\n");
-    assert!(!yaml.contains("hunter2x"), "{yaml}");
 }
 
 #[test]
-fn a_quoted_dotenv_value_that_spans_lines_is_hidden_whole() {
-    let out = served(".env", "A=1\nMULTI=\"line1\nsecretline2tail\"\nB=2\n");
-    assert!(
-        !out.contains("line1") && !out.contains("secretline2tail"),
-        "{out}"
-    );
-    assert_eq!(out.lines().count(), 4, "{out}");
-    assert!(
-        out.starts_with("A=[REDACTED-DOTENVVALUE]\nMULTI=[REDACTED-DOTENVVALUE]\n"),
-        "{out}"
-    );
-    assert!(out.ends_with("\nB=[REDACTED-DOTENVVALUE]\n"), "{out}");
-    let single = served(".env", "K='a\nsecret2\n'\n");
-    assert!(!single.contains("secret2"), "{single}");
-    assert_eq!(single.lines().count(), 3, "{single}");
-    // An opening quote nothing closes hides the line it opens and no more.
-    let open = served(".env", "K=\"never closed\nNEXT=ok\n");
-    assert!(!open.contains("never closed"), "{open}");
+fn multiline_text_is_not_a_secret_just_because_of_its_filename() {
+    for text in [
+        "A=1\nMULTI=\"line1\nline2\"\nB=2\n",
+        "K='a\nline2\n'\n",
+        "K=\"never closed\nNEXT=ok\n",
+    ] {
+        assert_eq!(served(".env", text), text);
+    }
 }
 
 #[test]

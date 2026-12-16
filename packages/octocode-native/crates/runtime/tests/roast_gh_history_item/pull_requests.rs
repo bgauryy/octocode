@@ -81,7 +81,7 @@ async fn only_an_open_pull_request_states_its_update_time() {
     ] {
         let server = MockServer::builder().start().await;
         mount_pr(&server, fields.clone()).await;
-        let served = served(&server, pr_read(&[])).await;
+        let served = served(&server, pr_read(&["stats"])).await;
         let row = pr_row(&served);
         assert_eq!(row.get("updatedAt").is_some(), stated, "{fields}: {served}");
         if !stated {

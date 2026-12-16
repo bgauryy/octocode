@@ -41,21 +41,22 @@ function graph(dir) {
 const page = (rows) => out({ graph: { id: row.graph }, rows });
 if (a[0] === 'schema') print({ querySchema: { properties: { target: { anyOf: [{ type: 'string' }, { type: 'array', maxItems: 100 }] } } } });
 else if (a[0] === 'lsp-server') print({ routes: [{ extension: '.ts', available: true, server: { command: process.execPath, args: ['--stdio'], source: 'bundled', languageId: 'typescript' } }] });
-else if (a[0] === 'structureSearch') { const files = list(root); out({ files: [{ dir: root, files }], summary: { files: files.length } }); }
+else if (a[0] === 'structureSearch') { const files = list(row.path); appendFileSync(log, 'listing ' + relative(root, row.path) + '\n'); out({ files: [{ [row.path + '/']: files }], summary: { files: files.length } }); }
 else if (a[0] === 'lspSearch') {
   if (row.operation === 'documentSymbols') print({ results: [] });
   else {
     appendFileSync(log, input.queries.map((q) => 'callees ' + relative(root, q.path) + '#' + q.symbolName + '\n').join(''));
     // a's callee is b in the sibling b.ts, at its declaration line.
-    print({ results: input.queries.map((q, index) => ({ index, data: { files: q.symbolName === 'a' ? [{ path: relative(root, q.path), matches: [{ symbolName: 'b', line: 1, path: relative(root, join(q.path, '..', 'b.ts')), sites: [{ line: 1 }] }] }] : [] } })) });
+    print({ results: input.queries.map((q, index) => ({ index, data: { files: q.symbolName === 'a' ? [{ path: relative(root, q.path), matches: ['1-1:function b (path ' + relative(root, join(q.path, '..', 'b.ts')) + ', at 1:1)'] }] : [] } })) });
   }
 }
 else if (a[0] === 'graphBuild') {
   const files = Object.fromEntries(list(row.path).map((p) => [p, readFileSync(join(row.path, p), 'utf8')]));
-  const id = 'snap-' + createHash('sha1').update(row.path + JSON.stringify(files) + JSON.stringify(row.exclude ?? [])).digest('hex').slice(0, 12);
+  const revision = existsSync(log + '.revision') ? readFileSync(log + '.revision', 'utf8') : '';
+  const id = revision + 'snap-' + createHash('sha1').update(row.path + JSON.stringify(files) + JSON.stringify(row.exclude ?? [])).digest('hex').slice(0, 12);
   appendFileSync(log, 'graphBuild ' + relative(root, row.path) + '\n');
   writeFileSync(log + '.' + id + '.json', JSON.stringify(files));
-  out({ graph: id, root: row.path, counts: { nodes: code(row.path).length, edges: 1 } });
+  out({ graph: id, root: row.path, counts: { nodes: code(row.path).length, edges: revision === 'more' ? 2 : 1 } });
 } else {
   if (row.operation !== 'stale') appendFileSync(log, 'page ' + row.operation + '\n');
   const g = graph(row.path);
@@ -63,9 +64,9 @@ else if (a[0] === 'graphBuild') {
     // The files that differ from the snapshot's, as the engine's stale check reports them.
     const before = existsSync(log + '.' + row.graph + '.json') ? JSON.parse(readFileSync(log + '.' + row.graph + '.json', 'utf8')) : {};
     const rows = list(row.path).filter((p) => before[p] !== readFileSync(join(row.path, p), 'utf8')).map((p) => ({ path: relative(root, join(row.path, p)), status: 'changed' }));
-    out({ graph: { id: row.graph }, rows, freshness: { fresh: rows.length === 0, analysisCurrent: true } });
+    out({ graph: { id: row.graph }, rows, fresh: rows.length === 0, analysisCurrent: true });
   }
-  else if (row.operation === 'find') page(g.files.map((id) => ({ id, kind: 'file', language: 'typescript' })));
+  else if (row.operation === 'find') page(g.files.map((id) => ({ id: relative(root, join(row.path, id)), kind: 'file', language: 'typescript' })));
   else if (row.operation === 'witnesses') page(g.W);
   else if (row.operation === 'symbols') page(g.S.map((s) => ({ ...s, path: relative(root, join(row.path, s.path)) })));
   else out({ graph: { id: row.graph }, rows: [], summary: { health: {}, byDetector: {} } });
@@ -135,6 +136,8 @@ function setup() {
       stderr: r.stderr,
       summary: JSON.parse(r.stdout),
       data: JSON.parse(readFileSync(join(out, 'data.json'), 'utf8')),
+      listings: calls.filter(c => c.startsWith('listing ')),
+      builds: calls.filter(c => c.startsWith('graphBuild ')).length,
       pages: calls.filter(c => c.startsWith('page ')).length,
       probes: calls
         .filter(c => c.startsWith('callees '))
@@ -232,7 +235,11 @@ test('V15: one file, the engine, one option and an outside config each miss exac
     file.chunk('root').reason.detail,
     /^pkg\/a\/b\.ts [0-9a-f]{12} → [0-9a-f]{12}$/
   );
-  assert.equal(file.probes.length, 6, 'a source edit invalidates the repository binding context, including empty answers');
+  assert.equal(
+    file.probes.length,
+    6,
+    'a source edit invalidates the repository binding context, including empty answers'
+  );
   assert.deepEqual(file.summary.cache.lsp, { hit: 0, miss: 6 });
   assert.equal(file.lsp('pkg/a/b.ts').reason.part, 'file');
   assert.equal(file.lsp('pkg/a/a.ts').reason.part, 'context');
@@ -252,7 +259,11 @@ test('V15: one file, the engine, one option and an outside config each miss exac
   const option = build('--exclude', 'generated');
   for (const id of ['root'])
     assert.equal(option.chunk(id).reason.part, 'option exclude');
-  assert.equal(option.probes.length, 6, 'a different snapshot scope invalidates all binding answers');
+  assert.equal(
+    option.probes.length,
+    6,
+    'a different snapshot scope invalidates all binding answers'
+  );
   // Back to the default options: both entries are still there.
   assert.deepEqual(build().summary.cache.chunks, { hit: 1, miss: 0 });
 
@@ -324,7 +335,11 @@ test('V16: cache stats counts entries; prune --max-bytes evicts the least recent
     };
   };
   const stats = run('stats').out;
-  assert.equal(stats.byKind.chunk.entries, 2, 'one shared snapshot per source revision');
+  assert.equal(
+    stats.byKind.chunk.entries,
+    2,
+    'one shared snapshot per source revision'
+  );
   assert.ok(stats.byKind.lsp.entries >= 3);
   assert.equal(
     stats.entries,
@@ -420,8 +435,133 @@ test('the settings digest covers every variable the config contract binds to a s
 
 // registry.ts spells the home resolution itself (the package ships without @octocodeai/config); it must agree.
 test('the registry home resolves OCTOCODE_HOME as the config contract does', async () => {
-  const { registryHome } = await import(new URL('../src/runtime/registry.ts', import.meta.url).href);
+  const { registryHome } = await import(
+    new URL('../src/runtime/registry.ts', import.meta.url).href
+  );
   const { getOctocodeHome } = await import('@octocodeai/config');
-  const cases = [{ OCTOCODE_HOME: '/tmp/oh' }, { OCTOCODE_HOME: '  /tmp/oh  ' }, { OCTOCODE_HOME: '' }, { OCTOCODE_HOME: '   ' }, {}];
-  for (const env of cases) assert.equal(registryHome(env), join(getOctocodeHome(env), 'graph-registry'), JSON.stringify(env));
+  const cases = [
+    { OCTOCODE_HOME: '/tmp/oh' },
+    { OCTOCODE_HOME: '  /tmp/oh  ' },
+    { OCTOCODE_HOME: '' },
+    { OCTOCODE_HOME: '   ' },
+    {},
+  ];
+  for (const env of cases)
+    assert.equal(
+      registryHome(env),
+      join(getOctocodeHome(env), 'graph-registry'),
+      JSON.stringify(env)
+    );
+});
+
+test('uppercase source extensions and JVM/C++ build manifests hash content instead of listed-only', async () => {
+  const { RunCache, packageIdentity } = await import(
+    new URL('../src/runtime/graph-cache.ts', import.meta.url).href
+  );
+  const dir = tempDir('graph-cache-case-');
+  const home = join(dir, 'home');
+  const repo = join(dir, 'repo');
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(join(repo, 'UPPER.TS'), 'export const x = 1;\n');
+  writeFileSync(join(repo, 'CMakeLists.txt'), 'project(demo)\n');
+  const cli = join(dir, 'cli.cjs');
+  writeFileSync(cli, FAKE, { mode: 0o755 });
+  const prev = process.env.OCTOCODE_CLI;
+  const prevWs = process.env.WORKSPACE_ROOT;
+  process.env.OCTOCODE_CLI = `${process.execPath} ${cli}`;
+  process.env.WORKSPACE_ROOT = repo;
+  try {
+    const cache = new RunCache({ enabled: true }, () => {}, home);
+    const req = {
+      id: 'root',
+      section: repo,
+      sectionDir: repo,
+      files: ['UPPER.TS', 'CMakeLists.txt'],
+      extensions: new Set(['ts']),
+      exclude: [],
+      file: null,
+      cross: [],
+    };
+    const first = await cache.chunk(req);
+    writeFileSync(join(repo, 'UPPER.TS'), 'export const x = 2;\n');
+    const afterUpper = await cache.chunk(req);
+    assert.notEqual(
+      afterUpper.key,
+      first.key,
+      'uppercase .TS content edits must invalidate the chunk key'
+    );
+    writeFileSync(join(repo, 'CMakeLists.txt'), 'project(demo2)\n');
+    const afterCmake = await cache.chunk(req);
+    assert.notEqual(
+      afterCmake.key,
+      afterUpper.key,
+      'CMakeLists.txt content edits must invalidate the chunk key'
+    );
+    assert.match(packageIdentity().code, /^[0-9a-f]{64}$/);
+  } finally {
+    if (prev === undefined) delete process.env.OCTOCODE_CLI;
+    else process.env.OCTOCODE_CLI = prev;
+    if (prevWs === undefined) delete process.env.WORKSPACE_ROOT;
+    else process.env.WORKSPACE_ROOT = prevWs;
+  }
+});
+
+for (const revision of ['more', 'same-counts']) {
+  test(`a replaced native snapshot is exported once even when the cache key is unchanged: ${revision}`, () => {
+    const { base, build } = setup();
+    build();
+    writeFileSync(join(base, 'calls.log.revision'), revision);
+    const rebuilt = build();
+    assert.equal(rebuilt.builds, 1);
+    assert.equal(rebuilt.chunk('root').reason?.part, 'engine');
+    assert.ok(rebuilt.pages > 0);
+    assert.equal(build().pages, 0, 'the replacement is reusable');
+  });
+}
+
+test('a damaged compressed chunk is rebuilt from the current snapshot and repaired', () => {
+  const { home, build } = setup();
+  const key = build().chunk('root').key;
+  const dir = join(home, 'graph-cache', 'chunks', key.slice(0, 2), key);
+  writeFileSync(join(dir, 'data.json.gz'), 'broken');
+  const rebuilt = build();
+  assert.equal(rebuilt.builds, 1);
+  assert.ok(rebuilt.pages > 0);
+  assert.equal(rebuilt.chunk('root').state, 'miss');
+  assert.equal(build().pages, 0);
+});
+
+test('scoped builds only list named trees, can extend and refresh without scanning the repository', () => {
+  const { build, root, base, env } = setup();
+  const first = build('--scope', 'pkg/a', '--max-files', '2');
+  assert.deepEqual(first.listings, ['listing pkg/a']);
+  assert.equal(first.summary.files, 2);
+  assert.deepEqual(first.data.coverage.scopes, ['pkg/a']);
+  assert.ok(first.data.coverage.partialReasons.includes('selectedScopes'));
+  const next = build('--extend', first.out, '--scope', 'pkg/c', '--max-files', '3');
+  assert.deepEqual(next.listings, ['listing pkg/a', 'listing pkg/c']);
+  assert.equal(next.summary.files, 3);
+  assert.equal(next.summary.cache.chunks.hit, 1);
+  assert.deepEqual(next.data.coverage.scopes, ['pkg/a', 'pkg/c']);
+  const refresh = () => spawnSync(process.execPath, [join(here, 'commands', 'refresh.ts'), next.out], {encoding:'utf8', cwd:root, env});
+  writeFileSync(join(root,'outside.ts'), 'export function outside() {}');
+  const result = refresh();
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).chunks, []);
+  assert.deepEqual(JSON.parse(readFileSync(join(next.out,'listing.json'))).sort(), Object.keys(REPO).filter(f => f.startsWith('pkg/')).sort());
+  writeFileSync(join(root,'pkg/c/c.ts'), 'export function c() { return 1; }');
+  const edited = refresh();
+  assert.equal(edited.status, 0, edited.stderr);
+  assert.deepEqual(JSON.parse(edited.stdout).chunks, ['pkg-c']);
+  const data = JSON.parse(readFileSync(join(next.out,'data.json')));
+  assert.ok(data.snapshot.isPartial);
+  assert.ok(data.chunks.every(c => c.native.graph && c.native.path === join(root, c.path)));
+  assert.deepEqual(data.chunks.map(c => c.files), [2,1]);
+  writeFileSync(join(root,'pkg/c/extra.ts'), 'export function extra() {}');
+  const previous = readFileSync(join(next.out,'data.json'));
+  const over = refresh();
+  assert.notEqual(over.status, 0);
+  assert.match(over.stderr, /max-files/);
+  assert.deepEqual(readFileSync(join(next.out,'data.json')), previous);
+  assert.doesNotMatch(readFileSync(join(base,'calls.log'),'utf8'), /^listing $/m);
 });

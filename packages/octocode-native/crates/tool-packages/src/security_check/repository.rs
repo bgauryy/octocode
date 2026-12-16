@@ -301,6 +301,15 @@ pub(super) fn parse(text: &str) -> Result<(String, String), ArtifactError> {
 }
 
 /// `YYYY-MM-DD` of a GitHub timestamp.
+/// A timestamp in UTC whole seconds (`YYYY-MM-DDTHH:MM:SSZ`); text that is
+/// no timestamp as it stands.
+pub(super) fn whole_seconds(timestamp: &str) -> String {
+    octocode_runtime_base::civil_date::parse_rfc3339(timestamp).map_or_else(
+        || timestamp.to_owned(),
+        |(secs, _)| octocode_runtime_base::civil_date::iso8601_secs(secs),
+    )
+}
+
 pub(super) fn day(timestamp: &str) -> String {
     timestamp.chars().take(10).collect()
 }
@@ -385,7 +394,7 @@ pub(super) fn repository_block(facts: &RepoFacts, today: &str) -> Value {
     let mut block = json!({
         "owner": facts.owner, "repo": facts.name,
         "stars": facts.stars, "forks": facts.forks, "archived": facts.archived,
-        "fork": facts.fork, "defaultBranch": facts.default_branch, "readOn": today,
+        "fork": facts.fork, "defaultBranch": facts.default_branch, "observedAt": today,
     });
     // The page address is stated only when it is not the one owner and name
     // already give.
@@ -398,8 +407,9 @@ pub(super) fn repository_block(facts: &RepoFacts, today: &str) -> Value {
     {
         block["url"] = json!(facts.url);
     }
+    // The push time GitHub states, in UTC whole seconds (concept 12).
     if let Some(pushed) = &facts.pushed_at {
-        block["pushedAt"] = json!(day(pushed));
+        block["pushedAt"] = json!(whole_seconds(pushed));
     }
     if let Some(license) = &facts.license {
         block["license"] = json!(license);
@@ -485,7 +495,7 @@ pub(super) fn advisory_status(entry: &mut Value, held: usize) {
 
 /// The `sources[]` entry for a GitHub read, with its failure's code and reason.
 pub(super) fn github_source(read: &RepoRead, status: &str, today: &str) -> Value {
-    let mut source = json!({"source": "github", "status": status, "readOn": today});
+    let mut source = json!({"source": "github", "status": status, "observedAt": today});
     if let RepoRead::Failed(failure) = read {
         source["errorCode"] = json!(failure.code);
         // A refusal the rows share is the response's to state once
@@ -518,7 +528,6 @@ fn osv_failure(failed: &[(String, ArtifactError)]) -> String {
 pub(super) async fn run(
     (owner, name): (&str, &str),
     resume: Option<&str>,
-    brief: Map<String, Value>,
     view: SecurityCheckView,
     net: &Net<'_>,
 ) -> Result<Value, ArtifactError> {
@@ -537,18 +546,31 @@ pub(super) async fn run(
     };
     let mut osv_part = None;
     let mut reads_on = None;
+    let mut scorecard = None;
     if let RepoRead::Found(facts) | RepoRead::Moved(facts) = &read {
         data["repository"] = repository_block(facts, &today);
-        let listed = advisories::list(
-            owner,
-            name,
-            facts.visibility,
-            net,
-            &Selection::All,
-            from.as_ref(),
-            super::source::View::of(view),
-        )
-        .await?;
+        // The Scorecard is a fact of the repository: the page that begins the
+        // walk states it, as it states the repository's other facts.
+        let (listed, card) = tokio::join!(
+            advisories::list(
+                owner,
+                name,
+                facts.visibility,
+                net,
+                &Selection::All,
+                from.as_ref(),
+                super::source::View::of(view),
+            ),
+            async {
+                if from.is_none() {
+                    Some(super::scorecard::read(facts, net).await)
+                } else {
+                    None
+                }
+            }
+        );
+        let listed = listed?;
+        scorecard = card;
         reads_on = listed.resume.clone();
         if listed.osv_skipped {
             let reason = if facts.visibility == Visibility::Unknown {
@@ -625,6 +647,9 @@ pub(super) async fn run(
     if let (Some(part), Some(sources)) = (osv_part, data["sources"].as_array_mut()) {
         sources.push(part);
     }
+    if let Some(scorecard) = &scorecard {
+        scorecard.apply(&mut data, &today);
+    }
     if let Some(failure) = &failure {
         super::source::state_refusal(&mut data, failure);
         super::source::source_failed(&mut data, std::slice::from_ref(&failure.why));
@@ -642,7 +667,7 @@ pub(super) async fn run(
         );
     }
     if let Some(saved) = reads_on {
-        let mut next = brief;
+        let mut next = Map::new();
         next.insert("operation".into(), json!("repository"));
         name_in(&mut next, owner, name);
         super::summary::carry(view, &mut next);

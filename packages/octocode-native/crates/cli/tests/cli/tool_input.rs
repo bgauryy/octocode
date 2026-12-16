@@ -7,11 +7,11 @@ fn tool_rejects_non_canonical_fields() {
     let output = workspace
         .cli()
         .args([
-            "astSearch",
+            "structureSearch",
             r#"{"queries":[{"operation":"syntax","path":"."}]}"#,
         ])
         .output()
-        .expect("astSearch");
+        .expect("structureSearch");
     assert_eq!(output.status.code(), Some(2));
     let combined = format!("{}{}", stdout(&output), stderr(&output));
     // tool rejects invalid operation value — error contains field name or rejection key
@@ -30,12 +30,18 @@ fn localfetch_cursor_walk_reconstructs_source_across_processes() {
         .map(|n| format!("line {n}: {}\n", "research ".repeat(30)))
         .collect();
     let path = workspace.write("source.txt", &content);
-    let expected: String = content
-        .lines()
-        .enumerate()
-        .map(|(n, line)| format!("{}\t{line}\n", n + 1))
-        .collect();
-    let mut input = serde_json::json!({"queries":[{"path":path}],"responseChars":2000});
+    // Each line as the one row writer numbers a read's selected line.
+    let mut expected = String::new();
+    for (n, line) in content.lines().enumerate() {
+        octocode_runtime_base::response::numbered::push_numbered(
+            &mut expected,
+            n + 1,
+            &format!("{line}\n"),
+        );
+    }
+    // Reconstructs the source byte for byte: exact text.
+    let mut input =
+        serde_json::json!({"queries":[{"path":path,"view":"content"}],"responseChars":2000});
     let mut shown = String::new();
     let mut pages = 0;
     // Persistent storage starts a warm server: the fixture owns its socket
@@ -78,9 +84,9 @@ fn tool_without_query_exits_two_with_schema_hint() {
     let workspace = Workspace::new();
     let output = workspace
         .cli()
-        .args(["astSearch", "--json"])
+        .args(["structureSearch", "--json"])
         .output()
-        .expect("astSearch no args");
+        .expect("structureSearch no args");
     assert_eq!(exit_code(&output), Some(2));
     // `--json`: the usage error is the envelope on stdout.
     let error: serde_json::Value = serde_json::from_str(stdout(&output)).expect("JSON error");
@@ -89,7 +95,7 @@ fn tool_without_query_exits_two_with_schema_hint() {
     let message = error["error"].as_str().unwrap_or_default();
     assert!(
         message.contains("Missing query")
-            && message.contains("octocode-mcp astSearch")
+            && message.contains("octocode-mcp structureSearch")
             && message.contains("--input"),
         "expected invocation guidance: {message}"
     );
@@ -205,27 +211,42 @@ fn tool_accepts_bulk_queries() {
     );
 }
 
-/// Line ranges are typed inclusive objects; alternate spellings are rejected.
+/// Line ranges are typed inclusive objects. A spelling with one reading (the
+/// two ends of one range) reads those lines, numbered; any other is refused,
+/// naming the field.
 #[test]
-fn localfetch_rejects_host_line_range_spellings() {
+fn localfetch_reads_one_ranges_two_ends_and_refuses_any_other_spelling() {
     let workspace = Workspace::new();
     let lines: String = (1..=10).map(|n| format!("line {n}\n")).collect();
     let path = workspace.write("ranges.txt", &lines);
-    for ranges in [
-        serde_json::json!("2,4"),
-        json_fixture(r#"[" 2-4"]"#),
-        json_fixture(r#"["2", "4"]"#),
-        json_fixture(r#"[2, 4]"#),
-    ] {
-        let query = serde_json::json!({"queries":[{
-            "path": path, "ranges": ranges
-        }]})
-        .to_string();
-        let output = workspace
+    let read = |ranges: &serde_json::Value| {
+        let query = serde_json::json!({"queries":[{"path": path, "ranges": ranges}]}).to_string();
+        workspace
             .cli()
             .args(["localFetch", &query, "--json"])
             .output()
-            .expect("ranges query");
+            .expect("ranges query")
+    };
+    for ranges in [
+        serde_json::json!([{"startLine": 2, "endLine": 4}]),
+        serde_json::json!([" 2-4"]),
+        serde_json::json!([2, 4]),
+    ] {
+        let output = read(&ranges);
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("tool JSON");
+        assert_eq!(
+            value["results"][0]["data"]["content"], "2:line 2\n3:line 3\n4:line 4\n",
+            "{ranges}: {value}"
+        );
+    }
+    for ranges in [
+        serde_json::json!("2,4"),
+        serde_json::json!(["2", "4"]),
+        serde_json::json!([4, 2]),
+        serde_json::json!([2, 4, 6]),
+        serde_json::json!(["line 2"]),
+    ] {
+        let output = read(&ranges);
         assert_eq!(exit_code(&output), Some(2), "{ranges}: {}", stdout(&output));
         let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("tool JSON");
         assert!(

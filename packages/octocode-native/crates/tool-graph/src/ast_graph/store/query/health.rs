@@ -2,7 +2,7 @@
 //! re-ingest call.
 use super::*;
 use crate::ast_graph::build_scope::BuildScope;
-use octocode_contract_types::GraphBuildQuery;
+use octocode_contract_types::{GraphBuildQuery, GraphUnlinkedImport};
 use octocode_runtime_base::response::result::Continuation;
 
 pub(super) fn diagnostics(g: &Graph, filter: Option<&str>) -> Page {
@@ -43,18 +43,16 @@ pub(super) fn diagnostics(g: &Graph, filter: Option<&str>) -> Page {
 
 /// The unlinked path imports that name `file` (see the ingest's
 /// `unlinked-path-import` diagnostics): importers no edge records.
-pub(super) fn unlinked_path_imports(g: &Graph, file: u32) -> Vec<Value> {
+pub(super) fn unlinked_path_imports(g: &Graph, file: u32) -> Vec<GraphUnlinkedImport> {
     g.t.diagnostics
         .iter()
         .filter(|diag| {
             diag.target == file && g.t.str(diag.code) == DiagnosticCode::UnlinkedPathImport.as_str()
         })
-        .map(|diag| {
-            json!({
-                "path": g.t.str(diag.file),
-                "line": diag.line,
-                "message": g.t.str(diag.message),
-            })
+        .map(|diag| GraphUnlinkedImport {
+            path: g.t.str(diag.file).to_owned(),
+            line: i64::from(diag.line),
+            message: g.t.str(diag.message).to_owned(),
         })
         .collect()
 }

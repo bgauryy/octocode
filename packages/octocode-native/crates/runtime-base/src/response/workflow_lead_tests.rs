@@ -316,7 +316,7 @@ fn names_word(text: &str, word: &str) -> bool {
         .any(|w| w == word)
 }
 
-/// No diagnostic code keeps a call: astSearch's
+/// No diagnostic code keeps a call: structureSearch's
 /// `structural.pattern.qualified` beside matches says spellings were left
 /// out, and the related rule with `any` stays only because its producer
 /// marked it as one the row needs. The same call unmarked repeats facts the
@@ -324,7 +324,7 @@ fn names_word(text: &str, word: &str) -> bool {
 #[test]
 fn a_diagnostic_keeps_its_lead_only_by_the_producers_mark() {
     let lead = related_call(
-        "astSearch",
+        "structureSearch",
         json!({"path": "src/calls.ts", "operation": "match", "rule": {"any": [
             {"pattern": "runTask($$$A)"}, {"pattern": "$QUALIFIER.runTask($$$A)"}]}}),
     );
@@ -342,14 +342,14 @@ fn a_diagnostic_keeps_its_lead_only_by_the_producers_mark() {
         }}))
     };
     let mut marked = row(crate::response::result::required_call(lead.clone()));
-    retain_guidance(ToolId::AstSearch, &mut marked, &request);
+    retain_guidance(ToolId::StructureSearch, &mut marked, &request);
     assert_eq!(
         marked["results"][0]["data"]["related"],
         json!([lead]),
         "{marked}"
     );
     let mut unmarked = row(lead.clone());
-    retain_guidance(ToolId::AstSearch, &mut unmarked, &request);
+    retain_guidance(ToolId::StructureSearch, &mut unmarked, &request);
     assert!(
         unmarked["results"][0]["data"].get("related").is_none(),
         "{unmarked}"

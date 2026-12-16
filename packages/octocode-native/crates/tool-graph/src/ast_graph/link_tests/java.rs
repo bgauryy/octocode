@@ -345,3 +345,27 @@ fn a_package_over_several_source_roots_binds_only_a_unique_type() {
         )]
     );
 }
+
+#[test]
+fn grammar_recovery_java_static_import_with_annotated_varargs() {
+    let temp = fixture(&[
+        (
+            "p/Strings.java",
+            "package p;\npublic class Strings {\n public static String fmt(@Nullable String s, @Nullable Object @Nullable ... args) { return s; }\n}",
+        ),
+        (
+            "p/Other.java",
+            "package p;\nclass Other { static String fmt(String s) { return s; } }",
+        ),
+        (
+            "q/Use.java",
+            "package q;\nimport static p.Strings.fmt;\nclass Use { String wrap() { return fmt(\"x\", 1, 2); } String zero() { return fmt(); } }",
+        ),
+    ]);
+    let root = ingested(&temp);
+    assert_eq!(
+        callees(root, "q/Use.java#Use.wrap"),
+        [to("p/Strings.java#Strings.fmt", "import")]
+    );
+    assert!(callees(root, "q/Use.java#Use.zero").is_empty());
+}

@@ -6,7 +6,7 @@ use octocode_contract_types::{ErrorCode, LocalFetchQuery};
 use octocode_github::ProviderError;
 use octocode_runtime_base::security::scan::ContentScan;
 use octocode_tools_shared::source_view::local_query::local_query;
-use octocode_tools_shared::source_view::{ReadStatus, process_fetched_content};
+use octocode_tools_shared::source_view::{ReadStatus, view::process_fetched_content_with};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -18,10 +18,23 @@ pub(super) struct Fetched {
     /// The path a symlink at the read path resolved to: the file whose
     /// bytes these are, so its name picks the scan rules.
     pub(super) symlink_target: Option<String>,
+    /// Whether an entry of a literal `matchString` no line holds as text
+    /// may read as the regex it holds.
+    pub(super) fallback: octocode_tools_shared::source_view::RegexFallback,
 }
 
 /// One fetched body as the read's row: the shared extraction, a missed
 /// match's facts, the status, and the read's pages and leads.
+///
+/// The row fits its `window` as the response publishes it: the shared read
+/// is cut to the window less what this row publishes beside it (the
+/// repository, the commit, the rewritten continuations), measured on the
+/// row the read built, never estimated. A row over its window is cut again
+/// from the kept view (no provider request) with that measured room, until
+/// it fits or no smaller cut sheds a line. A row whose own adjustments
+/// (a count its rows state, the missed entries as a list) freed room while
+/// the read has more pages is cut once more with that room, so page 1 stays
+/// full, and kept when it still fits.
 pub(super) fn shape(
     query: &GhGetFileContentQuery,
     acquired: octocode_github::ContentResponse,
@@ -29,33 +42,137 @@ pub(super) fn shape(
     security: &impl ContentScan,
     cancel: &octocode_runtime_base::execution::ExecutionContext,
 ) -> Result<GhGetFileContentResult, ProviderError> {
-    let Fetched {
-        window,
-        renamed_warning,
-        symlink_target,
-    } = fetched;
-    let scan_name = symlink_target.as_deref().unwrap_or(access::path(query));
-    let local = local_query(query)?;
-    // Selected and whole-file views use the configured response budget;
-    // bare reads retain the shared source-head preview policy. The shared
-    // read fits the row's window less what this row adds around it.
+    let local = local_query(query).map_err(access::decode_display)?;
+    // What the row adds beside the shared read before any continuation is
+    // rewritten: its repository and commit, measured.
+    let mut beside = fetched.window.map_or(0, |_| {
+        identity_chars(query, &acquired.resolved_ref, &fetched)
+    });
+    loop {
+        let (result, shared, freed) =
+            shape_beside(query, &local, &acquired, &fetched, beside, security, cancel)?;
+        let Some(window) = fetched.window else {
+            return Ok(result);
+        };
+        let row = published(&result);
+        let more = result
+            .file
+            .content
+            .pagination
+            .as_ref()
+            .is_some_and(|page| page.has_more);
+        if row <= window && freed > 0 && more {
+            let (wider, ..) = shape_beside(
+                query,
+                &local,
+                &acquired,
+                &fetched,
+                beside.saturating_sub(freed),
+                security,
+                cancel,
+            )?;
+            return Ok(if published(&wider) <= window {
+                wider
+            } else {
+                result
+            });
+        }
+        let around = row.saturating_sub(shared);
+        if row <= window || around <= beside {
+            return Ok(result);
+        }
+        beside = around;
+    }
+}
+
+/// Response chars the row's own identity members (`owner`, `repo`,
+/// `commitSha`, a `symlinkTarget`) take beside the shared read's members.
+fn identity_chars(query: &GhGetFileContentQuery, sha: &str, fetched: &Fetched) -> usize {
+    let mut members = json!({
+        "owner": access::owner(query),
+        "repo": access::repo(query),
+        "commitSha": sha,
+    });
+    if let Some(target) = &fetched.symlink_target {
+        members["symlinkTarget"] = json!(target);
+    }
+    // The members join the row's own behind one more comma; the braces are
+    // the row's.
+    octocode_engine::json_size::utf16_units(&members)
+        .unwrap_or(0)
+        .saturating_sub(1)
+}
+
+/// Response chars of `value` as the response publishes it
+/// ([`octocode_runtime_base::response::read_share::published_chars`]).
+fn published(value: &impl serde::Serialize) -> usize {
+    serde_json::to_value(value).map_or(0, |row| {
+        octocode_runtime_base::response::read_share::published_chars(&row).row
+    })
+}
+
+/// [`shape`] with the shared read cut to the window less `beside`, the
+/// published chars of the shared read's own row, and the chars this row's
+/// own adjustments of it freed.
+fn shape_beside(
+    query: &GhGetFileContentQuery,
+    local: &LocalFetchQuery,
+    acquired: &octocode_github::ContentResponse,
+    fetched: &Fetched,
+    beside: usize,
+    security: &impl ContentScan,
+    cancel: &octocode_runtime_base::execution::ExecutionContext,
+) -> Result<(GhGetFileContentResult, usize, usize), ProviderError> {
+    let scan_name = fetched
+        .symlink_target
+        .as_deref()
+        .unwrap_or(access::path(query));
     let facts = octocode_tools_shared::source_view::SourceFacts {
-        window,
-        beside: row_envelope_chars(query, &acquired.resolved_ref),
+        window: fetched.window,
+        beside,
         interior: false,
         byte_origin: None,
         file_lines: None,
         local_file: false,
     };
-    let mut content = process_fetched_content(
-        &local,
+    let scan_path = Path::new(scan_name);
+    let provider_path = scan_path
+        .file_name()
+        .unwrap_or_else(|| std::ffi::OsStr::new("."))
+        .to_string_lossy();
+    let mut content = process_fetched_content_with(
+        local,
         &acquired.bytes,
-        Path::new(scan_name),
+        (scan_path, &provider_path),
         &facts,
         security,
         cancel,
+        &fetched.fallback,
     );
+    let shared = fetched.window.map_or(0, |_| published(&content));
+    let status = content.status;
+    let may_shrink = content.returned_bytes == Some(0)
+        || !content.unmatched.is_empty()
+        || content.selected_match_count == Some(0);
     let match_not_found = settle_status(&mut content, query, &acquired.bytes)?;
+    let missed = missed_entries(&mut content, local, match_not_found);
+    // A second size pass only buys room when there is more to put on this page.
+    let freed = if (may_shrink || content.status != status)
+        && fetched.window.is_some()
+        && content
+            .pagination
+            .as_ref()
+            .is_some_and(|page| page.has_more)
+    {
+        let listed = missed.as_ref().map_or(0, |missed| {
+            octocode_engine::json_size::utf16_units(&json!({ "matchNotFound": missed }))
+                .unwrap_or(0)
+                .saturating_sub(1)
+        });
+        shared.saturating_sub(published(&content) + listed)
+    } else {
+        0
+    };
     if let Some(pointer) = super::lfs::parse(&acquired.bytes) {
         content.warnings.push(super::lfs::warning(
             &pointer,
@@ -65,41 +182,22 @@ pub(super) fn shape(
             access::path(query),
         ));
     }
-    if let Some(warning) = renamed_warning {
-        content.warnings.insert(0, warning);
+    if let Some(warning) = &fetched.renamed_warning {
+        content.warnings.insert(0, warning.clone());
     }
-    let next = read_leads(&mut content, query, &local, match_not_found, &acquired);
-    Ok(GhGetFileContentResult {
+    let next = read_leads(&mut content, query, local, match_not_found, acquired);
+    let result = GhGetFileContentResult {
         owner: access::owner(query).to_owned(),
         repo: access::repo(query).to_owned(),
         file: GhGetFileContentFile {
             content,
-            commit_sha: acquired.resolved_ref,
-            symlink_target,
-            match_not_found: match_not_found.then_some(true),
+            commit_sha: acquired.resolved_ref.clone(),
+            symlink_target: fetched.symlink_target.clone(),
+            match_not_found: missed,
             calls: next,
         },
-    })
-}
-
-/// Continuations a page's row may carry that the read rewrites with the
-/// repository coordinates (its next window, the unfiltered view and the
-/// next candidate page of a ranked read).
-const REWRITTEN_CONTINUATIONS: usize = 3;
-/// The quoted keys and separators of `"owner":"…","repo":"…","ref":"…"`,
-/// and the longer tool name on one rewritten continuation.
-const COORDINATE_KEYS_CHARS: usize = 64;
-/// `commitSha` beside the row's content.
-const ROW_FIELDS_CHARS: usize = 48;
-
-/// Response chars a GitHub file row adds around the shared read's row: the
-/// repository and resolved commit beside the content and on each
-/// continuation the read rewrites. The shared read is cut to the row's
-/// window less this, so the whole row fits that window.
-pub(super) fn row_envelope_chars(query: &GhGetFileContentQuery, sha: &str) -> usize {
-    let coordinates =
-        access::owner(query).len() + access::repo(query).len() + sha.len() + COORDINATE_KEYS_CHARS;
-    coordinates * (1 + REWRITTEN_CONTINUATIONS) + ROW_FIELDS_CHARS
+    };
+    Ok((result, shared, freed))
 }
 
 /// The read's status: a missed selection is an empty read that says why
@@ -144,6 +242,37 @@ fn settle_status(
     Ok(match_not_found)
 }
 
+/// The entries of a list `matchString` that matched nothing while others
+/// matched, as `matchNotFound`: the list replaces the shared read's warning
+/// that spelled them in prose (recomputed here, so only that warning goes),
+/// and a source holding masked secret values keeps the one warning that
+/// they were never searched. A read no entry matched (`total`) states that
+/// by its status alone.
+fn missed_entries(
+    content: &mut octocode_tools_shared::source_view::LocalFetchResult,
+    local: &LocalFetchQuery,
+    total: bool,
+) -> Option<Vec<String>> {
+    let unmatched = std::mem::take(&mut content.unmatched);
+    if total || unmatched.is_empty() {
+        return None;
+    }
+    let masked = content.masked_spans.unwrap_or(0);
+    if let Some(prose) =
+        octocode_tools_shared::source_view::extraction::unmatched_warning(local, &unmatched, masked)
+        && let Some(at) = content
+            .warnings
+            .iter()
+            .position(|warning| *warning == prose)
+    {
+        content.warnings.remove(at);
+        content
+            .warnings
+            .extend(masked_coverage(content.masked_spans));
+    }
+    Some(unmatched)
+}
+
 /// The read's leads: its own pages as GitHub reads at the read commit, a
 /// missed match's search of the repository (unless the file itself can
 /// still answer), and the last-window repair of ranges past the file end.
@@ -171,8 +300,8 @@ fn read_leads(
     } else {
         Vec::new()
     };
-    // A miss the file cannot answer states its absence in `status` and
-    // `matchNotFound`, and its leads in `related[]` order: no hint restates
+    // A miss the file cannot answer states its absence in `status`, and its
+    // leads in `related[]` order: no hint restates
     // them. Only masked secret values bound the absence: a warning says
     // they were never searched.
     if match_not_found && !answered_here {
@@ -192,10 +321,7 @@ fn read_leads(
         && let Some(lead) = last_window_repair(
             query,
             local,
-            octocode_engine::text::decode(&acquired.bytes)
-                .text
-                .lines()
-                .count(),
+            &octocode_engine::text::decode(&acquired.bytes).text,
             &acquired.resolved_ref,
         )
         && let Some(calls) = next.get_or_insert_with(|| json!({})).as_object_mut()
@@ -219,15 +345,21 @@ pub(super) fn masked_coverage(masked: Option<usize>) -> Option<String> {
 /// A selection with no hit in the file is an empty read that says why: the
 /// shared read's facts (redaction, the lines a case-insensitive read, a read
 /// without `ranges` or a read of a misremembered head's name would select)
-/// and the file's size, with the contract's empty `content` (as in
-/// localFetch) and no zero counters.
+/// and the file's size (`totalLines`: it exists), with no `content` and no
+/// zero counters: the `empty` status states the absence.
 fn no_match(
     content: &mut octocode_tools_shared::source_view::LocalFetchResult,
     query: &GhGetFileContentQuery,
     bytes: &[u8],
 ) {
     content.path = access::path(query).to_owned();
-    content.content = Some(String::new());
+    // The `empty` status states the absence: no text, no zero count.
+    content.content = None;
+    content.selected_match_count = None;
+    content.matched_lines.clear();
+    content.match_ranges.clear();
+    content.start_line = None;
+    content.end_line = None;
 
     content.total_lines = Some(octocode_engine::text::decode(bytes).text.lines().count());
     content.returned_bytes = None;

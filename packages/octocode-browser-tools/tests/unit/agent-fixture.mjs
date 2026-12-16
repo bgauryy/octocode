@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, cpSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { connectStdio } from '../../dist/runtime.js';
+import { connectStdio } from '../fixtures/mcp-client.mjs';
 import { copyPackage } from '../copy-package.mjs';
 
 export async function fixture(fn) {

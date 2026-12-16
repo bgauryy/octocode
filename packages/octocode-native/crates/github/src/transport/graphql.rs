@@ -50,7 +50,7 @@ fn holds_mutation(document: &str) -> bool {
                     end = next + word.len_utf8();
                     chars.next();
                 }
-                if &document[at..end] == "mutation" {
+                if document.get(at..end) == Some("mutation") {
                     return true;
                 }
             }
@@ -84,6 +84,61 @@ impl GitHubTransport {
     ) -> Result<GraphQlPage, ProviderError> {
         self.graphql(self.graphql_spec(query, variables)?, context)
             .await
+    }
+
+    /// Share identical concurrent reads of mutable issue state without
+    /// extending its lifetime or persisting it as a reusable answer.
+    pub async fn execute_live_graphql(
+        &self,
+        query: &str,
+        variables: Value,
+        context: &RequestContext,
+    ) -> Result<GraphQlPage, ProviderError> {
+        let mut spec = self.graphql_spec(query, variables)?;
+        spec.sharing = super::GraphQlSharing::Concurrent;
+        self.graphql(spec, context).await
+    }
+
+    pub(crate) async fn execute_listing_graphql(
+        &self,
+        query: &str,
+        variables: Value,
+        context: &RequestContext,
+    ) -> Result<GraphQlPage, ProviderError> {
+        let mut spec = self.graphql_spec(query, variables)?;
+        spec.sharing = super::GraphQlSharing::Listing;
+        self.graphql(spec, context).await
+    }
+
+    /// [`Self::execute_graphql`] for a read that is part of a search's answer
+    /// (repositories counted by a query, facts of the pull requests a search
+    /// page lists): its answer is kept and answers the same read again,
+    /// unasked, for the search window ([`super::SEARCH_REUSE_WINDOW`]),
+    /// disclosed by when it was observed, as a REST search's answer does.
+    pub async fn execute_search_graphql(
+        &self,
+        query: &str,
+        variables: Value,
+        context: &RequestContext,
+    ) -> Result<GraphQlPage, ProviderError> {
+        self.graphql(
+            self.graphql_spec(query, variables)?.reading_search(),
+            context,
+        )
+        .await
+    }
+
+    /// Whether a batch can leave this PR to its individual read without
+    /// sending it. Probe the exact document, variables and credential the
+    /// read uses, retaining the transport's normal freshness checks.
+    pub fn answers_pull_request_unasked(
+        &self,
+        query: &str,
+        variables: &Value,
+        context: &RequestContext,
+    ) -> bool {
+        self.graphql_spec(query, variables.clone())
+            .is_ok_and(|spec| self.answers_unasked(&spec.reading_pull_request(), context))
     }
 
     /// [`Self::execute_graphql`] for a read of one pull request: a kept answer
@@ -131,7 +186,7 @@ impl GitHubTransport {
         complete: impl Fn(&GraphQlPage) -> bool,
     ) -> Result<GraphQlPage, ProviderError> {
         let spec = self.graphql_spec(query, variables)?.reading_objects();
-        let (page, fresh) = self.graphql_uncoordinated(spec.clone(), context).await?;
+        let (page, fresh) = self.graphql_uncoordinated(&spec, context).await?;
         if let Some(raw) = fresh
             && complete(&page)
         {
@@ -161,7 +216,7 @@ impl GitHubTransport {
             }
             if !fill.started {
                 fill.started = true;
-                let result = self.graphql_uncoordinated(spec.clone(), context).await;
+                let result = self.graphql_uncoordinated(&spec, context).await;
                 if let Ok((_, Some(raw))) = &result
                     && self.shares_in_flight(&spec, raw)
                 {
@@ -171,7 +226,7 @@ impl GitHubTransport {
                 return result.map(|(page, _)| page);
             }
         }
-        self.graphql_uncoordinated(spec, context)
+        self.graphql_uncoordinated(&spec, context)
             .await
             .map(|(page, _)| page)
     }
@@ -181,7 +236,7 @@ impl GitHubTransport {
     /// may take).
     async fn graphql_uncoordinated(
         &self,
-        spec: RequestSpec,
+        spec: &RequestSpec,
         context: &RequestContext,
     ) -> Result<(GraphQlPage, Option<ResponsePage>), ProviderError> {
         // One physical-attempt budget for the whole operation: HTTP retries
@@ -192,18 +247,19 @@ impl GitHubTransport {
             let Obtained {
                 page, from_origin, ..
             } = self
-                .execute_counted(spec.clone(), context, &mut attempt, &mut Vec::new())
+                .execute_counted(spec, context, &mut attempt, &mut Vec::new())
                 .await?;
-            let parsed: GraphQlPage = serde_json::from_slice(&page.body).map_err(|_| {
-                context.journal.forget(&spec);
+            let mut parsed: GraphQlPage = serde_json::from_slice(&page.body).map_err(|_| {
+                context.journal.forget(spec);
                 ProviderError::new(ProviderErrorKind::Decode, "invalid GitHub GraphQL response")
             })?;
+            parsed.restricted = page.forbids_reuse();
             // An answer with errors is a failure a later ask may not repeat:
             // it is never evidence a continuation replays, or kept.
             if !parsed.errors.is_empty() {
-                context.journal.forget(&spec);
-            } else if from_origin && spec.reads_pull_request {
-                self.keep(&spec, &page, context);
+                context.journal.forget(spec);
+            } else if from_origin && spec.cacheable_graphql() {
+                self.keep(spec, &page, context);
             }
             // Before the primary check: a secondary limit's `type` can say
             // RATE_LIMITED too, and it blocks the whole key, not one bucket.
@@ -271,7 +327,7 @@ impl GitHubTransport {
                     if context
                         .waits
                         .timed(
-                            octocode_contract_base::ClientWaitKind::RetryAfter,
+                            crate::budget::ClientWaitKind::RetryAfter,
                             pause(delay, context.budget.deadline, &context.budget.cancellation),
                         )
                         .await

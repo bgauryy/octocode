@@ -65,6 +65,15 @@ fn dense() -> String {
         .collect()
 }
 
+/// [`dense`] with every line padded, so each file alone fills a search page
+/// and the tool's own paging splits the three files.
+fn wide_dense() -> String {
+    dense()
+        .lines()
+        .map(|line| format!("{line} {}\n", "x".repeat(700)))
+        .collect()
+}
+
 /// Every unit a row lists, in order: its files' hits as `path:line`, then
 /// its other units.
 fn unit_keys(data: &Value) -> Vec<String> {
@@ -131,7 +140,13 @@ async fn target_keeper() -> MockServer {
                             .map_or("", |(_, text)| text),
                         None => state["target"]["text"].as_str().unwrap_or_default(),
                     };
-                    let noul = if hit.contains(KEEP) { 0.94 } else { 0.03 };
+                    let noul = if hit.contains(KEEP) {
+                        0.94
+                    } else if hit.contains("MAYBE") {
+                        0.3
+                    } else {
+                        0.03
+                    };
                     (id.clone(), json!({"type":"noul","noul":noul}))
                 })
                 .collect::<serde_json::Map<_, _>>();
@@ -188,7 +203,7 @@ async fn the_hits_of_a_file_share_one_request_and_only_the_passing_ones_return_u
     let workspace = Workspace::new();
     workspace.write("dense.txt", dense());
     let runtime = clasify_runtime(&workspace, &server, &[]);
-    let query = json_fixture(r#"{"path": "dense.txt", "matchString": ["needle"]}"#);
+    let query = json!({"rgCommand": "rg -i needle dense.txt"});
     let out = clasify(
         &runtime,
         vec![rows_row("localSearch", query.clone(), "summary")],
@@ -229,7 +244,11 @@ async fn the_hits_of_a_file_share_one_request_and_only_the_passing_ones_return_u
 
     // details lists every unit, quiet ones too, each answered cell its
     // answer, and states the one request the row billed and its plan.
-    let out = clasify(&runtime, vec![rows_row("localSearch", query, "details")]).await;
+    // Worded differently than the summary's: an identical evaluation is
+    // reused, never sent, and this row must bill its own request.
+    let mut details = rows_row("localSearch", query, "details");
+    details["questions"] = json!({"keep": noul("The entry is marked to keep, in so many words.")});
+    let out = clasify(&runtime, vec![details]).await;
     let data = &out["results"][0]["data"];
     assert_eq!(unit_keys(data).len(), 6, "{out}");
     assert_eq!(
@@ -263,7 +282,7 @@ async fn merged_search_windows_share_one_request_each_hit_with_its_own_window() 
     );
     let runtime = clasify_runtime(&workspace, &server, &[]);
     let before = 2;
-    let query = json!({"path":"walk.rs","matchString":["needle"],"contextLines":{"before":before,"after":0}});
+    let query = json!({"rgCommand": format!("rg -i -B {before} needle walk.rs")});
     // The tool itself merges the two windows into one row.
     let search = crate::support::Run::run(
         &runtime,
@@ -275,7 +294,7 @@ async fn merged_search_windows_share_one_request_each_hit_with_its_own_window() 
     .expect("search")
     .structured_content
     .into_value();
-    let rows = &search["results"][0]["data"]["files"][0]["matches"];
+    let rows = &crate::support::hit_objects(&search)["results"][0]["data"]["files"][0]["matches"];
     assert_eq!(rows.as_array().map(Vec::len), Some(1), "{search}");
     let hits = rows[0]["matchedLines"]
         .as_array()
@@ -382,10 +401,10 @@ async fn a_tools_next_page_is_the_rows_next_page() {
     let server = keeper().await;
     let workspace = Workspace::new();
     for file in ["a.txt", "b.txt", "c.txt"] {
-        workspace.write(file, dense());
+        workspace.write(file, wide_dense());
     }
     let runtime = clasify_runtime(&workspace, &server, &[]);
-    let query = json_fixture(r#"{"path": ".", "matchString": ["needle"], "limit": 1}"#);
+    let query = json!({"rgCommand": "rg -i needle"});
     let first = clasify(&runtime, vec![rows_row("localSearch", query, "details")]).await;
     let data = &first["results"][0]["data"];
     let next = &first["next"];
@@ -420,6 +439,54 @@ async fn a_tools_next_page_is_the_rows_next_page() {
         one.iter().all(|key| !two.contains(key)),
         "{first}\n{second}"
     );
+    runtime.close().await;
+}
+
+/// A continued walk is the same call: its cursor keeps the call's goal, so
+/// the judge of every page reads it, and the reasoning reaches none.
+#[tokio::test]
+async fn a_tools_next_page_judges_under_the_calls_goal() {
+    let server = keeper().await;
+    let workspace = Workspace::new();
+    for file in ["a.txt", "b.txt", "c.txt"] {
+        workspace.write(file, wide_dense());
+    }
+    let runtime = clasify_runtime(&workspace, &server, &[]);
+    let query = json!({"rgCommand": "rg -i needle"});
+    let call = json!({
+        "mainGoal": "Find the entries to keep",
+        "reasoning": "belief-two-are-kept",
+        "queries": [rows_row("localSearch", query, "details")],
+    });
+    let first = crate::support::Run::run(&runtime, "goal-first".into(), "clasify".into(), call)
+        .await
+        .expect("first page")
+        .structured_content
+        .into_value();
+    let next = &first["next"];
+    assert_eq!(next["tool"], "clasify", "{first}");
+    let judged = sent(&server).await.len();
+    crate::support::Run::run(
+        &runtime,
+        "goal-next".into(),
+        "clasify".into(),
+        next["input"].clone(),
+    )
+    .await
+    .expect("next page");
+    let requests = sent(&server).await;
+    assert!(
+        requests.len() > judged,
+        "the next page is judged: {requests:#?}"
+    );
+    for request in &requests {
+        let text = request["state"].to_string();
+        assert!(text.contains("Goal: Find the entries to keep"), "{request}");
+        assert!(
+            !request.to_string().contains("belief-two-are-kept"),
+            "{request}"
+        );
+    }
     runtime.close().await;
 }
 
@@ -551,7 +618,7 @@ async fn only_read_only_row_tools_are_sources_and_their_contract_checks_the_quer
         &runtime,
         "refused-field".into(),
         "clasify".into(),
-        json!({"queries":[rows_row("localSearch", json_fixture(r#"{"path": ".", "noSuchField": 1}"#), "summary")]}),
+        json!({"queries":[rows_row("localSearch", json!({"rgCommand": "rg -i x", "noSuchField": 1}), "summary")]}),
     )
     .await
     .expect_err("admission refuses the query");
@@ -628,13 +695,17 @@ async fn items_shared_across_rows_are_billed_once_to_the_first_row() {
     let server = reporting().await;
     let workspace = Workspace::new();
     let runtime = clasify_runtime(&workspace, &server, &[]);
-    for _ in 0..5 {
-        let out = clasify(&runtime, vec![item_row(&["x", "y"]), item_row(&["x", "y"])]).await;
+    for run in 0..5 {
+        // Items of their own each run: an identical evaluation is reused,
+        // never billed again, and every run must reach the provider.
+        let (x, y) = (format!("x{run}"), format!("y{run}"));
+        let items = [x.as_str(), y.as_str()];
+        let out = clasify(&runtime, vec![item_row(&items), item_row(&items)]).await;
         let (first, second) = (spend(&out["results"][0]), spend(&out["results"][1]));
         assert!(first.0 >= 1, "{out}");
         assert_eq!(second, (0, 0, 0), "{out}");
     }
-    // Five runs, each billed once: evaluate never reuses an earlier call.
+    // Five runs of their own items, each billed once.
     let run = sent(&server).await.len();
     assert!(run >= 5 && run % 5 == 0, "{run}");
     runtime.close().await;
@@ -651,7 +722,7 @@ async fn a_units_row_over_its_max_requests_sends_nothing_and_its_confirm_runs() 
     workspace.write("d/dense.txt", dense());
     workspace.write("d/other.txt", dense());
     let runtime = clasify_runtime(&workspace, &server, &[]);
-    let query = json_fixture(r#"{"path": "d", "matchString": ["needle"]}"#);
+    let query = json!({"rgCommand": "rg -i needle d"});
     // Both files' hits would share one request; each hit alone is twelve.
     let mut row = rows_row("localSearch", query, "summary");
     row["maxRequests"] = json!(1);
@@ -748,15 +819,18 @@ async fn a_whole_source_its_cap_cannot_retry_states_its_price_before_any_spend()
     runtime.close().await;
 }
 
-/// A glob's resources are priced together before any is sent: a total
-/// ceiling over `maxRequests` sends nothing; within it, each resource is
-/// judged and states its own price.
+/// A glob's resources are priced together before any is sent, their units
+/// packed into shared requests: a packed first round over `maxRequests`
+/// sends nothing and states its price; at that price the files are judged,
+/// the shared requests stated once, on the first resource.
 #[tokio::test]
 async fn a_resources_row_over_its_max_requests_sends_nothing() {
     let server = keeper().await;
     let workspace = Workspace::new();
+    // Each file over half the default window: no two share a request.
+    let lines = crate::support::WINDOW_TOKENS / 2 / "needle skip\n".len() + 1;
     for file in ["d/a.md", "d/b.md", "d/c.md"] {
-        workspace.write(file, "needle skip\n");
+        workspace.write(file, "needle skip\n".repeat(lines));
     }
     let runtime = clasify_runtime(&workspace, &server, &[]);
     let row = |max: u64| {
@@ -764,21 +838,29 @@ async fn a_resources_row_over_its_max_requests_sends_nothing() {
             "resources":{"d":{"tool":"localFetch","query":{"path":"d/*.md"}}},
             "questions":{"keep":noul("The entry is marked to keep.")}})
     };
-    let out = clasify(&runtime, vec![row(2)]).await;
+    let out = clasify(&runtime, vec![row(1)]).await;
     let data = &out["results"][0]["data"];
     assert_eq!(data["errorCode"], "classificationOverBudget", "{out}");
-    assert_eq!(data["usage"]["requestsPlanned"], 3, "{out}");
-    assert_eq!(data["usage"]["requestsCeiling"], 3, "{out}");
+    let planned = data["usage"]["requestsPlanned"].as_u64().expect("a plan");
+    let ceiling = data["usage"]["requestsCeiling"]
+        .as_u64()
+        .expect("a ceiling");
+    assert!((2..=ceiling).contains(&planned), "{out}");
     assert!(sent(&server).await.is_empty(), "nothing was sent");
-    let out = clasify(&runtime, vec![row(3)]).await;
+    let out = clasify(&runtime, vec![row(ceiling)]).await;
     let data = &out["results"][0]["data"];
     assert!(data.get("errorCode").is_none(), "{out}");
     let resources = data["resources"].as_object().expect("resources");
     assert_eq!(resources.len(), 3, "{out}");
-    for resource in resources.values() {
-        assert_eq!(resource["usage"]["requestsCeiling"], 1, "{out}");
-    }
-    assert_eq!(sent(&server).await.len(), 3);
+    let calls: u64 = resources
+        .values()
+        .filter_map(|resource| resource["usage"]["calls"].as_u64())
+        .sum();
+    let sent = sent(&server).await.len() as u64;
+    assert_eq!(calls, sent, "{out}");
+    assert!((planned..=ceiling).contains(&sent), "{out}");
+    let first = resources.values().next().expect("a resource");
+    assert_eq!(first["usage"]["requestsPlanned"], planned, "{out}");
     runtime.close().await;
 }
 
@@ -859,7 +941,7 @@ async fn per_hit_judges_each_hit_in_its_own_request_at_its_price() {
     let workspace = Workspace::new();
     workspace.write("dense.txt", dense());
     let runtime = clasify_runtime(&workspace, &server, &[]);
-    let query = json_fixture(r#"{"path": "dense.txt", "matchString": ["needle"]}"#);
+    let query = json!({"rgCommand": "rg -i needle dense.txt"});
     let mut row = rows_row("localSearch", query, "details");
     row["each"] = json!(true);
     row["maxRequests"] = json!(5);
@@ -945,12 +1027,45 @@ async fn a_collapsed_log_answers_per_kind_of_line_by_line_number() {
     ] {
         let row = json!({"operation":"evaluate","collapse":true,"maxRequests":4,"source":source,
             "questions":{"keep":{"type":"noul","instructions":"The line reports a crash."}}});
-        let refused = clasify(&runtime, vec![row]).await;
-        assert_eq!(
-            refused["results"][0]["data"]["errorCode"], "invalidClassificationContext",
-            "{refused}"
-        );
+        super::assert_source_rejected(&runtime, row, "collapse", "clasify.collapse-whole-file")
+            .await;
     }
     assert_eq!(sent(&server).await.len(), requests, "nothing more was sent");
+    runtime.close().await;
+}
+
+#[tokio::test]
+async fn scout_uncertain_hits_offer_unbilled_reads_and_stay_separate_from_yes() {
+    let server = target_keeper().await;
+    let workspace = Workspace::new();
+    workspace.write(
+        "hits.txt",
+        "needle MAYBE\nneedle skip\n.\n.\n.\n.\n.\n.\n.\nneedle KEEP\n",
+    );
+    let runtime = clasify_runtime(&workspace, &server, &[]);
+    for (term, primary, secondary) in [
+        ("MAYBE", true, false),
+        ("needle", true, true),
+        ("skip", false, false),
+    ] {
+        let query = json!({"rgCommand":format!("rg {term} hits.txt")});
+        let out = clasify(&runtime, vec![rows_row("localSearch", query, "summary")]).await;
+        let data = &out["results"][0]["data"];
+        assert_eq!(
+            data["next"]["read"]["tool"] == "localFetch",
+            primary,
+            "{out}"
+        );
+        assert_eq!(
+            data["next"]["readUnsettled"]["tool"] == "localFetch",
+            secondary,
+            "{out}"
+        );
+        assert_eq!(data["usage"]["calls"], 1, "{out}");
+        if primary {
+            assert!(out.to_string().contains("unsettled"), "{out}");
+        }
+    }
+    assert_eq!(sent(&server).await.len(), 3);
     runtime.close().await;
 }

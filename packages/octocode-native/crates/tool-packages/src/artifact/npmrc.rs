@@ -34,12 +34,10 @@ pub fn npm_authorization(
     env: &BTreeMap<String, String>,
 ) -> Option<NpmAuthorization> {
     let path = user_npmrc_path(env)?;
-    // npmrc files are tiny; refuse anything implausibly large.
-    let metadata = std::fs::metadata(&path).ok()?;
-    if !metadata.is_file() || metadata.len() > 1024 * 1024 {
-        return None;
-    }
-    let contents = std::fs::read_to_string(&path).ok()?;
+    // npmrc files are tiny; refuse anything implausibly large via single-fd bounded read.
+    let contents = octocode_io::read::read_string_limited(&path, 1024 * 1024)
+        .ok()
+        .flatten()?;
     authorization_for(registry, &contents, |name| env.get(name).cloned())
 }
 
@@ -74,12 +72,11 @@ fn normalize_scope(scope: &str) -> Option<String> {
 fn expand_env(value: &str, env: &impl Fn(&str) -> Option<String>) -> Option<String> {
     let mut out = String::new();
     let mut rest = value;
-    while let Some(start) = rest.find("${") {
-        out.push_str(&rest[..start]);
-        let tail = &rest[start + 2..];
-        let end = tail.find('}')?;
-        out.push_str(&env(&tail[..end])?);
-        rest = &tail[end + 1..];
+    while let Some((before, tail)) = rest.split_once("${") {
+        out.push_str(before);
+        let (name, after) = tail.split_once('}')?;
+        out.push_str(&env(name)?);
+        rest = after;
     }
     out.push_str(rest);
     Some(out)

@@ -169,10 +169,15 @@ fn argument_candidates_preserve_noncall_confidence_and_source_encoding() {
     std::fs::write(dir.0.join("app/encoded.ts"), encoded).unwrap();
     let built = ingest_root(&dir.0, &dir.0.join("app"), None, false);
     assert_eq!(built.class, ExitClass::Success, "{}", built.value);
+    let strict = ask(&dir.0, "witnesses", Some("encoded.ts#run"), |o| {
+        o.edges = vec!["passes".into()];
+        o.confidence = Some("high".into());
+    });
+    assert_eq!(strict.value["filteredByConfidence"], 4, "{}", strict.value);
     let out = ask(&dir.0, "witnesses", Some("encoded.ts#run"), |o| {
         o.include_provenance = true;
         o.edges = vec!["passes".into()];
-        o.confidence = Some("high".into());
+        o.confidence = Some("medium".into());
     });
     assert_eq!(out.value["pagination"]["total"], 4, "{}", out.value);
     let mut ids = BTreeSet::new();

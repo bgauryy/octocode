@@ -43,7 +43,7 @@ fn assert_exit(output: &Output, expected: i32) {
 }
 
 fn search(path: &str, pattern: &str) -> Value {
-    json!({"path":path,"matchString":[pattern]})
+    json!({"rgCommand": format!("rg -i {pattern} '{path}'")})
 }
 
 fn fetch(path: &str) -> Value {
@@ -106,27 +106,27 @@ fn local_rows_exit_by_outcome() {
         ("localFetch", json!({"queries":[fetch(&missing), page]}), 2),
         (
             "localSearch",
-            json!({"queries":[search(&root, "needle"), {"path":root,"bogus":1}]}),
+            json!({"queries":[search(&root, "needle"), {"rgCommand":format!("rg x '{root}'"),"bogus":1}]}),
             2,
         ),
         (
             "localSearch",
-            json!({"queries":[search(&root, "zzqqxx"), {"path":root,"bogus":1}]}),
+            json!({"queries":[search(&root, "zzqqxx"), {"rgCommand":format!("rg x '{root}'"),"bogus":1}]}),
             2,
         ),
         (
             "localSearch",
-            json!({"queries":[{"path":root,"bogus":1}]}),
+            json!({"queries":[{"rgCommand":format!("rg x '{root}'"),"bogus":1}]}),
             2,
         ),
         (
             "localSearch",
-            json!({"queries":[{"path":root,"bogus":1}, {"path":root,"bogus":2}]}),
+            json!({"queries":[{"rgCommand":format!("rg x '{root}'"),"bogus":1}, {"rgCommand":format!("rg x '{root}'"),"bogus":2}]}),
             2,
         ),
         (
             "localSearch",
-            json!({"queries":[{"path":root,"matchString": ["(?:x"],"regexEngine":"rust"}]}),
+            json!({"queries":[{"rgCommand":format!("rg '(?:x' '{root}'")}]}),
             2,
         ),
     ];
@@ -166,7 +166,7 @@ fn root_help_states_the_batch_exit_rule_the_cli_applies() {
         .join("src/missing.txt")
         .to_string_lossy()
         .into_owned();
-    let rejected = json!({"path":root,"bogus":1});
+    let rejected = json!({"rgCommand":format!("rg x '{root}'"),"bogus":1});
     for (tool, rows, expected) in [
         (
             "localSearch",
@@ -250,7 +250,7 @@ fn source_size_gaps_share_the_file_too_large_reason() {
     let output = run_json(
         workspace.cli(),
         "localSearch",
-        &json!({"queries":[{"path":searched,"matchString":["needle"],"multiline":"on"}]}),
+        &json!({"queries":[{"rgCommand":format!("rg -i -U needle '{}'", searched.display())}]}),
     );
     assert_exit(&output, 1);
     let data = first_data(&output);

@@ -17,7 +17,7 @@ export type ParamDefinition = {
   pattern?: string;
 };
 export type FlowArea =
-  'emulation' | 'inspection' | 'input' | 'permissions' | 'audits';
+  'emulation' | 'inspection' | 'input' | 'permissions' | 'audits' | 'apps';
 export type FlowDefinition = {
   name: string;
   description: string;
@@ -28,6 +28,8 @@ export type FlowDefinition = {
   params: Record<string, ParamDefinition>;
   /** The plan `run` takes; `{{param}}` placeholders may appear inside string values only; a value that is exactly one placeholder takes the param's typed value. */
   plan: Record<string, unknown>;
+  /** Name of an optional string param holding an http(s) URL: when given, the run opens it in a new tab and closes that tab after, for effects that outlive the run. */
+  ownTab?: string;
   /** Steps appended after plan.steps, repeated `params[param] + offset` times. */
   repeat?: { param: string; offset?: number; steps: unknown[] };
   /** Human-readable postconditions the run should leave true. */

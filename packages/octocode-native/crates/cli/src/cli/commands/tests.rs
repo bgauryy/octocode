@@ -81,9 +81,27 @@ fn an_input_file_with_a_byte_order_mark_reads_as_its_json() {
         input: Some(file),
         content_stdin: false,
         all_pages: false,
+        lean: false,
+        stats: false,
     };
     assert_eq!(
         args.query_text().expect("readable"),
         Some("{\"queries\":[]}".to_owned())
     );
+}
+
+#[test]
+fn lean_selects_one_page_and_one_output_format() {
+    use super::super::Args as Root;
+    use clap::Parser;
+    for other in ["--all-pages", "--json"] {
+        let err = Root::try_parse_from(["octocode-mcp", "localFetch", "{}", "--lean", other])
+            .err()
+            .expect("conflicting options");
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+    assert!(
+        Root::try_parse_from(["octocode-mcp", "--json", "localFetch", "{}", "--lean"]).is_err()
+    );
+    assert!(Root::try_parse_from(["octocode-mcp", "localFetch", "{}", "--lean"]).is_ok());
 }

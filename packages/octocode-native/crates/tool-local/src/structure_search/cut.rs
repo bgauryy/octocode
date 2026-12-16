@@ -1,4 +1,4 @@
-//! One listing window cut into pages, and the continuations it leads to
+//! Where a page of a listing window ends, and the continuations it leads to
 //! (`nextPage` and the related `narrowScope` query).
 use super::listing::Listing;
 use super::{continuation, narrow_scope};
@@ -8,9 +8,10 @@ use std::num::NonZeroU64;
 /// Where a continuation moves a listing: the private position fields it
 /// sets, the rest of the query staying as written.
 pub(super) enum Move {
-    /// The next page of the stored walk, bound to its `snapshot`.
+    /// The next page of the stored walk: the rows of the window after the
+    /// first `row_offset`, bound to its `snapshot`.
     Page {
-        page: std::num::NonZeroU64,
+        row_offset: std::num::NonZeroU64,
         snapshot: String,
     },
     /// The window after one a row limit cut, past the rows already listed,
@@ -28,46 +29,13 @@ pub(super) enum Move {
     },
 }
 
-/// Serialized chars one row adds to a page: the one pricer of grouped
-/// listings ([`octocode_runtime_base::response::groups::Cost`]).
-pub(super) use octocode_runtime_base::response::groups::Cost as RowCost;
-
-/// Row ranges of each page: as many rows as fit `budget` serialized chars,
-/// and at most `limit` rows when set (at least one per page). Costs come
-/// from snapshot-bound data, so every page of one snapshot cuts at the same
-/// rows. An empty listing has no pages.
-pub(super) fn page_ranges(
-    costs: &[RowCost],
-    budget: usize,
-    limit: Option<usize>,
-) -> Vec<std::ops::Range<usize>> {
-    let limit = limit.unwrap_or(usize::MAX).max(1);
-    let total = costs.len();
-    if total == 0 {
-        return Vec::new();
-    }
-    let mut pages = Vec::new();
-    let mut start = 0;
-    let mut used = 0usize;
-    for (index, cost) in costs.iter().enumerate() {
-        let opening = cost.entry.saturating_add(cost.header);
-        let added = if cost.continues { cost.entry } else { opening };
-        if index > start && (used.saturating_add(added) > budget || index - start >= limit) {
-            pages.push(start..index);
-            start = index;
-            used = 0;
-        }
-        used = used.saturating_add(if index == start { opening } else { added });
-    }
-    pages.push(start..total);
-    pages
-}
-
 /// Where a listing's rows were cut, for the continuation tail both
 /// operations share.
 pub(super) struct Cut {
-    pub(super) page: usize,
-    pub(super) total_pages: usize,
+    /// Rows of the window the pages before this one listed (`rowOffset`).
+    pub(super) offset: usize,
+    /// Rows of the window through this page: where the next page starts.
+    pub(super) end: usize,
     /// Rows in the listing after `limit`.
     pub(super) total: usize,
     pub(super) requested: usize,
@@ -110,7 +78,7 @@ impl Cut {
         self.time_cut.is_none() && !self.early_exit
     }
     pub(super) fn has_more(&self) -> bool {
-        self.page < self.total_pages
+        self.end < self.total
     }
     /// The `walkOffset` that resumes a walk cut by time after the last entry
     /// its window covers, when no row of this window was dropped, the
@@ -131,19 +99,16 @@ impl Cut {
         self.time_cut.is_some() && self.resume_at().is_none()
     }
     pub(super) fn out_of_range(&self) -> bool {
-        self.total > 0 && self.page > self.total_pages
+        self.total > 0 && self.offset >= self.total
     }
 
     /// The page, scan-expansion and partial-coverage continuations.
     pub(super) fn finish(&self, out: &mut Value, query: &impl Listing, warnings: &mut Vec<String>) {
-        if self.has_more() {
+        if self.has_more()
+            && let Some(row_offset) = u64::try_from(self.end).ok().and_then(NonZeroU64::new)
+        {
             let next = Move::Page {
-                page: NonZeroU64::new(
-                    u64::try_from(self.page)
-                        .unwrap_or(u64::MAX)
-                        .saturating_add(1),
-                )
-                .unwrap_or(NonZeroU64::MAX),
+                row_offset,
                 snapshot: self.snapshot.clone(),
             };
             octocode_runtime_base::response::collection::insert_walk(
@@ -183,7 +148,7 @@ impl Cut {
         {
             warnings.push(match self.time_window {
                 TimeWindow::Paused => format!(
-                    "the walk paused at its time budget before `{at}`: the listing's order (`path` unless `sort` says otherwise) ranks its whole scope, so it lists its rows once the walk ends; `next` resumes the walk there."
+                    "the walk paused at its time budget before `{at}`: its `sort` ranks the whole scope, so it lists its rows once the walk ends; `next` resumes the walk there."
                 ),
                 TimeWindow::EndedAtRows => format!(
                     "the walk stopped at its time budget before `{at}` and found more rows than its {}-entry walk window: this window lists the first rows in walk order (name-sorted, depth-first), and entries after the last listed one are not yet listed: `next` resumes the walk there.",

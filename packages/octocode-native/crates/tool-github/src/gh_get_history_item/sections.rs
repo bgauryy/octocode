@@ -4,24 +4,28 @@ use super::{GhGetHistoryItemQuery, ItemOperation, gh_get_history_item_query};
 pub(crate) enum Section {
     Body,
     Files,
+    Hunks,
     Patches,
     Comments,
     ReviewComments,
     Reviews,
     Commits,
     CommitFiles,
+    Stats,
 }
 impl Section {
     fn name(self) -> &'static str {
         match self {
             Self::Body => "body",
             Self::Files => "files",
+            Self::Hunks => "hunks",
             Self::Patches => "patches",
             Self::Comments => "comments",
             Self::ReviewComments => "reviewComments",
             Self::Reviews => "reviews",
             Self::Commits => "commits",
             Self::CommitFiles => "commitFiles",
+            Self::Stats => "stats",
         }
     }
 }
@@ -37,22 +41,24 @@ use serde_json::Value;
 /// searches: an issue's comments, else the patches). Continuations set it back on the wire in the
 /// published order ([`Sections::wire`]).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct Sections(u8);
+pub(crate) struct Sections(u16);
 
 impl Sections {
     /// Every section, in the published order.
-    const ORDER: [Section; 8] = [
+    const ORDER: [Section; 10] = [
         Section::Body,
         Section::Files,
+        Section::Hunks,
         Section::Patches,
         Section::Comments,
         Section::ReviewComments,
         Section::Reviews,
         Section::Commits,
         Section::CommitFiles,
+        Section::Stats,
     ];
 
-    fn bit(section: Section) -> u8 {
+    fn bit(section: Section) -> u16 {
         let index = Self::ORDER
             .iter()
             .position(|known| *known == section)
@@ -63,7 +69,8 @@ impl Sections {
     pub(crate) fn of(sections: impl IntoIterator<Item = Section>) -> Self {
         sections.into_iter().fold(Self::default(), Self::with)
     }
-    /// The sections `query` reads.
+    /// The sections `query` reads. A `matchString` beside no list (no
+    /// section, or `stats` alone) reads the list it searches.
     pub(super) fn resolve(query: &GhGetHistoryItemQuery) -> Self {
         let names = gh_get_history_item_query::section_names(query);
         let named = Self::of(
@@ -71,14 +78,14 @@ impl Sections {
                 .into_iter()
                 .filter(|s| names.iter().any(|name| name == s.name())),
         );
-        if named.is_empty() && gh_get_history_item_query::match_strings(query).is_some() {
-            Self::of([
+        if named.is_summary() && gh_get_history_item_query::match_strings(query).is_some() {
+            named.with(
                 if gh_get_history_item_query::operation(query) == ItemOperation::Issue {
                     Section::Comments
                 } else {
                     Section::Patches
                 },
-            ])
+            )
         } else {
             named
         }
@@ -92,9 +99,16 @@ impl Sections {
     pub(crate) fn is_empty(self) -> bool {
         self.0 == 0
     }
-    /// The read lists changed files: as an inventory or with patches.
+    /// The read names no list section: the item's summary row, with the
+    /// facts of `stats` (a pull request's added counts and bot stats)
+    /// beside it when named.
+    pub(crate) fn is_summary(self) -> bool {
+        self.0 & !Self::bit(Section::Stats) == 0
+    }
+    /// The read lists changed files: as an inventory, with each file's hunk
+    /// headers, or with patches.
     pub(crate) fn lists_files(self) -> bool {
-        self.has(Section::Files) || self.has(Section::Patches)
+        self.has(Section::Files) || self.has(Section::Hunks) || self.has(Section::Patches)
     }
     /// The read lists commits (with or without each commit's paths).
     pub(crate) fn lists_commits(self) -> bool {
@@ -124,21 +138,29 @@ impl Sections {
 }
 
 /// The file filters (`include`, `fileStatus`) narrow changed
-/// files only: a continuation whose named sections hold none (comments,
-/// reviews, a commit list) drops them, as the contract rejects them there.
+/// files: a continuation whose named sections hold none (comments,
+/// reviews, a commit list) drops them, as the contract rejects them there,
+/// except a comparison's `include`, which also scopes its commits.
 pub(crate) fn drop_idle_file_filters(query: &mut Value) {
     let Some(fields) = query.as_object_mut() else {
         return;
     };
-    let lists_files = match fields.get("sections").and_then(Value::as_array) {
-        Some(sections) => sections
-            .iter()
-            .any(|section| matches!(section.as_str(), Some("files" | "patches" | "commitFiles"))),
-        None => true,
+    let sections = fields.get("sections").and_then(Value::as_array);
+    let names = |wanted: &[&str]| {
+        sections.is_some_and(|sections| {
+            sections
+                .iter()
+                .any(|section| section.as_str().is_some_and(|name| wanted.contains(&name)))
+        })
     };
-    if !lists_files {
-        for key in ["include", "fileStatus"] {
-            fields.remove(key);
-        }
+    let lists_files = sections.is_none() || names(&["files", "hunks", "patches", "commitFiles"]);
+    if lists_files {
+        return;
+    }
+    let scopes_commits =
+        fields.get("operation").and_then(Value::as_str) == Some("compare") && names(&["commits"]);
+    fields.remove("fileStatus");
+    if !scopes_commits {
+        fields.remove("include");
     }
 }

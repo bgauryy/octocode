@@ -1,10 +1,10 @@
 use octocode_engine::graph::FileGraphNode;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Declaration {
     pub arity: Option<octocode_engine::graph::GraphArity>,
-    pub test_identity: Option<octocode_engine::graph::GraphTestIdentity>,
+    pub test_identity: Option<Box<octocode_engine::graph::GraphTestIdentity>>,
     /// Stable occurrence id from the facts (file + name + position + kind).
     pub id: String,
     pub source_range: Option<octocode_engine::text::analysis::ObservedSpan>,
@@ -17,7 +17,7 @@ pub(crate) struct Declaration {
     pub end_line: u32,
     pub exported: bool,
     /// Public names when they differ from `name`; empty means `[name]`.
-    pub exported_as: Vec<String>,
+    pub exported_as: Box<[String]>,
     /// Id of the containing declaration (class for a method).
     pub parent: Option<String>,
     /// The type a method is declared on outside its body (a Go receiver,
@@ -31,7 +31,7 @@ pub(crate) struct Declaration {
     pub try_type: Option<String>,
     /// A tuple return type's element types, and whether an `async fn` yields
     /// these types from its future (see `GraphFactDeclaration`).
-    pub return_elements: Vec<Option<String>>,
+    pub return_elements: Box<[Option<String>]>,
     pub asynchronous: bool,
     /// A data member of a function type (see
     /// `GraphFactDeclaration::function_typed`).
@@ -41,6 +41,8 @@ pub(crate) struct Declaration {
     pub params: Option<String>,
     pub returns: Option<String>,
 }
+
+const _: () = assert!(std::mem::size_of::<Declaration>() <= 328);
 
 impl Declaration {
     /// Names this declaration is importable under from its module.
@@ -132,14 +134,16 @@ pub(crate) struct Call {
     pub self_template: Option<String>,
     /// Rust expression macros whose arguments hold the call, outermost first
     /// (`ready`, `std::task::ready`); empty for plain code.
-    pub macros: Vec<String>,
+    pub macros: Box<[String]>,
     /// The call whose value an untyped Rust receiver is (see
     /// `GraphFactCall::receiver_call`).
     pub receiver_call: Option<octocode_engine::graph::GraphReceiverCall>,
     /// The declared type a TS receiver reaches across files (see
     /// `GraphFactCall::receiver_declared`).
-    pub receiver_declared: Option<octocode_engine::graph::GraphDeclaredType>,
+    pub receiver_declared: Option<Box<octocode_engine::graph::GraphDeclaredType>>,
 }
+
+const _: () = assert!(std::mem::size_of::<Call>() <= 264);
 /// A declaration's base type (`class A extends Base`, `impl Display for A`),
 /// as written at the declaration site.
 #[derive(Clone, Debug)]
@@ -377,6 +381,8 @@ pub(crate) enum ImportOutcome {
 /// The linked graph of one scan: per-file facts and the file graph. The
 /// build's intermediate model, never stored or queried itself: ingest
 /// projects it into the persisted [`super::store::tables`].
+pub(crate) use super::file_table::{FileId, FileMap, FileSet, FileTable};
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct BuiltGraph {
     pub construction: BuildProgress,
@@ -386,15 +392,16 @@ pub(crate) struct BuiltGraph {
     pub root: std::path::PathBuf,
     /// A file-selected snapshot keeps directory-relative evidence keys.
     pub file_scope: Option<std::path::PathBuf>,
-    pub facts: BTreeMap<String, FileFacts>,
-    pub nodes: BTreeMap<String, FileGraphNode>,
+    pub files: std::sync::Arc<FileTable>,
+    pub facts: FileMap<FileFacts>,
+    pub nodes: FileMap<FileGraphNode>,
     pub files_skipped: u32,
     /// Directories the walk could not list for want of permission, relative
     /// to the root: the gaps a skipped count alone leaves unnamed.
     pub unreadable_dirs: Vec<String>,
     /// What a read replaced of each file it hides a value of, by position
     /// (`graph::scan::HiddenSpans`).
-    pub hidden_spans: BTreeMap<String, Vec<[u32; 4]>>,
+    pub hidden_spans: FileMap<Vec<[u32; 4]>>,
     /// `(file, producer)` of each file read by a lane other than its owner's.
     pub parser_fallback: Vec<(String, String)>,
     /// Markup files holding a script no graph node represents, by extension.
@@ -408,11 +415,14 @@ pub(crate) struct BuiltGraph {
     /// Import tallies indexed by [`ImportOutcome`].
     pub imports: [u32; 6],
     /// Statements already tallied in `imports` for the file named by
-    /// `counted_file`, so a statement that binds several names counts once.
+    /// `counted_file_id` / `counted_file`, so a statement that binds several
+    /// names counts once.
+    pub(super) counted_file_id: Option<FileId>,
     pub(super) counted_file: String,
-    pub(super) counted: BTreeSet<(usize, u32, String)>,
+    pub(super) counted:
+        std::collections::HashSet<(usize, u32, Box<str>), foldhash::fast::FixedState>,
     pub diagnostics: Vec<Diagnostic>,
-    pub namespace_targets: BTreeSet<String>,
+    pub namespace_targets: FileSet,
     /// Set when extraction paused at its call's budget; then nothing else is.
     pub paused: Option<ExtractionPause>,
 }
@@ -453,11 +463,19 @@ impl BuiltGraph {
         spec: &str,
     ) {
         let outcome = outcome as usize;
-        if self.counted_file != file {
-            self.counted_file = file.to_owned();
+        if let Some(id) = self.files.id(file) {
+            if self.counted_file_id != Some(id) {
+                self.counted_file_id = Some(id);
+                self.counted_file.clear();
+                self.counted.clear();
+            }
+        } else if self.counted_file_id.is_some() || self.counted_file != file {
+            self.counted_file_id = None;
+            self.counted_file.clear();
+            self.counted_file.push_str(file);
             self.counted.clear();
         }
-        if self.counted.insert((outcome, line, spec.to_owned())) {
+        if self.counted.insert((outcome, line, spec.into())) {
             self.imports[outcome] += 1;
         }
     }

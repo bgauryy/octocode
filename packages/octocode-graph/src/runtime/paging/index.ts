@@ -309,36 +309,43 @@ export function pageResult<T extends Record<string, unknown>>(
     return accountPage(page);
   }
 
-  // Find the largest prefix that fits. Serialized sizes grow with whole values, so binary search avoids repeatedly
-  // materializing every prefix of a large result. At least one indivisible value advances even under a tiny budget.
-  let low = Math.min(from + 1, units.length),
-    high = units.length;
-  // The last page drops its continuation, so it can be smaller than a prefix carrying the cursor wrapper.
-  if (prefix[units.length] - prefix[from] <= request.tokens * 4) {
-    const complete = render(units.length);
-    if (estimatedTokens(complete) <= request.tokens) return complete as T;
+  return fitPage(from, prefix, request.tokens, render) as T;
+}
+
+/** Shared by saved queries and comparisons. The prefix bounds bare evidence size.
+ * Only a rendered page knows the cost of metadata, separators and the continuation.
+ * The last page drops that continuation and may fit even if a shorter prefix does not.
+ */
+export function fitPage<T>(
+  from: number,
+  prefix: readonly number[],
+  budget: number,
+  render: (end: number) => T
+): T {
+  const total = prefix.length - 1;
+  let low = Math.min(from + 1, total),
+    high = total;
+  const fits = (page: T) => estimatedTokens(page) <= budget;
+  if (prefix[total] - prefix[from] <= budget * 4) {
+    const complete = render(total);
+    if (low === total || fits(complete)) return complete;
   }
-  // Payload lengths are a lower bound on delivered JSON. Exclude impossible prefixes without constructing them.
   let bound = from;
   while (bound < high) {
     const mid = Math.ceil((bound + high) / 2);
-    if (prefix[mid] - prefix[from] <= request.tokens * 4) bound = mid;
+    if (prefix[mid] - prefix[from] <= budget * 4) bound = mid;
     else high = mid - 1;
   }
   high = Math.max(low, bound);
   let best = render(low);
+  if (!fits(best)) return best; // Always advance by at least one whole item.
   while (low < high) {
     const mid = Math.ceil((low + high) / 2);
     const page = render(mid);
-    if (estimatedTokens(page) <= request.tokens) {
+    if (fits(page)) {
       low = mid;
       best = page;
     } else high = mid - 1;
   }
-  if (
-    low === units.length ||
-    (best.pagination as Record<string, unknown>).shown !== low - from
-  )
-    best = render(low);
-  return best as T;
+  return best;
 }

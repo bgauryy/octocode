@@ -28,7 +28,7 @@ fn global_file_alone_still_applies() {
 fn workspace_overrides_global_per_field_and_global_fills_the_rest() {
     let out = resolve(Layers {
         global_rc: Some(
-            r#"{"tools":{"enabled":["localSearch"],"disabled":["astSearch"]},"lsp":{"prewarm":"all"}}"#,
+            r#"{"tools":{"enabled":["localSearch"],"disabled":["structureSearch"]},"lsp":{"prewarm":"all"}}"#,
         ),
         project_rc: Some(r#"{"tools":{"enabled":["localFetch"]}}"#),
         ..NONE
@@ -40,7 +40,7 @@ fn workspace_overrides_global_per_field_and_global_fills_the_rest() {
     );
     assert_eq!(
         out.resolved.tools.disabled,
-        Some(vec!["astSearch".to_owned()]),
+        Some(vec!["structureSearch".to_owned()]),
         "sibling field in the same section still comes from global"
     );
     assert_eq!(
@@ -152,7 +152,7 @@ fn a_null_list_keeps_every_other_setting() {
 #[test]
 fn workspace_array_replaces_instead_of_concatenating() {
     let out = resolve(Layers {
-        global_rc: Some(r#"{"tools":{"disabled":["ghSearchCode","astSearch"]}}"#),
+        global_rc: Some(r#"{"tools":{"disabled":["ghSearchCode","structureSearch"]}}"#),
         project_rc: Some(r#"{"tools":{"disabled":["lspSearch"]}}"#),
         ..NONE
     });

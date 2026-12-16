@@ -6,15 +6,18 @@ use octocode_io::lock::{LockError, LockedFile, lock_within};
 use octocode_runtime_base::private_file::{BeneathDir, read_limited};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::OsString,
     io,
     path::{Component, Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc, LazyLock, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
-const FORMAT: &str = "octocode-materialize/v5";
+const FORMAT: &str = "octocode-materialize";
 const MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,12 +45,194 @@ struct Manifest {
     skipped: BTreeMap<String, SkippedFile>,
 }
 
-pub(super) struct Store {
-    pub(super) root: PathBuf,
+struct ManifestState {
+    manifest: Manifest,
+    dirty: bool,
+    generation: u64,
+    by_oid: HashMap<String, Vec<String>>,
+    selected_paths: HashSet<String>,
+    staged_writes: BTreeMap<String, FileIdentity>,
+}
+
+#[derive(Clone)]
+pub(super) struct SnapshotCheckpoint {
+    home: PathBuf,
+    root: PathBuf,
+    owner: String,
+    repo: String,
     parent: Arc<BeneathDir>,
     manifest_name: OsString,
-    manifest: Manifest,
+    state: Arc<Mutex<ManifestState>>,
+}
+
+struct ActiveCheckpoint {
+    id: u64,
+    source_id: Option<usize>,
+    checkpoint: SnapshotCheckpoint,
+}
+
+static NEXT_CHECKPOINT_ID: AtomicU64 = AtomicU64::new(1);
+static ACTIVE_CHECKPOINTS: LazyLock<Mutex<Vec<ActiveCheckpoint>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(super) fn checkpoint_for(
+    source_id: Option<usize>,
+    owner: &str,
+    repo: &str,
+) -> Option<SnapshotCheckpoint> {
+    let source_id = source_id?;
+    let active = lock(&ACTIVE_CHECKPOINTS);
+    let mut matched: Option<&SnapshotCheckpoint> = None;
+    for entry in active.iter() {
+        if entry.source_id == Some(source_id)
+            && entry.checkpoint.owner == owner
+            && entry.checkpoint.repo == repo
+        {
+            if matched.is_some() {
+                return None;
+            }
+            matched = Some(&entry.checkpoint);
+        }
+    }
+    matched.cloned()
+}
+
+fn checkpoint_by_root(root: &Path) -> Option<SnapshotCheckpoint> {
+    let active = lock(&ACTIVE_CHECKPOINTS);
+    active
+        .iter()
+        .find(|entry| entry.checkpoint.root == root)
+        .map(|entry| entry.checkpoint.clone())
+}
+
+impl SnapshotCheckpoint {
+    fn index_entries(&self, entries: &[TreeEntry]) {
+        let mut by_oid: HashMap<String, Vec<String>> = HashMap::new();
+        let mut selected_paths: HashSet<String> = HashSet::new();
+        for entry in entries {
+            if entry.kind == EntryKind::File
+                && crate::gh_shared::is_repo_relative(&entry.path)
+                && !octocode_runtime_base::policy::discovery::is_sensitive_repository_file(
+                    &entry.path,
+                )
+            {
+                selected_paths.insert(entry.path.clone());
+                if let Some(oid) = &entry.oid {
+                    let paths = by_oid.entry(oid.clone()).or_default();
+                    if !paths.contains(&entry.path) {
+                        paths.push(entry.path.clone());
+                    }
+                }
+            }
+        }
+        let mut state = lock(&self.state);
+        state.by_oid = by_oid;
+        state.selected_paths = selected_paths;
+    }
+
+    fn stage_written_file(&self, relative: &str, bytes: &[u8]) {
+        let mut state = lock(&self.state);
+        if state.selected_paths.contains(relative) {
+            state
+                .staged_writes
+                .insert(relative.to_owned(), FileIdentity::of(bytes));
+        }
+    }
+
+    /// Writes each repo-relative text file matching `oid` atomically to disk
+    /// and stages its SHA-256 [`FileIdentity`] into the manifest state so an
+    /// interrupted wave can checkpoint already-verified blobs without ever
+    /// marking binary, unverified, or partially written blobs complete.
+    pub(super) fn record_blob(&self, oid: &str, bytes: &[u8]) -> Result<(), ProviderError> {
+        let paths = {
+            let state = lock(&self.state);
+            state.by_oid.get(oid).cloned().unwrap_or_default()
+        };
+        if paths.is_empty() {
+            return Ok(());
+        }
+        if octocode_engine::text::admit(bytes, octocode_engine::text::Decoding::Lenient).is_err() {
+            return Ok(());
+        }
+        let identity = FileIdentity::of(bytes);
+        for relative in paths {
+            write_file_sync(&self.home, &self.root, Path::new(&relative), bytes)
+                .map_err(|error| write_error("write materialized file", &error))?;
+            let mut state = lock(&self.state);
+            state.manifest.skipped.remove(&relative);
+            state.manifest.files.insert(relative, identity.clone());
+            state.generation = state.generation.wrapping_add(1);
+            state.dirty = true;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn flush(&self) -> Result<(), ProviderError> {
+        let snapshot = {
+            let state = lock(&self.state);
+            if !state.dirty {
+                return Ok(());
+            }
+            let bytes = serde_json::to_vec(&state.manifest)
+                .map_err(|error| storage_error(error.to_string()))?;
+            (state.generation, bytes)
+        };
+        let (generation, bytes) = snapshot;
+        let (parent, name) = (self.parent.clone(), self.manifest_name.clone());
+        blocking("write materialize manifest", move || {
+            parent.write_atomic(&name, &bytes)
+        })
+        .await?;
+        let mut state = lock(&self.state);
+        if state.generation == generation {
+            state.dirty = false;
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Store {
+    pub(super) root: PathBuf,
+    checkpoint_id: u64,
+    checkpoint: SnapshotCheckpoint,
     _lease: LockedFile,
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        {
+            let mut active = lock(&ACTIVE_CHECKPOINTS);
+            active.retain(|entry| entry.id != self.checkpoint_id);
+        }
+        let flush_bytes = {
+            let mut state = lock(&self.checkpoint.state);
+            if !state.staged_writes.is_empty() {
+                let staged = std::mem::take(&mut state.staged_writes);
+                for (path, identity) in staged {
+                    state.manifest.skipped.remove(&path);
+                    state.manifest.files.insert(path, identity);
+                }
+                state.dirty = true;
+            }
+            if !state.dirty {
+                None
+            } else {
+                state.dirty = false;
+                serde_json::to_vec(&state.manifest).ok()
+            }
+        };
+        if let Some(bytes) = flush_bytes {
+            drop(
+                self.checkpoint
+                    .parent
+                    .write_atomic(&self.checkpoint.manifest_name, &bytes),
+            );
+        }
+    }
 }
 
 impl Store {
@@ -150,15 +335,39 @@ impl Store {
                 ));
             }
         }
-        let store = Self {
-            root,
+        let checkpoint = SnapshotCheckpoint {
+            home: home.clone(),
+            root: root.clone(),
+            owner: snapshot.owner.into(),
+            repo: snapshot.repo.into(),
             parent,
             manifest_name,
-            manifest,
+            state: Arc::new(Mutex::new(ManifestState {
+                manifest,
+                dirty: !has_manifest,
+                generation: 0,
+                by_oid: HashMap::new(),
+                selected_paths: HashSet::new(),
+                staged_writes: BTreeMap::new(),
+            })),
+        };
+        let checkpoint_id = NEXT_CHECKPOINT_ID.fetch_add(1, Ordering::Relaxed);
+        let source_id = snapshot
+            .blobs
+            .map(|source| std::ptr::from_ref(source).addr());
+        lock(&ACTIVE_CHECKPOINTS).push(ActiveCheckpoint {
+            id: checkpoint_id,
+            source_id,
+            checkpoint: checkpoint.clone(),
+        });
+        let store = Self {
+            root,
+            checkpoint_id,
+            checkpoint,
             _lease: lease,
         };
         if !has_manifest {
-            store.save().await?;
+            store.checkpoint.flush().await?;
         }
         Ok(store)
     }
@@ -169,7 +378,11 @@ impl Store {
     /// file again, so the snapshot, not a saved provider answer, owns each
     /// body.
     pub(super) async fn kept(&self, home: &Path, relative: &str) -> Option<FileIdentity> {
-        let identity = self.manifest.files.get(relative)?.clone();
+        let identity = lock(&self.checkpoint.state)
+            .manifest
+            .files
+            .get(relative)?
+            .clone();
         let (home, file) = (home.to_path_buf(), self.root.join(relative));
         tokio::task::spawn_blocking(move || {
             use std::io::Read;
@@ -190,9 +403,10 @@ impl Store {
     /// Skips before a saved cursor, restricted to this selection. A snapshot
     /// may also hold outcomes from materializing another path or filter.
     pub(super) fn prior_skips(&self, entries: &[TreeEntry], read_limit: usize) -> MaterializeSkips {
+        let state = lock(&self.checkpoint.state);
         let mut skips = MaterializeSkips::new(read_limit);
         for entry in entries {
-            if let Some(skipped) = self.manifest.skipped.get(&entry.path) {
+            if let Some(skipped) = state.manifest.skipped.get(&entry.path) {
                 skips.restore(&entry.path, skipped);
             }
         }
@@ -209,16 +423,23 @@ impl Store {
         requested: usize,
         context: &RequestContext,
     ) -> Result<usize, ProviderError> {
+        let mut resolved = requested;
         for (index, entry) in entries[..requested].iter().enumerate() {
             context.budget.check()?;
+            let is_skipped = lock(&self.checkpoint.state)
+                .manifest
+                .skipped
+                .contains_key(&entry.path);
             if entry.kind == EntryKind::File
-                && !self.manifest.skipped.contains_key(&entry.path)
+                && !is_skipped
                 && self.kept(home, &entry.path).await.is_none()
             {
-                return Ok(index);
+                resolved = index;
+                break;
             }
         }
-        Ok(requested)
+        self.checkpoint.index_entries(&entries[resolved..]);
+        Ok(resolved)
     }
 
     pub(super) async fn record(
@@ -227,25 +448,24 @@ impl Store {
         skips: &MaterializeSkips,
     ) -> Result<(), ProviderError> {
         let skipped = skips.recorded();
-        if !files.is_empty() || !skipped.is_empty() {
-            for (path, _) in &files {
-                self.manifest.skipped.remove(path);
+        let should_save = {
+            let mut state = lock(&self.checkpoint.state);
+            state.staged_writes.clear();
+            if !files.is_empty() || !skipped.is_empty() {
+                for (path, _) in &files {
+                    state.manifest.skipped.remove(path);
+                }
+                state.manifest.files.extend(files);
+                state.manifest.skipped.extend(skipped);
+                state.generation = state.generation.wrapping_add(1);
+                state.dirty = true;
             }
-            self.manifest.files.extend(files);
-            self.manifest.skipped.extend(skipped);
-            self.save().await?;
+            state.dirty
+        };
+        if should_save {
+            self.checkpoint.flush().await?;
         }
         Ok(())
-    }
-
-    async fn save(&self) -> Result<(), ProviderError> {
-        let bytes =
-            serde_json::to_vec(&self.manifest).map_err(|error| storage_error(error.to_string()))?;
-        let (parent, name) = (self.parent.clone(), self.manifest_name.clone());
-        blocking("write materialize manifest", move || {
-            parent.write_atomic(&name, &bytes)
-        })
-        .await
     }
 }
 
@@ -255,33 +475,42 @@ pub(super) async fn write_file(
     relative: &str,
     bytes: &[u8],
 ) -> Result<(), ProviderError> {
-    let (home, root, relative, bytes) = (
+    let checkpoint = checkpoint_by_root(root);
+    let (home, root, relative_owned, bytes) = (
         home.to_path_buf(),
         root.to_path_buf(),
-        PathBuf::from(relative),
+        relative.to_owned(),
         bytes.to_vec(),
     );
     blocking("write materialized file", move || {
-        let dest = root.join(relative);
-        let parent = dest
-            .parent()
-            .ok_or_else(|| io::Error::other("File has no parent"))?;
-        let directory = BeneathDir::create_all(&home, parent)?;
-        let name = dest
-            .file_name()
-            .ok_or_else(|| io::Error::other("File has no name"))?;
-        // A file already on disk with exactly these bytes is not rewritten;
-        // any other content (edited, truncated, replaced) is restored.
-        if holds_exactly(&directory, name, &bytes) {
-            return Ok(());
-        }
-        directory.write_atomic(name, &bytes)?;
-        if !directory.still_at(&home, parent)? {
-            return Err(io::Error::other("Materialize directory moved during write"));
+        write_file_sync(&home, &root, Path::new(&relative_owned), &bytes)?;
+        if let Some(checkpoint) = checkpoint {
+            checkpoint.stage_written_file(&relative_owned, &bytes);
         }
         Ok(())
     })
     .await
+}
+
+fn write_file_sync(home: &Path, root: &Path, relative: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dest = root.join(relative);
+    let parent = dest
+        .parent()
+        .ok_or_else(|| io::Error::other("File has no parent"))?;
+    let directory = BeneathDir::create_all(home, parent)?;
+    let name = dest
+        .file_name()
+        .ok_or_else(|| io::Error::other("File has no name"))?;
+    // A file already on disk with exactly these bytes is not rewritten;
+    // any other content (edited, truncated, replaced) is restored.
+    if holds_exactly(&directory, name, bytes) {
+        return Ok(());
+    }
+    directory.write_atomic(name, bytes)?;
+    if !directory.still_at(home, parent)? {
+        return Err(io::Error::other("Materialize directory moved during write"));
+    }
+    Ok(())
 }
 
 /// Whether the file `name` in `directory` is there and holds exactly `bytes`.

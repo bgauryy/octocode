@@ -292,32 +292,41 @@ fn a_test_code_listing_parses_only_what_could_change_its_verdict() {
     assert_eq!(parses(2), parses(16), "parses grew with production modules");
 }
 
-/// L20: a details page fills its budget as a paths page does. Its entries
-/// are priced before their line counts are read, each at the widest entry
-/// its file can become (a count no longer than its size in bytes), not at
-/// the widest any file could: every page before the last holds most of the
-/// budget, and the walk still lists every entry once.
+/// L20: a details page fills its window as a paths page does. Its line
+/// counts are read for the rows the page may list before it is fitted, so
+/// every page before the last holds its window to within a row, and the
+/// walk still lists every entry once.
 #[test]
 fn a_details_page_fills_its_budget() {
     let root = Fixture::new();
+    // One time for every file: a details page states the second its rows share
+    // once, so a page that meets another second ends before it, short.
+    let written = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_792_843_200);
     for file in 0..600 {
-        root.write(&format!("src/f{file:03}.rs"), "one\ntwo\n");
+        let name = format!("src/f{file:03}.rs");
+        root.write(&name, "one\ntwo\n");
+        std::fs::File::options()
+            .write(true)
+            .open(root.0.join(name))
+            .and_then(|open| open.set_modified(written))
+            .expect("the file's time");
     }
     let window = 6_000;
-    let budget = octocode_runtime_base::response::page_windows::page_budget(Some(window));
+    let (paths, _) = simple_policy(&root.0);
     for view in ["paths", "details"] {
-        let pages = walk_pages_budget(
-            &root.0,
-            json!({"operation":"files","path":root.0,"view":view,"entryType":"file"}),
-            Some(window),
-        );
+        let query = json!({"operation":"files","path":root.0,"view":view,"entryType":"file"});
+        let pages = walk_pages_budget(&root.0, query.clone(), Some(window));
         let (_, full) = pages.split_last().expect("a page");
         assert!(!full.is_empty(), "{view}: the fixture pages");
+        let asked = octocode_runtime_base::test_support::opened(
+            octocode_runtime_base::id::ToolId::StructureSearch,
+            &query,
+        );
         for page in full {
-            let chars = octocode_engine::json_size::utf16_units(&page["files"]).expect("size");
+            let chars = super::super::publish::published_chars(page, &paths, &asked);
             assert!(
-                chars <= budget && 4 * chars >= 3 * budget,
-                "{view}: a page of {chars} chars in a {budget}-char budget"
+                chars <= window && chars + 80 >= window,
+                "{view}: a page of {chars} chars in a {window}-char window"
             );
         }
         let listed: usize = pages

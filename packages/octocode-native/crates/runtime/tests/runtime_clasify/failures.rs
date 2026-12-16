@@ -69,8 +69,13 @@ async fn a_provider_failure_fails_the_row_and_the_runtime_recovers() {
     let workspace = Workspace::new();
     let runtime = clasify_runtime(&workspace, &server, &[]);
     let failed = clasify(&runtime, vec![content_row()]).await;
+    // A refused credential is the caller's to fix, not a transient failure.
     assert_eq!(
-        failed["results"][0]["data"]["errorCode"], "classificationProviderError",
+        failed["results"][0]["data"]["errorCode"], "invalidClassificationConfiguration",
+        "{failed}"
+    );
+    assert_eq!(
+        failed["results"][0]["data"]["errorClass"], "refused",
         "{failed}"
     );
     assert!(failed["results"][0]["data"].get("answers").is_none());
@@ -108,7 +113,8 @@ async fn a_provider_failure_keeps_the_pinned_source_inspection_call() {
     )
     .await;
     let row = &out["results"][0]["data"];
-    assert_eq!(row["errorCode"], "classificationProviderError");
+    // A refused request is the caller's to fix: never classed transient.
+    assert_eq!(row["errorCode"], "invalidClassificationRequest", "{out}");
     assert!(row.get("answers").is_none());
     assert!(!out.to_string().contains("RECOVERY_SOURCE_SENTINEL"));
     let lead = &row["next"]["read"];
@@ -149,7 +155,7 @@ async fn a_provider_refusal_names_the_requested_model_and_offers_no_unfiltered_l
     row["model"] = json!("jev-nonexistent-9");
     let out = clasify(&runtime, vec![row]).await;
     let data = &out["results"][0]["data"];
-    assert_eq!(data["errorCode"], "classificationProviderError", "{out}");
+    assert_eq!(data["errorCode"], "invalidClassificationRequest", "{out}");
     assert!(
         data["error"]
             .as_str()

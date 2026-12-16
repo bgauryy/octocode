@@ -24,15 +24,29 @@ test-support = ["octocode-runtime-base/test-support", "octocode-tools-shared/tes
 
 [dependencies]
 url = { workspace = true }
-octocode-io = { path = "../io" }
+octocode-io = { path = "../io", features = ["http"] }
 octocode-contract-types = { path = "../contract-types" }
 octocode-runtime-base = { path = "../runtime-base" }
+octocode-providers = { path = "../providers" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+bytes = { workspace = true }
+secrecy = { workspace = true }
 futures-util = { workspace = true }
 hex = { workspace = true }
 octocode-engine = { path = "../engine" }
 octocode-tools-shared = { path = "../tools-shared" }
+base64 = { workspace = true }
+encoding_rs = "0.8"
+reqwest = { workspace = true }
+flate2 = { workspace = true }
+html5ever = "0.40"
+imagesize = { version = "0.15", default-features = false, features = ["png", "jpeg"] }
+crc32fast = { workspace = true }
+zune-jpeg = "0.5"
+zune-png = "0.5"
+octocode-github = { path = "../github" }
+tokio = { workspace = true, features = ["fs", "rt", "macros", "sync", "time", "signal", "process", "io-util"] }
 
 [dev-dependencies]
 octocode-engine = { path = "../engine", features = ["test-hooks"] }
@@ -40,8 +54,12 @@ tempfile = { workspace = true }
 octocode-runtime-base = { path = "../runtime-base", features = ["test-support"] }
 octocode-tools-shared = { path = "../tools-shared", features = ["test-support"] }
 octocode-test-support = { path = "../test-support" }
-octocode-github = { path = "../github" }
-tokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros", "sync", "time", "signal", "process", "io-util"] }
+wiremock = { workspace = true }
+# Tests and benches drive multi-thread runtimes; the binary runs current-thread ones.
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [lints]
 workspace = true

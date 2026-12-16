@@ -11,6 +11,7 @@ use server::{Server, assert_cli_json_parity, local_search, tool_names};
 use support::Workspace;
 
 mod cancel;
+mod clasify;
 mod entry;
 mod graph_tools;
 mod identity;
@@ -18,6 +19,7 @@ mod identity;
 mod prewarm;
 mod progress;
 mod server;
+mod span_lines;
 #[cfg(unix)]
 mod warm;
 
@@ -50,12 +52,14 @@ fn serves_the_2025_era_over_stdio() {
     let names = tool_names(&list);
     assert!(names.contains(&"localSearch"), "{names:?}");
     assert!(!names.contains(&"run"), "only canonical tools are listed");
-    // initialize serves core's composition for exactly the tools it lists.
+    // initialize serves core's composition for exactly the tools it lists; the
+    // fixture keeps nothing on disk, so no route that needs a kept checkout.
     assert_eq!(
         instructions,
-        octocode_runtime_base::contracts::compose_instructions(
+        octocode_runtime_base::contracts::compose_for_storage(
             octocode_runtime_base::contracts::cli_presentation().expect("embedded presentation"),
             |name| names.contains(&name),
+            false,
         )
     );
     let tool = list["result"]["tools"]
@@ -80,25 +84,12 @@ fn serves_the_2025_era_over_stdio() {
     assert!(call["result"].get("structuredContent").is_none(), "{call}");
     assert!(serde_json::from_str::<Value>(text).unwrap().is_object());
 
-    let one_value = server.request(
-        "tools/call",
-        json_fixture(
-            r#"{
-                "name": "localSearch",
-                "arguments": {"queries": [{"path": ".", "matchString": "needle"}]}
-            }"#,
-        ),
-    );
-    assert_eq!(
-        one_value["result"]["isError"], false,
-        "one matcher has one reading: {one_value}"
-    );
     let invalid = server.request(
         "tools/call",
         json_fixture(
             r#"{
                 "name": "localSearch",
-                "arguments": {"queries": [{"path": ".", "needle": "needle"}]}
+                "arguments": {"queries": [{"rgCommand": "rg needle", "needle": "needle"}]}
             }"#,
         ),
     );
@@ -186,7 +177,7 @@ fn every_result_shape_sends_json_once_and_matches_cli() {
             r#"{
                 "name": "localSearch",
                 "arguments": {
-                    "queries": [{"path": "a.txt", "matchString": ["needle"]}],
+                    "queries": [{"rgCommand": "rg -i needle a.txt"}],
                     "responseChars": 900
                 }
             }"#,
@@ -232,12 +223,81 @@ fn serves_the_2026_era_over_stdio() {
         "octocode-mcp"
     );
 
-    let list = server.request("tools/list", json!({"_meta": meta}));
+    let list = server.request("tools/list", json!({"_meta": meta.clone()}));
     assert!(tool_names(&list).contains(&"localSearch"));
     assert_eq!(list["result"]["resultType"], "complete");
     assert_eq!(
         list["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["title"],
         "Octocode MCP"
+    );
+
+    let resources = server.request("resources/list", json!({"_meta": meta.clone()}));
+    assert!(resources["result"]["resources"].is_array(), "{resources}");
+    assert!(
+        resources["result"]["_meta"]
+            .get("io.modelcontextprotocol/serverInfo")
+            .is_some(),
+        "{resources}"
+    );
+
+    let templates = server.request("resources/templates/list", json!({"_meta": meta.clone()}));
+    assert!(
+        templates["result"]["resourceTemplates"].is_array(),
+        "{templates}"
+    );
+    assert!(
+        templates["result"]["_meta"]
+            .get("io.modelcontextprotocol/serverInfo")
+            .is_some(),
+        "{templates}"
+    );
+
+    let read = server.request(
+        "resources/read",
+        json!({"uri": "octocode://research/tool-flow", "_meta": meta.clone()}),
+    );
+    assert!(
+        read["result"]["contents"][0]["text"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()),
+        "{read}"
+    );
+    assert!(
+        read["result"]["_meta"]
+            .get("io.modelcontextprotocol/serverInfo")
+            .is_some(),
+        "{read}"
+    );
+
+    for method in ["tools/list", "resources/list", "resources/templates/list"] {
+        let invalid_cursor = server.request(
+            method,
+            json!({"cursor": "bogus-page", "_meta": meta.clone()}),
+        );
+        assert_eq!(
+            invalid_cursor["error"]["code"], -32602,
+            "{method}: {invalid_cursor}"
+        );
+        assert_eq!(
+            invalid_cursor["error"]["message"], "Unknown cursor",
+            "{method}: {invalid_cursor}"
+        );
+    }
+
+    let draft_meta = json_fixture(
+        r#"{
+            "io.modelcontextprotocol/protocolVersion": "draft-2026-08-01",
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"}
+        }"#,
+    );
+    let draft_read = server.request(
+        "resources/read",
+        json!({"uri": "octocode://research/tool-flow", "_meta": draft_meta}),
+    );
+    assert!(
+        draft_read["result"].get("_meta").is_none(),
+        "non-YYYY-MM-DD draft protocol string must not attach 2026-07-28 _meta: {draft_read}"
     );
 
     let mut params = local_search(".");
@@ -259,12 +319,12 @@ fn serves_the_2026_era_over_stdio() {
     assert!(server.finish().success());
 }
 
-/// The instructions name the tool flow by URI: a host reads it on demand, so
-/// an agent without the skills installed can still reach it.
+/// With the scout enabled the complete guide matches its skill sources.
+/// The keyless projection is checked in the clasify session tests.
 #[test]
 fn the_tool_flow_is_readable_as_a_resource() {
     let workspace = Workspace::new();
-    let mut server = Server::start(&workspace);
+    let mut server = Server::start_with(&workspace, &[("OCTOCODE_TYPESAFE_KEY", "fixture-key")]);
     let init = server.request(
         "initialize",
         json_fixture(
@@ -288,7 +348,7 @@ fn the_tool_flow_is_readable_as_a_resource() {
     let templates = templates["result"]["resourceTemplates"]
         .as_array()
         .expect("templates");
-    let ast_uri = "octocode://contract/input/astSearch/{operation}";
+    let ast_uri = "octocode://contract/input/structureSearch/{operation}";
     assert!(
         templates
             .iter()
@@ -298,18 +358,38 @@ fn the_tool_flow_is_readable_as_a_resource() {
         "resources/read",
         json!({"uri":ast_uri.replace("{operation}", "match")}),
     );
-    let details: serde_json::Value = serde_json::from_str(
-        read["result"]["contents"][0]["text"]
-            .as_str()
-            .expect("operation resource"),
-    )
-    .expect("selected schema");
-    assert_eq!(
-        details["querySchema"]["properties"]["operation"]["enum"],
-        json!(["match"])
+    // The operation's row as an agent reads it: the stored compact
+    // signature after its legend, as text.
+    let content = &read["result"]["contents"][0];
+    let details = content["text"].as_str().expect("operation resource");
+    assert_eq!(content["mimeType"], "text/plain", "{read}");
+    let presentation = octocode_runtime_base::contracts::cli_presentation().expect("presentation");
+    let lean = &presentation["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .find(|tool| tool["name"] == "structureSearch")
+        .expect("structureSearch")["lean"]["selections"]["operation=match"];
+    assert!(
+        details.ends_with(&format!(
+            "\nLegend: {}\n{}",
+            lean["legend"].as_str().expect("legend"),
+            lean["signature"].as_str().expect("signature")
+        )),
+        "{details}"
+    );
+    assert!(serde_json::from_str::<serde_json::Value>(details).is_err());
+    assert!(
+        templates.iter().all(|entry| entry["mimeType"]
+            == if entry["uriTemplate"] == "octocode://contract/tools/{names}" {
+                "application/json"
+            } else {
+                "text/plain"
+            }),
+        "{templates:?}"
     );
     for uri in [
-        "octocode://contract/input/astSearch/unknown",
+        "octocode://contract/input/structureSearch/unknown",
         "octocode://contract/input/graphQuery/deps",
     ] {
         let read = server.request("resources/read", json!({"uri": uri}));
@@ -322,14 +402,33 @@ fn the_tool_flow_is_readable_as_a_resource() {
         .filter_map(|resource| resource["uri"].as_str())
         .collect();
     assert!(listed_uris.contains(&uri), "{listed}");
-    // An output view follows its tool: no key, no clasify.
+    // An output view follows its listed tool.
     assert!(
         listed_uris.contains(&"octocode://contract/output/localSearch"),
         "{listed}"
     );
     assert!(
-        !listed_uris.contains(&"octocode://contract/output/clasify"),
+        listed_uris.contains(&"octocode://contract/output/clasify"),
         "{listed}"
+    );
+    // The output resource is the text `schema <tool> --view output` prints.
+    let read = server.request(
+        "resources/read",
+        json!({"uri": "octocode://contract/output/localSearch"}),
+    );
+    let content = &read["result"]["contents"][0];
+    assert_eq!(content["mimeType"], "text/plain", "{read}");
+    let printed = workspace
+        .cli()
+        .args(["schema", "localSearch", "--view", "output"])
+        .output()
+        .expect("output view");
+    assert!(printed.status.success());
+    assert_eq!(
+        content["text"].as_str().expect("output resource"),
+        std::str::from_utf8(&printed.stdout)
+            .expect("UTF-8")
+            .trim_end()
     );
     let references = support::research_references();
     // Follow every sibling link from the tool flow: each must be listed and
@@ -414,7 +513,7 @@ fn a_rejected_call_leaves_the_server_serving() {
         json_fixture(
             r#"{
                 "name": "localSearch",
-                "arguments": [{"matchString": ["x"], "path": "."}]
+                "arguments": [{"rgCommand": "rg x"}]
             }"#,
         ),
     );
@@ -428,4 +527,57 @@ fn a_rejected_call_leaves_the_server_serving() {
     assert_eq!(server.request("ping", json!({}))["result"], json!({}));
 
     assert!(server.finish().success());
+}
+
+#[test]
+fn schema_resources_share_the_session_catalog_and_reject_mixed_access() {
+    let workspace = Workspace::new();
+    let mut server = Server::start_with(&workspace, &[("TOOLS_TO_RUN", "localSearch,localFetch")]);
+    server.request("initialize", json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}));
+    server.send(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let root = "octocode://contract/tools";
+    let read = |server: &mut Server, uri: &str| -> Value {
+        let reply = server.request("resources/read", json!({"uri":uri}));
+        let item = &reply["result"]["contents"][0];
+        assert_eq!(item["mimeType"], "application/json", "{reply}");
+        serde_json::from_str(item["text"].as_str().unwrap()).unwrap()
+    };
+    let index = read(&mut server, root);
+    let group = read(&mut server, &format!("{root}/localFetch%2ClocalSearch"));
+    let all = server.request("tools/list", json!({}));
+    let tools = all["result"]["tools"].as_array().unwrap();
+    // The index lists the enabled tool names, sorted; the listing carries no
+    // title (catalog tokens every request re-reads).
+    let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    names.sort_unstable();
+    assert_eq!(index, json!(names));
+    for tool in tools {
+        assert!(tool.get("title").is_none(), "{tool}");
+    }
+    let tool_named = |name: &str| {
+        tools
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("{name} in the listing"))
+            .clone()
+    };
+    assert_eq!(
+        group,
+        json!([tool_named("localFetch"), tool_named("localSearch")])
+    );
+    assert_eq!(
+        read(&mut server, &format!("{root}/localSearch")),
+        json!([tool_named("localSearch")])
+    );
+    for bad in [
+        "",
+        "localSearch,",
+        "localSearch,localSearch",
+        "ghSearchCode",
+        "localSearch,ghSearchCode",
+        "../localSearch",
+    ] {
+        let reply = server.request("resources/read", json!({"uri":format!("{root}/{bad}")}));
+        assert_eq!(reply["error"]["code"], -32002, "{reply}");
+    }
 }

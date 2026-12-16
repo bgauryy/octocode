@@ -70,3 +70,21 @@ fn broadening_never_offers_more_searches_than_the_window_has_room_for() {
     assert_eq!(variants(2), Some(2));
     assert_eq!(variants(usize::MAX), Some(2));
 }
+
+/// An exclusion is dropped with its `NOT`, and never left as the whole
+/// search.
+#[test]
+fn a_broadened_search_drops_an_exclusion_whole() {
+    let query: GhSearchCodeQuery = serde_json::from_value(json_fixture(
+        r#"{"owner": "o", "repo": "r", "keywords": ["alpha", "NOT", "beta"]}"#,
+    ))
+    .expect("query");
+    let lead = broaden_search(&query, 10).expect("variants");
+    let keywords: Vec<_> = lead["input"]["queries"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| row["keywords"].clone())
+        .collect();
+    assert_eq!(keywords, [json_fixture(r#"["alpha"]"#)], "{lead}");
+}

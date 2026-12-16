@@ -32,6 +32,7 @@ fn a_commit_header_keeps_one_key_order() {
             "commitSha",
             "message",
             "author",
+            "authoredAt",
             "parentCommitShas",
             "changedFileCount",
             "additions",
@@ -42,6 +43,11 @@ fn a_commit_header_keeps_one_key_order() {
         keys(commit_header(&facts, "main", Header::Section, 2)),
         keys(commit_header(&facts, "main", Header::Summary, 2)),
     );
+    assert_eq!(
+        commit_header(&facts, "main", Header::Section, 2)["author"],
+        commit_header(&facts, "main", Header::Summary, 2)["author"],
+        "section header states the author as the summary does"
+    );
     // Read by its own SHA, the ref is not restated and the order holds: the
     // commit's identity leads, its counts close.
     assert_eq!(
@@ -50,6 +56,7 @@ fn a_commit_header_keeps_one_key_order() {
             "commitSha",
             "message",
             "author",
+            "authoredAt",
             "parentCommitShas",
             "changedFileCount",
             "additions",
@@ -129,11 +136,11 @@ fn a_differing_committer_is_stated_on_every_read() {
             Header::Section
         };
         let header = commit_header(&facts, "main", read, 1);
-        assert_eq!(header["committer"]["login"], "bob", "summary {summary}");
-        assert!(
-            header["committer"]["committedAt"].is_string(),
+        assert_eq!(
+            header["committer"], "bob (Bob <bob@x.dev>)",
             "summary {summary}"
         );
+        assert!(header["committedAt"].is_string(), "summary {summary}");
     }
 }
 
@@ -215,6 +222,61 @@ fn a_committer_is_shown_only_when_it_differs_from_the_author() {
     assert_eq!(kept["date"], "2024-02-01T00:00:00Z");
 }
 
+/// The commit read states each person whole: the login every other row
+/// names, then the git name and email the login does not already say, so
+/// no part of the identity is lost. Without a login the git name and email
+/// stand alone; a part GitHub did not send is not invented.
+#[test]
+fn a_commit_states_the_git_identity_beside_its_login() {
+    let person = |login: Option<&str>, name: Option<&str>, email: Option<&str>| {
+        let mut raw = json!({"commit":{"author":{"date":"2024-01-01T00:00:00Z"}}});
+        if let Some(name) = name {
+            raw["commit"]["author"]["name"] = json!(name);
+        }
+        if let Some(email) = email {
+            raw["commit"]["author"]["email"] = json!(email);
+        }
+        if let Some(login) = login {
+            raw["author"] = json!({"login":login});
+        }
+        who(&identity(&raw, "author"))
+    };
+    let cases = [
+        (
+            (Some("ada"), Some("Ada L"), Some("ada@x.dev")),
+            json!("ada (Ada L <ada@x.dev>)"),
+        ),
+        (
+            (Some("ada"), Some("ada"), Some("ada@x.dev")),
+            json!("ada (ada <ada@x.dev>)"),
+        ),
+        ((Some("ada"), Some("Ada"), None), json!("ada (Ada)")),
+        (
+            (Some("ada"), None, Some("ada@x.dev")),
+            json!("ada (<ada@x.dev>)"),
+        ),
+        ((Some("ada"), Some("ada"), None), json!("ada")),
+        (
+            (None, Some("Ada"), Some("ada@x.dev")),
+            json!("Ada <ada@x.dev>"),
+        ),
+        ((None, Some("Ada"), None), json!("Ada")),
+        ((None, None, Some("ada@x.dev")), json!("<ada@x.dev>")),
+        ((None, None, None), Value::Null),
+    ];
+    for ((login, name, email), expected) in cases {
+        let stated = person(login, name, email);
+        assert_eq!(stated, expected, "{login:?} {name:?} {email:?}");
+        // Every part GitHub sent is in the stated person.
+        for part in [login, name, email].into_iter().flatten() {
+            assert!(
+                stated.as_str().is_some_and(|text| text.contains(part)),
+                "{part} lost: {stated}"
+            );
+        }
+    }
+}
+
 /// Only GitHub's same-repository autolink form counts as a mention: `#N`
 /// alone, never inside a word, an HTML entity or `owner/repo#N`, each
 /// number once.
@@ -227,17 +289,20 @@ fn a_message_mentions_only_same_repository_references() {
     assert!(super::mentioned_numbers("printer: add hyperlinks").is_empty());
 }
 
-/// The no-pull-request note is one short sentence, fact first, beside its
+/// The no-pull-request note is short, fact first, beside its
 /// related search by SHA; a number the message mentions is named as maybe
 /// another item, never as the commit's own, and the search is named once.
 #[test]
 fn the_no_pull_request_note_is_short_and_names_mentions_as_unconfirmed() {
     let plain = super::no_pull_request_named("printer: add hyperlinks");
     assert_eq!(plain, super::NO_PULL_REQUEST_NAMED);
-    assert!(plain.chars().count() <= 150, "{plain}");
+    assert!(
+        plain.contains("A miss is inconclusive.") && plain.len() <= 90,
+        "{plain}"
+    );
     let mentioned = super::no_pull_request_named("submitted as part of PR #2483");
     assert!(
-        mentioned.contains("#2483 it mentions may be an issue or another pull request"),
+        mentioned.contains("Unconfirmed issue or PR references: #2483"),
         "{mentioned}"
     );
     assert_eq!(mentioned.matches("related[]").count(), 1, "{mentioned}");

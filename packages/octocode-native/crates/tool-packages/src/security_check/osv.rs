@@ -11,7 +11,7 @@ use super::ecosystem::{self, Ecosystem, osv_name};
 use super::record::{Selection, rows};
 use super::source::{Confirmed, Source, SourceResult, Target};
 use crate::artifact::{
-    ArtifactError, ArtifactHttpRequest, ArtifactHttpResponse, JSON, rejection_detail,
+    ArtifactError, ArtifactHttpRequest, JSON, Shared, SharedBody, rejection_detail,
 };
 use octocode_contract_types::ErrorCode;
 use octocode_github::ProviderErrorKind;
@@ -278,10 +278,16 @@ async fn check_advisory(net: &Net<'_>, id: &str) -> Result<SourceResult, Artifac
 /// OSV failed in a way a later call may not. A rejected request or a cancelled
 /// call does not resume.
 fn can_resume(error: &ArtifactError) -> bool {
+    if error.retryable == Some(false) {
+        return false;
+    }
     match (error.code, error.status) {
         (ErrorCode::Cancelled, _) => false,
         (_, Some(status)) => octocode_io::retry::classify_status(status).is_retryable(),
-        (_, None) => true,
+        (_, None) => {
+            use octocode_runtime_base::id::error_codes::{ErrorClass, class};
+            answered_unreadably(error) || class(error.code) == ErrorClass::Transient
+        }
     }
 }
 
@@ -305,6 +311,22 @@ fn transport_failure(mut error: ArtifactError, target: &str) -> ArtifactError {
         what.trim_end_matches('.')
     );
     error
+}
+
+/// Keep the reason and the retry offer in sync with OSV pagination. A
+/// different failed source may already have made the row retryable.
+pub(super) fn record_failure(data: &mut Value, error: &ArtifactError, context: &str) {
+    let mut why = format!("{}{context}.", unread_reason(error));
+    if can_resume(error) {
+        why.push_str(" Retry later.");
+        data["retryable"] = json!(true);
+    }
+    let entry = json!({"source": "osv", "status": "failed", "errorCode": error.code, "why": why});
+    match data["sources"].as_array_mut() {
+        Some(sources) => sources.insert(0, entry),
+        None => data["sources"] = json!([entry]),
+    }
+    super::source::source_failed(data, &[]);
 }
 
 /// Why OSV did not answer, from the failure's code and HTTP status only: an
@@ -355,42 +377,48 @@ pub(super) fn malformed(reason: &str, target: &str) -> ArtifactError {
     )
 }
 
-/// A POST of `body`, sent once in the call however many rows send it, under
-/// the call's bound on OSV requests in flight.
+/// A POST of `body` (its SHA-256 `digest`), sent once in the call however
+/// many rows send it, under the call's bound on OSV requests in flight.
 async fn post(
     net: &Net<'_>,
     path: &str,
-    body: &Value,
+    body: String,
+    digest: &str,
     target: &str,
-) -> Result<ArtifactHttpResponse, ArtifactError> {
+) -> Result<Shared, ArtifactError> {
     let request = request(net, path)?;
-    let body = body.to_string();
-    let key = format!(
-        "POST {}\n{}",
-        request.url,
-        octocode_engine::digest::sha256(body.as_bytes())
-    );
+    let key = format!("POST {}\n{digest}", request.url);
     let response = net
         .share
         .requests
         .once(key, async move {
             let _permit = net.share.advisory_permit(CONCURRENT_READS).await;
-            net.http.post(request, body.into_bytes(), net.budget).await
+            net.http
+                .post(request, body.into_bytes(), net.budget)
+                .await
+                .map(Shared::from)
         })
         .await
         .map_err(|error| transport_failure(error, target))?;
     if (200..300).contains(&response.status) {
         return Ok(response);
     }
-    Err(status_failure(response.status, &response.body, target))
+    Err(status_failure(
+        response.status,
+        response.body.bytes(),
+        target,
+    ))
 }
 
 /// A decoded record with the origin policy that accompanied that exact body.
-/// Internal callers return the record value; hydration also needs its policy.
+/// Internal callers return the record value; hydration also needs its policy,
+/// and keeps the body it was read from ([`FetchedRecord::text`]).
 pub(super) struct FetchedRecord {
     pub(super) record: Value,
     pub(super) status: u16,
     pub(super) headers: Vec<(String, String)>,
+    /// The text OSV sent: a JSON record, so always text.
+    pub(super) text: octocode_github::AnswerBody,
 }
 
 /// One record by id, withdrawn ones included; `None` when OSV has no such id.
@@ -405,22 +433,26 @@ pub(super) async fn by_id(net: &Net<'_>, id: &str) -> Result<Option<FetchedRecor
         .requests
         .once(key, async move {
             let _permit = net.share.advisory_permit(CONCURRENT_READS).await;
-            net.http.get(request, net.budget).await
+            net.http.get(request, net.budget).await.map(Shared::from)
         })
         .await
         .map_err(|error| transport_failure(error, id))?;
     match response.status {
         200..=299 => {
-            let record = serde_json::from_slice(&response.body)
-                .map_err(|_| malformed("a body that is not JSON", id))?;
+            let not_json = || malformed("a body that is not JSON", id);
+            let SharedBody::Text(text) = response.body else {
+                return Err(not_json());
+            };
+            let record = serde_json::from_slice(text.as_bytes()).map_err(|_| not_json())?;
             Ok(Some(FetchedRecord {
                 record,
                 status: response.status,
                 headers: response.headers,
+                text,
             }))
         }
         404 => Ok(None),
-        status => Err(status_failure(status, &response.body, id)),
+        status => Err(status_failure(status, response.body.bytes(), id)),
     }
 }
 
@@ -430,7 +462,18 @@ mod imports;
 mod versions;
 mod walk;
 
-pub(super) use versions::written_ranges_clear;
+pub(super) use versions::{is_whole_tag, written_ranges_clear};
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn cancelled_osv_does_not_offer_a_retry_or_erase_another_sources_retry() {
+    let cancelled = ArtifactError::new(ErrorCode::Cancelled, "cancelled");
+    for mut row in [json!({}), json!({"retryable":true})] {
+        let prior = row["retryable"].clone();
+        record_failure(&mut row, &cancelled, "");
+        assert_eq!(row["retryable"], prior);
+        assert!(!row["sources"][0]["why"].to_string().contains("Retry"));
+    }
+}

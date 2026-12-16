@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { tempDir } from './test-tmp.mjs';
+import { graphPath } from '../src/runtime/query.ts';
 import { registerRun, registeredRuns, registryHome } from '../src/runtime/registry.ts';
 
 const commands = fileURLToPath(new URL('../src/runtime/commands/', import.meta.url));
@@ -184,4 +185,15 @@ test('MCP query_graph with a project directory answers from its registered graph
   const q = await ask(2, 'tools/call', { name: 'query_graph', arguments: { result: p.root, query: 'search a', format: 'json' } });
   assert.notEqual(q.result.isError, true, q.result.content[0].text);
   assert.equal(JSON.parse(q.result.content[0].text).ok, true);
+});
+
+test('project lookup skips newer scoped results even in the default output location', () => {
+  const { root, home } = project();
+  const dir = join(root, '.octocode', 'octocode-graph');
+  const full = savedRun(root, join(dir, 'whole'), {age:1});
+  const part = savedRun(root, join(dir, 'part'));
+  const header = { type: 'run', root, options: { scopes: ['src'] } };
+  writeFileSync(join(part, 'events.jsonl'), `${JSON.stringify(header)}\n`);
+  assert.equal(graphPath(root,home).chosen,full);
+  assert.equal(graphPath(part,home).path,join(part,'data.json'));
 });

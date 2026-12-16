@@ -1,4 +1,4 @@
-//! PCRE2 match ranges in one in-memory text (a file read's `regex:"pcre2"`),
+//! PCRE2 match ranges in one in-memory text (a file read's `regexEngine:"pcre2"`),
 //! under the same worker slots as a `-P` search and a wall-clock deadline.
 use std::ops::Range;
 use std::time::Duration;
@@ -10,6 +10,7 @@ use super::text_search::{
     ACTIVE_PCRE2_WORKERS, MAX_ACTIVE_PCRE2_WORKERS, Pcre2WorkerSlot, pcre2_builder,
     release_worker_slot, try_acquire_worker_slot,
 };
+use crate::types::PatternSyntax;
 
 /// Wall-clock ceiling of one range scan. Nothing bounds the time of one
 /// PCRE2 match, and the scan runs inside one uninterruptible `find_iter`, so
@@ -26,8 +27,11 @@ const PCRE2_DEADLINE_GRACE: Duration = Duration::from_secs(2);
 pub enum Pcre2RangesError {
     /// The pattern does not compile.
     InvalidPattern(String),
-    /// The scan could not run or finish: worker slots saturated, the
-    /// deadline passed, or the worker failed.
+    /// The pattern compiles but costs too much on this text: it hit PCRE2's
+    /// matching limit or passed the deadline. Another pattern or the Rust
+    /// engine answers.
+    PatternLimit(String),
+    /// The scan could not run: worker slots saturated, or the worker failed.
     Unavailable(String),
 }
 
@@ -86,9 +90,10 @@ fn scan_ranges<S: SpanSink + Send + 'static>(
         .build(pattern)
         .map_err(|error| Pcre2RangesError::InvalidPattern(error.to_string()))?;
     if !try_acquire_worker_slot(&ACTIVE_PCRE2_WORKERS, MAX_ACTIVE_PCRE2_WORKERS) {
-        return Err(Pcre2RangesError::Unavailable(
-            "too many PCRE2 regex scans are in flight; retry shortly or use regex:\"rust\"".into(),
-        ));
+        return Err(Pcre2RangesError::Unavailable(format!(
+            "too many PCRE2 regex scans are in flight; retry shortly or use {}",
+            PatternSyntax::Regex.as_query()
+        )));
     }
     let input = input.to_owned();
     let written = written.to_vec();
@@ -124,11 +129,15 @@ fn scan_ranges<S: SpanSink + Send + 'static>(
     spawned.map_err(|error| Pcre2RangesError::Unavailable(error.to_string()))?;
     match rx.recv_timeout(deadline) {
         Ok(Ok(sink)) => Ok(sink),
-        Ok(Err(error)) => Err(Pcre2RangesError::Unavailable(error)),
+        Ok(Err(error)) => Err(Pcre2RangesError::PatternLimit(format!(
+            "{error}; simplify the pattern or use {}",
+            PatternSyntax::Regex.as_query()
+        ))),
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            Err(Pcre2RangesError::Unavailable(format!(
-                "PCRE2 regex passed its {}s deadline; simplify it or use regex:\"rust\"",
-                deadline.as_secs()
+            Err(Pcre2RangesError::PatternLimit(format!(
+                "PCRE2 regex passed its {}s deadline; simplify it or use {}",
+                deadline.as_secs(),
+                PatternSyntax::Regex.as_query()
             )))
         }
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(Pcre2RangesError::Unavailable(

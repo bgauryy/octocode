@@ -16,17 +16,21 @@
 //!
 //! - the distribution behind a value (`probabilities`, `confidence`) and the
 //!   `legend`, which restates the request's criteria; a choice whose sections
-//!   disagreed keeps each label's share;
+//!   disagreed keeps each label's share, and a `box` keeps a stated `confidence`,
+//!   the only weight its edges carry (they are drawn even for an absent
+//!   object);
 //! - the answering `model`;
 //! - image provenance, except the pixel sizes a `box` maps to;
 //! - a section's `id`, `kind`, `name`, `context` and byte range, and the
-//!   `status` wrapper of an answered cell;
+//!   `status` wrapper of an answered cell (a section left with its lines and
+//!   plain nouls is one line);
 //! - quiet units in rows without predicates, which stay counted in
 //!   `coverage.quiet` and named in a warning. A predicate summary keeps its
 //!   scores so using them costs no further requests;
 //! - a `sections` lead that is longer than the source it would split.
 use octocode_contract_types::ClasifyChannel;
 use octocode_runtime_base::id::ToolId;
+use octocode_runtime_base::response::token_line::token_line;
 use serde_json::{Map, Value, json};
 
 /// The fields of an answer that say how its value was reached.
@@ -118,12 +122,13 @@ fn answer(answer: &mut Value, sectioned: bool) {
                     .count()
                     > 1
             });
-        // A sectioned no names its highest section only in `details`.
+        // A sectioned answer below a yes names its highest part only in
+        // `details`: no part decided it.
         if sectioned
             && fields
                 .get("noul")
                 .and_then(Value::as_f64)
-                .is_some_and(|noul| noul < 0.5)
+                .is_some_and(|noul| noul < super::combined::YES)
         {
             fields.shift_remove("lines");
         }
@@ -133,7 +138,15 @@ fn answer(answer: &mut Value, sectioned: bool) {
             .get("choice")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        // A box's edges are drawn even where nothing matches: its confidence
+        // is what acting on them is weighed by.
+        // A provider that states none leaves nothing to weigh.
+        let weighed_box =
+            fields.contains_key("box") && fields.get("confidence").is_some_and(Value::is_number);
         for field in ANSWER_DETAIL {
+            if field == "confidence" && weighed_box {
+                continue;
+            }
             if field == "probabilities" {
                 if split {
                     continue;
@@ -159,6 +172,7 @@ fn usage(fields: &mut Map<String, Value>) {
     let Some(usage) = fields.get_mut("usage").and_then(Value::as_object_mut) else {
         return;
     };
+    usage.shift_remove("requestIds");
     // The plan that came true is the request count itself.
     if usage.get("requestsPlanned").is_some() && usage.get("requestsPlanned") == usage.get("calls")
     {
@@ -213,7 +227,13 @@ fn short_source_leads(fields: &mut Map<String, Value>) {
     related.retain(|call| {
         let sections = call["tool"] == ToolId::Clasify.as_str()
             && call["input"]["queries"][0]["operation"] == "sections";
-        !sections || (call.to_string().chars().count() as u64) < read_chars
+        !sections
+            || (read_chars > 0
+                && octocode_engine::json_size::serialized_chars_at_most(
+                    call,
+                    usize::try_from(read_chars - 1).unwrap_or(usize::MAX),
+                )
+                .is_some())
     });
     if related.is_empty() {
         fields.shift_remove("related");
@@ -240,15 +260,18 @@ fn parts(fields: &mut Map<String, Value>) {
     resource_sections(fields);
 }
 
-/// One resource of a `sections` row: each section is its lines and answers.
+/// One resource of a `sections` row: each section is its lines and answers,
+/// on one line where [`section_line`] spells it.
 fn resource_sections(resource: &mut Map<String, Value>) {
-    for section in resource
+    for row in resource
         .get_mut("sections")
         .and_then(Value::as_array_mut)
         .into_iter()
         .flatten()
-        .filter_map(Value::as_object_mut)
     {
+        let Some(section) = row.as_object_mut() else {
+            continue;
+        };
         for field in SECTION_DETAIL {
             section.shift_remove(field);
         }
@@ -263,7 +286,44 @@ fn resource_sections(resource: &mut Map<String, Value>) {
         {
             cell(value);
         }
+        if let Some(line) = section_line(section) {
+            *row = Value::String(line);
+        }
     }
+}
+
+/// A summary section as `"<startLine>[-<endLine>] <question>=<noul>..."`, the
+/// end left out when it is the start. `None`: the section says more than its
+/// lines and one plain noul per question, so it stays the object.
+fn section_line(section: &Map<String, Value>) -> Option<String> {
+    let stated = |fields: &Map<String, Value>, known: &[&str]| {
+        fields.len() == known.len() && known.iter().all(|field| fields.contains_key(*field))
+    };
+    let target = section.get("target")?.as_object()?;
+    let lines = target.get("lines")?.as_object()?;
+    let answers = section.get("answers")?.as_object()?;
+    if !stated(section, &["target", "answers"])
+        || !stated(target, &["lines"])
+        || !stated(lines, &["startLine", "endLine"])
+        || answers.is_empty()
+    {
+        return None;
+    }
+    let nouls = answers
+        .iter()
+        .map(|(question, cell)| {
+            let cell = cell.as_object().filter(|cell| stated(cell, &["noul"]))?;
+            let noul = cell["noul"].is_number().then(|| cell["noul"].clone())?;
+            Some((question.clone(), noul))
+        })
+        .collect::<Option<Map<_, _>>>()?;
+    let (start, end) = (lines["startLine"].as_u64()?, lines["endLine"].as_u64()?);
+    let span = if start == end {
+        start.to_string()
+    } else {
+        format!("{start}-{end}")
+    };
+    token_line(&span, &nouls, &[], "")
 }
 
 /// A plan's spend as an evaluation states it, when every request reported

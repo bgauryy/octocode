@@ -19,7 +19,7 @@ fn a_stored_set_weighs_about_its_rows() {
     let (paths, _) = simple_policy(&root.0);
     let row_paths = crate::ast_search::RowPaths::new(&paths, &file, true);
     for provenance in [false, true] {
-        let q: AstSearchQuerySymbols = serde_json::from_value(
+        let q: StructureSearchQuerySymbols = serde_json::from_value(
             json!({"operation":"symbols","path":file,"includeProvenance":provenance}),
         )
         .expect("query");

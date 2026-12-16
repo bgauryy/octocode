@@ -45,7 +45,7 @@ pub fn unavailable_source_issues(
     let mut path = prefix.to_vec();
     path.extend(suffix);
     Some(octocode_runtime_base::contracts::ValidationIssue {
-        rule_id: "clasify.source-reader-available".into(),
+        rule_id: "availability.clasify-source-reader".into(),
         path,
         message: format!(
             "This source reads through {reader}, which is disabled in this runtime: {reason} Supply the data as content instead."
@@ -56,14 +56,89 @@ pub fn unavailable_source_issues(
     }).collect()
 }
 
+/// What a refused source field would have narrowed, said beside the
+/// refusal: a clasify source (`source`, or a `resources` entry) of a file
+/// reader takes the file and its `ranges` only, so a field its reader takes
+/// to select lines (`matchString`, `contextLines`, …) is refused, and the
+/// example that drops it judges the whole file instead, at the whole file's
+/// price (D5, 2026-12-16: a 14,515-character `matchString` read scouted
+/// without it became 21 requests and 83k billed tokens). One issue per
+/// source, naming its fields, after the unknown-field issues `issues` hold
+/// for the row `row` (`prefix`: its place in the request, which an issue's
+/// path may lead with), at the path those issues name the source query by.
+pub fn widened_source_issues(
+    row: &Value,
+    prefix: &[String],
+    issues: &[octocode_runtime_base::contracts::ValidationIssue],
+) -> Vec<octocode_runtime_base::contracts::ValidationIssue> {
+    use octocode_runtime_base::id::ToolId;
+    let mut sources: Vec<(Vec<String>, String, Vec<String>)> = Vec::new();
+    for issue in issues
+        .iter()
+        .filter(|issue| issue.rule_id == "schema.unknown-field")
+    {
+        // A row's issue names its field below the row, or below the request.
+        let rest = issue
+            .path
+            .strip_prefix(prefix)
+            .unwrap_or(issue.path.as_slice());
+        let (source, field) = match rest {
+            [held, query, field] if held == "source" && query == "query" => (&row["source"], field),
+            [held, key, query, field] if held == "resources" && query == "query" => {
+                (&row["resources"][key.as_str()], field)
+            }
+            _ => continue,
+        };
+        let Some(tool) = source["tool"].as_str() else {
+            continue;
+        };
+        let reads = ToolId::from_name(tool).is_some_and(|id| {
+            matches!(id, ToolId::LocalFetch | ToolId::GhGetFileContent)
+                && octocode_runtime_base::contracts::query_declares(id, field)
+        });
+        if !reads {
+            continue;
+        }
+        let place = issue.path[..issue.path.len() - 1].to_vec();
+        match sources.iter_mut().find(|(at, _, _)| *at == place) {
+            Some((_, _, fields)) => fields.push(field.clone()),
+            None => sources.push((place, tool.to_owned(), vec![field.clone()])),
+        }
+    }
+    sources
+        .into_iter()
+        .map(|(path, tool, fields)| {
+            let named = fields
+                .iter()
+                .map(|field| format!("'{field}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let it = if fields.len() == 1 {
+                "it selects"
+            } else {
+                "they select"
+            };
+            octocode_runtime_base::contracts::ValidationIssue {
+                rule_id: "clasify.source-scope".to_owned(),
+                path,
+                message: format!(
+                    "{tool} reads {named}, but a clasify source takes only the file and its ranges: dropped, the source is the whole file, so every part of the file is judged and billed (requests and input tokens grow with the file, not with what {it}) and next.read opens every yes part. To judge only what that read returns, read it with {tool} first and send the lines it returns as source.query.ranges; with maxRequests: 1 a row states its price before anything is billed."
+                ),
+                schema: None,
+                received: None,
+            }
+        })
+        .collect()
+}
+
 /// A section plan is frozen for its later batches and its pinned reads.
 /// Refuse it before capture and billing when the host keeps nothing for a
 /// later call. A source evaluation answers in one call and offers a fresh
-/// read instead ([`octocode_tools_shared::source_capture::fresh_read`]).
+/// read instead ([`crate::source_capture::fresh_read`]).
 pub(super) fn unretainable_source(row: &super::Row, can_resume: bool) -> Option<super::RowOutcome> {
     use super::{Input, RowOutcome};
+    pub(crate) use crate::judgment::ClassificationError;
     use octocode_contract_types::ErrorCode;
-    pub(crate) use octocode_tools_shared::judgment::ClassificationError;
 
     if can_resume || !matches!(row.input, Input::Sections(_)) {
         return None;
@@ -111,8 +186,8 @@ impl Plan {
 
     /// The window each first-round request was priced at whole: no request
     /// of the model was taken here yet, so nothing bounds the provider's own
-    /// prompt below it ([`octocode_tools_shared::judgment::Evaluator::tokens_at_most`]).
-    fn whole_windows(&self) -> Option<u64> {
+    /// prompt below it ([`crate::judgment::Evaluator::tokens_at_most`]).
+    pub(super) fn whole_windows(&self) -> Option<u64> {
         self.window
             .filter(|&window| self.first > 0 && self.tokens >= self.first.saturating_mul(window))
     }
@@ -121,7 +196,7 @@ impl Plan {
 /// How a planned row runs: under its cap (`None`: an unbounded plan, which
 /// states no ceiling), at its price.
 pub(super) struct Admitted {
-    pub cap: Option<octocode_tools_shared::judgment::RequestCap>,
+    pub cap: Option<crate::judgment::RequestCap>,
     pub price: super::reply::Price,
 }
 
@@ -142,7 +217,7 @@ pub(super) fn admit(
     named: u64,
     retries: u64,
 ) -> Result<Admitted, Box<super::reply::OverBudget>> {
-    use octocode_tools_shared::judgment::RequestCap;
+    use crate::judgment::RequestCap;
     let over = |limit| {
         Box::new(super::reply::OverBudget {
             units: plan.units,
@@ -174,7 +249,7 @@ pub(super) fn admit(
 /// never passes it. An unbounded plan (a source that may be judged in
 /// sections) keeps the whole cap for them.
 pub(super) fn within(max: u64, plan: Plan, retries: u64) -> Admitted {
-    use octocode_tools_shared::judgment::RequestCap;
+    use crate::judgment::RequestCap;
     let at_most = if plan.bounded {
         plan.at_most.min(max)
     } else {
@@ -193,10 +268,10 @@ pub(super) fn within(max: u64, plan: Plan, retries: u64) -> Admitted {
 }
 
 /// An uncapped row of `plan` held to its own ceiling, its stated windows'
-/// ([`octocode_tools_shared::judgment::RequestCap::implicit`]); an unbounded
+/// ([`crate::judgment::RequestCap::implicit`]); an unbounded
 /// one states none and has none.
 pub(super) fn own_ceiling(plan: Plan, retries: u64) -> Admitted {
-    use octocode_tools_shared::judgment::RequestCap;
+    use crate::judgment::RequestCap;
     Admitted {
         cap: plan
             .bounded

@@ -118,7 +118,7 @@ export const deliveryCommands: readonly CommandDefinition[] = [
   },
   {
     name: "host-hook",
-    description: "Provider-neutral stdin lifecycle JSON: hook_event_name, session_id, cwd. Bind at SessionStart; deliver on PostToolUse/PostToolUseFailure; leave at SessionEnd. Built-in host envelopes are also accepted. Fails open; configure a host timeout.",
+    description: "Provider-neutral stdin lifecycle JSON: hook_event_name, session_id, cwd. Bind at SessionStart; deliver on PostToolUse/PostToolUseFailure (or Antigravity PreInvocation/PostInvocation); leave at SessionEnd. Built-in host envelopes are also accepted. Fails open; configure a host timeout.",
     usage: "host-hook --vendor <provider> --workspace <path> [--database <file>]",
     cliFlags: ["workspace","database","vendor","session"],
     cliSchema: {"required":["vendor"],"properties":{"vendor":{"type":"string","minLength":1,"maxLength":256,"description":"Provider label matching the agent's MCP init vendor."}}},
@@ -126,17 +126,28 @@ export const deliveryCommands: readonly CommandDefinition[] = [
       continue: z.literal(true).optional(),
       additional_context: z.string().optional(),
       hookSpecificOutput: hookSpecificOutputSchema.optional(),
+      injectSteps: z.array(z.strictObject({
+        systemMessage: z.strictObject({
+          systemMessage: z.string(),
+        }),
+      })).optional(),
+      decision: z.enum(["allow"]).optional(),
     }).describe("The hook output the host reads: empty when there is nothing to add."),
   },
   {
     name: "host-config",
-    description: "Preview Claude/Codex/Cursor/Grok/Octocode messaging hook config with host-compatible events and timeouts; writes no settings or DB. Merge into the documented host location; separate edit guards are optional.",
-    usage: "host-config --vendor claude|codex|cursor|grok|octocode --workspace <path> [--database <file>]",
+    description: "Preview Claude/Codex/Cursor/Grok/Octocode/Antigravity messaging hook config with host-compatible events and timeouts; writes no settings or DB. Merge into the documented host location; separate edit guards are optional.",
+    usage: "host-config --vendor claude|codex|cursor|grok|octocode|antigravity --workspace <path> [--database <file>]",
     cliFlags: ["workspace","database","vendor","session"],
-    cliSchema: {"required":["vendor"],"properties":{"vendor":{"type":"string","enum":["claude","codex","cursor","grok","octocode"],"description":"Host receiving the hook configuration."}}},
-    result: z.strictObject({
-      version: z.literal(1).optional(),
-      hooks: z.record(z.string(), z.array(z.record(z.string(), z.unknown()))),
-    }).describe("Hook settings to merge into the host configuration."),
+    cliSchema: {"required":["vendor"],"properties":{"vendor":{"type":"string","enum":["claude","codex","cursor","grok","octocode","antigravity"],"description":"Host receiving the hook configuration."}}},
+    result: z.union([
+      z.strictObject({
+        version: z.literal(1).optional(),
+        hooks: z.record(z.string(), z.array(z.record(z.string(), z.unknown()))),
+      }),
+      z.strictObject({
+        "octocode-agents-communication": z.record(z.string(), z.array(z.record(z.string(), z.unknown()))),
+      }),
+    ]).describe("Hook settings to merge into the host configuration."),
   },
 ];

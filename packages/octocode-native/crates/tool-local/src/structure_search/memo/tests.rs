@@ -41,7 +41,7 @@ fn a_stored_walk_is_served_until_a_listed_directory_changes() {
 
 /// An in-place edit of an ignore file beside the listed entries (a
 /// hidden one the listing never shows) drops the stored walk, as
-/// astSearch's scan memo does: the rules decide what the walk listed.
+/// structureSearch's scan memo does: the rules decide what the walk listed.
 #[test]
 fn a_stored_walk_is_dropped_when_an_ignore_rule_is_edited() {
     let root = tempfile::tempdir().expect("root");

@@ -1,15 +1,12 @@
 //! The response for one page: rows, pagination, leads, warnings and the
 //! partial state.
-use super::{HistoryOperation, HistorySearch, leads, rows};
+use super::{HistoryOperation, HistorySearch, leads, lines, rows};
 use crate::gh_search_history::gh_search_history_query;
+use crate::gh_shared::{SearchCompleteness, SearchWindow, apply_partial, lean_rows, pick_rows};
 use crate::qualifier_keywords::{Qualifier, qualifier};
 use octocode_github::HistoryPage;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::remove_null_fields;
-use octocode_tools_shared::gh_shared::commit;
-use octocode_tools_shared::gh_shared::{
-    SearchCompleteness, SearchWindow, apply_partial, lean_rows, pick_rows,
-};
 use serde_json::{Value, json};
 
 mod detail;
@@ -26,8 +23,9 @@ pub(super) struct Paging {
     capped: bool,
     /// The provider's own match count (a search's `total_count`).
     matched: usize,
-    /// A REST list's exact row count: a complete first page, or the size
-    /// the transport read for page 1 of several.
+    /// A REST list's exact row count: a complete first page, the size the
+    /// transport read for page 1 of several, or the last page's offset and
+    /// rows.
     exact_list_total: Option<usize>,
     /// Rows this page shows.
     shown: usize,
@@ -58,7 +56,12 @@ impl Paging {
             total: reach.total,
             capped: reach.capped,
             matched: result.total_count,
-            exact_list_total: result.list_total,
+            // The last page of a list counts every row before it: pages
+            // of `per` rows up to it.
+            exact_list_total: result.list_total.or_else(|| {
+                (result.listed && !result.has_more && !result.items.is_empty())
+                    .then(|| (page.max(1) - 1).saturating_mul(per) + result.items.len())
+            }),
             shown: result.items.len(),
             listed: result.listed,
             incomplete: result.incomplete_results,
@@ -116,7 +119,10 @@ pub(super) fn shape(
     terms: String,
 ) -> Value {
     let HistoryPage {
-        items, warnings, ..
+        items,
+        warnings,
+        end_cursor,
+        ..
     } = result;
     let narrow = if paging.capped {
         leads::narrow_capped(query, &items)
@@ -127,9 +133,13 @@ pub(super) fn shape(
         HistoryOperation::PullRequest => pull_requests(query, &items, paging, terms),
         HistoryOperation::Issue => issues(query, &items, paging, terms),
         HistoryOperation::Commit => commits(query, items, paging),
+        // Shaped by their own modules; never a provider search page.
+        HistoryOperation::WorkflowRun | HistoryOperation::Alert | HistoryOperation::Diff => {
+            json!({})
+        }
     };
     if !warnings.is_empty() {
-        value["warnings"] = json!(warnings);
+        octocode_runtime_base::response::paging::push_warnings(&mut value, warnings);
     }
     if gh_search_history_query::operation(query) == HistoryOperation::Issue
         && !paging.more
@@ -140,7 +150,7 @@ pub(super) fn shape(
         map.remove("pagination");
     }
     if paging.more
-        && let Some(next) = leads::next_page(query, paging.page + 1)
+        && let Some(next) = leads::next_page(query, paging.page + 1, end_cursor)
     {
         octocode_runtime_base::response::collection::insert_walk(
             &mut value["calls"],
@@ -164,7 +174,7 @@ pub(super) fn shape(
     // parent's listing checks it.
     if value["status"] == "empty"
         && !paging.past_end
-        && let Some(check) = octocode_tools_shared::gh_shared::path_check(
+        && let Some(check) = crate::gh_shared::path_check(
             &octocode_runtime_base::response::result::query_row(&**query, &[]),
         )
     {
@@ -241,14 +251,6 @@ fn only_the_path_narrows(query: &HistorySearch) -> bool {
         && gh_search_history_query::committed_at(query).is_none()
 }
 
-/// Whether pull-request rows keep `createdAt` beside `mergedAt`: when they
-/// are sorted by creation, or filtered on it (`since`/`until` set the
-/// `created:` window, or a `created:` qualifier).
-pub(super) fn keeps_created(query: &HistorySearch) -> bool {
-    gh_search_history_query::sort(query).as_deref() == Some("created")
-        || query.filters().created.is_some()
-}
-
 /// Whether rows carry `key`: the caller picked it in `fields`.
 fn carries(fields: &[String], key: &str) -> bool {
     fields.iter().any(|field| field == key)
@@ -279,19 +281,20 @@ fn item_body(item: &Value) -> Option<String> {
 }
 
 fn commit_body(item: &Value) -> Option<String> {
-    commit::message_body(item).map(str::to_owned)
+    crate::gh_shared::commit::message_body(item).map(str::to_owned)
 }
 
 fn pull_requests(query: &HistorySearch, items: &[Value], paging: &Paging, terms: String) -> Value {
-    let fields = gh_search_history_query::fields(query);
+    let mut fields = gh_search_history_query::fields(query);
     let state = query.state();
-    let keep_created = keeps_created(query);
     let rows = items
         .iter()
         .map(|item| {
-            let mut row = rows::map_pr(item.clone());
-            rows::drop_implied(&mut row, state.as_deref(), keep_created, &fields);
-            rows::drop_default_base(&mut row, item, &fields);
+            let mut row = rows::map_pr(item);
+            rows::drop_implied(&mut row, state.as_deref(), &fields);
+            if fields.is_empty() {
+                rows::drop_default_base(&mut row, item);
+            }
             rows::name_repository(
                 &mut row,
                 item,
@@ -301,8 +304,25 @@ fn pull_requests(query: &HistorySearch, items: &[Value], paging: &Paging, terms:
             row
         })
         .collect::<Vec<_>>();
-    let mut v = json!({"pullRequests":rows,"effectiveQuery":terms,
+    // A failed enrichment already names unread facts. Keep the generic
+    // missing-field warning for unrelated picks. An empty pick would
+    // restore the default projection, so keep the mandatory number.
+    if !fields.is_empty() {
+        fields.retain(|key| {
+            let expected = match key.as_str() {
+                "baseRef" | "totalCommentsCount" => true,
+                "mergeCommitSha" => items.iter().any(|item| rows::merged_at(item).is_some()),
+                _ => false,
+            };
+            !expected || rows.iter().any(|row| row.get(key).is_some())
+        });
+        if fields.is_empty() {
+            fields.push("number".to_owned());
+        }
+    }
+    let mut v = json!({"pullRequests":null,"effectiveQuery":terms,
         "pagination":paging.pagination()});
+    v["pullRequests"] = Value::Array(rows);
     if carries(&fields, "body") {
         attach_text(&mut v, "pullRequests", items, "body", item_body);
     }
@@ -320,6 +340,8 @@ fn pull_requests(query: &HistorySearch, items: &[Value], paging: &Paging, terms:
         &fields,
     );
     rows::drop_filtered_labels(&mut v, "pullRequests", &query.filters().label);
+    one_repository_once(&mut v, "pullRequests");
+    as_lines(&mut v, "pullRequests", lines::pull_request);
     // List mode runs the REST endpoint, not the search terms.
     if paging.listed
         && let Some(map) = v.as_object_mut()
@@ -338,8 +360,8 @@ fn issues(query: &HistorySearch, items: &[Value], paging: &Paging, terms: String
     let issues = items
         .iter()
         .map(|item| {
-            let mut row = rows::map_issue(item.clone());
-            rows::drop_implied(&mut row, state.as_deref(), true, &fields);
+            let mut row = rows::map_issue(item);
+            rows::drop_implied(&mut row, state.as_deref(), &fields);
             rows::name_repository(
                 &mut row,
                 item,
@@ -349,8 +371,9 @@ fn issues(query: &HistorySearch, items: &[Value], paging: &Paging, terms: String
             row
         })
         .collect::<Vec<_>>();
-    let mut v = json!({"issues":issues,
+    let mut v = json!({"issues":null,
         "effectiveQuery":terms,"pagination":paging.pagination()});
+    v["issues"] = Value::Array(issues);
     if carries(&fields, "body") {
         attach_text(&mut v, "issues", items, "body", item_body);
     }
@@ -362,6 +385,8 @@ fn issues(query: &HistorySearch, items: &[Value], paging: &Paging, terms: String
     );
     pick_rows(&mut v, "issues", &["number", "owner", "repo"], &fields);
     rows::drop_filtered_labels(&mut v, "issues", &query.filters().label);
+    one_repository_once(&mut v, "issues");
+    as_lines(&mut v, "issues", lines::issue);
     // List mode runs the REST endpoint, not the search terms.
     if paging.listed
         && let Some(map) = v.as_object_mut()
@@ -379,7 +404,7 @@ fn commits(query: &HistorySearch, items: Vec<Value>, paging: &Paging) -> Value {
     let commits = items
         .iter()
         .map(|item| {
-            let mut row = rows::map_commit_list(item.clone());
+            let mut row = rows::map_commit_list(item);
             rows::name_repository(
                 &mut row,
                 item,
@@ -389,7 +414,8 @@ fn commits(query: &HistorySearch, items: Vec<Value>, paging: &Paging) -> Value {
             row
         })
         .collect::<Vec<_>>();
-    let mut v = json!({"commits":commits});
+    let mut v = json!({});
+    v["commits"] = Value::Array(commits);
     shape_commit_rows(&mut v, &items, &fields);
     // `shape` adds the reachable `next.nextPage`. A complete list says so
     // too (`hasMore:false`): the REST list has no total, so a missing block
@@ -405,34 +431,42 @@ fn shape_commit_rows(v: &mut Value, items: &[Value], fields: &[String]) {
     }
     lean_rows(v, "commits", COMMIT_DETAIL, fields);
     pick_rows(v, "commits", &["commitSha", "owner", "repo"], fields);
-    one_repository_once(v);
-    // A row of only a SHA, date, author and headline reads as one line, as a
-    // comparison's and a pull request's commits do.
-    if let Some(rows) = v.get_mut("commits").and_then(Value::as_array_mut) {
-        for row in rows.iter_mut() {
-            *row = commit::line(std::mem::take(row));
-        }
+    one_repository_once(v, "commits");
+    as_lines(v, "commits", lines::commit);
+}
+
+/// Each row of `value[rows]` as its one line ([`lines`]), where the line
+/// spells it whole.
+pub(super) fn as_lines(value: &mut Value, rows: &str, line: impl Fn(Value) -> Value) {
+    for row in value
+        .get_mut(rows)
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        *row = line(std::mem::take(row));
     }
 }
 
-/// A page whose commits all lie in one repository states its `owner` and
+/// A page whose rows all lie in one repository states its `owner` and
 /// `repo` once, on the page (the identity the hoist plan states once), so
-/// each row is the commit alone; rows of several repositories keep theirs.
-fn one_repository_once(v: &mut Value) {
-    let Some(rows) = v.get("commits").and_then(Value::as_array) else {
+/// each row is the item alone; rows of several repositories keep theirs.
+fn one_repository_once(v: &mut Value, key: &str) {
+    let Some(rows) = v.get(key).and_then(Value::as_array) else {
         return;
     };
-    let at = |row: &Value| (row.get("owner").cloned(), row.get("repo").cloned());
-    let Some((Some(owner), Some(repo))) = rows.first().map(at) else {
+    let Some(first) = rows.first() else { return };
+    let (Some(owner), Some(repo)) = (first.get("owner"), first.get("repo")) else {
         return;
     };
     if !rows
         .iter()
-        .all(|row| at(row) == (Some(owner.clone()), Some(repo.clone())))
+        .all(|row| row.get("owner") == Some(owner) && row.get("repo") == Some(repo))
     {
         return;
     }
-    for row in v["commits"].as_array_mut().into_iter().flatten() {
+    let (owner, repo) = (owner.clone(), repo.clone());
+    for row in v[key].as_array_mut().into_iter().flatten() {
         if let Some(fields) = row.as_object_mut() {
             fields.shift_remove("owner");
             fields.shift_remove("repo");
@@ -465,7 +499,9 @@ fn disclose_provider_limits(
     let subject = match gh_search_history_query::operation(query) {
         HistoryOperation::PullRequest => "pull request",
         HistoryOperation::Issue => "issue",
-        HistoryOperation::Commit => "commit",
+        HistoryOperation::Commit | HistoryOperation::Diff => "commit",
+        HistoryOperation::WorkflowRun => "workflow run",
+        HistoryOperation::Alert => "alert",
     };
     apply_partial(
         value,

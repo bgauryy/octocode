@@ -1,13 +1,12 @@
 //! One evaluation row: capture its source when it names one, capture its
 //! assets, and judge the state.
 use super::{Row, RowOutcome, Target};
+use crate::judgment::{
+    ClassificationError, EvaluationInput, Evaluator, LongContext, RequestCap, shared::Evaluations,
+};
+use crate::source_capture::{self, Captured, SourceReader};
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::execution::ExecutionContext;
-use octocode_tools_shared::judgment::{
-    ClassificationError, EvaluationInput, Evaluator, Judged, LongContext, RequestCap,
-    shared::Evaluations,
-};
-use octocode_tools_shared::source_capture::{self, Captured, SourceReader};
 
 pub(super) fn rejected(error: ClassificationError, captured: Option<Box<Captured>>) -> RowOutcome {
     RowOutcome::Judgment {
@@ -37,7 +36,7 @@ pub(super) fn evaluate_row(
     target: &Target,
     dispatcher: &dyn SourceReader,
     context: &ExecutionContext,
-    gate: &octocode_runtime_base::providers::classification::gate::GateLease,
+    gate: &octocode_providers::classification::gate::GateLease,
     can_resume: bool,
 ) -> RowOutcome {
     match target {
@@ -84,6 +83,7 @@ pub(super) fn evaluate_row(
                         dispatcher,
                         context,
                         gate,
+                        can_resume,
                     ),
                     Err(error) => rejected(error, None),
                 };
@@ -110,16 +110,15 @@ pub(super) fn evaluate_row(
     };
     // A source or content judged whole is what the row names, every
     // question included: its first round is the row's own.
+    // Its first round runs when it fits `maxRequests`; what a refusal adds
+    // past the cap is stopped there and offered at its price.
     let plan = prepared.plan(evaluator, row);
-    if let Some(over) = unfollowed_refusal(evaluator, row, plan) {
-        return RowOutcome::OverBudget(over);
-    }
     let admitted =
         match super::admission::admit(row.max_requests, plan, plan.first, evaluator.retry_room()) {
             Ok(admitted) => admitted,
             Err(over) => return RowOutcome::OverBudget(over),
         };
-    judge_prepared(
+    let mut outcome = judge_prepared(
         evaluator,
         evaluations,
         row,
@@ -131,44 +130,33 @@ pub(super) fn evaluate_row(
         context,
         gate,
         can_resume,
-    )
+    );
+    let ceiling = RequestCap::ceiling(plan.at_most, evaluator.retry_room());
+    if let RowOutcome::Judgment {
+        judged: Err(error), ..
+    } = &mut outcome
+    {
+        offer_ceiling(row, error, ceiling, can_resume);
+    }
+    outcome
 }
 
-/// The price of a row whose first round its window may refuse while its
-/// `maxRequests` holds none of the requests a refusal adds (the long-window
-/// retry, the per-question re-asks): a refusal it cannot follow answers
-/// nothing, and no window bound survives the process that learned it
-/// ([`octocode_tools_shared::judgment::windows`]), so nothing is sent and the
-/// row states the whole price first. Each added request is taken at most as
-/// large as the long window.
-fn unfollowed_refusal(
-    evaluator: &Evaluator,
-    row: &Row,
-    plan: super::admission::Plan,
-) -> Option<Box<super::reply::OverBudget>> {
-    let max = row.max_requests?;
-    if !plan.bounded || plan.first > max || plan.at_most <= max {
-        return None;
+/// A row its `maxRequests` stopped after its first round (a refusal's retry
+/// or split the cap does not hold) offers the same row at the whole plan's
+/// `ceiling` as a billed confirmation.
+fn offer_ceiling(row: &Row, error: &mut ClassificationError, ceiling: u64, can_resume: bool) {
+    if error.code != ErrorCode::ClassificationOverBudget
+        || row.max_requests.is_none_or(|max| ceiling <= max)
+    {
+        return;
     }
-    let retries = evaluator.retry_room();
-    let added = plan.at_most - plan.first;
-    Some(Box::new(super::reply::OverBudget {
-        units: plan.units,
-        price: super::reply::Price {
-            planned: plan.first,
-            ceiling: Some(RequestCap::ceiling(plan.at_most, retries)),
-            room: retries,
-            tokens: Some(
-                plan.tokens
-                    .saturating_add(added.saturating_mul(evaluator.request_window(true))),
-            ),
-        },
-        limit: super::reply::Limit::Max(max),
-        room: retries,
-        spent: 0,
-        whole_windows: None,
-        learned: 0,
-    }))
+    let Some((call, channel)) = super::reply::confirmation(row, ceiling, can_resume) else {
+        return;
+    };
+    error.leads.push(("confirm".into(), call));
+    error.hints = vec![format!(
+        "{channel} reruns the row with maxRequests raised to {ceiling} (billed)."
+    )];
 }
 
 /// A row's state, captured and ready to judge: its capture, its assets,
@@ -178,12 +166,36 @@ pub(super) struct Prepared {
     captured: Option<Box<Captured>>,
     assets: Option<source_capture::assets::CapturedAssets>,
     located: Option<super::locate::Located>,
+    /// A source's text cut into the units it is judged in ([`super::scout`]).
+    scouted: Option<super::scout::Scouted>,
     questions: Vec<serde_json::Value>,
+    /// The bytes of the request sent ([`Evaluator::request_sizes`]): measured
+    /// once, for the plan and the check that the provider is not known to
+    /// refuse it.
+    sizes: std::sync::OnceLock<(usize, usize)>,
 }
 
 impl Prepared {
-    /// The judged state with the row's task context.
+    /// Avoid building a packed copy of the evidence for a scope-only preview.
+    pub(super) fn preview_selection(&self, row: &Row) -> serde_json::Value {
+        if row.details {
+            return self.sent(row).into_owned();
+        }
+        if let Some(scouted) = &self.scouted {
+            return scouted.preview_scope();
+        }
+        let lines = self.state["text"]
+            .as_str()
+            .map_or(0, |text| text.lines().count());
+        serde_json::json!({"lines": lines})
+    }
+
+    /// The judged state with the row's task context: a source judged in
+    /// units, as one packed request holds them.
     pub(super) fn sent<'a>(&'a self, row: &Row) -> std::borrow::Cow<'a, serde_json::Value> {
+        if let Some(scouted) = &self.scouted {
+            return std::borrow::Cow::Owned(scouted.preview_state());
+        }
         super::rows::contextual_state(
             self.located
                 .as_ref()
@@ -192,12 +204,24 @@ impl Prepared {
         )
     }
 
+    /// The bytes of `input`'s request ([`Self::sizes`]).
+    fn sizes(
+        &self,
+        evaluator: &Evaluator,
+        row: &Row,
+        input: EvaluationInput<'_>,
+    ) -> (usize, usize) {
+        *self
+            .sizes
+            .get_or_init(|| evaluator.request_sizes(input, row.model.as_deref()))
+    }
+
     /// The evaluation sent, over `sent`.
     fn input<'a>(
         &'a self,
         row: &Row,
         sent: &'a serde_json::Value,
-        cap: Option<&'a octocode_tools_shared::judgment::RequestCap>,
+        cap: Option<&'a crate::judgment::RequestCap>,
     ) -> EvaluationInput<'a> {
         EvaluationInput {
             state: sent,
@@ -218,8 +242,12 @@ impl Prepared {
     /// without it no section follows unconfirmed, so its evaluation bounds
     /// it.
     pub(super) fn plan(&self, evaluator: &Evaluator, row: &Row) -> super::admission::Plan {
+        if let Some(scouted) = &self.scouted {
+            return scouted.plan(evaluator, row);
+        }
         let sent = self.sent(row);
-        let sends = evaluator.sends(self.input(row, &sent, None), row.model.as_deref());
+        let input = self.input(row, &sent, None);
+        let sends = evaluator.sends_at(input, self.sizes(evaluator, row, input));
         super::admission::Plan {
             first: sends.first,
             at_most: sends.at_most,
@@ -262,6 +290,19 @@ pub(super) fn preview_text(
         return Ok(None);
     }
     prepare_with_state(row, target, dispatcher, context, state).map(Some)
+}
+
+/// Raw local or literal text state for `collapse: true` preview (`None` when binary).
+pub(super) fn preview_local_state(
+    target: &Target,
+    dispatcher: &dyn SourceReader,
+    context: &ExecutionContext,
+) -> Result<Option<serde_json::Value>, ClassificationError> {
+    match judged_state(target, dispatcher, context, false) {
+        Ok((state, _)) => Ok(Some(state)),
+        Err(error) if error.code == ErrorCode::BinaryFileUnsupported => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn prepare_with_state(
@@ -325,10 +366,14 @@ fn prepare_with_state(
             captured,
         )));
     }
-    // A text judged whole says where its answers sit
-    // ([`super::locate`]); images point with their own boxes.
-    let located = assets
+    // A source's text is judged in units ([`super::scout`]); literal text
+    // judged whole says where its answers sit ([`super::locate`]); images
+    // point with their own boxes.
+    let scouted = assets
         .is_none()
+        .then(|| super::scout::scout(target, &state, row, dispatcher.evaluator()))
+        .flatten();
+    let located = (assets.is_none() && scouted.is_none())
         .then(|| {
             super::locate::locate(
                 target,
@@ -346,7 +391,9 @@ fn prepare_with_state(
         captured,
         assets,
         located,
+        scouted,
         questions,
+        sizes: std::sync::OnceLock::new(),
     })
 }
 
@@ -389,8 +436,8 @@ fn image_source(
     Some((key, serde_json::Value::Object(assets)))
 }
 
-/// Judge a prepared row: one evaluation, and for an uncapped text source
-/// the window refuses, its sections.
+/// Judge a prepared row: a source's units ([`super::scout`]), else one
+/// evaluation of the whole state.
 #[expect(
     clippy::too_many_arguments,
     reason = "one row's evaluation: its runtime, its capture and its cap"
@@ -400,14 +447,29 @@ pub(super) fn judge_prepared(
     evaluations: &Evaluations,
     row: &Row,
     target: &Target,
-    prepared: Prepared,
-    cap: Option<&octocode_tools_shared::judgment::RequestCap>,
+    mut prepared: Prepared,
+    cap: Option<&crate::judgment::RequestCap>,
     price: super::reply::Price,
     dispatcher: &dyn SourceReader,
     context: &ExecutionContext,
-    gate: &octocode_runtime_base::providers::classification::gate::GateLease,
+    gate: &octocode_providers::classification::gate::GateLease,
     can_resume: bool,
 ) -> RowOutcome {
+    if let Some(scouted) = prepared.scouted.take() {
+        return super::scout::judge(
+            evaluator,
+            evaluations,
+            row,
+            scouted,
+            prepared.captured,
+            cap,
+            price,
+            dispatcher,
+            context,
+            gate,
+            can_resume,
+        );
+    }
     let sent = prepared.sent(row);
     let input = prepared.input(row, &sent, cap);
     // One request's time starts when it runs, after the capture.
@@ -415,58 +477,12 @@ pub(super) fn judge_prepared(
         octocode_runtime_base::execution::cancel::deadline_of(context),
         context.cancellation.clone(),
     );
-    // A source the provider is known to refuse at this size is not uploaded
-    // whole to be refused again: it goes straight to its sections. When they
-    // cannot answer, the provider is asked after all, and its answer stands.
-    // Literal content has no sections: it is not sent to be refused again.
-    let refused = evaluator.known_refused(input, row.model.as_deref());
-    if refused && !matches!(target, Target::Source(_)) {
+    // A state the provider is known to refuse at this size is not sent to
+    // be refused again.
+    let sizes = prepared.sizes(evaluator, row, input);
+    if evaluator.known_refused(input, row.model.as_deref(), sizes) {
         drop(sent);
         return rejected(known_too_large(), prepared.captured);
-    }
-    // A source's sections are the source the row named, part by part: a row
-    // without `maxRequests` judges them all, as it would have billed the
-    // whole source in one window. Under `maxRequests` they are judged only
-    // while its cap still holds their first round; otherwise priced, and
-    // none is sent ([`sections_over`]).
-    let admits =
-        |sections: u64| row.max_requests.is_none() || cap.is_some_and(|cap| sections <= cap.left());
-    // An uncapped row's own ceiling prices one request, not its parts.
-    let section_cap = cap.filter(|_| row.max_requests.is_some());
-    let retries = evaluator.retry_room();
-    // What asking the source whole sends at most, its long-window retry
-    // included: a fresh run asks it again before its sections.
-    let whole = evaluator.sends(input, row.model.as_deref()).at_most;
-    let mut sectioned = None;
-    if let Target::Source(source) = target
-        && refused
-    {
-        match super::combined::judge(
-            row,
-            source,
-            0,
-            section_cap,
-            &admits,
-            gate,
-            dispatcher,
-            context,
-            can_resume,
-        ) {
-            Ok(combined) => return RowOutcome::Combined(Box::new(combined)),
-            Err(failed) => match failed.unadmitted {
-                Some(sections) => {
-                    return RowOutcome::OverBudget(sections_over(
-                        row,
-                        sections,
-                        whole,
-                        0,
-                        retries,
-                        evaluator.request_window(true),
-                    ));
-                }
-                None => sectioned = Some(failed),
-            },
-        }
     }
     let (mut judged, identity) = dispatcher.handle().block_on(evaluator.evaluate_once(
         evaluations,
@@ -489,56 +505,17 @@ pub(super) fn judge_prepared(
         assets.attach_source_boxes(&row.questions, &mut judged.answers);
     }
     if let (Ok(judged), Some(located)) = (&mut judged, &located) {
-        located.settle(&mut judged.answers, row.questions.len());
+        let likely = located.settle(&mut judged.answers, row.questions.len());
         if let (Target::Source(source), Some(captured)) = (target, captured.as_deref_mut()) {
             super::locate::narrow_read(
                 captured,
                 source,
                 &state,
                 &judged.answers,
+                &likely,
                 can_resume,
                 dispatcher.limits().auto_page_chars,
             );
-        }
-    }
-    // A text source over the provider's window is judged in sections and
-    // answered once per question; when no section can answer, the refusal
-    // stays the row's error.
-    if let Some(failed) = sectioned {
-        // Its sections were tried before the provider was asked: the row
-        // counts their requests, and they are not sent twice.
-        settle_sections(&mut judged, *failed);
-    } else if let (Err(refusal), Target::Source(source), None) = (&mut judged, target, &assets)
-        && refusal.code == ErrorCode::ClassificationStateTooLarge
-    {
-        match super::combined::judge(
-            row,
-            source,
-            refusal.provider_calls,
-            section_cap,
-            &admits,
-            gate,
-            dispatcher,
-            context,
-            can_resume,
-        ) {
-            Ok(combined) => return RowOutcome::Combined(Box::new(combined)),
-            Err(failed) => match failed.unadmitted {
-                // The whole request was refused; its sections wait for a
-                // bound that holds them.
-                Some(sections) => {
-                    return RowOutcome::OverBudget(sections_over(
-                        row,
-                        sections,
-                        whole,
-                        refusal.provider_calls,
-                        retries,
-                        evaluator.request_window(true),
-                    ));
-                }
-                // The sections' requests were sent too: the refusal counts them.
-                None => settle_sections(&mut judged, *failed),
-            },
         }
     }
     RowOutcome::Judgment {
@@ -567,86 +544,14 @@ fn no_hits(source: &serde_json::Value) -> ClassificationError {
 }
 
 /// The refusal of literal content the provider's window refused at this
-/// size earlier in this process ([`Evaluator::known_refused`]): it has no
+/// size for an earlier request ([`Evaluator::known_refused`]): it has no
 /// sections, so nothing was sent.
 fn known_too_large() -> ClassificationError {
     ClassificationError::new(
         ErrorCode::ClassificationStateTooLarge,
-        "The provider refused a request this large for this model and window earlier in this process, so this one was not sent.",
+        "The provider refused a request this large for this model and window for an earlier request, so this one was not sent.",
         "Send less content, or save it under the workspace and judge that path as a source.",
     )
-}
-
-/// A source over the window whose `sections` were not admitted: none was
-/// sent, after `spent` requests of the whole source. Its price is a fresh
-/// run's: the source asked whole once more (`whole` requests at most, its
-/// long-window retry included), then its sections, with the `retries` they
-/// share; `next.confirm` holds it.
-fn sections_over(
-    row: &Row,
-    sections: u64,
-    whole: u64,
-    spent: u64,
-    retries: u64,
-    long_window: u64,
-) -> Box<super::reply::OverBudget> {
-    let at_most = sections.saturating_add(whole);
-    Box::new(super::reply::OverBudget {
-        units: usize::try_from(sections).unwrap_or(usize::MAX),
-        price: super::reply::Price {
-            planned: sections,
-            ceiling: Some(RequestCap::ceiling(at_most, retries)),
-            room: retries,
-            // Each request is taken at most as large as the long window.
-            tokens: Some(at_most.saturating_mul(long_window)),
-        },
-        limit: row
-            .max_requests
-            .map_or(super::reply::Limit::Named(1), super::reply::Limit::Max),
-        room: retries,
-        spent,
-        whole_windows: None,
-        learned: 0,
-    })
-}
-
-/// Count the requests of sections that could not answer into the row's own
-/// outcome, tokens included; a refusal whose every question failed for one
-/// other reason takes that reason.
-fn settle_sections(
-    judged: &mut Result<Judged, ClassificationError>,
-    failed: super::combined::Failed,
-) {
-    let usage = failed.usage;
-    match judged {
-        Ok(judged) => {
-            judged.provider_calls = judged.provider_calls.saturating_add(usage.calls);
-            judged.known_usage_calls = judged
-                .known_usage_calls
-                .saturating_add(usage.known_usage_calls);
-            judged.input_tokens = judged.input_tokens.saturating_add(usage.input_tokens);
-            judged.output_tokens = judged.output_tokens.saturating_add(usage.output_tokens);
-        }
-        Err(refusal) => {
-            refusal.provider_calls = refusal.provider_calls.saturating_add(usage.calls);
-            let mut reported = refusal
-                .reported_usage
-                .as_deref()
-                .copied()
-                .unwrap_or_default();
-            reported.input_tokens = reported.input_tokens.saturating_add(usage.input_tokens);
-            reported.output_tokens = reported.output_tokens.saturating_add(usage.output_tokens);
-            reported.known_usage_calls = reported
-                .known_usage_calls
-                .saturating_add(usage.known_usage_calls);
-            refusal.reported_usage = Some(Box::new(reported));
-            if let Some((code, message)) = failed.cause {
-                refusal.code = code;
-                refusal.message = message;
-                refusal.hints.clear();
-            }
-        }
-    }
 }
 
 /// The state `target` is judged by, and its capture when it names a source.
@@ -688,50 +593,17 @@ pub struct ResourceOutcome {
     pub outcome: RowOutcome,
 }
 
-/// An `evaluate` row with `resources`: every glob expanded
-/// ([`source_capture::glob`]), then each resource judged whole with all the
-/// row's questions, as a `source` is: one grouped request per resource, run
-/// in parallel under the gate. Every resource is captured and priced before
-/// any is sent, and the row is admitted as one plan
-/// ([`super::admission::admit`]): with `maxRequests` the resources share the
-/// one cap; without it the row sends one request per resource key it names,
-/// so a glob that matched more sends nothing until it is bounded.
-pub(super) fn resources_row(
+/// The requests an `evaluate` row over `resources` sends before any is
+/// sent, as one plan ([`super::admission::Plan`]): the resources whose text
+/// is judged in units share requests ([`super::scout::packed`]) when more
+/// than one is, so many small resources cost what their units need packed;
+/// every other resource adds its own plan. Also the shared requests' own
+/// plan, when there are any: what the packed resources are held to.
+pub(super) fn resources_plan(
     evaluator: &Evaluator,
-    evaluations: &Evaluations,
     row: &Row,
-    resources: &serde_json::Value,
-    dispatcher: &dyn SourceReader,
-    context: &ExecutionContext,
-    gate: &octocode_runtime_base::providers::classification::gate::GateLease,
-    can_resume: bool,
-) -> RowOutcome {
-    let none = serde_json::Map::new();
-    let named = resources.as_object().unwrap_or(&none);
-    let expanded = source_capture::glob::expand(named, dispatcher, context);
-    // The width the provider gate grants one call: more workers would only
-    // wait for it.
-    let width =
-        octocode_runtime_base::providers::classification::gate::call_cap(evaluator.max_concurrency);
-    // Capture and price every resource before any is sent.
-    let prepared = each(expanded.resources, width, |(key, entry)| {
-        let _enter = dispatcher.handle().enter();
-        let prepared = entry.map(|source| {
-            let prepared = prepare(
-                row,
-                &Target::Source(source.clone()),
-                dispatcher,
-                context,
-                can_resume,
-            );
-            (source, prepared)
-        });
-        (key, prepared)
-    });
-    // The resources' plans as one: the row's transient retries are shared
-    // once.
-    let retries = evaluator.retry_room();
-    // Each resource's tokens are priced in the same window.
+    prepared: &[&Prepared],
+) -> (super::admission::Plan, Option<super::admission::Plan>) {
     let mut plan = super::admission::Plan {
         first: 0,
         at_most: 0,
@@ -740,44 +612,177 @@ pub(super) fn resources_row(
         tokens: 0,
         window: Some(evaluator.request_window(row.long_context == Some(true))),
     };
-    for (_, entry) in &prepared {
-        if let Ok((_, Ok(prepared))) = entry {
-            let one = prepared.plan(evaluator, row);
-            plan.first = plan.first.saturating_add(one.first);
-            plan.at_most = plan.at_most.saturating_add(one.at_most);
-            plan.bounded &= one.bounded;
-            plan.tokens = plan.tokens.saturating_add(one.tokens);
-            plan.units += 1;
+    let mut add = |one: super::admission::Plan| {
+        plan.first = plan.first.saturating_add(one.first);
+        plan.at_most = plan.at_most.saturating_add(one.at_most);
+        plan.bounded &= one.bounded;
+        plan.tokens = plan.tokens.saturating_add(one.tokens);
+        plan.units += one.units;
+    };
+    let scouted = packable(prepared.iter().copied());
+    let packed = (scouted.len() > 1).then(|| super::scout::packed::plan(evaluator, row, &scouted));
+    if let Some(shared) = packed {
+        add(shared);
+    }
+    for one in prepared {
+        if packed.is_none() || one.scouted.is_none() {
+            add(super::admission::Plan {
+                units: 1,
+                ..one.plan(evaluator, row)
+            });
         }
     }
+    (plan, packed)
+}
+
+/// A resources row over its `prepared` resources, of the `named` resource
+/// keys it names, admitted as one plan ([`resources_plan`],
+/// [`super::admission::admit`]) before anything is sent; with the packed
+/// resources' shared plan, when there is one. The run and its preview both
+/// price the row here.
+pub(super) fn admit_resources(
+    evaluator: &Evaluator,
+    row: &Row,
+    prepared: &[&Prepared],
+    named: u64,
+) -> (
+    Result<super::admission::Admitted, Box<super::reply::OverBudget>>,
+    Option<super::admission::Plan>,
+) {
+    let (plan, packed) = resources_plan(evaluator, row, prepared);
+    (
+        super::admission::admit(row.max_requests, plan, named, evaluator.retry_room()),
+        packed,
+    )
+}
+
+/// The units of every prepared resource whose text is judged in units
+/// ([`super::scout`]), in order.
+fn packable<'a>(
+    prepared: impl IntoIterator<Item = &'a Prepared>,
+) -> Vec<&'a super::scout::Scouted> {
+    prepared
+        .into_iter()
+        .filter_map(|prepared| prepared.scouted.as_ref())
+        .collect()
+}
+
+/// An `evaluate` row with `resources`: every glob expanded
+/// ([`source_capture::glob`]), then each resource judged with all the row's
+/// questions, as a `source` is. The resources judged in units share their
+/// requests ([`resources_plan`]), the rest send one grouped request each,
+/// run in parallel under the gate. Every resource is captured and priced
+/// before any is sent, and the row is admitted as one plan
+/// ([`super::admission::admit`]): with `maxRequests` the resources share the
+/// one cap, and only a packed plan still past it is refused; without it the
+/// row sends one request per resource key it names, so a glob that matched
+/// more sends nothing until it is bounded.
+pub(super) fn resources_row(
+    evaluator: &Evaluator,
+    evaluations: &Evaluations,
+    row: &Row,
+    resources: &serde_json::Value,
+    dispatcher: &dyn SourceReader,
+    context: &ExecutionContext,
+    gate: &octocode_providers::classification::gate::GateLease,
+    can_resume: bool,
+) -> RowOutcome {
+    let none = serde_json::Map::new();
+    let named = resources.as_object().unwrap_or(&none);
+    let expanded = source_capture::glob::expand(named, dispatcher, context);
+    let mut notices = expanded.notices;
+    // The width the provider gate grants one call: more workers would only
+    // wait for it.
+    let width = octocode_providers::classification::gate::call_cap(evaluator.max_concurrency);
+    // Capture and price every resource before any is sent.
+    let mut prepared = each(expanded.resources, width, |(key, entry)| {
+        let _enter = dispatcher.handle().enter();
+        let prepared = entry.map(|source| {
+            let prepared = prepare(
+                row,
+                &Target::Source(source.clone()),
+                dispatcher,
+                context,
+                can_resume,
+            )
+            .map(|prepared| {
+                let one = prepared.plan(evaluator, row);
+                (prepared, one)
+            });
+            (source, prepared)
+        });
+        (key, prepared)
+    });
+    // The resources' plans as one: the row's transient retries are shared
+    // once, and the resources judged in units share their requests.
+    let retries = evaluator.retry_room();
+    let ready: Vec<&Prepared> = prepared
+        .iter()
+        .filter_map(|(_, entry)| match entry {
+            Ok((_, Ok((prepared, _)))) => Some(prepared),
+            _ => None,
+        })
+        .collect();
     let named = u64::try_from(named.len()).unwrap_or(u64::MAX);
-    let admitted = match super::admission::admit(row.max_requests, plan, named, retries) {
+    let (admitted, packed_plan) = admit_resources(evaluator, row, &ready, named);
+    drop(ready);
+    let admitted = match admitted {
         Ok(admitted) => admitted,
         Err(over) => return RowOutcome::OverBudget(over),
     };
-    let resources = each(prepared, width, |(key, entry)| {
+    let row_room = admitted.price.room;
+    let bound =
+        |one: super::admission::Plan| resource_bound(row.max_requests, row_room, one, retries);
+    // The row's one cap, when its resources share it.
+    let one_cap = admitted.cap.as_ref().filter(|_| row.max_requests.is_some());
+    // The resources judged in units, judged together first.
+    let mut shared: Vec<Option<RowOutcome>> = prepared.iter().map(|_| None).collect();
+    if let Some(plan) = packed_plan {
+        let mut sources = Vec::new();
+        let mut at = Vec::new();
+        for (index, (key, entry)) in prepared.iter_mut().enumerate() {
+            if let Ok((_, Ok((prepared, _)))) = entry
+                && let Some(scouted) = prepared.scouted.take()
+            {
+                sources.push((scouted, prepared.captured.take()));
+                at.push((index, key.clone()));
+            }
+        }
+        let (own, price) = bound(plan);
         let _enter = dispatcher.handle().enter();
-        match entry {
-            Ok((source, Ok(prepared))) => {
+        let outcomes = super::scout::packed::judge(
+            evaluator,
+            evaluations,
+            row,
+            sources,
+            one_cap.or(own.as_ref()),
+            price,
+            dispatcher,
+            context,
+            gate,
+            can_resume,
+        );
+        notices.push(format!(
+            "{} resources were judged together in shared requests; '{}' states their usage and price, the others none.",
+            at.len(),
+            at.first().map_or("", |(_, key)| key.as_str()),
+        ));
+        for ((index, _), outcome) in at.into_iter().zip(outcomes) {
+            shared[index] = Some(outcome);
+        }
+    }
+    let resources = prepared.into_iter().zip(shared).collect::<Vec<_>>();
+    let resources = each(resources, width, |((key, entry), shared)| {
+        let _enter = dispatcher.handle().enter();
+        match (entry, shared) {
+            (Ok((source, _)), Some(outcome)) => ResourceOutcome {
+                key,
+                outcome,
+                source: Some(source),
+            },
+            (Ok((source, Ok((prepared, one)))), None) => {
                 let target = Target::Source(source.clone());
-                // A capped row's resources share its one cap; an uncapped
-                // row's are each held to their own ceiling, as a source is.
-                let one = prepared.plan(evaluator, row);
-                let own = super::admission::own_ceiling(one, retries);
-                let (cap, price) = if row.max_requests.is_some() {
-                    let room = admitted.price.room;
-                    (
-                        admitted.cap.as_ref(),
-                        super::reply::Price {
-                            planned: one.first,
-                            ceiling: Some(RequestCap::ceiling(one.at_most, room)),
-                            room,
-                            tokens: Some(one.tokens),
-                        },
-                    )
-                } else {
-                    (own.cap.as_ref(), own.price)
-                };
+                let (own, price) = bound(one);
                 ResourceOutcome {
                     key,
                     outcome: judge_prepared(
@@ -786,7 +791,7 @@ pub(super) fn resources_row(
                         row,
                         &target,
                         prepared,
-                        cap,
+                        one_cap.or(own.as_ref()),
                         price,
                         dispatcher,
                         context,
@@ -796,12 +801,12 @@ pub(super) fn resources_row(
                     source: Some(source),
                 }
             }
-            Ok((source, Err(outcome))) => ResourceOutcome {
+            (Ok((source, Err(outcome))), None) => ResourceOutcome {
                 key,
                 outcome: *outcome,
                 source: Some(source),
             },
-            Err(error) => ResourceOutcome {
+            (Err(error), _) => ResourceOutcome {
                 key,
                 source: None,
                 outcome: rejected(error, None),
@@ -810,8 +815,30 @@ pub(super) fn resources_row(
     });
     RowOutcome::Resources {
         resources,
-        notices: expanded.notices,
+        notices,
         related: expanded.related,
+    }
+}
+
+/// What one resource (or the packed resources' shared requests) of `one`'s
+/// plan is held to and priced at, in a resources row admitted with
+/// `row_room` transient retries: a capped row's resources share its one cap;
+/// an uncapped row's are each held to their own ceiling, as a source is.
+pub(super) fn resource_bound(
+    max_requests: Option<u64>,
+    row_room: u64,
+    one: super::admission::Plan,
+    retries: u64,
+) -> (Option<RequestCap>, super::reply::Price) {
+    match max_requests {
+        // Its price within the row's one cap: a ceiling never past it, and
+        // only the transient retries the row's cap leaves (`row_room`),
+        // never the runtime's whole retry count.
+        Some(max) => (None, super::admission::within(max, one, row_room).price),
+        None => {
+            let own = super::admission::own_ceiling(one, retries);
+            (own.cap, own.price)
+        }
     }
 }
 
@@ -865,3 +892,6 @@ pub(super) fn each<T: Send, U: Send>(
     done.sort_unstable_by_key(|(index, _)| *index);
     done.into_iter().map(|(_, outcome)| outcome).collect()
 }
+
+#[cfg(test)]
+mod tests;

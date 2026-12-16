@@ -7,8 +7,18 @@ use serde_json::Value;
 pub struct Output;
 
 impl ToolOutput for Output {
-    fn error_hint(&self, code: ErrorCode, _query: &Value) -> Option<&'static str> {
-        (code == ErrorCode::NotFound).then_some(NOT_FOUND_HINT)
+    fn error_hint(&self, code: ErrorCode, query: &Value) -> Option<&'static str> {
+        if code != ErrorCode::NotFound {
+            return None;
+        }
+        if query.get("operation").and_then(Value::as_str) == Some("workflowRun") {
+            return Some(if query.get("jobId").and_then(Value::as_u64).is_some() {
+                "Check owner, repo, jobId and whether the log is still available."
+            } else {
+                "Check owner, repo and runId."
+            });
+        }
+        Some(NOT_FOUND_HINT)
     }
 }
 

@@ -17,8 +17,34 @@ fn within(summary: &Value, details: &Value) -> bool {
         (Value::Array(summary), Value::Array(details)) => summary
             .iter()
             .all(|value| details.iter().any(|other| within(value, other))),
+        // A part's line states what it reads back as.
+        (Value::String(line), Value::Object(_)) => {
+            part_of_line(line).is_some_and(|part| within(&part, details))
+        }
         _ => summary == details,
     }
+}
+
+/// The summary part a section line spells, its cells answered as `details`
+/// wraps them.
+fn part_of_line(line: &str) -> Option<Value> {
+    let mut tokens = line.split(' ');
+    let span = tokens.next()?;
+    let (start, end) = span.split_once('-').unwrap_or((span, span));
+    let answers = tokens
+        .map(|token| {
+            let (question, noul) = token.split_once('=')?;
+            let noul: Value = serde_json::from_str(noul).ok()?;
+            Some((
+                question.to_owned(),
+                json!({"status": "answered", "answer": {"noul": noul}}),
+            ))
+        })
+        .collect::<Option<Map<_, _>>>()?;
+    Some(json!({
+        "target": {"lines": {"startLine": start.parse::<u64>().ok()?, "endLine": end.parse::<u64>().ok()?}},
+        "answers": answers,
+    }))
 }
 
 fn summary_of(details: &Value) -> Value {
@@ -256,7 +282,18 @@ fn image_provenance_stays_only_as_the_size_a_box_maps_to() {
             }"#
         )
     );
-    assert!(summary["answers"]["where"].get("confidence").is_none());
+    // A box's edges exist even for an absent object: its confidence stays.
+    assert_eq!(
+        summary["answers"]["where"]["confidence"],
+        boxed["answers"]["where"]["confidence"]
+    );
+    let unweighed =
+        json!({"answers":{"where":{"box":boxed["answers"]["where"]["box"],"confidence":null}}});
+    assert!(
+        summary_of(&unweighed)["answers"]["where"]
+            .get("confidence")
+            .is_none()
+    );
     let plain = json!({"answers":{"logo":{"noul":0.9}},"assets":{"shot":asset}});
     assert!(summary_of(&plain).get("assets").is_none());
 }
@@ -606,7 +643,7 @@ fn a_sectioned_evaluation_keeps_its_loud_parts_with_their_lines() {
     let part = |start: u64, noul: f64| {
         json!({
             "target": {"bytes": [start * 10, start * 10 + 99], "lines": {"startLine": start, "endLine": start + 9}},
-            "answers": {"q": {"status": "answered", "answer": {"type": "noul", "noul": noul}}}
+            "answers": {"q": {"status": "answered", "answer": {"noul": noul}}}
         })
     };
     let details = json!({
@@ -620,11 +657,37 @@ fn a_sectioned_evaluation_keeps_its_loud_parts_with_their_lines() {
     let total = details["coverage"]["totalSections"].as_u64().unwrap();
     let quiet = summary["coverage"]["quiet"].as_u64().unwrap();
     assert_eq!(parts.len() as u64 + quiet, total, "{summary}");
-    assert_eq!(
-        parts[0]["target"],
-        json!({"lines": {"startLine": 11, "endLine": 20}})
-    );
-    assert_eq!(parts[0]["answers"]["q"]["noul"], 0.9, "{summary}");
+    assert_eq!(parts[0], "11-20 q=0.9", "{summary}");
+}
+
+/// A part whose every answer is a plain noul is one line, its span then one
+/// token a question, in question order; a part holding any other answer or an
+/// unanswered cell stays the object, so the line always reads back whole.
+#[test]
+fn a_part_of_plain_nouls_is_one_line() {
+    let part = |lines: [u64; 2], answers: Value| {
+        json!({"id": "s1", "target": {"bytes": [0, 9], "lines": {"startLine": lines[0], "endLine": lines[1]}},
+            "answers": answers})
+    };
+    let noul = |noul: f64| json!({"status": "answered", "answer": {"noul": noul}});
+    let choice =
+        json!({"status": "answered", "answer": {"choice": "ops", "probabilities": {"ops": 0.9}}});
+    let late = json!({"status": "unassessed", "reason": "deadline"});
+    let details = json!({"resources": {"mid": {"status": "ready", "sections": [
+        part([342, 428], json!({"zeta": noul(0.9), "alpha.b-1": noul(0.0)})),
+        part([7, 7], json!({"zeta": noul(1.0)})),
+        part([8, 9], json!({"zeta": noul(0.9), "kind": choice})),
+        part([10, 12], json!({"zeta": noul(0.9), "late": late})),
+    ], "coverage": {"totalSections": 4, "answered": 6, "unassessed": 1}}}});
+    let summary = summary_of(&details);
+    let parts = summary["resources"]["mid"]["sections"]
+        .as_array()
+        .expect("the parts");
+    assert_eq!(parts[0], "342-428 zeta=0.9 alpha.b-1=0.0");
+    assert_eq!(parts[1], "7 zeta=1.0");
+    assert_eq!(parts[2]["answers"]["zeta"], json!({"noul": 0.9}));
+    assert_eq!(parts[2]["answers"]["kind"]["choice"], "ops");
+    assert_eq!(parts[3]["answers"]["late"]["reason"], "deadline");
 }
 
 /// A summary choice keeps the chosen label's probability, what an agent

@@ -8,7 +8,7 @@ fn paths_align_without_rewriting_source_provider_identity_or_executable_requests
     let paths = crate::test_support::workspace_policy(&root);
     let file = root.join("src/lib.ts").to_string_lossy().into_owned();
     let command = root.join("server").to_string_lossy().into_owned();
-    let uri = octocode_engine::lsp::uri::path_to_uri(&file).expect("URI");
+    let uri = url::Url::from_file_path(&file).expect("URI").to_string();
     let source = format!("1\tconst path = {file:?};\n");
     let related = json!({"kind":"related","tool":"localFetch","input":{"queries":[{"path":file}]}});
     let retry = json!({"kind":"continue","tool":"lspSearch","input":{"queries":[{"path":file,"operation":"documentSymbols"}]}});

@@ -33,7 +33,7 @@ VS Code command / activation
 ## Invariants
 
 - The token reaches the MCP server only as `GH_TOKEN`: in the child environment, and in the `env` block of the Octocode entry it writes (owner-only files, written atomically). Older `GITHUB_TOKEN`/`OCTOCODE_TOKEN` entries are removed.
-- The child is `npx -y octocode-mcp@latest` with fixed arguments; Windows runs it through the shell.
+- The child is `npx -y @octocodeai/octocode-mcp@latest` with fixed arguments; Windows runs it through the shell.
 - Configuration writes preserve unrelated client entries and are scoped to explicitly supported targets.
 - Activation and repeated install commands are idempotent.
 - Process shutdown releases listeners and child resources.

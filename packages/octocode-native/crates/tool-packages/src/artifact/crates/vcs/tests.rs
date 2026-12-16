@@ -137,7 +137,7 @@ async fn crate_vcs_info_stops_the_download_at_its_entry() {
 /// not be read is asked again.
 #[tokio::test]
 async fn a_crate_versions_commit_is_derived_from_its_archive_once() {
-    use octocode_runtime_base::providers::saved_answers::KeptAnswers;
+    use octocode_providers::saved_answers::KeptAnswers;
     let info =
         br#"{"git":{"sha1":"b6a77c4413f902523646be0d7f5520631df53ff6"},"path_in_vcs":"serde"}"#;
     let entry = "kept-1.0.0/.cargo_vcs_info.json";

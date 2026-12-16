@@ -1,8 +1,8 @@
 use super::evidence::{Catalog, DependencyError, DependencySet};
 use super::{
-    Open, Slicer, collection_pointer, continues_chars, empty_declared_siblings, enclosing_element,
-    lean_declared_skeleton, lean_later_context, put_walks, restore_declared, take_enclosing_walks,
-    trailing_siblings_split,
+    Open, Slicer, TrailingSplit, collection_pointer, continues_chars, empty_declared_siblings,
+    enclosing_element, lean_declared_skeleton, lean_later_context, put_walks, restore_declared,
+    take_enclosing_walks, trailing_siblings_split,
 };
 use octocode_io::cancellation::Cancellation;
 use serde_json::Value;
@@ -119,48 +119,6 @@ fn rebase(pointer: &str, array: &str, index: usize) -> Option<String> {
         .map(|rest| format!("{array}/{index}{rest}"))
 }
 
-/// Mark the fragments after `at` as continuing element `index` of `array`.
-/// A fragment that already continues an element inside that one (it was
-/// planned in a copy holding the element alone, at index 0) keeps its
-/// innermost marker, moved into the joined row's coordinates, so the
-/// marker's pointer names every continued level.
-pub(super) fn mark_continuations(array: &str, at: usize, index: usize, out: &mut [Planned]) {
-    for (fragment, size) in out.iter_mut().skip(at + 1) {
-        if let Some(shown) = fragment.kind.shown_mut()
-            && let Some(rebased) = rebase(shown, array, index)
-        {
-            *size = *size - text_marker_chars(shown) + text_marker_chars(&rebased);
-            *shown = rebased;
-        }
-        if let Some((nested, nested_index)) = fragment.kind.marker_mut() {
-            let before = continues_chars(nested, *nested_index);
-            let inside = nested
-                .strip_prefix(array)
-                .and_then(|rest| rest.strip_prefix("/0"))
-                .filter(|rest| rest.is_empty() || rest.starts_with('/'))
-                .map(str::to_owned);
-            match inside {
-                Some(rest) => *nested = format!("{array}/{index}{rest}"),
-                // The element itself (index 0 of the copy), or a marker
-                // outside it: the element is what continues.
-                None => {
-                    array.clone_into(nested);
-                    *nested_index = index;
-                }
-            }
-            *size = *size - before + continues_chars(nested, *nested_index);
-            continue;
-        }
-        let inner = std::mem::replace(&mut fragment.kind, FragmentKind::Whole(0));
-        fragment.kind = FragmentKind::Continues {
-            inner: Box::new(inner),
-            array: array.to_owned(),
-            index,
-        };
-        *size += continues_chars(array, index);
-    }
-}
-
 /// Mark fragment `at`, a later part that starts inside element `index` of
 /// `array`, as continuing that element, unless it already names a continued
 /// element of its own.
@@ -273,8 +231,11 @@ impl FragmentArena {
             .then(|| collection_pointer(&row, self.collection_routes))
             .flatten();
         if let Some(pointer) = &declared
-            && let Some((head_row, mut tail_row)) =
-                self.trailing_split(&row, window, pointer, catalog)?
+            && let Some(TrailingSplit {
+                head: head_row,
+                tail: mut tail_row,
+                continues,
+            }) = self.trailing_split(&row, window, pointer, catalog)?
         {
             self.plan_in(
                 head_row,
@@ -296,12 +257,24 @@ impl FragmentArena {
                 self.collection_routes,
             );
             restore_declared(&mut tail_row, &source, self.collection_routes);
-            return self.plan_in(
+            // The head delivered the element the large siblings lie in: each
+            // part of the tail continues it.
+            let marker = continues
+                .as_ref()
+                .map_or(0, |(array, index)| continues_chars(array, *index));
+            let tail_start = out.len();
+            self.plan_in(
                 tail_row,
                 catalog,
-                window.with_head(window.later_limit(0)),
+                window.with_head(window.later_limit(marker)),
                 out,
-            );
+            )?;
+            if let Some((array, index)) = &continues {
+                for at in tail_start..out.len() {
+                    mark_continued_element(array, *index, at, out);
+                }
+            }
+            return Ok(());
         }
         // The walks of the elements the split runs through ride its last part.
         let walks = declared
@@ -485,13 +458,64 @@ impl FragmentArena {
         empty_declared_siblings(row, pointer, self.collection_routes);
     }
 
+    /// Mark the fragments after `at` whose array at `array` holds items as
+    /// continuing element `index` of `array`. A fragment whose slot at `array`
+    /// is empty split a sibling outside `array`, so it does not continue
+    /// `array[index]` and keeps its own marker (if any) for an enclosing
+    /// element. A fragment that already continues an element inside
+    /// `array[index]` (planned in a copy holding the element alone, at index 0)
+    /// keeps its innermost marker, moved into the joined row's coordinates.
+    pub(super) fn mark_continuations(
+        &self,
+        array: &str,
+        at: usize,
+        index: usize,
+        out: &mut [Planned],
+    ) {
+        for (fragment, size) in out.iter_mut().skip(at + 1) {
+            if !self.holds_items(&fragment.kind, array) {
+                continue;
+            }
+            if let Some(shown) = fragment.kind.shown_mut()
+                && let Some(rebased) = rebase(shown, array, index)
+            {
+                *size = *size - text_marker_chars(shown) + text_marker_chars(&rebased);
+                *shown = rebased;
+            }
+            if let Some((nested, nested_index)) = fragment.kind.marker_mut() {
+                let before = continues_chars(nested, *nested_index);
+                let inside = nested
+                    .strip_prefix(array)
+                    .and_then(|rest| rest.strip_prefix("/0"))
+                    .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+                    .map(str::to_owned);
+                match inside {
+                    Some(rest) => *nested = format!("{array}/{index}{rest}"),
+                    None => {
+                        array.clone_into(nested);
+                        *nested_index = index;
+                    }
+                }
+                *size = *size - before + continues_chars(nested, *nested_index);
+                continue;
+            }
+            let inner = std::mem::replace(&mut fragment.kind, FragmentKind::Whole(0));
+            fragment.kind = FragmentKind::Continues {
+                inner: Box::new(inner),
+                array: array.to_owned(),
+                index,
+            };
+            *size += continues_chars(array, index);
+        }
+    }
+
     fn trailing_split(
         &self,
         row: &Value,
         window: Window<'_>,
         pointer: &str,
         catalog: Option<usize>,
-    ) -> Result<Option<(Value, Value)>, DependencyError> {
+    ) -> Result<Option<TrailingSplit>, DependencyError> {
         let price = |value: &Value| {
             Ok(size(value)?
                 + self.evidence_chars(&self.dependencies(catalog, value, window.cancelled)?)?)

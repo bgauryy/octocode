@@ -32,7 +32,7 @@ impl Linker<'_> {
     /// no target, but its intact members are.
     pub(super) fn class_like(&self, id: u32) -> bool {
         (self.is_type)(id)
-            || octocode_engine::signatures::TYPE_DECLARATION_KINDS.contains(&self.symbol_kind(id))
+            || octocode_syntax::signatures::TYPE_DECLARATION_KINDS.contains(&self.symbol_kind(id))
     }
 
     /// The type `written` names from the scopes enclosing `start`.

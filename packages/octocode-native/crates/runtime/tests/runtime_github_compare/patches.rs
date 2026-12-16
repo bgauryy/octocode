@@ -69,7 +69,7 @@ async fn compare_patch_view_reads_head_and_merge_base() {
     .expect("compare patches");
     let data = row_data(&outcome);
     assert_eq!(
-        data["files"][0]["patch"], "@@ -5,1 +7,1 @@\n5\t-x\n7\t+y",
+        data["files"][0]["patch"], "@@ -5,1 +7,1 @@\n5 -x\n7 +y",
         "{data}"
     );
     assert!(data.get("related").is_none(), "{data}");

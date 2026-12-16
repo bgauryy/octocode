@@ -10,9 +10,12 @@
 //!   server's own process, [`PROCESS_ENV`], and [`NETWORK_ENV`], and the
 //!   process's OS sandbox, `sandbox::current`: none of which a call can
 //!   bring) and the config files the client was denied (`config_access`),
-//!   so any change of them reaches a fresh server and no secret appears in
-//!   a name. A client in a sandbox the OS cannot identify
-//!   (`sandbox::identifiable`) uses no server. The denied files split
+//!   `call_identity`), so any change of them reaches a fresh server and no
+//!   secret appears in a name. A client in a sandbox whose rules the OS cannot
+//!   identify (`!sandbox::identifiable`: macOS Seatbelt where `sandbox_check != 0`,
+//!   or Linux `NoNewPrivs != "0"` such as Landlock/bubblewrap) never keys or
+//!   contacts a warm server — `unix/client.rs` bypasses warm routing and runs
+//!   the call in process under the caller's own sandbox. The denied files split
 //!   servers by socket name alone, not by a check in the server: a server
 //!   that reads a file a client was denied resolves another
 //!   `call_identity`, so `Daemon::runtime_for` refuses the call. The
@@ -23,7 +26,8 @@
 //! - A request carries the client's surface (`Surface`: the CLI, or an MCP
 //!   server), working directory, environment (`served_env`) and call
 //!   identity. `Daemon::runtime_for` keeps a runtime per directory, surface
-//!   and `env_digest` (`MAX_RUNTIMES`, least recently used out), built off the
+//!   and `env_digest` (memory-scaled capacity with idle expiry, least recently
+//!   used out), built off the
 //!   socket thread, one build per key, all on one language-server pool. A
 //!   runtime whose identity differs is rebuilt; a call that still cannot
 //!   match gets a `fallback` reply. `octocode-mcp auth login`/`logout` stop every
@@ -34,7 +38,7 @@
 //!   other threads; the client prints its own configuration warnings. An MCP
 //!   server (`Remote`, `mcp_server/warm.rs`) is answered as an MCP result
 //!   from `mcp_server/reply.rs`, so its text is the in-process server's
-//!   bytes in either `output.mcpResult` format; its
+//!   JSON bytes. Its
 //!   notices stay on the server, and its prewarm is a request the server
 //!   answers once the runtime exists.
 //!   The call's progress lines (quota waits, language-server start) are
@@ -88,12 +92,15 @@
 //! [`NETWORK_ENV`]: octocode_io::http::NETWORK_ENV
 //! [`Printed`]: super::output::Printed
 
+mod pool;
+mod stdio;
 #[cfg(unix)]
 mod unix;
 
 use octocode_runtime_base::id::ToolId;
+pub(super) use stdio::run as run_stdio;
 #[cfg(unix)]
-pub(super) use unix::{Remote, Surface, Warm, call, run, stop_all, stop_all_and_wait};
+pub(super) use unix::{Remote, Warm, call, run, stop_all_and_wait};
 
 /// Whether `tool` runs on the warm server: every read-only tool, so a
 /// graphQuery reuses the snapshot an earlier call decoded. A tool that
@@ -113,9 +120,6 @@ pub(super) async fn call(
 ) -> Option<u8> {
     None
 }
-
-#[cfg(not(unix))]
-pub(super) fn stop_all() {}
 
 #[cfg(not(unix))]
 pub(super) async fn run(_socket: &std::path::Path) -> u8 {

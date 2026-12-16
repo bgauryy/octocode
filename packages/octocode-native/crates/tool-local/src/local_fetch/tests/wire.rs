@@ -23,13 +23,40 @@ fn canonical_match_wire_keeps_source_coordinates() {
         json_fixture(r#"[{"line": 2, "endLine": 4}]"#)
     );
     assert_eq!(wire["matchedLines"], json_fixture(r#"[3]"#));
-    assert_eq!(wire["selectedMatchCount"], 1);
+    // One occurrence on the one hit row: that row states the count.
+    assert!(wire.get("selectedMatchCount").is_none(), "{wire}");
     assert!(wire.get("sourceBytes").is_none() && wire.get("returnedBytes").is_none());
     assert_eq!(wire["totalLines"], 5);
     octocode_runtime_base::test_support::published(
         octocode_runtime_base::id::ToolId::LocalFetch,
         &wire,
     );
+}
+
+/// A match read of a line longer than a page shows a window without a line
+/// number: the count and the line it sits on say the window is the hit.
+#[test]
+fn a_match_window_of_a_long_line_states_its_count() {
+    let fixture = Fixture::new();
+    let filler = "x".repeat(10_000);
+    let path = fixture.write("big.js", format!("{filler}neeedle{filler}\nend\n"));
+    let req = qj(
+        &path,
+        json_fixture(r#"{"matchString": ["n[e]+dle"], "regexEngine": "rust"}"#),
+    );
+    let wire = serde_json::to_value(fetch(&req, &Paths(fixture.0.clone()))).expect("result");
+    let public = octocode_runtime_base::test_support::published(
+        octocode_runtime_base::id::ToolId::LocalFetch,
+        &wire,
+    );
+    let data = &public["results"][0]["data"];
+    let content = data["content"].as_str().expect("content");
+    assert!(
+        content.contains("neeedle") && !content.starts_with("1:"),
+        "a window without a gutter: {data}"
+    );
+    assert_eq!(data["continuesLine"], 1, "{data}");
+    assert_eq!(data["selectedMatchCount"], 1, "{data}");
 }
 
 /// C3eK A-R9 / B-R6: a read whose matchString selects nothing states its

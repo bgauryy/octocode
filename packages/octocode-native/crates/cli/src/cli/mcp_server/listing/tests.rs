@@ -45,7 +45,7 @@ fn lists_available_tools_in_catalog_order_with_published_inputs() {
         .collect::<Vec<_>>();
     assert_eq!(names(&listing.tools), expected);
     for tool in &listing.tools {
-        assert!(tool["title"].is_string(), "{tool}");
+        assert!(tool.get("title").is_none(), "{tool}");
         assert!(tool["description"].is_string(), "{tool}");
         assert!(tool["inputSchema"].is_object(), "{tool}");
         assert_eq!(tool["annotations"]["readOnlyHint"], true, "{tool}");
@@ -98,7 +98,7 @@ fn instructions_are_core_s_composition_for_the_listed_tools() {
         assert!(!text.contains("<cli>"), "{text}");
         // A tool that is not listed is not named, by its block or by a route.
         for name in presentation_tools() {
-            if !available.contains(&name.as_str()) && name != "clasify" {
+            if !available.contains(&name.as_str()) {
                 assert!(!text.contains(&name), "{name}: {text}");
             }
         }
@@ -186,16 +186,32 @@ fn tools_list_serves_the_core_published_definitions_byte_for_byte() {
             let wire = serde_json::to_value(&served).expect("serialized tool");
             let mut expected = mcp.clone();
             expected["name"] = json!(name);
-            // A listing instruction, never served: every tool is listed here,
-            // so each gated clause stays in the description.
+            // The listing carries no title: the name labels the tool.
             if let Some(entry) = expected.as_object_mut() {
-                entry.remove("gatedClauses");
+                entry.remove("title");
             }
-            // The one runtime addition: the language servers this host has.
+            // Listing instructions, never served: every tool is listed here,
+            // so each gated clause stays in the description and each gated
+            // operation in the input schema.
+            if let Some(entry) = expected.as_object_mut() {
+                for key in ["gatedClauses", "gatedOperations", "gatedViews"] {
+                    entry.remove(key);
+                }
+            }
+            // The one runtime addition: the language servers this host has,
+            // and ghStructure's readOnlyHint when materialize is exposed.
             if name == "lspSearch" {
                 let text = mcp["description"].as_str().expect("description");
                 expected["description"] =
                     json!(super::super::super::schema::with_lsp_servers(text, &[]));
+            }
+            if name == "ghStructure" {
+                expected["annotations"] = json!({
+                    "readOnlyHint": false,
+                    "destructiveHint": false,
+                    "idempotentHint": true,
+                    "openWorldHint": true,
+                });
             }
             assert_eq!(wire, expected, "{name} selection={selection}");
             assert_eq!(
@@ -265,6 +281,32 @@ fn gh_structure_omits_materialize_when_local_tools_are_disabled() {
         !serialized.contains("local tools"),
         "local tools leaked: {serialized}"
     );
+    assert_eq!(
+        gh_structure["annotations"]["readOnlyHint"], true,
+        "{gh_structure}"
+    );
+}
+
+/// The listing offers materialize exactly when admission takes it: the
+/// tree it writes is read with localFetch, so a server with localSearch but
+/// not localFetch lists ghStructure without it.
+#[test]
+fn materialize_is_listed_only_beside_its_reader() {
+    let materialize_listed = |available: &[&str]| {
+        let catalog = catalog(available, json!({"selection": false}), json!([]));
+        let listing = build(presentation(), &catalog).expect("listing");
+        let tool = listing
+            .tools
+            .iter()
+            .find(|tool| tool["name"] == "ghStructure")
+            .expect("ghStructure");
+        tool["inputSchema"]["properties"]["queries"]["items"]["properties"]
+            .get("materialize")
+            .is_some()
+    };
+    let reader = octocode_runtime_base::execution::availability::MATERIALIZE_READER.as_str();
+    assert!(!materialize_listed(&["ghStructure", "localSearch"]));
+    assert!(materialize_listed(&["ghStructure", reader]));
 }
 
 /// Materialize writes under the home, so a catalog that reports memory
@@ -280,16 +322,18 @@ fn memory_storage_strips_materialize_from_ghstructure() {
             .into_iter()
             .find(|tool| tool["name"] == "ghStructure")
             .unwrap();
-        tool["inputSchema"]["properties"]["queries"]["items"]["properties"]
+        let has_materialize = tool["inputSchema"]["properties"]["queries"]["items"]["properties"]
             .get("materialize")
-            .is_some()
+            .is_some();
+        let read_only = tool["annotations"]["readOnlyHint"].as_bool().unwrap();
+        (has_materialize, read_only)
     };
     let mut catalog = catalog(&names, json_fixture(r#"{"selection": false}"#), json!([]));
-    assert!(property(&catalog));
+    assert_eq!(property(&catalog), (true, false));
     catalog["persistentStorage"] = json!(true);
-    assert!(property(&catalog));
+    assert_eq!(property(&catalog), (true, false));
     catalog["persistentStorage"] = json!(false);
-    assert!(!property(&catalog));
+    assert_eq!(property(&catalog), (false, true));
 }
 
 /// Every tool an entry of `presentation` gates a clause on, with the tool
@@ -326,7 +370,7 @@ fn a_gated_clause_is_served_only_while_its_tool_is_listed() {
     let clauses = gated_clauses();
     assert!(!clauses.is_empty(), "the contract gates no clause");
     let all = presentation_tools();
-    for (tool, needs, text) in clauses {
+    for (tool, needs, text) in clauses.clone() {
         let description = |listed: &[&str]| {
             let listing =
                 build(presentation(), &catalog(listed, json!({}), json!([]))).expect("listing");
@@ -347,7 +391,109 @@ fn a_gated_clause_is_served_only_while_its_tool_is_listed() {
         assert!(description(&with).contains(&text), "{tool} with {needs}");
         let lean = description(&without);
         assert!(!lean.contains(&needs), "{tool} still names {needs}: {lean}");
-        assert_eq!(lean, description(&with).replacen(&text, "", 1), "{tool}");
+        // Every clause of the tool that needs it goes, and nothing else.
+        let ungated = clauses
+            .iter()
+            .filter(|(of, need, _)| *of == tool && *need == needs)
+            .fold(description(&with), |rest, (_, _, clause)| {
+                rest.replacen(clause.as_str(), "", 1)
+            });
+        assert_eq!(lean, ungated, "{tool}");
+    }
+}
+
+/// Every operation an entry of `presentation` gates on another tool: the tool
+/// that carries it, the tool it needs and the operation.
+fn gated_operations() -> Vec<(String, String, String)> {
+    presentation()["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .flat_map(|tool| {
+            let name = tool["name"].as_str().expect("name").to_owned();
+            tool["mcp"]["gatedOperations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(move |gate| {
+                    (
+                        name.clone(),
+                        gate["needs"].as_str().expect("needs").to_owned(),
+                        gate["operation"].as_str().expect("operation").to_owned(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// The operations a listed input schema offers its queries.
+fn operations(entry: &Value) -> Vec<String> {
+    let query = &entry["inputSchema"]["properties"]["queries"]["items"];
+    let variants = query["anyOf"].as_array().or(query["oneOf"].as_array());
+    let mut found = variants
+        .into_iter()
+        .flatten()
+        .chain(std::iter::once(query))
+        .flat_map(|row| {
+            let operation = &row["properties"]["operation"];
+            operation["enum"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .chain(operation.get("const").cloned())
+        })
+        .filter_map(|value| value.as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+/// A query operation that runs on another tool is offered only while that
+/// tool is listed: without it the listed schema has no such operation, with
+/// it the schema is the one core published.
+#[test]
+fn a_gated_operation_is_listed_only_while_its_tool_is_listed() {
+    let gates = gated_operations();
+    assert!(!gates.is_empty(), "the contract gates no operation");
+    let all = presentation_tools();
+    for (tool, needs, operation) in gates {
+        let entry = |listed: &[&str]| {
+            let listing =
+                build(presentation(), &catalog(listed, json!({}), json!([]))).expect("listing");
+            listing
+                .tools
+                .iter()
+                .find(|entry| entry["name"] == tool.as_str())
+                .expect("tool")
+                .clone()
+        };
+        let with: Vec<&str> = all.iter().map(String::as_str).collect();
+        let without: Vec<&str> = with.iter().copied().filter(|name| *name != needs).collect();
+        let full = entry(&with);
+        let lean = entry(&without);
+        for served in [&full, &lean] {
+            assert!(served.get("gatedOperations").is_none(), "{tool}");
+            assert!(served.get("gatedViews").is_none(), "{tool}");
+        }
+        assert!(
+            operations(&full).contains(&operation),
+            "{tool} with {needs}"
+        );
+        assert!(
+            !operations(&lean).contains(&operation),
+            "{tool} still offers {operation} without {needs}"
+        );
+        assert!(
+            operations(&lean).len() < operations(&full).len(),
+            "{tool}: the lean schema keeps every other operation"
+        );
+        assert!(
+            !lean["inputSchema"].to_string().contains(&needs),
+            "{tool} still names {needs}"
+        );
     }
 }
 
@@ -368,4 +514,134 @@ fn a_catalog_with_no_available_tool_names_the_settings_to_check() {
         ),
         "{error}"
     );
+}
+
+#[test]
+fn a_single_tool_never_routes_to_an_unlisted_peer() {
+    let names = presentation_tools();
+    for name in names.iter().filter(|name| !name.starts_with("graph")) {
+        let listing = build(
+            presentation(),
+            &catalog(&[name], json!({"selection":false}), json!([])),
+        )
+        .expect("listing");
+        let description = listing.tools[0]["description"]
+            .as_str()
+            .expect("description");
+        for peer in names.iter().filter(|peer| *peer != name) {
+            assert!(
+                !description.contains(peer.as_str()),
+                "{name} sends the caller to {peer}: {description}"
+            );
+        }
+    }
+}
+
+#[test]
+fn clone_only_recommends_materialize_when_the_reader_is_available() {
+    let listing = build(
+        presentation(),
+        &catalog(
+            &["ghCloneRepo", "ghStructure"],
+            json!({"selection":false}),
+            json!([]),
+        ),
+    )
+    .expect("listing");
+    for tool in listing.tools {
+        assert!(
+            !tool["description"]
+                .as_str()
+                .expect("description")
+                .contains("materialize"),
+            "{tool}"
+        );
+    }
+}
+
+#[test]
+fn materialize_route_requires_storage_and_the_reader() {
+    let mut machine = catalog(
+        &["ghStructure", "localSearch", "localFetch"],
+        json!({}),
+        json!([]),
+    );
+    let has_route = |catalog: &Value| {
+        build(presentation(), catalog)
+            .expect("listing")
+            .instructions
+            .contains("materialize:true")
+    };
+    assert!(has_route(&machine));
+    machine["persistentStorage"] = json!(false);
+    assert!(!has_route(&machine));
+    assert!(!has_route(&catalog(
+        &["ghStructure", "localSearch"],
+        json!({}),
+        json!([])
+    )));
+}
+
+#[test]
+fn clasify_lists_only_the_readers_this_session_can_run() {
+    for enabled in [
+        vec!["clasify"],
+        vec!["clasify", "localSearch"],
+        vec!["clasify", "localFetch"],
+        vec!["clasify", "ghGetFileContent"],
+        vec!["clasify", "localFetch", "ghGetFileContent", "lspSearch"],
+    ] {
+        let listing =
+            build(presentation(), &catalog(&enabled, json!({}), json!([]))).expect("listing");
+        let tool = listing
+            .tools
+            .iter()
+            .find(|tool| tool["name"] == "clasify")
+            .expect("clasify");
+        let input = &tool["inputSchema"];
+        let fields = &input["properties"]["queries"]["items"]["properties"];
+        let local = enabled.contains(&"localFetch");
+        let files = local || enabled.contains(&"ghGetFileContent");
+        assert_eq!(fields.get("source").is_some(), enabled.len() > 1);
+        assert_eq!(fields.get("assets").is_some(), files);
+        assert_eq!(fields.get("resources").is_some(), files);
+        assert_eq!(fields["source"]["properties"].get("url").is_some(), local);
+        assert!(fields.get("content").is_some());
+        assert!(!input.to_string().contains("\"anyOf\":[]"), "{enabled:?}");
+        for reader in [
+            "localFetch",
+            "ghGetFileContent",
+            "localSearch",
+            "lspSearch",
+            "ghSearchCode",
+        ] {
+            assert_eq!(
+                input.to_string().contains(reader),
+                enabled.contains(&reader),
+                "{enabled:?} {reader}"
+            );
+        }
+    }
+}
+
+#[test]
+fn github_routes_follow_the_selected_readers() {
+    let instructions = |names: &[&str]| {
+        build(
+            presentation(),
+            &catalog(names, json!({"selection":false}), json!([])),
+        )
+        .expect("listing")
+        .instructions
+    };
+    let code = instructions(&["ghSearchCode", "ghStructure", "ghGetFileContent"]);
+    assert!(code.lines().any(|line| line.contains("ghSearchCode")
+        && line.contains("ghGetFileContent")
+        && line.contains("commitSha")));
+    assert!(
+        code.lines()
+            .any(|line| line.contains("ghStructure") && line.contains("parent"))
+    );
+    assert!(!code.contains("ghSearchRepo"));
+    assert!(!instructions(&["ghGetFileContent"]).contains("## Route"));
 }

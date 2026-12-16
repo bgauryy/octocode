@@ -1,15 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { detectWorkspace } from '../detect-workspace.mjs';
 import { applyTemplates, dependabotUpdates, listTemplates, outputPath, render } from '../apply-template.mjs';
 import { verifyProject } from '../verify-project.mjs';
 
+function testRoot() {
+  const root = join(process.cwd(), '.octocode', 'tmp', 'octocode-generate');
+  mkdirSync(root, { recursive: true });
+  return root;
+}
+
 function fixture(files) {
-  const dir = mkdtempSync(join(tmpdir(), 'octocode-generate-'));
+  const dir = mkdtempSync(join(testRoot(), 'project-'));
   mkdirSync(join(dir, '.git'));
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(join(dir, path, '..'), { recursive: true });
@@ -52,7 +57,7 @@ test('templates: paths map dot- and .tmpl, and placeholders indent multi-line va
 
 test('templates: every shipped template renders for every package manager', () => {
   for (const pm of ['npm', 'pnpm', 'yarn', 'bun']) {
-    const report = applyTemplates({ target: join(tmpdir(), 'octocode-generate-none'), templates: listTemplates().map(entry => entry.name), pm });
+    const report = applyTemplates({ target: join(testRoot(), 'uncreated'), templates: listTemplates().map(entry => entry.name), pm });
     assert.ok(report.files.length > 0);
   }
 });
@@ -77,17 +82,27 @@ test('templates: a dry run writes nothing; --write creates, never overwrites, an
 }));
 
 test('templates: unknown names and package managers are refused', () => {
-  assert.throws(() => applyTemplates({ target: tmpdir(), templates: ['nope'] }), /unknown template/);
-  assert.throws(() => applyTemplates({ target: tmpdir(), templates: ['base'], pm: 'pip' }), /--pm/);
+  assert.throws(() => applyTemplates({ target: testRoot(), templates: ['nope'] }), /unknown template/);
+  assert.throws(() => applyTemplates({ target: testRoot(), templates: ['base'], pm: 'pip' }), /--pm/);
 });
 
-test('verify: gates come from scripts, a check script covers missing ones, absent gates are missing', () => withFixture({
-  'package.json': { scripts: { check: 'x', test: 'vitest run' } }, 'tsconfig.json': '{}', 'yarn.lock': '',
+test('verify: a generic check does not establish format, lint or typecheck coverage', () => withFixture({
+  'package.json': { scripts: { check: 'node -e ""', test: 'vitest run' } }, 'tsconfig.json': '{}', 'yarn.lock': '',
 }, dir => {
   const report = verifyProject(dir, { list: true });
   assert.equal(report.packageManager, 'yarn');
-  assert.deepEqual(report.gates.map(gate => `${gate.gate}:${gate.status}`), ['format+lint+typecheck:listed', 'test:listed', 'build:missing']);
+  assert.deepEqual(report.gates.map(gate => `${gate.gate}:${gate.status}`), ['format:missing', 'lint:missing', 'typecheck:missing', 'test:listed', 'build:missing']);
   assert.equal(report.ok, false);
+  assert.ok(report.gates.filter(gate => ['format', 'lint', 'typecheck'].includes(gate.gate)).every(gate => /--gate/.test(gate.hint)));
+}));
+
+test('verify: inspected composite commands need explicit gate overrides', () => withFixture({
+  'package.json': { scripts: { check: 'custom-check' } }, 'tsconfig.json': '{}',
+}, dir => {
+  const only = ['format', 'lint', 'typecheck'];
+  const report = verifyProject(dir, { list: true, only, custom: only.map(gate => ({ gate, command: 'npm run check' })) });
+  assert.equal(report.ok, true);
+  assert.deepEqual(report.gates.map(gate => [gate.gate, gate.command, gate.status]), only.map(gate => [gate, 'npm run check', 'listed']));
 }));
 
 test('verify: Rust, Python and Go projects get their standard gates', () => withFixture({
@@ -234,7 +249,7 @@ test('detect: other ecosystems are languages, and their workspace manifests mark
 }));
 
 test('detect: each toolchain probe uses its own version command', { skip: spawnSync('go', ['version'], { stdio: 'ignore' }).status !== 0 && 'go is not installed' }, () => {
-  const report = detectWorkspace(tmpdir());
+  const report = detectWorkspace(testRoot());
   assert.match(report.probes.go, /^go version go\d/);
 });
 

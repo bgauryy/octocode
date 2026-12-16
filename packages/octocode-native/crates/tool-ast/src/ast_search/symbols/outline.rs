@@ -1,8 +1,8 @@
 use super::ast_search_query_symbols;
 use super::names::{NameFilter, names_equal, names_match};
-use super::rows::{compact_declarations, error_text, implemented_traits};
-use octocode_contract_types::AstSearchQuerySymbols;
+use super::rows::{base_types, compact_declarations, error_text};
 use octocode_contract_types::ErrorCode;
+use octocode_contract_types::StructureSearchQuerySymbols;
 use octocode_engine::graph::GraphFactDeclaration;
 use octocode_engine::graph::{GraphFactCode, GraphFactDiagnostic};
 use octocode_runtime_base::response::result::ToolError;
@@ -15,9 +15,6 @@ pub(crate) struct OutlineFile {
     pub(crate) path: String,
     /// The declaration rows its `symbolKinds` and `symbolFilter.terms` filters can keep.
     pub(crate) rows: Vec<Value>,
-    /// The 1-based column each of `rows` was named at on its `line`
-    /// ([`compact_declarations`]).
-    pub(crate) name_columns: Vec<u32>,
     /// Declarations of a kind `symbolKinds` leaves out whose name equals a
     /// `symbolFilter.terms` entry: they keep that entry exact, and the answer says
     /// when they are all the entry names.
@@ -27,8 +24,8 @@ pub(crate) struct OutlineFile {
     pub(crate) source_descriptors: octocode_engine::text::analysis::SourceDescriptors,
 }
 
-/// One file's reduced rows: `(rows, their name columns, off-kind rows, notes)`.
-pub(super) type Reduced = (Vec<Value>, Vec<u32>, Vec<Value>, Vec<GraphFactDiagnostic>);
+/// One file's reduced rows: `(rows, off-kind rows, notes)`.
+pub(super) type Reduced = (Vec<Value>, Vec<Value>, Vec<GraphFactDiagnostic>);
 
 /// What one file contributes to a symbols query, reduced as soon as the file
 /// is parsed so a scan holds the answer, not the repository.
@@ -41,7 +38,7 @@ pub(super) type Reduced = (Vec<Value>, Vec<u32>, Vec<Value>, Vec<GraphFactDiagno
 /// parse counts where the file lists a matching declaration (the answer
 /// cites a partial inventory) or its syntax errors spell a queried name.
 fn reduce_file<'a>(
-    q: &AstSearchQuerySymbols,
+    q: &StructureSearchQuerySymbols,
     filter: Option<&NameFilter>,
     declarations: &[&GraphFactDeclaration],
     (edges, provenance): (impl Iterator<Item = (&'a str, &'a str, &'a str)>, bool),
@@ -49,20 +46,19 @@ fn reduce_file<'a>(
     spans: &[[u32; 2]],
     source: impl FnOnce() -> Option<String>,
 ) -> Reduced {
-    let (mut rows, columns) =
-        compact_declarations(declarations, &implemented_traits(edges), provenance);
+    let mut rows = compact_declarations(declarations, &base_types(edges), provenance);
+    // A depth bound counts a declaration's place in the whole file, before
+    // any filter drops its enclosing declaration.
+    if ast_search_query_symbols::max_depth(q).is_some() {
+        super::depth::stamp_depths(&mut rows);
+    }
     let mut off_kind = vec![];
-    // Each kept row keeps its name column beside it.
-    let mut columns = columns.into_iter();
-    let mut name_columns = Vec::new();
     rows.retain_mut(|row| {
-        let column = columns.next().unwrap_or_default();
         if filter.is_some_and(|filter| !names_match(filter, row)) {
             return false;
         }
         let kind = row["kind"].as_str().unwrap_or("");
         if ast_search_query_symbols::kinds(q).is_none_or(|kinds| kinds.iter().any(|k| k == kind)) {
-            name_columns.push(column);
             return true;
         }
         if filter.is_some_and(|filter| names_equal(filter, row)) {
@@ -89,13 +85,13 @@ fn reduce_file<'a>(
         })
         .cloned()
         .collect();
-    (rows, name_columns, off_kind, notes)
+    (rows, off_kind, notes)
 }
 
 /// The declarations facts of `source` at `path`, parsed with `parser`'s
 /// grammar (`None`: the file's own), owned by this outline request.
 pub(super) fn declarations(
-    source: &str,
+    source: &octocode_engine::text::analysis::AdmittedSource<'_>,
     path: &str,
     parser: Option<&str>,
 ) -> Option<std::sync::Arc<octocode_engine::graph::GraphFactsDocument>> {
@@ -117,7 +113,7 @@ pub(in crate::ast_search) static PARSED_FILES: std::sync::Mutex<Vec<String>> =
 /// A `testCode` scope keeps only the declarations on its side of the
 /// file at `path`.
 pub(super) fn reduce_document(
-    q: &AstSearchQuerySymbols,
+    q: &StructureSearchQuerySymbols,
     (filter, scoped): (
         Option<&NameFilter>,
         Option<(&octocode_tools_shared::test_code::Scoped, &std::path::Path)>,
@@ -132,7 +128,7 @@ pub(super) fn reduce_document(
         .iter()
         .filter(|d| scoped.is_none_or(|(scoped, path)| scoped.keeps(path, d.line)))
         .collect();
-    let (mut rows, name_columns, mut off_kind, notes) = reduce_file(
+    let (mut rows, mut off_kind, notes) = reduce_file(
         q,
         filter,
         &kept,
@@ -148,7 +144,7 @@ pub(super) fn reduce_document(
         source,
     );
     if !provenance {
-        return Ok((rows, name_columns, off_kind, notes));
+        return Ok((rows, off_kind, notes));
     }
     let declarations = facts
         .declarations
@@ -176,7 +172,7 @@ pub(super) fn reduce_document(
             declaration.id
         ])));
     }
-    Ok((rows, name_columns, off_kind, notes))
+    Ok((rows, off_kind, notes))
 }
 
 impl OutlineFile {
@@ -192,7 +188,6 @@ impl OutlineFile {
                     + self.path.len()
             })
             .sum::<usize>()
-            + self.name_columns.len() * std::mem::size_of::<u32>()
     }
 }
 
@@ -211,6 +206,8 @@ pub(crate) struct Outline {
     /// Entries the walk could not read, and how many for want of
     /// permission: absence below them is unproven.
     pub(super) walk_errors: (u32, u32),
+    /// The query's `extensions` no file was outlined by.
+    pub(super) unread_extensions: std::collections::BTreeSet<String>,
     /// What a `testCode` scope left out.
     pub(super) test_code_excluded: octocode_engine::types::TestCodeExcluded,
     /// The files a `testCode` scope's verdict needed and could not read.
@@ -220,7 +217,7 @@ pub(crate) struct Outline {
 /// One file's declarations; `Err` is a terminal row (size limit, no
 /// extractor) rather than a tool error.
 pub(super) fn outline_file(
-    q: &AstSearchQuerySymbols,
+    q: &StructureSearchQuerySymbols,
     (canonical, display_path): (&std::path::Path, &str),
     scoped: Option<&octocode_tools_shared::test_code::Scoped>,
     cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
@@ -238,19 +235,22 @@ pub(super) fn outline_file(
             name,
         )));
     };
-    // Parse the file as a match does: admitted by the one text rule, as a
-    // read shows it, so a declaration's lines, columns, ranges and digests
-    // count the shown text; its names are judged by their place there.
+    // Parse the file as a match does: admitted by the one text rule, so a
+    // declaration's lines, columns, ranges and digests count the source as
+    // written.
     let cancelled = || cancel.check().is_err();
     let mut maps = super::super::source::mapping_budget(cancel, &cancelled);
-    let (admitted, _) = super::super::source::admitted_for_match(canonical, &b, &mut maps)?;
+    let admitted = super::super::source::admitted(canonical, &b, &mut maps)?;
     let decoded = admitted.warning();
     let source = admitted.text();
     let source_path = canonical.to_string_lossy();
-    let parser = crate::ast_search::language::parser_override(
+    let selector = ast_search_query_symbols::language(q);
+    crate::ast_search::language::require_grammar(
         canonical,
-        ast_search_query_symbols::language(q).as_deref(),
-    );
+        super::walk_path(q),
+        selector.as_deref(),
+    )?;
+    let parser = crate::ast_search::language::parser_override(canonical, selector.as_deref());
     let unsupported = || {
         let mut row = json!({"status":"error","errorCode":ErrorCode::SymbolsUnsupported,"path":display_path,"error":"No native declaration extractor supports this source."});
         if let Some(read) = super::super::output::unsupported_read(&source_path) {
@@ -259,10 +259,11 @@ pub(super) fn outline_file(
         row
     };
     let document = match parser.as_deref() {
-        // An extension that selects no grammar outlines nothing: an empty
-        // outline would read as a file without declarations. A document
-        // format (Markdown, JSON, YAML, TOML) has no grammar to set: the
-        // localFetch outline reads it.
+        // A grammar with no declaration extractor outlines nothing: an empty
+        // outline would read as a file without declarations (a name that
+        // selects no grammar asked for `parser` above). A document format
+        // (Markdown, JSON, YAML, TOML) has no grammar to set: the localFetch
+        // outline reads it.
         None if !crate::ast_search::language::registered(canonical).is_some_and(|entry| {
             entry.admits(octocode_engine::text::analysis::AnalysisOperation::Declarations)
         }) =>
@@ -281,7 +282,7 @@ pub(super) fn outline_file(
         }
         // The cache keys the parser extension used, so every override reuses
         // its own parse.
-        parser => declarations(source, &source_path, parser),
+        parser => declarations(&admitted, &source_path, parser),
     };
     let path = canonical.to_string_lossy().into_owned();
     let Some(document) = document else {
@@ -307,7 +308,7 @@ pub(super) fn outline_file(
         .bind(&admitted, &mut maps)
         .map_err(ToolError::source)?;
     let mut evidence = super::super::evidence::FileEvidence::new(&bound, &mut maps, cancel);
-    let (rows, name_columns, off_kind, notes) = reduce_document(
+    let (rows, off_kind, notes) = reduce_document(
         q,
         (
             ast_search_query_symbols::name_filter(q).as_ref(),
@@ -321,13 +322,13 @@ pub(super) fn outline_file(
     let files = vec![OutlineFile {
         path,
         rows,
-        name_columns,
         off_kind,
         notes,
         source_descriptors,
     }];
     let skipped = 0;
     Ok(Ok(Outline {
+        unread_extensions: Default::default(),
         files,
         scanned: 1,
         truncated: false,
@@ -357,12 +358,6 @@ fn no_extractor(canonical: &std::path::Path, display_path: &str, kind: &str) -> 
         "path": display_path,
         "error": format!("No declaration extractor supports {kind} files."),
     });
-    octocode_runtime_base::response::result::add_hints(
-        &mut row,
-        [format!(
-            "symbols does not outline {kind} files; the related[] localFetch request outlines this one, or search it with localSearch."
-        )],
-    );
     if let Some(read) = super::super::output::unsupported_read(&path) {
         row["calls"]["read"] = read;
     }

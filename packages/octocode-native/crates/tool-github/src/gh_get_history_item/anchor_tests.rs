@@ -2,12 +2,12 @@
 //! reads (`number`, `headCommitSha`/`baseCommitSha`/`mergeCommitSha`, `commitSha`,
 //! changed files as path+stat, patch lines numbered on their own side).
 use super::{HistoryItemRequest, execute};
+use crate::gh_shared::test_support::{fixture_context, mock_provider};
 use octocode_github::RetryPolicy;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::security::scan::Passthrough;
 use octocode_runtime_base::test_support::{checks, published};
 use octocode_test_support::mock_http::mount_json;
-use octocode_tools_shared::gh_shared::test_support::{fixture_context, mock_provider};
 use serde_json::{Value, json};
 use std::time::Duration;
 use wiremock::matchers::{method, path};
@@ -15,14 +15,22 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 mod batches;
 mod bots;
+mod branch_walk;
 mod commit;
 mod commit_match;
 mod compare;
 mod discussion_match;
+mod fit;
+mod huge;
+mod hunks;
 mod issue;
+mod one_exit;
+mod pr_commits;
 mod pull_request;
 mod redaction;
 mod renamed;
+mod reply_keys;
+mod shown;
 
 const BASE: &str = "1111111111111111111111111111111111111111";
 const HEAD: &str = "2222222222222222222222222222222222222222";
@@ -57,6 +65,28 @@ async fn read_with_budget(server: &MockServer, row: Value, page_chars: Option<us
         );
     }
     data
+}
+
+/// A read of `row` with `stats` among its sections. The generated query
+/// admits `stats` on a pull request only, so the row parses without it and
+/// the request then reads it: the read a contract admitting `stats` on a
+/// commit or comparison parses. Continuations are read with [`read`]: none
+/// carries `stats`.
+async fn read_with_stats(server: &MockServer, mut row: Value) -> Value {
+    if let Some(sections) = row.get_mut("sections").and_then(Value::as_array_mut) {
+        sections.retain(|section| section != "stats");
+        if sections.is_empty() {
+            row.as_object_mut().map(|fields| fields.remove("sections"));
+        }
+    }
+    let provider = mock_provider(server, RetryPolicy::default());
+    let context = fixture_context(Duration::from_secs(10), 4 << 20);
+    let mut request = HistoryItemRequest::from_row(row).expect("valid row");
+    request.sections = request.sections.with(super::sections::Section::Stats);
+    execute(&provider, &request, &context, &Passthrough)
+        .await
+        .expect("history item")
+        .data
 }
 
 fn changed_file(name: &str) -> Value {

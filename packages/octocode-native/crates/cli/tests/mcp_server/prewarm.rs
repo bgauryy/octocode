@@ -77,13 +77,8 @@ fn marker_server(
 }
 
 /// One localSearch over `root`, answered as its evidence JSON.
-fn search(
-    server: &mut Server,
-    root: &std::path::Path,
-    query: serde_json::Value,
-) -> serde_json::Value {
-    let mut query = query;
-    query["path"] = json!(root.to_string_lossy());
+fn search(server: &mut Server, root: &std::path::Path, pattern: &str) -> serde_json::Value {
+    let query = json!({"rgCommand": format!("rg -i {pattern} '{}'", root.display())});
     let found = server.request(
         "tools/call",
         json!({"name": "localSearch", "arguments": {"queries": [query]}}),
@@ -105,10 +100,10 @@ fn started(marker: &std::path::Path) {
     }
 }
 
-/// Whether the marker appears within `wait`: a negative check, where any
+/// Whether the marker appears within a second: a negative check, where any
 /// window can only miss a late start, never fail on a slow one.
-fn started_within(marker: &std::path::Path, wait: Duration) -> bool {
-    let deadline = std::time::Instant::now() + wait;
+fn starts_soon(marker: &std::path::Path) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
     while !marker.exists() && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -116,45 +111,52 @@ fn started_within(marker: &std::path::Path, wait: Duration) -> bool {
 }
 
 fn serves_lsp_lead(evidence: &serde_json::Value) -> bool {
-    evidence["results"][0]["data"]["related"]
+    evidence["data"]["related"]
         .as_array()
         .into_iter()
         .flatten()
         .any(|call| call["tool"] == "lspSearch")
 }
 
-/// Targeted prewarm warms the language of the file a search hit names, as an
-/// editor starts a server when a file of its language opens: the TypeScript
-/// server starts before any lspSearch call, even with no lspSearch lead in the
-/// response, and the Python server, which no row names, does not. A later hit
-/// in the Python file starts its server: both are configured.
+/// One lspSearch call over stdio: a path that does not exist answers at once.
+fn lsp_search(server: &mut Server, root: &std::path::Path) {
+    let missing = root.join("missing.ts");
+    let answered = server.request(
+        "tools/call",
+        json!({"name": "lspSearch", "arguments": {"queries": [
+            {"path": missing.to_string_lossy(), "operation": "documentSymbols"}
+        ]}}),
+    );
+    assert!(answered["result"].is_object(), "{answered}");
+}
+
+/// Targeted prewarm waits for the session's first lspSearch call: a session
+/// that only searches starts no language server (each start indexes a whole
+/// project). From that call on it warms the language of the file a search hit
+/// names, as an editor starts a server when a file of its language opens:
+/// the TypeScript server starts, even with no lspSearch lead in the response,
+/// and the Python server, which no row names, does not. A later hit in the
+/// Python file starts its server: both are configured.
 #[test]
-fn a_search_hit_starts_its_files_language_server_and_no_other() {
-    let (mut server, markers, root, _workspace) = marker_server("targeted", 4);
-    let evidence = search(
-        &mut server,
-        &root,
-        json_fixture(r#"{"matchString": ["target"]}"#),
-    );
-    assert_eq!(
-        evidence["results"][0]["data"]["files"][0]["path"], "a.ts",
-        "{evidence}"
-    );
+fn a_search_hit_starts_its_files_language_server_once_the_session_used_lsp_search() {
+    let (mut server, markers, root, _workspace) = marker_server("targeted", 0);
+    let evidence = search(&mut server, &root, "target");
+    assert_eq!(evidence["data"]["files"][0]["path"], "a.ts", "{evidence}");
     assert!(!serves_lsp_lead(&evidence), "{evidence}");
+    assert!(
+        !starts_soon(&markers.ts),
+        "a search-only session starts no server"
+    );
+    lsp_search(&mut server, &root);
+    let evidence = search(&mut server, &root, "target");
+    assert_eq!(evidence["data"]["files"][0]["path"], "a.ts", "{evidence}");
     started(&markers.ts);
     assert!(
-        !started_within(&markers.py, Duration::from_secs(3)),
+        !starts_soon(&markers.py),
         "no row names a Python file, so its server stays down"
     );
-    let evidence = search(
-        &mut server,
-        &root,
-        json_fixture(r#"{"matchString": ["other"]}"#),
-    );
-    assert_eq!(
-        evidence["results"][0]["data"]["files"][0]["path"], "b.py",
-        "{evidence}"
-    );
+    let evidence = search(&mut server, &root, "other");
+    assert_eq!(evidence["data"]["files"][0]["path"], "b.py", "{evidence}");
     started(&markers.py);
     assert!(server.finish().success());
 }
@@ -163,26 +165,16 @@ fn a_search_hit_starts_its_files_language_server_and_no_other() {
 #[test]
 fn prewarm_off_starts_no_language_server_for_a_search_hit() {
     let (mut server, markers, root, _workspace) = marker_server("off", 0);
-    let evidence = search(
-        &mut server,
-        &root,
-        json_fixture(r#"{"matchString": ["target"]}"#),
-    );
-    assert_eq!(
-        evidence["results"][0]["data"]["files"][0]["path"], "a.ts",
-        "{evidence}"
-    );
-    assert!(
-        !started_within(&markers.ts, Duration::from_secs(3)),
-        "prewarm off starts no server"
-    );
+    let evidence = search(&mut server, &root, "target");
+    assert_eq!(evidence["data"]["files"][0]["path"], "a.ts", "{evidence}");
+    assert!(!starts_soon(&markers.ts), "prewarm off starts no server");
     assert!(server.finish().success());
 }
 
 /// `lsp.prewarm` all starts the workspace's language server in the background
-/// after `initialize`, before any call names a file. `targeted` waits for a
-/// result that names a file or offers an lspSearch call: a session that never
-/// reads source starts no whole-project index. `off` starts none.
+/// after `initialize`, before any call names a file. `targeted` waits for the
+/// session's first lspSearch call: a session that never asks starts no
+/// whole-project index. `off` starts none.
 #[test]
 fn only_prewarm_all_starts_the_workspace_language_server_at_initialize() {
     use std::os::unix::fs::PermissionsExt;
@@ -226,12 +218,13 @@ fn only_prewarm_all_starts_the_workspace_language_server_at_initialize() {
         server.send(&json_fixture(
             r#"{"jsonrpc": "2.0", "method": "notifications/initialized"}"#,
         ));
-        let deadline = std::time::Instant::now() + Duration::from_secs(if starts { 30 } else { 3 });
-        while !marker.exists() && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert_eq!(marker.exists(), starts, "{prewarm}");
+        // The server has read `initialized` once it answers what follows it.
         assert_eq!(server.request("ping", json!({}))["result"], json!({}));
+        if starts {
+            started(&marker);
+        } else {
+            assert!(!starts_soon(&marker), "{prewarm}");
+        }
         assert!(server.finish().success(), "{prewarm}");
     }
 }

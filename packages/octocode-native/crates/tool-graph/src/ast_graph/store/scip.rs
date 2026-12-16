@@ -12,9 +12,9 @@ mod reader;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use crate::ast_graph::hashing::FastMap as HashMap;
 use reader::PositionEncoding;
 pub(crate) use reader::ScipError;
-use std::collections::HashMap;
 
 /// `SymbolRole.Definition`.
 const ROLE_DEFINITION: u32 = 1;
@@ -113,8 +113,8 @@ impl ScipIndex {
     /// definitions are occurrences whose roles hold the definition bit.
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, ScipError> {
         let mut symbols = Vec::<ScipSymbol>::new();
-        let mut ids = HashMap::<&str, u32>::new();
-        let mut documents = HashMap::<String, Document>::new();
+        let mut ids = HashMap::<&str, u32>::default();
+        let mut documents = HashMap::<String, Document>::default();
         for raw in reader::documents(bytes)? {
             let mut occurrences = Vec::with_capacity(raw.occurrences.len());
             for occurrence in raw.occurrences {

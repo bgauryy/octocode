@@ -36,6 +36,9 @@ type RunResult = Result<Result<ToolOutcome, RuntimeError>, ExecutionError>;
 pub(super) struct OutputSettings {
     pub(super) redact_emails: bool,
     pub(super) redact_uuid: bool,
+    /// The automatic page of one query; once the call runs, the call's own
+    /// automatic page: one per query it answers
+    /// ([`octocode_runtime_base::response::page_model::automatic_page`]).
     pub(super) auto_page_chars: usize,
 }
 
@@ -112,6 +115,12 @@ impl ChannelRun {
 
     pub(super) fn run(mut self, context: &ExecutionContext) -> RunResult {
         let id = self.id;
+        // Each query the call answers, admitted or rejected, brings its own
+        // automatic page; a saved page reads at the length its cursor names.
+        self.output.auto_page_chars = octocode_runtime_base::response::page_model::automatic_page(
+            self.output.auto_page_chars,
+            self.queries.len() + self.rejected_rows.len(),
+        );
         // Both branches answer through here, once the response is final:
         // its calls were routed, published and validated with their `kind`,
         // which a served call no longer states.
@@ -179,7 +188,7 @@ impl ChannelRun {
             is_available: &available,
         };
         match self.run_rows(rejected, &scope, context)? {
-            Rows::Answered(result) => contract(Ok(result)),
+            Rows::Answered(result) => contract(Ok(*result)),
             Rows::Changed => Ok(Err(source_changed())),
         }
     }
@@ -231,6 +240,7 @@ impl ChannelRun {
             rejected_at,
             mut failure,
             continues_page,
+            fills,
         } = self.shape_rows(rejected, context)?;
         // Original repair notes belong to the response being reproduced;
         // notes about this cursor call are added outside its page plan.
@@ -249,10 +259,10 @@ impl ChannelRun {
         if let Err(error) =
             structured.edit(|structured| self.publish(structured, scope, &mut pending))
         {
-            return Ok(Rows::Answered(Err(error)));
+            return Ok(Rows::Answered(Box::new(Err(error))));
         }
         if let Err(error) = stage::settle(self.id, &mut structured, &response_query, &mut failure) {
-            return Ok(Rows::Answered(Err(error)));
+            return Ok(Rows::Answered(Box::new(Err(error))));
         }
         drop(noting);
         if self.pinned.is_none() {
@@ -260,9 +270,20 @@ impl ChannelRun {
         }
         let call_notes = said.take();
         structured.edit(|output| crate::runtime::row_indices::inherit(output, &self.origin));
-        let fits_page = match self.hoist_walks(&mut structured, &mut pending, continues_page) {
+        let queries = response_query["queries"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        // The page the reply fills: the call's automatic page, or the
+        // bounded page a reply bounded by its own requests fills whole.
+        let page = self.reply_page(&structured, queries, fills);
+        let fits_page = match self.hoist_walks(
+            &mut structured,
+            &mut pending,
+            (continues_page, page),
+            queries,
+        ) {
             Ok(fits_page) => fits_page,
-            Err(error) => return Ok(Rows::Answered(Err(error))),
+            Err(error) => return Ok(Rows::Answered(Box::new(Err(error)))),
         };
         if let Some(cursor) = &self.pinned
             && octocode_runtime_base::response::pager::content_snapshot(
@@ -278,10 +299,7 @@ impl ChannelRun {
             failure,
         };
         let mut rejected_rows = Vec::new();
-        if !rejected_at.is_empty()
-            && !fits_page
-            && self.options.pages(&structured, self.output.auto_page_chars)
-        {
+        if !rejected_at.is_empty() && !fits_page && self.options.pages(&structured, page) {
             rejected_rows = structured.edit(|structured| {
                 crate::runtime::row_indices::split_rejected(structured, &rejected_at)
             });
@@ -293,7 +311,7 @@ impl ChannelRun {
                 paging,
             },
             seed,
-        ) = self.respond_settled(&settled, structured, fits_page, context)?;
+        ) = self.respond_settled(&settled, structured, (fits_page, page), context)?;
         if let Ok(outcome) = &mut finished {
             if let Some(seed) = seed {
                 self.remember_page(outcome, &mut next, seed, !pending.is_empty(), context)?;
@@ -318,9 +336,7 @@ impl ChannelRun {
                     octocode_runtime_base::response::pager::unflag_fitting(
                         output,
                         self.id,
-                        self.options
-                            .response_chars
-                            .unwrap_or(self.output.auto_page_chars),
+                        self.options.response_chars.unwrap_or(page),
                         paging,
                     );
                 });
@@ -337,7 +353,7 @@ impl ChannelRun {
             }
             self.note_cursor_call(outcome);
         }
-        Ok(Rows::Answered(finished))
+        Ok(Rows::Answered(Box::new(finished)))
     }
 
     /// The notes of a cursor call ride its page outside the plan and the
@@ -361,18 +377,20 @@ impl ChannelRun {
 
     /// Respond over a settled envelope; the stage keeps a copy of it (the
     /// replay seed) only when the response windows. `fits_page`: the
-    /// envelope was measured as it is and fits one page.
+    /// envelope was measured as it is and fits one `page`, the page the
+    /// reply fills when the caller sized none ([`Self::reply_page`]).
     fn respond_settled(
         &self,
         settled: &Settled<'_>,
         structured: Sanitized,
-        fits_page: bool,
+        (fits_page, page): (bool, usize),
         context: &ExecutionContext,
     ) -> Result<(stage::Staged, Option<PageReplay>), ExecutionError> {
         let pages = octocode_runtime_base::response::pager::SavedPages::default();
         let mut kept = None;
         let mut stage = stage::StageInput {
             failure: settled.failure,
+            auto_page_chars: page,
             ..self.stage(structured, true)
         };
         stage.options.fits_page = fits_page;
@@ -423,7 +441,7 @@ impl ChannelRun {
                 cursor,
                 seed,
                 octocode_runtime_base::execution::cancel::deadline_of(context),
-            )
+            )?
         } else {
             (Arc::new(seed), false)
         };
@@ -466,7 +484,8 @@ impl ChannelRun {
         warning: String,
         context: &ExecutionContext,
     ) -> Result<ToolOutcome, ExecutionError> {
-        let mut tail: Option<ToolOutcome> = None;
+        let mut first_page: Option<ToolOutcome> = None;
+        let mut fragments = Vec::new();
         let mut offset = opened.offset;
         let onward = loop {
             let mut stage = self.stage(Sanitized::scrubbed(Value::Null), true);
@@ -495,39 +514,198 @@ impl ChannelRun {
                         .cloned()
                 })
                 .flatten();
-            tail = Some(match tail.take() {
-                None => page,
-                Some(mut whole) => {
-                    let rows = page.structured_content["results"].clone();
-                    whole.structured_content.edit(|output| {
-                        if let Some(Value::Array(held)) = output.get_mut("results")
-                            && let Value::Array(more_rows) = rows
-                        {
-                            held.extend(more_rows);
-                        }
-                    });
-                    whole
-                }
-            });
+            if let Some(rows) = page.structured_content["results"].as_array() {
+                fragments.extend(rows.iter().cloned());
+            }
+            if first_page.is_none() {
+                first_page = Some(page);
+            }
             if !more {
                 break onward;
             }
             offset += 1;
         };
-        let mut whole = tail.ok_or(ExecutionError::WorkerFailed)?;
-        whole.structured_content.edit(|output| {
-            if let Some(map) = output.as_object_mut() {
-                map.shift_remove(continuations::RESPONSE_NEXT);
-                map.shift_remove(continuations::RESPONSE_EXPIRES_AT);
-                map.shift_remove(continuations::RESPONSE_REPLAYED);
-            }
-            if let Some(next) = onward {
-                output[continuations::RESPONSE_NEXT] = next;
-            }
-            push_warning(output, &warning);
-        });
+        let mut whole = first_page.ok_or(ExecutionError::WorkerFailed)?;
+        let unsplit_rows = saved
+            .structured
+            .get("results")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        let rejoined = rejoin_tail_rows(fragments, unsplit_rows);
+        let keep_oversized = saved.structured.get("oversized").is_some();
+        whole
+            .structured_content
+            .edit(|output| {
+                if let Some(map) = output.as_object_mut() {
+                    map.insert("results".to_owned(), Value::Array(rejoined));
+                    map.shift_remove(continuations::RESPONSE_NEXT);
+                    map.shift_remove(continuations::RESPONSE_EXPIRES_AT);
+                    map.shift_remove(continuations::RESPONSE_REPLAYED);
+                    if !keep_oversized {
+                        map.shift_remove("oversized");
+                    }
+                }
+                if let Some(next) = onward {
+                    output[continuations::RESPONSE_NEXT] = next;
+                }
+                push_warning(output, &warning);
+                contracts::validate_output_in_place(self.id.as_str(), output)
+            })
+            .map_err(|_| ExecutionError::WorkerFailed)?;
+        whole.all_failed = stage::response_all_failed(&whole.structured_content);
         Ok(whole)
     }
+}
+
+fn unescape_pointer_segment(segment: &str) -> String {
+    segment.replace("~1", "/").replace("~0", "~")
+}
+
+fn pointer_steps(pointer: &str) -> Vec<String> {
+    if pointer.is_empty() || pointer == "/" {
+        return Vec::new();
+    }
+    pointer
+        .trim_start_matches('/')
+        .split('/')
+        .map(unescape_pointer_segment)
+        .collect()
+}
+
+fn continued_steps_of(marker: &Value) -> Option<Vec<String>> {
+    let continues = marker.get("continues")?;
+    let array = continues.get("array")?.as_str()?;
+    let index = continues.get("index")?.as_u64()?;
+    let mut steps = pointer_steps(array);
+    steps.push(index.to_string());
+    Some(steps)
+}
+
+fn merge_row_fragment(
+    joined: &mut Value,
+    part: Value,
+    unsplit: Option<&Value>,
+    continued_steps: Option<&[String]>,
+    text_steps: Option<&[String]>,
+) {
+    match (joined, part) {
+        (Value::Object(joined), Value::Object(part)) => {
+            for (key, value) in part {
+                let next_cont = continued_steps.and_then(|steps| {
+                    steps
+                        .split_first()
+                        .filter(|(head, _)| **head == key)
+                        .map(|(_, rest)| rest)
+                });
+                let next_text = text_steps.and_then(|steps| {
+                    steps
+                        .split_first()
+                        .filter(|(head, _)| **head == key)
+                        .map(|(_, rest)| rest)
+                });
+                let next_unsplit = unsplit.and_then(|u| u.get(&key));
+                match joined.get_mut(&key) {
+                    Some(slot) => {
+                        merge_row_fragment(slot, value, next_unsplit, next_cont, next_text);
+                    }
+                    None => {
+                        joined.insert(key, value);
+                    }
+                }
+            }
+        }
+        (Value::Array(joined), Value::Array(part)) => {
+            let mut items = part.into_iter();
+            if let Some((idx_str, rest_cont)) = continued_steps.and_then(<[String]>::split_first) {
+                let rest_text = text_steps.and_then(|steps| steps.split_first().map(|(_, r)| r));
+                let unsplit_elem = idx_str
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|idx| unsplit?.as_array()?.get(idx));
+                if let (Some(last), Some(first)) = (joined.last_mut(), items.next()) {
+                    merge_row_fragment(
+                        last,
+                        first,
+                        unsplit_elem,
+                        (!rest_cont.is_empty()).then_some(rest_cont),
+                        rest_text,
+                    );
+                }
+                joined.extend(items);
+            } else {
+                let part_vec: Vec<Value> = items.collect();
+                let repeated_context = !part_vec.is_empty()
+                    && *joined == part_vec
+                    && unsplit
+                        .and_then(Value::as_array)
+                        .is_some_and(|whole| whole == joined);
+                if !repeated_context {
+                    joined.extend(part_vec);
+                }
+            }
+        }
+        (Value::String(joined), Value::String(part)) => {
+            if text_steps.is_some_and(<[String]>::is_empty) {
+                joined.push_str(&part);
+            } else if joined.is_empty() && !part.is_empty() {
+                *joined = part;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Rejoin consecutive `rowPart` fragments from a saved response's tail into
+/// valid unsplit rows with unique `index` and no leftover `rowPart` markers.
+fn rejoin_tail_rows(fragments: Vec<Value>, unsplit_rows: &[Value]) -> Vec<Value> {
+    let mut rows = Vec::new();
+    let mut iter = fragments.into_iter().peekable();
+    while let Some(mut first) = iter.next() {
+        let index = first.get("index").and_then(Value::as_u64);
+        let first_marker = first
+            .as_object_mut()
+            .and_then(|map| map.shift_remove("rowPart"));
+        let Some(first_marker) = first_marker else {
+            rows.push(first);
+            continue;
+        };
+        let unsplit = index.and_then(|idx| {
+            unsplit_rows
+                .iter()
+                .find(|row| row["index"].as_u64() == Some(idx))
+        });
+        let starts_at_first_part = first_marker.get("part").and_then(Value::as_u64) == Some(1);
+        while let Some(next_frag) =
+            iter.next_if(|candidate| index.is_some() && candidate["index"].as_u64() == index)
+        {
+            if starts_at_first_part && unsplit.is_some() {
+                continue;
+            }
+            let mut next_frag = next_frag;
+            let marker = next_frag
+                .as_object_mut()
+                .and_then(|map| map.shift_remove("rowPart"));
+            let cont_steps = marker.as_ref().and_then(continued_steps_of);
+            let text_steps = marker
+                .as_ref()
+                .and_then(|m| m.get("text"))
+                .and_then(Value::as_str)
+                .map(pointer_steps);
+            merge_row_fragment(
+                &mut first,
+                next_frag,
+                unsplit,
+                cont_steps.as_deref(),
+                text_steps.as_deref(),
+            );
+        }
+        if starts_at_first_part && let Some(whole) = unsplit {
+            rows.push(whole.clone());
+        } else {
+            rows.push(first);
+        }
+    }
+    rows
 }
 
 fn push_warning(structured: &mut Value, warning: &str) {
@@ -544,7 +722,7 @@ fn push_warning(structured: &mut Value, warning: &str) {
 /// What executing the rows answered: the call's outcome, or, for a
 /// [`ChannelRun::pinned`] page, that its sources no longer reproduce it.
 enum Rows {
-    Answered(Result<ToolOutcome, contracts::ContractValidationError>),
+    Answered(Box<Result<ToolOutcome, contracts::ContractValidationError>>),
     Changed,
 }
 

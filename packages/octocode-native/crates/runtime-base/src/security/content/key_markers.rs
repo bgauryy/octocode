@@ -299,6 +299,18 @@ pub(super) fn may_hold_key_marker(content: &str) -> bool {
         .any(|marker| marker.find(content.as_bytes()).is_some())
 }
 
+/// Whether `content` can hold any private-key block edge (`BEGIN` or `END`,
+/// PEM/RFC 4716/OpenVPN or PuTTY `Private-Lines:`/`Private-MAC:`). Every path
+/// through [`line_markers`] that sets `begins` or `ends` requires one of these
+/// four substrings, so texts lacking all four skip per-line marker scanning.
+pub(super) fn may_hold_any_key_edge(content: &str) -> bool {
+    static EDGES: LazyLock<[Finder<'static>; 4]> = LazyLock::new(|| {
+        ["PRIVATE", "SECRET", "Static", "Private-"].map(|marker| Finder::new(marker.as_bytes()))
+    });
+    let bytes = content.as_bytes();
+    EDGES.iter().any(|finder| finder.find(bytes).is_some())
+}
+
 /// Quoting and punctuation a key's line can carry on either side of its text.
 pub(super) fn is_decoration(byte: u8) -> bool {
     byte.is_ascii_whitespace()

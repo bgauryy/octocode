@@ -353,3 +353,137 @@ async fn a_github_url_reads_as_the_repository_operation_in_a_mixed_batch() {
     assert!(rows[2].to_string().contains("full 40 or 64"), "{rows:?}");
     runtime.close().await;
 }
+
+/// A public repository's Scorecard through the real transport: deps.dev is
+/// asked once, at the project key GitHub's own spelling percent-encodes, and
+/// every check it publishes is on the details row; the summary keeps those
+/// that failed (scored 0 to 9, under Scorecard's best), an inconclusive one
+/// (-1) staying the details view's. A private repository is never named to
+/// deps.dev.
+#[tokio::test]
+async fn a_public_repository_s_scorecard_is_deps_dev_s_record_through_the_transport() {
+    let server = MockServer::builder().start().await;
+    let public = |full_name: &str, visibility: &str| {
+        let mut repo = repository(full_name);
+        repo["private"] = json!(visibility != "public");
+        repo["visibility"] = json!(visibility);
+        repo
+    };
+    mount(
+        &server,
+        "/api/v3/repos/o/r",
+        ResponseTemplate::new(200).set_body_json(public("Owner/R.js", "public")),
+    )
+    .await;
+    mount(
+        &server,
+        "/api/v3/repos/o/hidden",
+        ResponseTemplate::new(200).set_body_json(public("o/hidden", "private")),
+    )
+    .await;
+    for name in ["r", "hidden"] {
+        mount_no_advisories(
+            &server,
+            &format!("/api/v3/repos/o/{name}/security-advisories"),
+        )
+        .await;
+    }
+    let checks = [("Maintained", 10), ("Code-Review", 2), ("Packaging", -1)];
+    let scorecard = json!({
+        "date": "2026-08-24T00:00:00Z",
+        "repository": {"name": "github.com/Owner/R.js", "commit": "3fce3b5bb0236da2df6d99672afb8a719642eca7"},
+        "scorecard": {"version": "v5.5.1", "commit": "d1fab88f54636ff366076edfc5c239f97b3c8e66"},
+        "checks": checks.iter().map(|(name, score)| json!({
+            "name": name, "score": score, "reason": format!("why {name}"),
+            "documentation": {"shortDescription": "s", "url": format!("https://docs.example/{name}")},
+            "details": [],
+        })).collect::<Vec<_>>(),
+        "overallScore": 4.7,
+        "metadata": [],
+    });
+    let project = "/v3/projects/github.com%2FOwner%2FR.js";
+    Mock::given(method("GET"))
+        .and(path(project))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"scorecard": scorecard})))
+        .mount(&server)
+        .await;
+    let workspace = Workspace::new();
+    let runtime = workspace.runtime_with(
+        &[
+            ("GITHUB_API_URL", format!("{}/api/v3", server.uri())),
+            ("OCTOCODE_ENABLE_SECURITY", "true".into()),
+        ],
+        octocode_runtime_base::execution::RuntimeLimits {
+            deps_dev_api: octocode_test_support::kept::<str>(format!("{}/v3", server.uri())),
+            ..crate::support::FIXTURE_LIMITS
+        },
+    );
+    let row = |repo: &str, view: &str| json!({"operation": "repository", "owner": "o", "repo": repo, "view": view});
+    let details = row_data(
+        &call(&runtime, "securityCheck", row("r", "details"))
+            .await
+            .expect("details"),
+    )
+    .clone();
+    let summary = row_data(
+        &call(&runtime, "securityCheck", row("r", "summary"))
+            .await
+            .expect("summary"),
+    )
+    .clone();
+    let hidden = row_data(
+        &call(&runtime, "securityCheck", row("hidden", "summary"))
+            .await
+            .expect("hidden"),
+    )
+    .clone();
+    runtime.close().await;
+    let asked = server
+        .received_requests()
+        .await
+        .expect("requests")
+        .iter()
+        .filter(|request| request.url.path().starts_with("/v3/"))
+        .map(|request| request.url.path().to_owned())
+        .collect::<Vec<_>>();
+    // One read for the public repository: the second row that scores it reuses
+    // the answer inside the disclosed reuse window. Never one for the private
+    // repository.
+    assert!(asked.iter().all(|asked| asked == project), "{asked:?}");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let card = &details["scorecard"];
+    assert_eq!(card["score"], scorecard["overallScore"], "{details}");
+    assert_eq!(
+        card["commitSha"], scorecard["repository"]["commit"],
+        "{details}"
+    );
+    // Each check keyed by its Scorecard name.
+    let listed = |card: &Value| {
+        card["checks"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        listed(card),
+        checks.map(|(name, _)| name.to_owned()),
+        "{details}"
+    );
+    let under_best = checks
+        .iter()
+        .filter(|(_, score)| (0..10).contains(score))
+        .map(|(name, _)| (*name).to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(listed(&summary["scorecard"]), under_best, "{summary}");
+    assert!(hidden.get("scorecard").is_none(), "{hidden}");
+    assert!(
+        hidden["sources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|entry| entry["source"] == "depsDev" && entry["status"] == "notCovered"),
+        "{hidden}"
+    );
+}

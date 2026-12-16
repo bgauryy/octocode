@@ -35,7 +35,13 @@ async fn a_refs_page_of_a_renamed_repository_warns_and_leads_canonically() {
         json!([{"ref":"refs/tags/v1","object":{"sha":SHA}}]),
     )
     .await;
-    mount_json(&server, "/api/v3/repos/a/b/branches", 200, json!([])).await;
+    mount_json(
+        &server,
+        "/api/v3/repos/a/b/git/matching-refs/heads",
+        200,
+        json!([]),
+    )
+    .await;
     let out = list(
         &server,
         json_fixture(r#"{"owner": "a", "repo": "b", "operation": "refs"}"#),
@@ -44,7 +50,7 @@ async fn a_refs_page_of_a_renamed_repository_warns_and_leads_canonically() {
     .expect("refs");
     assert_eq!(
         out.data["warnings"],
-        json!([octocode_tools_shared::gh_shared::renamed_warning(
+        json!([crate::gh_shared::renamed_warning(
             "a",
             "b",
             &("c".into(), "d".into())
@@ -89,7 +95,8 @@ async fn renamed_server(route: &str, status: u16, body: Value) -> MockServer {
 }
 
 /// `operation:"languages"` on a renamed repository carries the
-/// rename warning, as its tree and refs rows do.
+/// rename warning and names the repository as it is now, as its tree and
+/// refs rows do (rated 2026-12-04: the row named the old owner).
 #[tokio::test]
 async fn languages_of_a_renamed_repository_warn_of_the_rename() {
     let server = renamed_server("languages", 200, json_fixture(r#"{"Rust": 10}"#)).await;
@@ -106,8 +113,14 @@ async fn languages_of_a_renamed_repository_warn_of_the_rename() {
         out.data
     );
     assert_eq!(
+        (out.data["owner"].as_str(), out.data["repo"].as_str()),
+        (Some("c"), Some("d")),
+        "{}",
+        out.data
+    );
+    assert_eq!(
         out.data["warnings"],
-        json!([octocode_tools_shared::gh_shared::renamed_warning(
+        json!([crate::gh_shared::renamed_warning(
             "a",
             "b",
             &("c".into(), "d".into())
@@ -143,6 +156,7 @@ async fn a_missing_ref_of_a_renamed_repository_names_it_canonically() {
         Ok(&context),
         home.path(),
         None,
+        None,
     )
     .await
     .expect_err("missing ref");
@@ -174,8 +188,7 @@ async fn a_rename_every_row_shares_is_stated_once_for_the_call() {
         octocode_runtime_base::id::ToolId::GhStructure,
         rows,
     );
-    let warning =
-        octocode_tools_shared::gh_shared::renamed_warning("a", "b", &("c".into(), "d".into()));
+    let warning = crate::gh_shared::renamed_warning("a", "b", &("c".into(), "d".into()));
     assert_eq!(response["warnings"], json!([warning]), "{response}");
     let rows = response["results"].as_array().expect("rows");
     assert_eq!(rows.len(), 3, "{response}");
@@ -195,7 +208,7 @@ async fn a_rename_every_row_shares_is_stated_once_for_the_call() {
 #[tokio::test]
 async fn a_listing_of_a_renamed_repository_keeps_canonical_identity() {
     let server = MockServer::builder().start().await;
-    octocode_tools_shared::gh_shared::test_support::mount_renamed(&server).await;
+    crate::gh_shared::test_support::mount_renamed(&server).await;
     Mock::given(method("GET"))
         .and(path("/api/v3/repositories/1/commits/HEAD"))
         .respond_with(ResponseTemplate::new(200).set_body_string(SHA))
@@ -221,13 +234,15 @@ async fn a_listing_of_a_renamed_repository_keeps_canonical_identity() {
         (Some("c"), Some("d")),
         "{data}"
     );
+    // The rename leads; the walk (this mock answers no recursive tree) then
+    // says its one folder's count is unknown.
     assert_eq!(
-        data["warnings"],
-        json!([octocode_tools_shared::gh_shared::renamed_warning(
+        data["warnings"][0],
+        json!(crate::gh_shared::renamed_warning(
             "a",
             "b",
             &("c".into(), "d".into())
-        )]),
+        )),
         "{data}"
     );
     assert!(data.get("related").is_none(), "{data}");

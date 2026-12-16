@@ -28,12 +28,15 @@ impl PathPolicy {
         reject_nul(input)?;
         let absolute = self.expand_and_resolve(input);
         if absolute.exists() {
-            return self.validate_resolved(
-                input,
-                &absolute,
-                std::fs::canonicalize(&absolute).map_err(|error| self.io_error(error, input))?,
-                access,
-            );
+            return self
+                .validate_resolved(
+                    input,
+                    &absolute,
+                    std::fs::canonicalize(&absolute)
+                        .map_err(|error| self.io_error(error, input))?,
+                    access,
+                )
+                .map(|(validated, _)| validated);
         }
         // Target does not exist yet. Walk up to the nearest existing entry,
         // recording the not-yet-created lexical tail. An entry is what the
@@ -51,8 +54,9 @@ impl PathPolicy {
                 PolicyError::new(
                     PolicyErrorCode::NotFound,
                     format!(
-                        "Path does not exist: {}",
-                        self.display_requested(input, &absolute)
+                        "Path does not exist: {}{}",
+                        self.display_requested(input, &absolute),
+                        self.resolved_against(input)
                     ),
                 )
             })?;
@@ -61,8 +65,9 @@ impl PathPolicy {
                 PolicyError::new(
                     PolicyErrorCode::NotFound,
                     format!(
-                        "Path does not exist: {}",
-                        self.display_requested(input, &absolute)
+                        "Path does not exist: {}{}",
+                        self.display_requested(input, &absolute),
+                        self.resolved_against(input)
                     ),
                 )
             })?;

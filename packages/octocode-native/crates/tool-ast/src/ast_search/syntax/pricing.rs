@@ -1,9 +1,9 @@
 use octocode_contract_types::{OutputSourceEvidence, OutputSourceSnapshot};
-use octocode_engine::structural::SyntaxTreeInspectResult;
 use octocode_engine::text::analysis::{AdmittedSource, BoundSource, MapBudget, UnitHandle};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::response::result::ToolError;
 use octocode_runtime_base::response::source_evidence::{self, ProjectionBudget, ProjectionLimits};
+use octocode_syntax::structural::SyntaxTreeInspectResult;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashSet, btree_map::Entry};
 use std::ops::Range;
@@ -93,17 +93,18 @@ impl Prices {
     }
 }
 
-/// Price complete node origins and each page's distinct descriptor closure.
-/// Only scalar prices survive temporary projection; the walk memo holds no wire rows.
+/// Price complete node origins and each page's distinct descriptor closure:
+/// the page windows from node `from` on. Only scalar prices survive temporary
+/// projection; the walk memo holds no wire rows.
 pub(super) fn windows(
     result: &SyntaxTreeInspectResult,
     prices: &mut Prices,
     admitted: &AdmittedSource<'_>,
     maps: &mut MapBudget<'_>,
-    budget: usize,
+    (from, budget): (usize, usize),
     cancel: &dyn CancellationCheck,
 ) -> Result<Vec<Range<usize>>, ToolError> {
-    if result.nodes.is_empty() {
+    if result.nodes.len() <= from {
         return Ok(Vec::new());
     }
     let bound = result
@@ -140,10 +141,11 @@ pub(super) fn windows(
     let costs = DescriptorCosts::new(&catalog, &mut projection, cancel)?;
     prices.extend(result, &bound, maps, &mut projection, cancel)?;
     let mut windows = Vec::new();
-    let mut seen = HashSet::with_capacity(records);
+    let mut seen =
+        HashSet::with_capacity_and_hasher(records, foldhash::fast::FixedState::default());
     let mut used = 0usize;
-    let mut start = 0;
-    for (index, node) in result.nodes.iter().enumerate() {
+    let mut start = from;
+    for (index, node) in result.nodes.iter().enumerate().skip(from) {
         cancel.check().map_err(ToolError::cancelled)?;
         let size = prices.sizes[index];
         let unit_id = prices
@@ -154,7 +156,7 @@ pub(super) fn windows(
             .closures
             .get(unit_id.as_str())
             .ok_or_else(invalid_closure)?;
-        let added = |seen: &HashSet<_>| {
+        let added = |seen: &HashSet<_, foldhash::fast::FixedState>| {
             records
                 .iter()
                 .filter(|(kind, id, _)| !seen.contains(&(*kind, *id)))
@@ -181,15 +183,16 @@ pub(super) fn windows(
     Ok(windows)
 }
 
-/// Page windows when rows are plain node lines: no origin or descriptor to
-/// price. Sizes already priced on an earlier chunk are kept.
+/// Page windows from node `from` on when rows are plain node lines: no
+/// origin or descriptor to price. Sizes already priced on an earlier chunk
+/// are kept.
 pub(super) fn plain_windows(
     result: &SyntaxTreeInspectResult,
     prices: &mut Prices,
-    budget: usize,
+    (from, budget): (usize, usize),
     cancel: &dyn CancellationCheck,
 ) -> Result<Vec<Range<usize>>, ToolError> {
-    if result.nodes.is_empty() {
+    if result.nodes.len() <= from {
         return Ok(Vec::new());
     }
     for node in &result.nodes[prices.sizes.len()..] {
@@ -205,8 +208,8 @@ pub(super) fn plain_windows(
     }
     let mut windows = Vec::new();
     let mut used = 0usize;
-    let mut start = 0;
-    for (index, size) in prices.sizes.iter().copied().enumerate() {
+    let mut start = from;
+    for (index, size) in prices.sizes.iter().copied().enumerate().skip(from) {
         if index > start && used.saturating_add(size) > budget {
             windows.push(start..index);
             start = index;

@@ -90,7 +90,7 @@ impl Axis {
     /// read named); text axes narrow by their own rules.
     pub(super) fn own_sections(self) -> &'static [Section] {
         match self {
-            Self::Files => &[Section::Files, Section::Patches],
+            Self::Files => &[Section::Files, Section::Hunks, Section::Patches],
             Self::Comments => &[Section::Comments],
             Self::ReviewComments => &[Section::ReviewComments],
             Self::Reviews => &[Section::Reviews],

@@ -11,7 +11,7 @@ use octocode_runtime_base::policy::network::{is_public, not_public_refusal};
 use std::net::{SocketAddr, ToSocketAddrs};
 use url::{Host, Url};
 
-pub(super) fn validate_registry(
+pub(super) async fn validate_registry(
     query: &ArtifactSearchQuery,
     registry: &ResolvedNpmRegistry,
     allow_private_registry: bool,
@@ -20,7 +20,7 @@ pub(super) fn validate_registry(
     if allow_private_registry {
         return Ok(None);
     }
-    validate_registry_target(&registry.base)
+    validate_registry_target(&registry.base).await
 }
 
 /// Validate the configured base locally, before any DNS or HTTP lookup.
@@ -94,8 +94,10 @@ fn registry_target_error(host: &str) -> ArtifactError {
 /// Validate a custom registry target and return the exact public DNS answers
 /// that the HTTP transport must use. The official npm registry is the sole
 /// hostname allowlist entry; every other domain is resolved once, rejects a
-/// mixed public/private answer, and is pinned through connect.
-fn validate_registry_target(base: &Url) -> Result<Option<DnsPin>, ArtifactError> {
+/// mixed public/private answer, and is pinned through connect. The system
+/// resolver blocks, so it runs on the runtime's blocking pool: the call's
+/// other rows run meanwhile.
+async fn validate_registry_target(base: &Url) -> Result<Option<DnsPin>, ArtifactError> {
     let refused = || registry_target_error(base.host_str().unwrap_or_default());
     match base.host() {
         Some(Host::Ipv4(ip)) if !is_public(ip.into()) => Err(refused()),
@@ -114,10 +116,15 @@ fn validate_registry_target(base: &Url) -> Result<Option<DnsPin>, ArtifactError>
                 return Ok(None);
             }
             let port = base.port_or_known_default().ok_or_else(refused)?;
-            let addresses: Vec<SocketAddr> = (dns_host.as_str(), port)
-                .to_socket_addrs()
-                .map_err(|_| refused())?
-                .collect();
+            let asked = dns_host.clone();
+            let addresses: Vec<SocketAddr> = tokio::task::spawn_blocking(move || {
+                (asked.as_str(), port)
+                    .to_socket_addrs()
+                    .map(Iterator::collect::<Vec<_>>)
+            })
+            .await
+            .map_err(|_| refused())?
+            .map_err(|_| refused())?;
             validate_resolved_addresses(name, &addresses)?;
             Ok(Some(DnsPin {
                 host: dns_host,

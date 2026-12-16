@@ -1,7 +1,7 @@
 //! B91: a request discloses the client-side waits it spent before its sends,
 //! summed by kind ([`RequestContext::client_waits`]), and only its own.
 use super::*;
-use octocode_contract_base::ClientWaitKind;
+use crate::ClientWaitKind;
 use octocode_test_support::json_fixture;
 use std::time::Instant;
 

@@ -13,6 +13,52 @@ fn served(tool: ToolId, request: &Value, data: Value) -> Value {
     structured["results"][0]["data"].take()
 }
 
+/// A receipt counts the files the parser fallback lane read, per producer,
+/// and never lists them: its `diagnostics` lead for `parser-fallback` lists
+/// each one, so a scope of thousands of such files keeps a small receipt.
+#[test]
+fn a_receipt_counts_fallback_files_and_its_lead_lists_each() {
+    let dir = Fixture::new();
+    let files = (0..12)
+        .map(|n| format!("app/broken{n:02}.ts"))
+        .collect::<Vec<_>>();
+    for file in &files {
+        // Fatal for oxc, clean for tree-sitter: the fallback lane reads it.
+        dir.write(file, "export function run() {}\nfoo?.bar = 1;\n");
+    }
+    let request = json_fixture(r#"{"path": "app"}"#);
+    let built = call(&dir.0, ToolId::GraphBuild, request.clone());
+    assert_eq!(
+        built["scan"]["parserFallback"],
+        json!({"tree-sitter-facts:ts": files.len()}),
+        "{built}"
+    );
+    let receipt = serde_json::to_string(&built).expect("json");
+    assert!(
+        !receipt.contains("broken00"),
+        "no fallback file is listed: {receipt}"
+    );
+    let served = served(ToolId::GraphBuild, &request, built.clone());
+    let lead = octocode_runtime_base::test_support::checks::leads(&served)
+        .into_iter()
+        .find(|lead| {
+            lead.tool == "graphQuery"
+                && lead.query["queries"][0]["operation"] == "diagnostics"
+                && lead.query["queries"][0]["target"] == "parser-fallback"
+        })
+        .unwrap_or_else(|| panic!("a parser-fallback lead: {served}"));
+    let listed = call(&dir.0, ToolId::GraphQuery, lead.query["queries"][0].clone());
+    let mut named = listed["rows"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|row| row["path"].as_str().unwrap_or_default().to_owned())
+        .collect::<Vec<_>>();
+    named.sort();
+    assert_eq!(named, files, "{listed}");
+}
+
 /// A build of an unchanged scope answers with the snapshot it already has,
 /// and says so; a build that rebuilt says nothing.
 #[test]

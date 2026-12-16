@@ -1,17 +1,12 @@
-Load when a worker has no store binding, or when `ask` does not fit: a cross-vendor send without a reply, a native same-vendor proxy, A2A Agent Cards or a Claude cloud proxy. An ongoing relay by hand is the [managed relay](managed-relay.md).
+Load when resolving a missing store binding or selecting a native proxy, A2A Agent Cards, a Claude cloud proxy, or another cross-vendor route. Reuse an already verified route for a known peer. Ongoing host integration uses [hooks and SDK integration](integration.md); an ongoing relay by hand uses [managed relay](managed-relay.md).
 
 # Other routes
 
 ## Bind a missing worker
 
-A worker with no store binding is unreachable until it binds from its own host; the operator cannot bind it.
+Store messaging needs the worker's own host binding. A verified native route can still serve a supported one-off exchange. To establish ongoing store delivery, follow [integration](integration.md): generated lifecycle hooks, a host extension/native adapter, or the package's Node SDK, depending on what the host supports. The operator's identity is not the worker's identity.
 
-| Worker host | Bind |
-|---|---|
-| Cursor or Grok | `octocode-agents-communication /cli host-config --json --vendor cursor` (or `grok`) `--workspace "$REPO"` prints the hooks. Merge them into `.cursor/hooks.json` or `.grok/hooks/communication.json` and reload the host; Grok also needs a trusted Git project root (`grok inspect --json`). |
-| Pi | Load the package's `pi-inbox` extension (`registerPiInbox`). Only when a new worker is requested, `run --vendor pi` starts one already bound. |
-
-Version-specific steps: `HOST_SETUP.md` under the `referenceRoot` that `octocode-agents-communication /cli skill --json` returns. The worker is bound once `python3 "$RELAY" peers --workspace "$REPO"` lists it under `store`; then `ask`.
+Use the exact binding emitted by that host. If it is unknown, `python3 "$RELAY" peers --workspace "$REPO"` lists live store peers. A binding can send and wait directly; use `ask` when a forwarding model is needed. Start a new worker only when the task calls for one.
 
 ## Native, A2A and cloud
 
@@ -25,4 +20,4 @@ For a launcher failure, inspect the helper for the route that failed: [host dete
 | A2A peers with operator-supplied Agent Cards | Needs `uv` and the official `a2a` CLI: `python3 "$RELAY" start --card "worker=$CARD_URL" --once --deliver worker message.txt`. Repeat `--card` per peer; use `--task "$TASK"` instead of `--deliver` for conversational routing; omit `--once` for an interactive relay. Keep returned task/context IDs and artifacts; inspect the existing task after an uncertain send. |
 | Explicitly requested Claude cloud proxy | `python3 "$RELAY" start --cloud --vendor claude --workspace "$REPO" --task "$TASK"`; the repository may be uploaded. Queue follow-ups with `claude -p --output-format json --cloud "$CLOUD_ID" "$FOLLOW_UP"`; inspect the session for the worker's reply. Codex cloud is not a relay interface here. |
 
-Check the selected CLI's installed help before native or cloud commands. Keep local thread, cloud, Octocode and A2A task IDs distinct. Remote Control workers run on their original machine; use the account's remote tools for cross-machine discovery. Native queues and socket writes are receipts, not completion. Surface receiver permission or trusted-device holds; never bypass them. For protected A2A peers use the CLI's scoped credential helper; keep credentials out of messages and card URLs. Save a receipt only when requested, at the named destination or `<workspace>/.octocode/octocode-messages-proxy/`.
+For an unfamiliar or changed native/cloud interface, inspect the selected CLI's installed help. Keep local thread, cloud, Octocode and A2A task IDs distinct. Remote Control workers run on their original machine; use the account's remote tools for cross-machine discovery. Native queues and socket writes are receipts, not completion. Surface receiver permission or trusted-device holds; never bypass them. For protected A2A peers use the CLI's scoped credential helper; keep credentials out of messages and card URLs. Save a receipt only when requested, at the named destination or `<workspace>/.octocode/octocode-messages-proxy/`.

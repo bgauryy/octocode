@@ -15,8 +15,8 @@
 //! ([`Store::link`]): evidence keeps its snapshot through a refresh, the idle
 //! drop or the eviction of that saved answer, and the other way around.
 use octocode_github::{AnswerBody, ProviderEvidence};
+use octocode_providers::saved_answers::{body_digest, body_key, gate_keeps, linked_body};
 use octocode_runtime_base::cache::{CacheKey, Disk, Store};
-use octocode_runtime_base::providers::saved_answers::{body_digest, body_key, gate_keeps};
 use octocode_runtime_base::security::ContentSecurity;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -181,14 +181,17 @@ pub(super) fn key(policy: &str, identity: Option<&str>, digest: &str) -> CacheKe
 
 /// Retain `owned`. Evidence a store refuses costs its continuation a fresh
 /// read only. A body a saved answer holds in `answers` is linked, not copied.
+/// Evidence is named by its digest ([`key`]): evidence already retained is
+/// the same, so retaining it again restarts its lifetime and its links' and
+/// neither hashes nor writes a body again.
 pub(super) fn retain(
-    sealed: &Store<Sealed>,
+    sealed: &Store<Sealed, octocode_runtime_base::cache::CompressedCodec>,
     held: &Store<ProviderEvidence>,
     answers: Option<&Disk>,
     key: CacheKey,
     owned: Owned,
 ) {
-    if !owned.held.is_empty() {
+    if !owned.held.is_empty() && held.get(&key).is_none() {
         let bytes = owned.held.bytes();
         held.put_confirmed(
             key.clone(),
@@ -199,6 +202,17 @@ pub(super) fn retain(
     }
     let mut evidence = owned.sealed;
     if evidence.is_empty() {
+        return;
+    }
+    // Its links are restarted too; a body gone from both stores is stored
+    // again below, inline when no saved answer holds it.
+    if let Some(kept) = sealed.get(&key)
+        && kept
+            .value
+            .linked
+            .values()
+            .all(|digest| answers.is_some_and(|answers| sealed.link(answers, &body_key(digest))))
+    {
         return;
     }
     let linked = answers.map_or_else(BTreeMap::new, |answers| {
@@ -214,7 +228,7 @@ pub(super) fn retain(
 }
 
 fn link_bodies(
-    sealed: &Store<Sealed>,
+    sealed: &Store<Sealed, octocode_runtime_base::cache::CompressedCodec>,
     answers: &Disk,
     evidence: &mut ProviderEvidence,
 ) -> BTreeMap<usize, String> {
@@ -233,11 +247,13 @@ fn link_bodies(
 }
 
 /// The evidence `kept` stored, with every linked body exactly as it was.
-fn whole(store: &Store<Sealed>, kept: &Sealed) -> Option<ProviderEvidence> {
+fn whole(
+    store: &Store<Sealed, octocode_runtime_base::cache::CompressedCodec>,
+    kept: &Sealed,
+) -> Option<ProviderEvidence> {
     let mut evidence = kept.evidence.clone();
     for (index, digest) in &kept.linked {
-        let bytes = store.read_link(&body_key(digest))?;
-        let body = AnswerBody::from(String::from_utf8(bytes).ok()?);
+        let body = linked_body(&store.read_link(&body_key(digest))?)?;
         if body_digest(&body) != *digest {
             return None;
         }
@@ -246,23 +262,50 @@ fn whole(store: &Store<Sealed>, kept: &Sealed) -> Option<ProviderEvidence> {
     Some(evidence)
 }
 
-/// The evidence retained under `key`, sealed and held together.
+/// The evidence retained under `key`, sealed and held together. Evidence is
+/// named by its digest, so once its linked bodies were read back and checked
+/// (`opened`) a later open only restarts their links' lifetimes.
 pub(super) fn open(
-    sealed: &Store<Sealed>,
+    sealed: &Store<Sealed, octocode_runtime_base::cache::CompressedCodec>,
     held: &Store<ProviderEvidence>,
+    opened: &Store<ProviderEvidence>,
     key: &CacheKey,
 ) -> Option<Arc<ProviderEvidence>> {
-    let saved = sealed
-        .get(key)
-        .and_then(|cached| whole(sealed, &cached.value));
+    let saved = sealed.get(key).and_then(|cached| {
+        let kept = &cached.value;
+        if kept.linked.is_empty() {
+            return Some(Arc::new(kept.evidence.clone()));
+        }
+        if let Some(whole) = opened.get(key)
+            && kept
+                .linked
+                .values()
+                .all(|digest| sealed.refresh_link(&body_key(digest)))
+        {
+            return Some(whole.value);
+        }
+        let whole = whole(sealed, kept)?;
+        let bytes = whole.bytes();
+        Some(
+            opened
+                .put_confirmed(
+                    key.clone(),
+                    whole,
+                    bytes,
+                    octocode_runtime_base::cache::CONTINUATION_RETENTION,
+                )
+                .0,
+        )
+    });
     let Some(held) = held.get(key).map(|cached| cached.value) else {
-        return saved.map(Arc::new);
+        return saved;
     };
-    let Some(mut saved) = saved else {
+    let Some(saved) = saved else {
         return Some(held);
     };
-    saved.answers.extend(held.answers.iter().cloned());
-    Some(Arc::new(saved))
+    let mut merged = (*saved).clone();
+    merged.answers.extend(held.answers.iter().cloned());
+    Some(Arc::new(merged))
 }
 
 #[cfg(test)]

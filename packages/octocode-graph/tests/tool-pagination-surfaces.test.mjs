@@ -63,6 +63,7 @@ test('remaining saved MCP answers advertise and execute whole-evidence continuat
       const reply = await c.call(next.tool, next.arguments);
       assert.equal(reply.error, undefined);
       const body = JSON.parse(reply.result.content[0].text);
+      assert.deepEqual(reply.result.structuredContent, body);
       assert.ok(body.pagination, JSON.stringify(body));
       assert.ok(body.pagination.tokens <= body.pagination.budget || body.pagination.oversized);
       assert.equal(Boolean(reply.result.isError), name === 'check_graph', 'failure state belongs to the whole check');

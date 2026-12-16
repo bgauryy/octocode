@@ -1,9 +1,10 @@
-//! Tool contract embedding: fingerprint and provenance guards, per-tool byte
+//! Tool contract embedding: fingerprint guards, per-tool byte
 //! spans, and the `tool_contract.rs` include of the exact bytes read.
 
 use super::tool_gen::{render_listing_roles, render_query_limits, render_tool_ids};
 use super::{config_path, inputs, integer, invalid, string};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::env;
 use std::error::Error;
 use std::fs;
@@ -76,65 +77,132 @@ fn tool_spans(text: &str, tools: &[Value]) -> Result<Vec<(usize, usize)>, Box<dy
     Ok(spans)
 }
 
-/// The CLI presentation parts every command line reads, so a CLI process
-/// never parses the whole presentation (its `schema` views) to build its
-/// flags: each tool's `name`, `cli` and `selection.cli` as compact JSON, and
-/// each tool's `help` as `("name", "help")` Rust tuples.
-fn cli_tool_help(presentation: &Value) -> Result<String, Box<dyn Error>> {
+/// Byte span of top-level field `field_name` inside a compact JSON object,
+/// verified to parse back to `expected`.
+fn object_field_span(
+    object_text: &str,
+    field_name: &str,
+    expected: &Value,
+    label: &str,
+) -> Result<(usize, usize), Box<dyn Error>> {
+    let bytes = object_text.as_bytes();
+    let (mut depth, mut index) = (0usize, 0usize);
+    let (mut current_key, mut after_colon) = ("", false);
+    let mut target_start: Option<usize> = None;
+    let mut found: Option<(usize, usize)> = None;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'"' => {
+                let open = index + 1;
+                index = open;
+                while index < bytes.len() && bytes[index] != b'"' {
+                    index += if bytes[index] == b'\\' { 2 } else { 1 };
+                }
+                if depth == 1 {
+                    if !after_colon {
+                        current_key = &object_text[open..index];
+                    } else if current_key == field_name && target_start.is_none() {
+                        found = Some((open - 1, index + 1));
+                        after_colon = false;
+                    } else {
+                        after_colon = false;
+                    }
+                }
+            }
+            b':' if depth == 1 => {
+                after_colon = true;
+            }
+            b',' if depth == 1 => {
+                after_colon = false;
+            }
+            b'{' | b'[' => {
+                if depth == 1 && after_colon && current_key == field_name {
+                    target_start = Some(index);
+                }
+                depth += 1;
+            }
+            b'}' | b']' => {
+                depth = depth
+                    .checked_sub(1)
+                    .ok_or_else(|| invalid(format!("{label} JSON is unbalanced")))?;
+                if depth == 1 {
+                    if let Some(start) = target_start.take() {
+                        found = Some((start, index + 1));
+                    }
+                    after_colon = false;
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    let (start, end) =
+        found.ok_or_else(|| invalid(format!("{label} lacks field {field_name:?}")))?;
+    if serde_json::from_str::<Value>(&object_text[start..end])? != *expected {
+        return Err(invalid(format!(
+            "{label} span for {field_name:?} does not parse back to expected value"
+        )));
+    }
+    Ok((start, end))
+}
+
+/// `(name, start, end)` spans of each presentation tool's `mcp` object inside
+/// compact `presentation_text`.
+fn presentation_mcp_spans(
+    presentation_text: &str,
+    presentation: &Value,
+) -> Result<String, Box<dyn Error>> {
     let tools = presentation
         .get("tools")
         .and_then(Value::as_array)
         .ok_or_else(|| invalid("cli presentation has no tools[]"))?;
-    let mut help = Vec::new();
-    for (index, tool) in tools.iter().enumerate() {
+    let spans = tool_spans(presentation_text, tools)?;
+    let mut out = Vec::with_capacity(tools.len());
+    for (index, ((t_start, t_end), tool)) in spans.iter().zip(tools).enumerate() {
         let name = string(
             tool.get("name")
                 .ok_or_else(|| invalid(format!("cli presentation tools[{index}] has no name")))?,
             "cli presentation tool name",
         )?;
-        if let Some(text) = tool.get("help").and_then(Value::as_str) {
-            help.push(format!("({name:?}, {text:?})"));
-        }
+        let mcp = tool
+            .get("mcp")
+            .ok_or_else(|| invalid(format!("cli presentation tools[{index}] has no mcp")))?;
+        let (rel_start, rel_end) = object_field_span(
+            &presentation_text[*t_start..*t_end],
+            "mcp",
+            mcp,
+            "cli presentation tool",
+        )?;
+        out.push(format!(
+            "({name:?}, {}, {})",
+            t_start + rel_start,
+            t_start + rel_end
+        ));
     }
-    Ok(help.join(", "))
+    Ok(out.join(", "))
 }
 
-/// Each tool's trigger as `("name", "when")` Rust tuples: the first sentence
-/// of its `<when>` text, for the list a CLI agent chooses a tool from.
-fn cli_tool_triggers(presentation: &Value) -> Result<String, Box<dyn Error>> {
-    let tools = presentation
-        .get("tools")
-        .and_then(Value::as_array)
+/// Project the generated strings into static tables. Even short help can run
+/// without parsing the catalog or inspecting a schema at startup.
+fn cli_tool_text(presentation: &Value, key: &str) -> Result<String, Box<dyn Error>> {
+    let tools = presentation["tools"]
+        .as_array()
         .ok_or_else(|| invalid("cli presentation has no tools[]"))?;
-    let mut triggers = Vec::new();
+    let mut rows = Vec::with_capacity(tools.len());
     for tool in tools {
-        let (Some(name), Some(description)) = (
-            tool.get("name").and_then(Value::as_str),
-            tool.pointer("/mcp/description").and_then(Value::as_str),
-        ) else {
-            return Err(invalid(
-                "cli presentation tool lacks name or mcp.description",
-            ));
-        };
-        let when = description
-            .strip_prefix("<when>")
-            .and_then(|rest| rest.split("</when>").next())
-            .unwrap_or(description);
-        // A sentence ends at ". " before a word that starts a sentence, so an
-        // abbreviation such as "e.g. a body" stays inside it.
-        let sentence = when
-            .match_indices(". ")
-            .find(|(at, _)| !when[at + 2..].trim_start().starts_with(char::is_lowercase))
-            .map_or_else(|| when.trim_end_matches('.'), |(at, _)| &when[..at]);
-        triggers.push(format!("({name:?}, {sentence:?})"));
+        let name = string(&tool["name"], "cli presentation tool name")?;
+        let text = string(&tool[key], &format!("cli presentation {name}.{key}"))?;
+        rows.push(format!("({name:?}, {text:?})"));
     }
-    Ok(triggers.join(", "))
+    Ok(rows.join(", "))
 }
 
 /// Embeds the tool contract that `@octocodeai/config` generates (its
 /// `generate:tool-contract` script is the only generator). Native keeps no copy:
 /// regenerating in config is the whole change, and cargo rebuilds from it.
-pub(super) fn embed_tool_contract() -> Result<(), Box<dyn Error>> {
+/// Returns the set of wire tool names in `tool-contract.json` so config codegen
+/// can cross-check `toolPresets`.
+pub(super) fn embed_tool_contract() -> Result<BTreeSet<String>, Box<dyn Error>> {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
     let dir = fs::canonicalize(config_path(&manifest_dir, "contract"))?;
     let file = |name: &str| dir.join(name);
@@ -144,15 +212,23 @@ pub(super) fn embed_tool_contract() -> Result<(), Box<dyn Error>> {
     // Re-serialize compactly: the source is pretty-printed, and every artifact
     // embeds the full contract. Key order is kept (`preserve_order`), so the
     // spans below are computed on the exact bytes that are embedded.
-    let contract: Value = serde_json::from_str(&fs::read_to_string(file("tool-contract.json"))?)?;
+    let raw_contract_bytes = fs::read(file("tool-contract.json"))?;
+    let contract: Value = serde_json::from_slice(&raw_contract_bytes)?;
     let text = serde_json::to_string(&contract)?;
-    let spans = tool_spans(
-        &text,
-        contract
-            .get("tools")
-            .and_then(Value::as_array)
-            .ok_or_else(|| invalid("tool contract has no tools[]"))?,
-    )?;
+    let tools = contract
+        .get("tools")
+        .and_then(Value::as_array)
+        .ok_or_else(|| invalid("tool contract has no tools[]"))?;
+    let spans = tool_spans(&text, tools)?;
+    let mut tool_names = BTreeSet::new();
+    for (index, tool) in tools.iter().enumerate() {
+        let name = string(
+            tool.get("name")
+                .ok_or_else(|| invalid(format!("tool contract tools[{index}] has no name")))?,
+            "tool contract tool name",
+        )?;
+        tool_names.insert(name.to_owned());
+    }
     let fingerprint = string(
         contract
             .get("fingerprint")
@@ -168,17 +244,6 @@ pub(super) fn embed_tool_contract() -> Result<(), Box<dyn Error>> {
     )?;
     // All artifacts come from one generator run; a mismatch means a partial or
     // hand edit in octocode-config, so fail the build instead of shipping it.
-    let provenance_text = fs::read_to_string(file("provenance.json"))?;
-    let provenance: Value = serde_json::from_str(&provenance_text)?;
-    if provenance
-        .get("contractFingerprint")
-        .and_then(Value::as_str)
-        != Some(fingerprint)
-    {
-        return Err(invalid(
-            "octocode-config contract/provenance.json does not match tool-contract.json; run `yarn workspace @octocodeai/config generate:tool-contract`",
-        ));
-    }
     // The generator writes the fingerprint in the file's header; only the
     // header is read, never the multi-megabyte type definitions.
     let fingerprint_line =
@@ -192,17 +257,63 @@ pub(super) fn embed_tool_contract() -> Result<(), Box<dyn Error>> {
             "octocode-config contract/tool_types.rs was generated from a different contract; run `yarn workspace @octocodeai/config generate:tool-contract`",
         ));
     }
+    let base_fingerprint_line =
+        format!("// Source: @octocodeai/octocode-core Zod contract {fingerprint}.");
+    let base_header = BufReader::new(fs::File::open(file("tool_types_base.rs"))?)
+        .lines()
+        .take(TOOL_TYPES_HEADER_LINES)
+        .collect::<Result<Vec<_>, _>>()?;
+    if !base_header.contains(&base_fingerprint_line) {
+        return Err(invalid(
+            "octocode-config contract/tool_types_base.rs was generated from a different contract; run `yarn workspace @octocodeai/config generate:tool-contract`",
+        ));
+    }
     // CLI discovery content (`schema`, `<tool> --help`) is projected from the
     // same core contract; a different fingerprint means a partial regeneration.
-    let presentation_text = fs::read_to_string(file("cli-presentation.json"))?;
-    let presentation: Value = serde_json::from_str(&presentation_text)?;
+    // Re-serialize compactly so embedded `.rodata` drops indentation whitespace
+    // and byte spans below match the exact embedded bytes.
+    let raw_presentation_bytes = fs::read(file("cli-presentation.json"))?;
+    let presentation: Value = serde_json::from_slice(&raw_presentation_bytes)?;
     if presentation.get("fingerprint").and_then(Value::as_str) != Some(fingerprint) {
         return Err(invalid(
             "octocode-config contract/cli-presentation.json does not match tool-contract.json; run `yarn workspace @octocodeai/config generate:tool-contract`",
         ));
     }
-    let cli_help = cli_tool_help(&presentation)?;
-    let cli_triggers = cli_tool_triggers(&presentation)?;
+    let presentation_text = serde_json::to_string(&presentation)?;
+    let instructions_value = presentation
+        .get("instructions")
+        .ok_or_else(|| invalid("cli presentation has no instructions"))?;
+    let (inst_start, inst_end) = object_field_span(
+        &presentation_text,
+        "instructions",
+        instructions_value,
+        "cli presentation",
+    )?;
+    let mcp_spans = presentation_mcp_spans(&presentation_text, &presentation)?;
+    let routing = &presentation["researchRouting"];
+    let lead = string(&routing["lead"], "routing lead")?;
+    let routes = routing["routes"]
+        .as_array()
+        .ok_or_else(|| invalid("missing research routes"))?;
+    let mut hints = Vec::with_capacity(routes.len());
+    for route in routes {
+        let name = string(&route["name"], "route name")?;
+        let text = string(&route["text"], "route text")?;
+        hints.push(format!("({name:?}, {text:?})"));
+    }
+    let hints = hints.join(", ");
+    let resources = presentation["agentText"]["resources"]
+        .as_object()
+        .ok_or_else(|| invalid("missing agentText.resources"))?;
+    let mut descriptions = Vec::with_capacity(resources.len());
+    for (name, value) in resources {
+        let description = string(value, "resource description")?;
+        descriptions.push(format!("({name:?}, {description:?})"));
+    }
+    let descriptions = descriptions.join(", ");
+    let cli_help = cli_tool_text(&presentation, "help")?;
+    let short_help = cli_tool_text(&presentation, "shortHelp")?;
+    let cli_triggers = cli_tool_text(&presentation, "summary")?;
     let out_dir = PathBuf::from(env::var("OUT_DIR")?);
     fs::write(out_dir.join("tool_ids.rs"), render_tool_ids(&contract)?)?;
     fs::write(
@@ -217,7 +328,6 @@ pub(super) fn embed_tool_contract() -> Result<(), Box<dyn Error>> {
     // read, so a regeneration racing the build cannot pair them with newer
     // text that `include_str!` of the source file would pick up.
     fs::write(out_dir.join("tool-contract.json"), &text)?;
-    fs::write(out_dir.join("provenance.json"), &provenance_text)?;
     fs::write(out_dir.join("cli-presentation.json"), &presentation_text)?;
     fs::copy(
         file("contract-fixtures.json"),
@@ -236,18 +346,23 @@ pub(super) fn embed_tool_contract() -> Result<(), Box<dyn Error>> {
          pub const CONTRACT_TOOL_SPANS: [(usize, usize); {}] = [{}];\n\
          /// CLI discovery content projected from the same contract by octocode-config.\n\
          pub const CLI_PRESENTATION_JSON: &str = {};\n\
+         /// Byte span of `instructions` in `CLI_PRESENTATION_JSON`.\n\
+         pub const CLI_PRESENTATION_INSTRUCTIONS_SPAN: (usize, usize) = ({inst_start}, {inst_end});\n\
+         /// `(name, start, end)` byte span of each presentation tool's `mcp` object in `CLI_PRESENTATION_JSON`.\n\
+         pub const CLI_PRESENTATION_MCP_SPANS: &[(&str, usize, usize)] = &[{mcp_spans}];\n\
+         pub const ROUTING_LEAD: &str = {lead:?};\n\
+         pub const ROUTING_HINTS: &[(&str, &str)] = &[{hints}];\n\
+         pub const RESOURCE_DESCRIPTIONS: &[(&str, &str)] = &[{descriptions}];\n\
          /// Each presentation tool's `<tool> --help` section, by name.\n\
          pub const CLI_TOOL_HELP: &[(&str, &str)] = &[{}];\n\
+         /// Quick reference for each tool's -h.\n\
+         pub const CLI_TOOL_SHORT_HELP: &[(&str, &str)] = &[{short_help}];\n\
          /// When to use each presentation tool, by name.\n\
          pub const CLI_TOOL_TRIGGERS: &[(&str, &str)] = &[{cli_triggers}];\n\
          // Read only by tests: contract-ownership and fixture-replay checks\n\
          // (the fixtures also by the tests of the crates above, `test-support`).\n\
-         #[cfg(test)]\n\
-         pub const CONTRACT_FINGERPRINT: &str = {fingerprint:?};\n\
          #[cfg(any(test, feature = \"test-support\"))]\n\
-         pub const CONTRACT_FIXTURES_JSON: &str = {};\n\
-         #[cfg(test)]\n\
-         pub const CONTRACT_PROVENANCE_JSON: &str = {};\n",
+          pub const CONTRACT_FIXTURES_JSON: &str = {};\n",
         include("tool-contract.json"),
         spans.len(),
         spans
@@ -258,11 +373,10 @@ pub(super) fn embed_tool_contract() -> Result<(), Box<dyn Error>> {
         include("cli-presentation.json"),
         cli_help,
         include("contract-fixtures.json"),
-        include("provenance.json"),
     );
     fs::write(
         PathBuf::from(env::var("OUT_DIR")?).join("tool_contract.rs"),
         output,
     )?;
-    Ok(())
+    Ok(tool_names)
 }

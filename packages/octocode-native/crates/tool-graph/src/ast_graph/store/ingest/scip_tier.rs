@@ -1,10 +1,10 @@
 //! The opt-in SCIP tier of a build: with the user's consent
-//! ([`octocode_engine::lsp::config::scip_consent`]) one `rust-analyzer scip`
+//! ([`octocode_lsp::config::scip_consent`]) one `rust-analyzer scip`
 //! run per cargo workspace and input state feeds the call linker a precise
 //! index. Any failure leaves the build with its syntax-only edges.
 use super::*;
 use crate::ast_graph::store::scip::{ScipIndex, ScipInput};
-use octocode_engine::lsp::scip_run::{ScipError, ScipPlan, scip_plan};
+use octocode_lsp::scip_run::{ScipError, ScipPlan, scip_plan};
 
 enum Tier {
     /// No consent, or no cargo workspace: nothing is spawned.
@@ -264,7 +264,7 @@ fn rebase(index: &[u8], prefix: &str) -> Result<Vec<u8>, String> {
                 let path = doc_value
                     .get(path_at..path_at + path_len)
                     .ok_or("truncated SCIP index")?;
-                match std::str::from_utf8(path)
+                match simdutf8::basic::from_utf8(path)
                     .ok()
                     .and_then(|path| path.strip_prefix(&scope))
                 {

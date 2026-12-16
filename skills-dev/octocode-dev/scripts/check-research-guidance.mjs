@@ -85,7 +85,7 @@ function validateSchema(schema, value, root, path = '$', errors = []) {
 
 /**
  * One documented CLI call on a line, as [match, tool, json]: `octocode-mcp <tool> '<json>'`, also run as
- * `npx -y octocode-mcp…` or the workspace build `node packages/octocode-mcp/dist/index.js`. A longer
+ * `npx -y @octocodeai/octocode-mcp…` or the workspace build `node packages/octocode-mcp/dist/index.js`. A longer
  * name such as `octocode-mcp-vscode` (the VS Code extension) is a different package.
  */
 function cliExample(line) {
@@ -117,8 +117,15 @@ function extractExamples() {
   return examples;
 }
 
+// The Octocode Coding Agent exports OCTOCODE_CLI for its own bundle, which is not an octocode-mcp engine.
+function cliOverride(env = process.env) {
+  const raw = env.OCTOCODE_CLI;
+  if (raw && env.OCTOCODE_CODING_AGENT && /(?:^|[\\/])coding-agent[\\/]/.test(raw)) return undefined;
+  return raw;
+}
+
 function resolveCli() {
-  let cli = process.env.OCTOCODE_CLI;
+  let cli = cliOverride();
   for (let dir = root; !cli && dirname(dir) !== dir; dir = dirname(dir)) {
     const built = join(dir, 'packages/octocode-mcp/dist/index.js');
     if (existsSync(built)) cli = built;
@@ -127,7 +134,7 @@ function resolveCli() {
   const [cmd, pre] = cli.endsWith('.js') ? [process.execPath, [cli]] : [cli, []];
   try {
     execFileSync(cmd, [...pre, 'schema'], { stdio: 'pipe', timeout: 20000 });
-    return (tool) => JSON.parse(execFileSync(cmd, [...pre, 'schema', tool, '--view', 'query'], {
+    return (tool) => JSON.parse(execFileSync(cmd, [...pre, 'schema', tool, '--view', 'query', '--json'], {
       // Schema discovery performs no provider work; expose conditional fields
       // without requiring or using a developer's classification credential.
       stdio: 'pipe', timeout: 20000,
@@ -199,11 +206,18 @@ if (args.includes('--self-test')) {
   ]) selfChecks.push({ name: `example validator: ${name}`, pass: (validateSchema(schema, value, schema).length === 0) === ok });
   for (const [name, line, tool] of [
     ['installed command', `octocode-mcp localSearch '{"queries":[]}'`, 'localSearch'],
-    ['npx command', `npx -y octocode-mcp ghSearchCode '{"queries":[]}'`, 'ghSearchCode'],
+    ['npx command', `npx -y @octocodeai/octocode-mcp ghSearchCode '{"queries":[]}'`, 'ghSearchCode'],
     ['workspace build', `node packages/octocode-mcp/dist/index.js lspSearch '{"queries":[]}'`, 'lspSearch'],
     ['a longer octocode-mcp-* name is not the command', `octocode-mcp-vscode localSearch '{"queries":[]}'`, undefined],
     ['a template slot is not a request', `octocode-mcp <tool> '{"cursor":"..."}'`, undefined],
   ]) selfChecks.push({ name: `CLI example line: ${name}`, pass: cliExample(line)?.[1] === tool });
+  const agentBundle = '/opt/octocodecode/packages/coding-agent/dist/bundle/cli.js';
+  selfChecks.push({ name: 'OCTOCODE_CLI naming the coding-agent bundle is ignored inside the agent',
+    pass: cliOverride({ OCTOCODE_CODING_AGENT: 'true', OCTOCODE_CLI: agentBundle }) === undefined });
+  selfChecks.push({ name: 'OCTOCODE_CLI naming another binary is honored inside the agent',
+    pass: cliOverride({ OCTOCODE_CODING_AGENT: 'true', OCTOCODE_CLI: '/tmp/custom-octocode-mcp' }) === '/tmp/custom-octocode-mcp' });
+  selfChecks.push({ name: 'OCTOCODE_CLI is honored outside the agent',
+    pass: cliOverride({ OCTOCODE_CLI: agentBundle }) === agentBundle });
   selfChecks.push({ name: 'CLI failure preserves structured stdout with empty stderr',
     pass: commandFailure({ stderr: Buffer.from(''), stdout: Buffer.from('{"error":"contract drift"}') }) === '{"error":"contract drift"}' });
   selfChecks.push({ name: 'CLI failure preserves both output streams',

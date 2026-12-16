@@ -69,6 +69,19 @@ pub fn lock_path_within(
         if lock.still_at(path) {
             return Ok(lock);
         }
+        drop(lock);
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(LockError::Busy);
+        }
+        #[cfg_attr(
+            octocode_clippy_ratchet,
+            expect(
+                clippy::disallowed_methods,
+                reason = "octocode_io::lock::lock_path_within bounds retry cadence when an unlinked lock path races with a sweep"
+            )
+        )]
+        std::thread::sleep(poll.min(remaining));
     }
 }
 
@@ -80,10 +93,16 @@ pub fn lock_path_within(
 pub fn remove_unheld(path: &std::path::Path, idle: impl FnOnce() -> bool) -> bool {
     #[cfg(unix)]
     {
+        use std::os::unix::fs::OpenOptionsExt as _;
         if !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
             return false;
         }
-        let Ok(file) = std::fs::File::open(path) else {
+        let Ok(file) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+        else {
             return false;
         };
         let Ok(super::TryLock::Locked(lock)) = super::try_lock(file) else {

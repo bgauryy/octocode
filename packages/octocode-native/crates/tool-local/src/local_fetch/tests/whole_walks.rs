@@ -205,12 +205,13 @@ fn every_byte_page_of_a_one_line_walk_equals_its_cold_read() {
         // token's placeholder moves back before it, and the next page
         // starts with the whole placeholder.
         let cut = lengths(&pages);
-        let starts_marked =
-            |index: usize| {
-                pages[index].1.content.as_deref().is_some_and(|text| {
-                    text.starts_with(octocode_engine::security::REDACTION_PREFIX)
-                })
-            };
+        let starts_marked = |index: usize| {
+            pages[index]
+                .1
+                .content
+                .as_deref()
+                .is_some_and(|text| text.starts_with(octocode_security::REDACTION_PREFIX))
+        };
         assert!(
             cut[0] < first && starts_marked(1),
             "{view}: the first page ends before the token"

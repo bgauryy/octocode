@@ -398,3 +398,19 @@ describe('runCli', () => {
   });
 
 });
+
+it('checks Zod outputs and emits only the parsed result, including defaults', async () => {
+  const command = defineCommand({
+    name: 'count', description: 'Count', schema: z.object({ name: z.string() }),
+    outputSchema: z.object({ count: z.string().transform(s => s.length).pipe(z.int().positive()), cached: z.boolean().default(false) }),
+    run: input => ({ count: input.name, extra: true }),
+  });
+  const cli = defineCli({ name: 'demo', instructions, commands: [command] });
+  const ok = io();
+  expect(await runCli(cli, ['count', '--name=--help', '--json'], ok)).toBe(0);
+  expect(JSON.parse(ok.out())).toEqual({ count: 6, cached: false });
+  const fail = io();
+  expect(await runCli(cli, ['count', '--name='], fail)).toBe(1);
+  expect(fail.out()).toBe('');
+  expect(fail.err()).toContain('count');
+});

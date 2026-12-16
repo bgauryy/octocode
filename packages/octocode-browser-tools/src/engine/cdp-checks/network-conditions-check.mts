@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Session } from '../cdp-connection.mjs';
 import { errorMessage } from '../error-message.mjs';
-import { navigateAndWait } from './evidence-io.mjs';
+import { navigateAndWait, out } from './evidence-io.mjs';
 import {
   kbpsToBytes,
   parseConditions,
@@ -29,11 +29,6 @@ type Row = {
   status: number | null;
   bytes: number | null;
   error?: string;
-};
-
-const out = (line: string) => {
-  // oxlint-disable-next-line eslint/no-console -- stdout is the check's output protocol
-  console.log(line);
 };
 
 export async function run(cdp: Session) {

@@ -1,7 +1,8 @@
 //! What a tool's output contract lets the response state once: its hoist
 //! plan, core's `hoistPlan` (`holder`: `{collection, fields, after?}`;
 //! `omitWhen`: `{at, const | equals | template | countOf}`; `outline`: the
-//! declaration lists stated as outline strings; `batch`: `{identity,
+//! declaration lists stated as outline strings; `hitNamed`: those whose
+//! entries leave a name to the hit that spells it; `batch`: `{identity,
 //! disclosure, hints, related}`), with the keyed batch groups of
 //! `pageContextFields.batchStatedOnce`. Each entry names row pointers
 //! (`/data/…`, `*` for every item or record member), read relative to a
@@ -66,6 +67,18 @@ pub(crate) struct Plan {
     /// Declaration lists stated as line-first outline strings (Q5), formed
     /// from the sealed objects.
     pub(crate) outline: Vec<Pattern>,
+    /// Hit lists stated as line-first hit strings, formed from the sealed
+    /// objects ([`super::hits`]).
+    pub(crate) hits: Vec<Pattern>,
+    /// The `outline` lists whose entry leaves out a name its hit's own line
+    /// spells, unless another hit names it by index ([`super::hits`]).
+    pub(crate) hit_named: Vec<Pattern>,
+    /// Files or count view lists stated as entry strings
+    /// ([`crate::response::groups::summary_strings`]).
+    pub(crate) summaries: Vec<Pattern>,
+    /// Listings whose `{dir, files}` groups publish as folder groups
+    /// ([`crate::response::groups::folder_groups`]).
+    pub(crate) folders: Vec<Pattern>,
 }
 
 /// Items at `target` hold, at `tail` below them, items of their own shape
@@ -218,15 +231,21 @@ fn read(contract: &Value) -> Plan {
             Some(Recurse { target, tail })
         })
         .collect();
-    let outline = plan["outline"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|pointer| Pattern::parse(under_data(pointer)))
-        .collect();
+    let lists = |key: &str| {
+        plan[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|pointer| Pattern::parse(under_data(pointer)))
+            .collect()
+    };
     Plan {
         refs,
-        outline,
+        outline: lists("outline"),
+        hits: lists("hits"),
+        hit_named: lists("hitNamed"),
+        summaries: lists("summaries"),
+        folders: lists("folders"),
         omit: plan["omitWhen"]
             .as_array()
             .into_iter()

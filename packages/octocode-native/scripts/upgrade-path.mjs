@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import {
   binPath, callText, findTarballs, graphResultIds, graphVerdict, isolatedEnv, killTree, listDaemons, listFiles,
-  LAUNCHERS, McpSession, packageDir, parseArgs, readJson, run, sameVersion, shim, USAGE,
+  LAUNCHER_BIN, LAUNCHERS, McpSession, packageDir, parseArgs, readJson, run, sameVersion, shim, USAGE,
 } from './upgrade-path-lib.mjs';
 import { pathChecks } from './upgrade-path-steps.mjs';
 
@@ -157,6 +157,7 @@ function mcpCommand(command, args, extraEnv = {}) {
 /** A local tool call that works on every contract era: the first argument shape the server accepts. */
 async function mcpLocalSearch(session) {
   const shapes = [
+    { rgCommand: `rg helper '${workspace}'` },
     { path: workspace, matchString: ['helper'] },
     { path: workspace, matchString: 'helper' },
     { path: workspace, operation: 'text', searchText: 'helper' },
@@ -206,11 +207,11 @@ function toolCall(bin, tool, query, cwd = workspace) {
   return exec(bin, [tool, '--input', file], { cwd });
 }
 
-/** `localSearch` across contract eras: matchString as an array (20.2+) or a string (older). */
+/** `localSearch` across contract eras: one rgCommand (current), matchString as an array (20.2+) or a string (older). */
 function cliLocalSearch(bin) {
   let result;
-  for (const matchString of [['helper'], 'helper']) {
-    result = toolCall(bin, 'localSearch', { queries: [{ path: workspace, matchString }] });
+  for (const query of [{ rgCommand: `rg helper '${workspace}'` }, { path: workspace, matchString: ['helper'] }, { path: workspace, matchString: 'helper' }]) {
+    result = toolCall(bin, 'localSearch', { queries: [query] });
     if (result.status === 0 && result.stdout.includes('util.ts')) return { ok: true, result };
   }
   return { ok: false, result };
@@ -274,15 +275,14 @@ function nativeBinary(dir, kind) {
 }
 
 async function resolveFrom() {
-  for (const name of LAUNCHERS) {
-    if (options.from[name]) {
-      report.from[name] = options.from[name];
-      continue;
-    }
-    const view = run(NPM, ['view', name, 'dist-tags.latest'], { cwd: root, env, timeoutMs: 60_000 });
-    if (view.status !== 0 || !view.stdout.trim()) throw new Error(`npm view ${name} dist-tags.latest failed: ${view.stderr}`);
-    report.from[name] = view.stdout.trim();
+  if (options.from[LAUNCHER_BIN]) {
+    report.from[LAUNCHER_BIN] = options.from[LAUNCHER_BIN];
+    return;
   }
+  const name = LAUNCHERS[0];
+  const view = run(NPM, ['view', name, 'dist-tags.latest'], { cwd: root, env, timeoutMs: 60_000 });
+  if (view.status !== 0 || !view.stdout.trim()) throw new Error(`npm view ${name} dist-tags.latest failed: ${view.stderr}`);
+  report.from[LAUNCHER_BIN] = view.stdout.trim();
 }
 
 async function cleanup() {

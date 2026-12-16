@@ -6,28 +6,26 @@
 //! and extension is planned as [`schedule`](super::schedule) plans a lead's file, and the
 //! files of that directory count toward its server. Per language family,
 //! the server with the most files is warmed, families ranked by file count,
-//! at most [`MAX_PREWARM_KEYS`]; a workspace with no supported file starts
+//! at most [`prewarm_capacity`]; a workspace with no supported file starts
 //! nothing.
-use super::{LspExecutionConfig, MAX_PREWARM_KEYS, Planned, plan, start};
-use octocode_engine::lsp::config::detect_language_id;
-use octocode_engine::lsp::family::family_of;
-use octocode_engine::lsp::pool::LspClientPool;
+use super::{Cause, Gate, LspExecutionConfig, Planned, plan, prewarm_capacity, start, state};
+use octocode_lsp::config::detect_language_id;
+use octocode_lsp::family::family_of;
+use octocode_lsp::pool::LspClientPool;
 use octocode_runtime_base::policy::path::PathPolicy;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
-/// Entries and wall time of the workspace walk. The walk only samples which
+/// Entry bound of the workspace walk. The walk only samples which
 /// servers to warm, on a background worker nothing waits for, and starts at
-/// most [`MAX_PREWARM_KEYS`]; no answer depends on it, so it has no
+/// most [`prewarm_capacity`]; no answer depends on it, so it has no
 /// completion to wait for: a cut sample warms the servers of the files it
 /// saw, and a missed server starts on its first call as without prewarm.
-/// The bounds keep that opt-in heuristic (`OCTOCODE_LSP_PREWARM=all`) from
-/// spending a large tree's full walk (874,144 entries, 3.5 s relaxed on this
-/// repository, 2026-11-02) at session start.
+/// Bounding by walked entry count (instead of wall time) keeps that opt-in
+/// heuristic (`OCTOCODE_LSP_PREWARM=all`) deterministic under CPU contention
+/// without walking a huge repository in full at session start.
 pub(super) const WALK_ENTRIES: usize = 20_000;
-pub(super) const WALK_BUDGET: Duration = Duration::from_millis(500);
 /// Directory and extension groups planned (each plan resolves a workspace
 /// root and a server).
 const PLANNED_GROUPS: usize = 256;
@@ -43,6 +41,10 @@ pub fn schedule_workspace(
     root: &Path,
     starts: usize,
 ) {
+    // A waiting or closed gate walks nothing.
+    if state(execution).gate != Gate::Open {
+        return;
+    }
     let (runner, pool, paths, execution, root) = (
         handle.clone(),
         Arc::clone(pool),
@@ -52,7 +54,7 @@ pub fn schedule_workspace(
     );
     drop(handle.spawn_blocking(move || {
         for planned in workspace_plans(&root, &paths, &execution, starts) {
-            start(&runner, pool.shared(), &execution, planned);
+            start(&runner, pool.shared(), &execution, planned, Cause::Lead);
         }
     }));
 }
@@ -65,7 +67,7 @@ fn family(file: &Path) -> Option<String> {
 }
 
 /// The starts [`schedule_workspace`] makes for `root`, most files first,
-/// at most `starts` (itself at most [`MAX_PREWARM_KEYS`]).
+/// at most `starts` (itself at most [`prewarm_capacity`]).
 pub(super) fn workspace_plans(
     root: &Path,
     paths: &PathPolicy,
@@ -74,12 +76,11 @@ pub(super) fn workspace_plans(
 ) -> Vec<Planned> {
     // (directory, extension) → (first file, file count), in walk order.
     let mut groups: BTreeMap<(PathBuf, String), (PathBuf, usize)> = BTreeMap::new();
-    let started = Instant::now();
     let walk = octocode_tools_shared::pruned_walk(root, [], paths.global_ignore())
         .sort_by_file_name(std::ffi::OsStr::cmp)
         .build();
     for (entries, entry) in walk.enumerate() {
-        if entries >= WALK_ENTRIES || started.elapsed() > WALK_BUDGET {
+        if entries >= WALK_ENTRIES {
             break;
         }
         let Ok(entry) = entry else { continue };
@@ -125,7 +126,7 @@ pub(super) fn workspace_plans(
         .collect::<Vec<_>>();
     best.sort_by(|(a, _), (b, _)| b.cmp(a));
     best.into_iter()
-        .take(starts.min(MAX_PREWARM_KEYS))
+        .take(starts.min(prewarm_capacity()))
         .map(|(_, planned)| planned)
         .collect()
 }

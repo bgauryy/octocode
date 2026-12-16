@@ -92,8 +92,10 @@ fn importer_pages_reach_every_reference_exactly_once() {
             "{first}"
         );
 
-        // A new candidate stales the second window's entry and its later
-        // location page alike; the restart has no importer cursor.
+        // A new candidate stales the second window's entry; a later location
+        // page inside window 2 is cut from that window's kept answer, whose
+        // rows did not change, so it goes on. The restart has no importer
+        // cursor.
         let entry = continuations
             .iter()
             .find(|(name, _)| name == "nextImporterWindow")
@@ -106,7 +108,19 @@ fn importer_pages_reach_every_reference_exactly_once() {
             .expect("a later location page of window 2");
         write_importer(&root, "f000a.ts");
         let paths = octocode_runtime_base::test_support::workspace_policy(&root);
-        for stale in [entry, inside] {
+        let current = crate::lsp_search::execute(
+            serde_json::from_value(inside).expect("query"),
+            &octocode_runtime_base::execution::cancel::NeverCancel,
+            &pool,
+            &paths,
+            &execution,
+            None,
+            crate::lsp_search::test_answers(),
+        )
+        .await
+        .expect("inside page");
+        assert!(current.get("errorCode").is_none(), "{current}");
+        for stale in [entry] {
             let query = serde_json::from_value(stale).expect("query");
             let row = crate::lsp_search::execute(
                 query,

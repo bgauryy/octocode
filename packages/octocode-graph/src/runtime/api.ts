@@ -6,11 +6,13 @@ import { dirname, join, resolve } from 'node:path';
 import { diffGraphs, type GraphDiff } from './diff.ts';
 import { defaults, logLine, readEvents, runPipeline } from './pipeline.ts';
 import {
+  assertRefreshableExport,
   editedSince,
   graphPath,
   readGraphFile,
   resultDir,
   runQuery,
+  sourceChanges,
   withStaleness,
   type QueryResult,
 } from './query.ts';
@@ -19,7 +21,9 @@ import type { WorkspaceExternals } from './workspace-scope.ts';
 import type { QueryData } from './query-index.ts';
 import { refreshRun } from './refresh.ts';
 import { graphInput, lspMode } from './lib/run-options.ts';
-import { beginRun, freshOut } from './lib/run-output.ts';
+import { canonicalDir } from './registry.ts';
+import { beginRun, freshOut, runHeader } from './lib/run-output.ts';
+import { withOutLock } from './out-lock.ts';
 import { postServer, serverOf, type ServerAnswer } from './lib/served.ts';
 import type { RefreshedPayload, RunEvent, RunOptions } from './types.ts';
 import type { CacheEvent } from './graph-cache.ts';
@@ -27,8 +31,12 @@ import type { CacheEvent } from './graph-cache.ts';
 export interface BuildOptions extends Partial<Omit<RunOptions, 'file'>> {
   /** A new result directory; default: a fresh one under ./.octocode/octocode-graph. */
   out?: string;
+  /** Reuse a previous selection for this root and add the requested scopes in a new result. */
+  extend?: string;
   /** Each event as the build writes it to events.jsonl (phases, chunks, tool calls). */
   onEvent?: (event: RunEvent) => void;
+  /** Abort signal to stop scheduling new build work. */
+  signal?: AbortSignal;
   /** false: neither read nor write the shared graph cache (graph-cache.ts). Default true. */
   cache?: boolean;
 }
@@ -46,6 +54,7 @@ export interface BuildSummary {
   files: number;
   imports: number;
   calls: number;
+  scopes?: string[];
   chunks?: number;
   built?: number;
   crossChunkImports?: number;
@@ -65,6 +74,29 @@ export async function buildGraph(
 ): Promise<BuildSummary> {
   const input = resolve(path);
   const { root, file } = graphInput(input);
+  if (options.extend !== undefined) {
+    const header = runHeader(options.extend);
+    const prior = header?.options;
+    if (
+      typeof header?.root !== 'string' ||
+      canonicalDir(header.root) !== canonicalDir(root) ||
+      !Array.isArray(prior?.scopes) ||
+      !prior.scopes.length
+    )
+      throw new Error(
+        '--extend requires a saved scoped build of the same project root'
+      );
+    if (!options.scopes?.length)
+      throw new Error(
+        'To extend a graph, select at least one additional source directory.'
+      );
+    options = {
+      ...options,
+      scopes: [...prior.scopes, ...options.scopes],
+      exclude: options.exclude?.length ? options.exclude : prior.exclude,
+      maxFiles: options.maxFiles ?? prior.maxFiles,
+    };
+  }
   const out = options.out ? resolve(options.out) : freshOut(input);
   const base = defaults();
   const opts: RunOptions = {
@@ -74,7 +106,10 @@ export async function buildGraph(
     whole: options.whole ?? false,
     exclude: options.exclude ?? [],
     ...(file && { file }),
+    ...(options.scopes !== undefined && { scopes: options.scopes }),
+    ...(options.maxFiles !== undefined && { maxFiles: options.maxFiles }),
   };
+  options.signal?.throwIfAborted();
   beginRun(out);
   const t0 = Date.now();
   let seq = 0;
@@ -93,11 +128,13 @@ export async function buildGraph(
     out,
     opts,
     emit,
+    ...(options.signal && { signal: options.signal }),
     cache: { enabled: options.cache !== false },
   });
   return {
     out,
     ms: Date.now() - t0,
+    ...(D.coverage.scopes && { scopes: D.coverage.scopes }),
     files: D.coverage.files,
     imports: D.coverage.imports,
     calls: D.coverage.calls,
@@ -159,35 +196,37 @@ export async function refreshGraph(
     )) as ServerAnswer & RefreshSummary;
     return { ...summary, out, ms: Date.now() - t0 };
   }
-  const events = readEvents(out, { rows: false });
-  const root = events.findLast(e => e.type === 'run')?.root;
-  if (typeof root !== 'string')
-    throw new Error(`the event log in ${out} names no run root`);
-  const last = events.at(-1);
-  let seq = (last?.seq ?? -1) + 1;
-  // Continue the saved timeline: `t` counts from the original run's start.
-  const start = Date.now() - (last?.t ?? 0);
-  let refreshed: RunEvent | undefined;
-  const emit = (event: RunEvent) => {
-    appendFileSync(
-      join(out, 'events.jsonl'),
-      `${logLine({ seq: seq++, t: Date.now() - start, ...event })}\n`
-    );
-    if (event.type === 'refreshed') refreshed = event;
-    options.onEvent?.(event);
-  };
-  const opts = options.lsp === undefined ? {} : { lsp: lspMode(options.lsp) };
-  await refreshRun({
-    root,
-    out,
-    opts,
-    emit,
-    ...(options.signal && { signal: options.signal }),
-    cache: { enabled: options.cache !== false },
+  return withOutLock(out, async () => {
+    const events = readEvents(out, { rows: false });
+    const root = events.findLast(e => e.type === 'run')?.root;
+    if (typeof root !== 'string')
+      throw new Error(`the event log in ${out} names no run root`);
+    const last = events.at(-1);
+    let seq = (last?.seq ?? -1) + 1;
+    // Continue the saved timeline: `t` counts from the original run's start.
+    const start = Date.now() - (last?.t ?? 0);
+    let refreshed: RunEvent | undefined;
+    const emit = (event: RunEvent) => {
+      appendFileSync(
+        join(out, 'events.jsonl'),
+        `${logLine({ seq: seq++, t: Date.now() - start, ...event })}\n`
+      );
+      if (event.type === 'refreshed') refreshed = event;
+      options.onEvent?.(event);
+    };
+    const opts = options.lsp === undefined ? {} : { lsp: lspMode(options.lsp) };
+    await refreshRun({
+      root,
+      out,
+      opts,
+      emit,
+      ...(options.signal && { signal: options.signal }),
+      cache: { enabled: options.cache !== false },
+    });
+    // refreshRun always ends with its `refreshed` event.
+    const { type: _type, ...summary } = refreshed as RunEvent & RefreshSummary;
+    return { ...summary, out, ms: Date.now() - t0 };
   });
-  // refreshRun always ends with its `refreshed` event.
-  const { type: _type, ...summary } = refreshed as RunEvent & RefreshSummary;
-  return { ...summary, out, ms: Date.now() - t0 };
 }
 
 export interface SavedGraph {
@@ -217,7 +256,7 @@ export function openGraph(path: string): SavedGraph {
     data,
     edited: editedSince(data, found.path),
     query: text =>
-      withStaleness(runQuery(data, text), editedSince(data, found.path)),
+      withStaleness(runQuery(data, text), sourceChanges(data, found.path)),
     diffFrom: before =>
       diffGraphs(
         typeof before === 'string' ? openGraph(before).data : before.data,
@@ -241,6 +280,7 @@ export async function openFreshGraph(
   options: RefreshOptions = {}
 ): Promise<FreshGraph> {
   const opened = openGraph(path);
+  assertRefreshableExport(opened.path, opened.data);
   const out = opened.run ?? dirname(opened.path);
   const refreshed = await refreshGraph(out, options);
   const changed =
@@ -257,7 +297,7 @@ export async function openFreshGraph(
     query: text =>
       withStaleness(
         runQuery(fresh.data, text),
-        editedSince(fresh.data, fresh.path),
+        sourceChanges(fresh.data, fresh.path),
         true
       ),
   };

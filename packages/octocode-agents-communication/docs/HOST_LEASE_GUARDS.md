@@ -20,8 +20,9 @@ One read snapshot checks active identity and live owned file/tree coverage, plus
 | Pi `tools: 'editing'` | `write`, `edit` | Automatic; `controller.getGuardCapabilities()` reports `configured` and `bound` |
 | Pi other profiles | None by default | Set `requireLeases:true`; same capability receipt |
 | Claude guard | `Write`, `Edit`, `MultiEdit`, `NotebookEdit` | `--config` stderr receipt `configured:false` (settings preview only) |
+| Antigravity guard | `write_file`, `edit_file` | `--config` stderr receipt `configured:false` (named-group preview only) |
 | OpenCode guard | `write`, `edit` | Explicit plugin factory and native-session map; import alone installs nothing |
-| Claude/Codex/Cursor/Grok/Octocode message hooks | None | `host-config` stderr receipt `configured:false`, no edit operations; Claude guard is a separate opt-in |
+| Claude/Codex/Cursor/Grok/Octocode/Antigravity message hooks | None | `host-config` stderr receipt `configured:false`, no edit operations; Claude and Antigravity guards are separate opt-ins |
 | Codex | No bundled guard | `host-config --vendor codex` previews messaging hooks only |
 
 Native settings stay unchanged on stdout; a preview receipt never claims a host loaded a hook. Before you rely on admission, check in the real host that an unleased structured write is blocked and a leased one succeeds.
@@ -60,9 +61,24 @@ node /absolute/runtime/dist/hosts/claude-lease-guard.js --config \
 
 It prints a POSIX-shell-safe settings fragment and writes nothing. Merge it into the session's settings beside existing hooks, or pass it via `claude --settings` with the same UUID via `--session-id`. Never disable hooks. A resumed session with a new native ID needs a new binding. Use the bundled CLI version.
 
-Per call it checks session and cwd, then one read-only `check_write`: failures or malformed/stale input deny; covered calls return `{}` so normal permissions still apply. It acquires and renews nothing and must not run async.
+Per call it checks session, rejects subagent events (`agent_id` set) so children cannot write under the parent's lease, verifies cwd, and runs one read-only `check_write`: failures or malformed/stale input deny; covered calls return `{}` so normal permissions still apply. It acquires and renews nothing and must not run async.
 
 Not covered: Bash/MCP/custom tools, OS writes, or a hook that fails to start or is killed before it answers. See [Claude's hook contract](https://code.claude.com/docs/en/hooks).
+
+## Antigravity opt-in
+
+The optional Node adapter checks only `PreToolUse` `write_file` and `edit_file` (`toolCall.args.Path`). Preview with the DB identity and its exact `conversationId` (`vendorSession` must match):
+
+```sh
+node /absolute/runtime/dist/hosts/antigravity-lease-guard.js --config \
+  --binary /absolute/runtime/dist/communication.js \
+  --workspace /absolute/repo --database /absolute/store.sqlite \
+  --session DB_SESSION_ID --host-session ANTIGRAVITY_CONVERSATION_UUID
+```
+
+It prints an Antigravity `octocode-agents-communication-guard` hook group and writes nothing. Merge it into `.agents/hooks.json` (or `~/.gemini/config/hooks.json`) beside existing hook groups. Per call it verifies `conversationId`, rejects subagent events (`agent_id` set), checks `cwd` or `workspacePaths`, and runs one read-only `check_write`: uncovered or invalid calls return `{decision:"deny",reason:...}`, and covered or unrelated `PreToolUse` calls return `{decision:"allow"}` so Antigravity's default policy still applies without auto-approving.
+
+Not covered: `run_command`/`call_mcp_tool`/custom tools, OS writes, or a hook killed before it answers. See [Antigravity's hook contract](https://antigravity.google/docs/hooks).
 
 ## OpenCode opt-in
 
@@ -90,10 +106,10 @@ OpenCode loads trusted plugins from `.opencode/plugins/`. The `tool.execute.befo
 
 These seams ([Codex](https://learn.chatgpt.com/docs/hooks), [Grok](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/10-hooks.md)) are neither installed nor tested. Message/lifecycle hooks do not enforce leases; never relabel them as edit guards.
 
-All three guards reject parent (`..`) traversal, leading `@`/`~`, file URLs and Unicode-space aliases instead of guessing host rewrites; on Windows also slash-root and drive-relative aliases. Use a plain repository-relative or absolute path (OpenCode: absolute). Reason: Pi normalizes lexically while the runtime's resolver follows physical traversal, so with symlinks a lease for one target could admit another. Plain symlink paths still get the runtime's canonical checks.
+All four guards reject parent (`..`) traversal, leading `@`/`~`, file URLs and Unicode-space aliases instead of guessing host rewrites; on Windows also slash-root and drive-relative aliases. Use a plain repository-relative or absolute path (OpenCode: absolute). Reason: Pi normalizes lexically while the runtime's resolver follows physical traversal, so with symlinks a lease for one target could admit another. Plain symlink paths still get the runtime's canonical checks.
 
 Stronger isolation needs a host sandbox that removes other mutation paths, or a mutation service that checks ownership inside the write; shell-text regex is no substitute.
 
 ## Verification boundary
 
-The source repository's guard tests (generic, Pi, Claude and OpenCode) run the real CLI against deterministic host fixtures: unleased structured writes are blocked before the side effect, leased writes proceed. They prove structured-write gates only, not shell/custom-tool enforcement or hostile-extension resistance.
+The source repository's guard tests (generic, Pi, Claude, Antigravity and OpenCode) run the real CLI against deterministic host fixtures: unleased structured writes are blocked before the side effect, leased writes proceed. They prove structured-write gates only, not shell/custom-tool enforcement or hostile-extension resistance.

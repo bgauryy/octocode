@@ -51,13 +51,12 @@ fn an_unknown_field_lists_every_field_of_the_forms_the_row_selects() {
         json!({"path": path, "view": "compact", "bogus": true}),
     );
     let fields = allowed(&compact);
-    assert!(
-        fields.contains(&"ranges") && fields.contains(&"block"),
-        "{compact}"
-    );
-    for other in ["matchString", "classification"] {
-        assert!(!fields.contains(&other), "{other} listed: {compact}");
+    // Both text views take every selector: matchString searches the exact
+    // source in either.
+    for field in ["ranges", "block", "matchString", "contextLines"] {
+        assert!(fields.contains(&field), "{field} missing: {compact}");
     }
+    assert!(!fields.contains(&"classification"), "{compact}");
 }
 
 /// A sent field narrows the forms: `matchString` fits only the match form,

@@ -43,9 +43,130 @@ async fn run_empty_in(
     .expect("empty search")
 }
 
+/// GitHub's index answers a repository that holds the file with nothing
+/// (live 2026-12-16: NousResearch/hermes-agent answered every search empty
+/// while its tree held `agent/context_compressor.py`; golang/go answered
+/// `filename:rewriteAMD64.go` empty for a 3 MB file), so an empty index
+/// answer is never `complete`: its coverage is partial and says absence is
+/// unproven, and the row leads to the listing that checks it, built from the
+/// call's own values alone: its scope, ref and path filters, and the names it
+/// asked for (`nameContains`, a path search's keywords), each with every
+/// extension.
+#[tokio::test]
+async fn an_empty_index_answer_proves_no_absence_and_lists_what_it_asked_for() {
+    for (row, listing) in [
+        (
+            r#"{"owner": "a", "repo": "b", "keywords": ["context_compressor"],
+                "matchIn": ["path"], "fields": ["path"]}"#,
+            r#"{"operation": "tree", "owner": "a", "repo": "b", "path": "",
+                "include": ["*context_compressor*"]}"#,
+        ),
+        (
+            r#"{"owner": "a", "repo": "b", "keywords": ["class ContextCompressor"],
+                "fields": ["path", "matchedLines"]}"#,
+            r#"{"operation": "tree", "owner": "a", "repo": "b", "path": ""}"#,
+        ),
+        (
+            r#"{"owner": "a", "repo": "b", "keywords": ["x"], "path": "agent",
+                "nameContains": "context_compressor", "extensions": ["py", "pyi"]}"#,
+            r#"{"operation": "tree", "owner": "a", "repo": "b", "path": "agent",
+                "include": ["*context_compressor*.py", "*context_compressor*.pyi"]}"#,
+        ),
+        (
+            r#"{"owner": "a", "repo": "b", "keywords": ["x"], "include": ["*.py"],
+                "exclude": ["vendor/**"], "testCode": "exclude"}"#,
+            r#"{"operation": "tree", "owner": "a", "repo": "b", "path": "",
+                "include": ["*.py"], "exclude": ["vendor/**"], "testCode": "exclude"}"#,
+        ),
+    ] {
+        let out = run_empty(json_fixture(row)).await;
+        assert_eq!(out.status, Some("empty"), "{row}: {}", out.data);
+        assert_eq!(
+            out.data["coverage"]["state"], "partial",
+            "{row}: {}",
+            out.data
+        );
+        assert_eq!(
+            out.data["coverage"]["reason"],
+            super::super::page_facts::INDEX_RETURNED_NOTHING,
+            "{row}: {}",
+            out.data
+        );
+        octocode_runtime_base::test_support::checks::assert_leads_valid(&out.data);
+        let tree = octocode_runtime_base::test_support::checks::related_call(
+            &out.data,
+            "ghStructure",
+            |input| input["queries"][0]["operation"] == "tree",
+        );
+        assert_eq!(
+            tree["input"]["queries"][0],
+            json_fixture(listing),
+            "{row}: {}",
+            out.data
+        );
+    }
+}
+
+/// A name the row asked for keeps its file at any depth below the listed
+/// path, a name with a `/` too, and its glob characters read literally: the
+/// listing's `include` keeps exactly the files whose path holds the name.
+#[tokio::test]
+async fn a_listed_name_keeps_its_file_at_any_depth() {
+    let path_search = |keyword: &str| json!({"owner": "a", "repo": "b", "keywords": [keyword], "matchIn": ["path"]});
+    for (row, kept, left) in [
+        (
+            path_search("agent/context_compressor"),
+            &[
+                "agent/context_compressor.py",
+                "src/agent/context_compressor.py",
+            ][..],
+            &["agent/other.py", "context_compressor.py"][..],
+        ),
+        (
+            path_search("context_compressor"),
+            &["context_compressor.py", "a/b/test_context_compressor.py"][..],
+            &["agent/compressor.py"][..],
+        ),
+        (
+            json!({"owner": "a", "repo": "b", "keywords": ["x"], "nameContains": "my notes"}),
+            &["docs/my notes.md"][..],
+            &["docs/my_notes.md", "docs/mynotes.md"][..],
+        ),
+    ] {
+        let asked = row.to_string();
+        let out = run_empty(row).await;
+        let tree = octocode_runtime_base::test_support::checks::related_call(
+            &out.data,
+            "ghStructure",
+            |input| input["queries"][0]["operation"] == "tree",
+        );
+        let include = tree["input"]["queries"][0]["include"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{asked}: {}", out.data))
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect::<Vec<_>>();
+        let globs = crate::include_globs::IncludeGlobs::new(include.iter().copied())
+            .unwrap_or_else(|error| panic!("{asked}: {error}"));
+        for path in kept {
+            assert!(
+                globs.matches(path, false),
+                "{asked} keeps {path}: {include:?}"
+            );
+        }
+        for path in left {
+            assert!(
+                !globs.matches(path, false),
+                "{asked} leaves {path}: {include:?}"
+            );
+        }
+    }
+}
+
 /// An empty repo-scoped search is unproven absence. A miss never leads to a
 /// clone of the whole repository (no `paths` to bound it), whatever the
-/// filters; only a `path` scope leads to its listing.
+/// filters; every scope leads to its listing, the root when no `path` names
+/// one.
 #[tokio::test]
 async fn an_empty_repo_search_never_leads_to_an_unscoped_clone() {
     for row in [
@@ -86,26 +207,26 @@ async fn an_empty_repo_search_never_leads_to_an_unscoped_clone() {
             "{row}: {}",
             out.data
         );
+        let listing = &octocode_runtime_base::test_support::checks::related_call(
+            &out.data,
+            "ghStructure",
+            |input| input["queries"][0]["operation"] == "tree",
+        )["input"]["queries"][0];
         assert_eq!(
-            octocode_runtime_base::test_support::checks::find_related_call(
-                &out.data,
-                "ghStructure",
-                |input| { input["queries"][0]["operation"] == "tree" }
-            )
-            .is_some(),
-            row.get("path").is_some(),
+            listing["path"],
+            row.get("path").unwrap_or(&json!("")).clone(),
             "{row}: {}",
             out.data
         );
     }
 }
 
-/// An empty repo-wide search lists nothing: the tool description routes
-/// unindexed files and other refs to ghStructure, so a root listing would
-/// restate it. A ref the index does not cover is named in the hint; a
-/// search with a narrowing to drop leads to `broadenSearch`.
+/// An empty repo-wide search lists the root at the requested ref, its one
+/// lead when nothing narrows the row. A ref the index does not cover is
+/// named in the hint; a search with a narrowing to drop leads to the
+/// broadened search beside the listing.
 #[tokio::test]
-async fn an_empty_repo_wide_search_offers_no_root_listing() {
+async fn an_empty_repo_wide_search_lists_the_root_at_its_ref() {
     let out = run_empty(json_fixture(
         r#"{
             "owner": "a",
@@ -115,11 +236,20 @@ async fn an_empty_repo_wide_search_offers_no_root_listing() {
         }"#,
     ))
     .await;
-    assert!(out.data.get("related").is_none(), "{}", out.data);
+    assert_eq!(
+        out.data["related"],
+        json_fixture(
+            r#"[{"kind": "related", "tool": "ghStructure", "input": {"queries": [
+                {"operation": "tree", "owner": "a", "repo": "b", "path": "", "ref": "v1"}
+            ]}}]"#
+        ),
+        "{}",
+        out.data
+    );
     assert_eq!(
         out.data["hints"],
         json_fixture(
-            r#"["Code search indexes only the default branch `main`; `v1` was not searched."]"#
+            r#"["GitHub indexes only the default branch `main`; `v1` was not searched. Keep ref. Read known files, skip index retries."]"#
         ),
         "{}",
         out.data
@@ -134,7 +264,7 @@ async fn an_empty_repo_wide_search_offers_no_root_listing() {
             "ghStructure",
             |input| { input["queries"][0]["operation"] == "tree" }
         )
-        .is_none(),
+        .is_some(),
         "{}",
         out.data
     );
@@ -307,10 +437,10 @@ async fn a_path_scoped_empty_says_why_it_proves_nothing() {
 }
 
 /// A path-mode search whose keywords read as code leads to the same search
-/// over file contents; that targeted lead is not pushed out of the two lead
-/// slots by the generic clone and root listing of an empty repo search.
+/// over file contents, beside the root listing: code names no file, so the
+/// listing is the root as it is, and no lead clones the repository.
 #[tokio::test]
-async fn a_path_mode_search_of_code_leads_to_the_content_search_alone() {
+async fn a_path_mode_search_of_code_leads_to_the_content_search() {
     let out = run_empty(json_fixture(
         r#"{
             "owner": "a",
@@ -343,23 +473,28 @@ async fn a_path_mode_search_of_code_leads_to_the_content_search_alone() {
         "{}",
         out.data
     );
-    // An empty path search leads to the content search alone.
-    for other in ["ghCloneRepo", "ghStructure"] {
-        assert!(
-            octocode_runtime_base::test_support::checks::find_related_call(
-                &out.data,
-                other,
-                |_| { true }
-            )
-            .is_none(),
-            "{other}: {}",
-            out.data
-        );
-    }
+    assert!(
+        octocode_runtime_base::test_support::checks::find_related_call(
+            &out.data,
+            "ghCloneRepo",
+            |_| { true }
+        )
+        .is_none(),
+        "{}",
+        out.data
+    );
+    assert_eq!(
+        octocode_runtime_base::test_support::checks::related_call(&out.data, "ghStructure", |_| {
+            true
+        })["input"]["queries"][0],
+        json_fixture(r#"{"operation": "tree", "owner": "a", "repo": "b", "path": ""}"#),
+        "{}",
+        out.data
+    );
 }
 
-/// Keywords are ANDed literals: an item holding a standalone `OR` ran as one
-/// phrase. An empty result says so once and leads to one row per
+/// Keywords are ANDed literals: an item holding a standalone `OR` beside a
+/// `matchString` ran as one phrase. An empty result says so once and leads to one row per
 /// alternative; an `OR` inside a word or in lower case is ordinary text.
 #[tokio::test]
 async fn an_empty_search_of_an_or_phrase_splits_it_into_rows() {
@@ -367,7 +502,8 @@ async fn an_empty_search_of_an_or_phrase_splits_it_into_rows() {
         r#"{
             "owner": "a",
             "repo": "b",
-            "keywords": ["SearcherBuilder OR Sink", "pub"]
+            "keywords": ["SearcherBuilder OR Sink", "pub"],
+            "matchString": ["fn"]
         }"#,
     ))
     .await;
@@ -497,17 +633,17 @@ async fn a_missing_repository_labels_its_name_search_and_lists_the_owner() {
     assert_eq!(
         calls["findRepository"]["input"]["queries"][0],
         json!({"operation":"search","keywords":["missing"],
-            "limit":octocode_tools_shared::gh_shared::RECOVERY_LIMIT}),
+            "limit":crate::gh_shared::RECOVERY_LIMIT}),
         "{calls}"
     );
     assert_eq!(
         calls["findRepository2"]["input"]["queries"][0],
-        json!({"operation":"list","owner":"a","limit":octocode_tools_shared::gh_shared::RECOVERY_LIMIT}),
+        json!({"operation":"list","owner":"a","limit":crate::gh_shared::RECOVERY_LIMIT}),
         "{calls}"
     );
     assert_eq!(
         failure.hints,
-        [octocode_tools_shared::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()]
+        [crate::gh_shared::REPOSITORY_SEARCH_HINT.to_owned()]
     );
 }
 
@@ -555,8 +691,10 @@ async fn a_scoped_empty_search_does_not_restate_the_description() {
 /// GitHub's index holds nothing of an archived repository: its empty search
 /// is partial coverage whose reason names the cause, never `complete`, and
 /// its recovery is the root listing, with no hint restating either (nor the
-/// default-branch note of a ref). A live repository's empty search says what
-/// `complete` covers.
+/// default-branch note of a ref). A live repository's empty search is
+/// partial too, at its default branch as at another ref: its reason says
+/// the index returned nothing, which proves no absence; only a ref the
+/// index did not cover adds its hint.
 #[tokio::test]
 async fn an_empty_search_of_an_archived_repo_proves_no_absence() {
     let row = json_fixture(r#"{"owner": "a", "repo": "b", "keywords": ["zzqq"]}"#);
@@ -585,15 +723,24 @@ async fn an_empty_search_of_an_archived_repo_proves_no_absence() {
         assert_eq!(listing["path"], "", "{}", archived.data);
         assert_eq!(listing["ref"], asked["ref"], "{}", archived.data);
     }
-    let live = run_empty(row).await;
-    assert_eq!(live.data["coverage"]["state"], "complete", "{}", live.data);
-    assert!(
-        live.data["coverage"]["reason"]
-            .as_str()
-            .is_some_and(|reason| reason.contains("does not index")),
-        "{}",
-        live.data
-    );
+    let mut at_ref = row.clone();
+    at_ref["ref"] = serde_json::json!("v1");
+    for (asked, hinted) in [(row, false), (at_ref, true)] {
+        let live = run_empty(asked.clone()).await;
+        assert_eq!(live.data["coverage"]["state"], "partial", "{}", live.data);
+        assert_eq!(
+            live.data["coverage"]["reason"],
+            super::super::page_facts::INDEX_RETURNED_NOTHING,
+            "{asked}: {}",
+            live.data
+        );
+        assert_eq!(
+            live.data.get("hints").is_some(),
+            hinted,
+            "{asked}: {}",
+            live.data
+        );
+    }
 }
 
 /// A keyword spelled as a qualifier matches text; the empty answer names the

@@ -75,7 +75,7 @@ impl<W: Write> Writer<W> {
         stamps: bool,
         cancelled: &dyn Fn() -> bool,
     ) -> Option<()> {
-        let mut classes = std::collections::HashMap::new();
+        let mut classes = std::collections::HashMap::default();
         self.file_rows(file, &file.matches, stamps, &mut classes, cancelled)
     }
 
@@ -87,7 +87,7 @@ impl<W: Write> Writer<W> {
         file: &TextSearchFile,
         rows: &[TextSearchMatch],
         stamps: bool,
-        classes: &mut std::collections::HashMap<[u8; 32], u64>,
+        classes: &mut std::collections::HashMap<[u8; 32], u64, foldhash::fast::FixedState>,
         cancelled: &dyn Fn() -> bool,
     ) -> Option<()> {
         self.text(&file.path)?;
@@ -134,7 +134,7 @@ impl<W: Write> Writer<W> {
             } else {
                 self.bytes(&hit.value_digest)?;
             }
-            for value in [hit.last_line, hit.count, hit.rank, hit.window_start] {
+            for value in [hit.last_line, hit.rank, hit.window_start] {
                 self.optional(value)?;
             }
             // How many context lines before its match the value starts.

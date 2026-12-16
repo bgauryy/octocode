@@ -48,7 +48,8 @@ pub(super) struct GraphqlPr {
 /// cursor at a time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct GraphqlWants {
-    pub(super) body: bool,
+    /// The requested header counts include filtered sections loaded by REST.
+    sections: super::Sections,
     pub(super) files: bool,
     pub(super) discussion: bool,
     pub(super) reviews: bool,
@@ -63,8 +64,10 @@ impl GraphqlWants {
         let unmatched = super::text::needle(query).is_none();
         let everyone = gh_get_history_item_query::bots(query);
         Self {
-            body: wants.has(Section::Body),
+            sections: wants,
+            // GraphQL file nodes carry no patch, which hunk headers are read from.
             files: wants.lists_files()
+                && !wants.has(Section::Hunks)
                 && unmatched
                 && !gh_get_history_item_query::has_file_filter(&query.query),
             discussion: wants.has(Section::Comments) && unmatched && everyone,
@@ -130,7 +133,8 @@ pub(super) fn summary_read(query: &HistoryItemRequest) -> Option<(String, Value)
 
 /// What bots and apps wrote in each discussion section of the pull request
 /// `pr` (a summary read's GraphQL answer), as the summary row's `botEntries`:
-/// per section with any, `count` entries and the `chars` of their bodies. A
+/// per section with any, `count` entries and the `chars` of their bodies as
+/// a section read shows them ([`super::text::shown::body`]). A
 /// section GraphQL listed in part (past its first page) also states the
 /// entries `counted`, so the count never reads as the whole section's.
 /// `None` when no bot wrote an entry among those counted.
@@ -176,7 +180,10 @@ pub(super) fn bot_entries(pr: &Value) -> Option<Value> {
         }
         let chars = bots
             .iter()
-            .map(|entry| super::util::str_at(entry, "/body").map_or(0, |body| body.chars().count()))
+            .map(|entry| {
+                super::util::str_at(entry, "/body")
+                    .map_or(0, |body| super::text::shown::body(body).chars().count())
+            })
             .sum::<usize>();
         let mut counts = json!({"count": bots.len(), "chars": chars});
         // Listed in part: the counts cover only the entries examined.
@@ -206,7 +213,7 @@ impl PullRequestWarm {
     pub fn of(query: &Value) -> Option<Self> {
         let query = HistoryItemRequest::from_row(query).ok()?;
         let summary = gh_get_history_item_query::operation(&query) == ItemOperation::PullRequest
-            && query.sections().is_empty();
+            && query.sections().has(Section::Stats);
         let (wants, (document, variables)) = if graphql_complete_collection_eligible(&query) {
             (Some(GraphqlWants::of(&query)), first_page_read(&query)?)
         } else if summary {
@@ -248,6 +255,17 @@ pub async fn warm_pull_requests(
     {
         return;
     }
+    // A row with a fresh answer should read it through the usual path,
+    // which records its age and evidence. A single miss asks for itself.
+    let rows = rows
+        .iter()
+        .filter(|row| {
+            !transport.answers_pull_request_unasked(&row.document, &row.variables, context)
+        })
+        .collect::<Vec<_>>();
+    if rows.len() < 2 {
+        return;
+    }
     let wants = rows.iter().map(|row| row.wants).collect::<Vec<_>>();
     let document = document::pull_requests_document(&wants);
     let mut variables = json!({});
@@ -267,6 +285,9 @@ pub async fn warm_pull_requests(
     else {
         return;
     };
+    if page.restricted {
+        return;
+    }
     let alias_of = |error: &GraphQlError| {
         error
             .path

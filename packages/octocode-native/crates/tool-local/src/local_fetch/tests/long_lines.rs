@@ -183,17 +183,12 @@ fn every_match_window_of_a_long_line_comes_before_the_rest() {
         // First the windows, on one page: the line's first bytes, the pair,
         // the hit after it, the line's last bytes.
         assert!(pages[0].1.contains("NEEDLE"), "{window:?}: {:?}", pages[0]);
-        // The gap markers name the file's bytes: the selection starts after
-        // `head\n`.
-        let shift = "head\n".len();
+        // The gap markers name the selection's bytes, as its offsets do.
         let windows: Vec<(usize, String)> =
-            octocode_tools_shared::source_view::pagination::placed_pieces(
-                pages[0].0 + shift,
-                &pages[0].1,
-            )
-            .into_iter()
-            .map(|(at, piece)| (at - shift, piece.to_owned()))
-            .collect();
+            octocode_tools_shared::source_view::pagination::placed_pieces(pages[0].0, &pages[0].1)
+                .into_iter()
+                .map(|(at, piece)| (at, piece.to_owned()))
+                .collect();
         assert_eq!(
             windows.len(),
             4,
@@ -233,13 +228,13 @@ fn every_match_window_of_a_long_line_comes_before_the_rest() {
     }
 }
 
-/// N6: one file states one byte count. A match read of a long line after
-/// a banner line (jquery.min.js) names the file's bytes, as a plain read
-/// does: its `total` is the file's size, not its selection's (the banner and
-/// its line break were left out of 87,444 of 87,533), its `offset` and gap
-/// markers are the file's bytes, and each piece is the file's bytes there.
+/// A match read of a long line after a banner line (jquery.min.js) states
+/// the bytes it selects, as its `total` counts them: its `total` is the
+/// selection's size (the banner and its line break left out), its `offset`
+/// and gap markers are the selection's bytes, and each piece is the
+/// selection's bytes there. A plain read of the file states the file's.
 #[test]
-fn a_match_read_states_the_file_bytes_a_plain_read_states() {
+fn a_match_read_states_the_bytes_it_selects() {
     let fixture = Fixture::new();
     let banner = "/*! bundle v1 | (c) contributors | example.org/license */\n";
     let filler = positional(87_000);
@@ -261,21 +256,26 @@ fn a_match_read_states_the_file_bytes_a_plain_read_states() {
     let query = qj(&path, json_fixture(r#"{"matchString": ["NEEDLE"]}"#));
     let read = fetch(&query, &paths);
     let page = wire(&read);
+    let selected = format!("{line}\n");
     assert_eq!(page["unit"], "bytes", "{page}");
-    assert_eq!(page["total"], plain["total"], "one total per unit: {page}");
+    assert_eq!(
+        page["total"],
+        selected.len(),
+        "the selection's size: {page}"
+    );
     let at = page["offset"].as_u64().expect("offset") as usize;
     let text = read.content.as_deref().expect("content");
     let pieces = octocode_tools_shared::source_view::pagination::placed_pieces(at, text);
     assert!(pieces.len() > 1, "the hits share page one: {pieces:?}");
     for (at, piece) in pieces {
         assert_eq!(
-            source.get(at..at + piece.len()),
+            selected.get(at..at + piece.len()),
             Some(piece),
-            "the file's bytes at {at}"
+            "the selection's bytes at {at}"
         );
     }
     // The walk is the selection exactly once, as before.
-    walk_exactly_once(&query, &paths, None, &format!("{line}\n"));
+    walk_exactly_once(&query, &paths, None, &selected);
 }
 
 /// A match a line page reaches after short context lines: the short lines
@@ -448,7 +448,7 @@ fn a_capture_reads_a_selection_within_its_budget_in_one_page() {
         response_window: Some(131_072),
         github_credential: None,
     };
-    let reader = octocode_tools_shared::source_capture::reader_context(&caller, budget);
+    let reader = octocode_runtime_base::response::page_windows::reader_context(&caller, budget);
     assert_eq!(reader.deadline, caller.deadline, "the call's own deadline");
     let one_line = positional(budget);
     let many_lines = positional(budget - budget / 50)
@@ -683,9 +683,7 @@ fn a_long_line_pages_as_wide_as_the_response_window() {
         !view.contains(TOKEN),
         "the scan redacts the fixture's secrets"
     );
-    let markers = view
-        .matches(octocode_engine::security::REDACTION_PREFIX)
-        .count();
+    let markers = view.matches(octocode_security::REDACTION_PREFIX).count();
     assert_eq!(
         markers,
         source.matches(TOKEN).count(),
@@ -709,10 +707,7 @@ fn a_long_line_pages_as_wide_as_the_response_window() {
     );
     let shown = pages
         .iter()
-        .map(|(_, text)| {
-            text.matches(octocode_engine::security::REDACTION_PREFIX)
-                .count()
-        })
+        .map(|(_, text)| text.matches(octocode_security::REDACTION_PREFIX).count())
         .sum::<usize>();
     assert_eq!(shown, markers, "every placeholder shows whole on one page");
 }
@@ -741,5 +736,323 @@ fn a_streamed_long_line_pages_as_wide_as_the_response_window() {
             "the page at {at} holds {} bytes of a {room}-character room",
             text.len()
         );
+    }
+}
+
+/// A hit next to a line too long to show whole: its `contextLines` window
+/// stops before that line, so the hit is on page 1 (a 21-char hit arrived on
+/// page 19 after 113,636 chars of its neighbour), the warning names the
+/// line, and the needed related read returns every context line left out.
+#[test]
+fn a_long_context_line_is_left_out_of_the_window_and_read_on_request() {
+    let fixture = Fixture::new();
+    let long = positional(100_000);
+    let source = format!("head\n{long}\nfunction needleHere() {{}}\n{long}\ntail\n");
+    let path = fixture.write("bundle.js", &source);
+    let paths = Paths(fixture.0.clone());
+    let query = qj(
+        &path,
+        json_fixture(r#"{"matchString":["needleHere"],"contextLines":{"before":2,"after":2}}"#),
+    );
+    let read = fetch(&query, &paths);
+    assert_eq!(read.status, ReadStatus::Success, "{read:?}");
+    let text = read.content.as_deref().expect("content");
+    assert!(text.contains("needleHere"), "{text:.300}");
+    assert!(text.len() < 1_000, "{} bytes", text.len());
+    assert!(
+        read.warnings
+            .iter()
+            .any(|warning| warning
+                .starts_with("contextLines: line 2 (100001 bytes), 4 (100001 bytes)")),
+        "{:?}",
+        read.warnings
+    );
+    let left_out = read
+        .next
+        .as_ref()
+        .and_then(|next| next.read.as_ref())
+        .expect("the read of the left-out context");
+    assert_eq!(
+        local_fetch_query::line_ranges(&left_out.query),
+        [
+            LineRange { start: 1, end: 2 },
+            LineRange { start: 4, end: 5 }
+        ]
+    );
+}
+
+/// The standing bar's sizes: a match deep in a one-megabyte line is on
+/// page 1, inside a byte window whose place the page states, the line's rest
+/// one optional read whose walk is the line exactly once; a match deep in a
+/// 300,000-line file is on page 1 with its line number, and a whole read of
+/// that file stays one bounded page with its next.
+#[test]
+fn a_deep_hit_in_a_megabyte_line_or_a_300k_line_file_is_on_page_one() {
+    let fixture = Fixture::new();
+    let paths = Paths(fixture.0.clone());
+    let filler = positional(1 << 20);
+    let hit_at = 900_000;
+    let line = format!("{}NEEDLE_HIT{}", &filler[..hit_at], &filler[hit_at..]);
+    let path = fixture.write("huge.min.js", format!("{line}\n"));
+    let view = format!("{line}\n");
+    let read = fetch(
+        &qj(&path, json_fixture(r#"{"matchString": ["NEEDLE_HIT"]}"#)),
+        &paths,
+    );
+    let page = read.pagination.clone().expect("pagination");
+    let text = read.content.as_deref().expect("content");
+    assert!(
+        text.contains("NEEDLE_HIT") && text.len() <= WINDOW_PAGE_BYTES,
+        "{text:.200}"
+    );
+    assert_eq!(page.unit, ReadProgressUnit::Bytes, "{page:?}");
+    assert!(
+        page.offset <= hit_at && hit_at + "NEEDLE_HIT".len() <= page.offset + page.length,
+        "{page:?}"
+    );
+    assert!(!page.has_more, "{page:?}");
+    let [rest]: [serde_json::Value; 1] = related_rows(&read).try_into().expect("one optional read");
+    let rest: LocalFetchQuery = serde_json::from_value(rest).expect("a read");
+    walk_exactly_once(&rest, &paths, Some(200_000), &view);
+
+    let lines: String = (1..=300_000)
+        .map(|at| {
+            if at == 250_000 {
+                format!("line {at} NEEDLE_HIT\n")
+            } else {
+                format!("line {at}\n")
+            }
+        })
+        .collect();
+    let path = fixture.write("huge.log", &lines);
+    let read = fetch(
+        &qj(&path, json_fixture(r#"{"matchString": ["NEEDLE_HIT"]}"#)),
+        &paths,
+    );
+    assert_eq!(read.matched_lines, [250_000], "{read:?}");
+    assert!(
+        read.content
+            .as_deref()
+            .is_some_and(|text| text.contains("NEEDLE_HIT"))
+    );
+    assert!(
+        read.next
+            .as_ref()
+            .is_none_or(|next| next.continue_window.is_none()),
+        "{read:?}"
+    );
+    let whole = fetch(&q(&path), &paths);
+    let room = octocode_runtime_base::response::page_windows::page_budget(None);
+    assert!(
+        whole
+            .content
+            .as_deref()
+            .is_some_and(|text| octocode_runtime_base::response::cut::escaped_len(text) <= room),
+        "a page within the automatic page's {room} chars"
+    );
+    assert_eq!(whole.total_lines, Some(300_000));
+    assert!(
+        whole
+            .next
+            .as_ref()
+            .is_some_and(|next| next.continue_window.is_some())
+    );
+}
+
+/// The wire `pagination` of every page of `query`'s walk under the response
+/// `window`, with the first page's `totalLines` (a lines window states its
+/// total only when it differs from that).
+fn wire_windows(
+    query: &LocalFetchQuery,
+    paths: &impl PathAccess,
+    window: Option<usize>,
+) -> (Vec<serde_json::Value>, Option<u64>) {
+    let mut query = query.clone();
+    let mut windows = Vec::new();
+    let mut total_lines = None;
+    loop {
+        let read = execute_local_fetch(&query, paths, &Safe, &NeverCancel, window, false);
+        assert_eq!(read.status, ReadStatus::Success, "{read:?}");
+        let wire = serde_json::to_value(&read).expect("row");
+        total_lines = total_lines.or_else(|| wire["totalLines"].as_u64());
+        windows.push(wire["pagination"].clone());
+        let Some(next) = read.next.and_then(|next| next.continue_window) else {
+            break;
+        };
+        query = next.query;
+        assert!(windows.len() < 2_000, "the walk ends");
+    }
+    (windows, total_lines)
+}
+
+/// One read's pages state their windows in one coordinate, so a client
+/// that trusts `pagination` sees them tile the body once: one `unit`, one
+/// `total`, each page starting where the page before it ended, the first at
+/// 0 and the last ending at the total. A read that pages a line too long for
+/// one page in bytes states its line pages in the same bytes, wherever the
+/// long line sits (first, mid-file, last, alone).
+#[test]
+fn every_page_of_a_read_states_one_unit_and_tiles_its_total() {
+    let fixture = Fixture::new();
+    let paths = Paths(fixture.0.clone());
+    let long = positional(40_000);
+    let short: String = (1..=400).map(|n| format!("short line {n}\n")).collect();
+    for source in [
+        format!("first line\n{long}\nlast line\n"),
+        format!("{short}{long}\n{short}"),
+        format!("{long}\n{short}"),
+        format!("{short}{long}"),
+        long.clone(),
+        short.clone(),
+    ] {
+        let path = fixture.write("long.txt", &source);
+        for window in [None, Some(8_000), Some(2_500)] {
+            let (windows, total_lines) = wire_windows(&q(&path), &paths, window);
+            let units: std::collections::BTreeSet<&str> = windows
+                .iter()
+                .map(|page| page["unit"].as_str().expect("a text window"))
+                .collect();
+            assert_eq!(units.len(), 1, "one unit at {window:?}: {windows:?}");
+            let totals: std::collections::BTreeSet<u64> = windows
+                .iter()
+                .map(|page| page["total"].as_u64().or(total_lines).expect("a total"))
+                .collect();
+            assert_eq!(totals.len(), 1, "one total at {window:?}: {windows:?}");
+            let total = *totals.first().expect("a total");
+            let mut end = 0;
+            for page in &windows {
+                assert_eq!(
+                    page["offset"].as_u64(),
+                    Some(end),
+                    "contiguous: {windows:?}"
+                );
+                end += page["length"].as_u64().expect("length");
+            }
+            assert_eq!(end, total, "the walk ends at its total: {windows:?}");
+        }
+    }
+}
+
+/// A `ranges` read that pages a line in bytes states its pages in the bytes
+/// it selects, as its `total` counts them: one `unit`, one `total` (the
+/// selected lines' size), each page starting where the page before it ended,
+/// the first at 0 and the last ending at the total (review: the pages named
+/// the file's bytes under the file's size, so a walk of a range ended short
+/// of its total). Rows keep their file line numbers.
+#[test]
+fn a_range_read_states_its_pages_in_the_bytes_it_selects() {
+    let fixture = Fixture::new();
+    let paths = Paths(fixture.0.clone());
+    let short = |from: usize, to: usize| -> String {
+        (from..=to).map(|n| format!("short line {n}\n")).collect()
+    };
+    let source = format!(
+        "{}{}\n{}",
+        short(1, 400),
+        positional(40_000),
+        short(402, 800)
+    );
+    let path = fixture.write("long.txt", &source);
+    for (first, last) in [(300, 500), (300, 401), (401, 401), (401, 500), (300, 800)] {
+        let selected: String = source
+            .split_inclusive('\n')
+            .skip(first - 1)
+            .take(last + 1 - first)
+            .collect();
+        let query: LocalFetchQuery = serde_json::from_value(serde_json::json!({
+            "path": path, "ranges": [{"startLine": first, "endLine": last}]
+        }))
+        .expect("query");
+        for window in [None, Some(8_000), Some(2_500)] {
+            let (windows, total_lines) = wire_windows(&query, &paths, window);
+            let at = format!("lines {first}-{last} at {window:?}: {windows:?}");
+            let units: std::collections::BTreeSet<&str> = windows
+                .iter()
+                .map(|page| page["unit"].as_str().expect("a text window"))
+                .collect();
+            assert_eq!(units.len(), 1, "one unit, {at}");
+            let totals: std::collections::BTreeSet<u64> = windows
+                .iter()
+                .map(|page| page["total"].as_u64().or(total_lines).expect("a total"))
+                .collect();
+            assert_eq!(totals.len(), 1, "one total, {at}");
+            let total = *totals.first().expect("a total");
+            assert_eq!(total, selected.len() as u64, "the selection's size, {at}");
+            let mut end = 0;
+            for page in &windows {
+                assert_eq!(page["offset"].as_u64(), Some(end), "contiguous, {at}");
+                end += page["length"].as_u64().expect("length");
+            }
+            assert_eq!(end, total, "the walk ends at its total, {at}");
+        }
+    }
+}
+
+/// A read of several `ranges` whose middle one holds a line too long for a
+/// line page reaches every selected row once, in order: the long line's
+/// byte pages hand back to line paging at the row after it, counted as line
+/// pages count rows, never the omission rows between ranges (review: the
+/// hand-back counted them, so the walk skipped one row per range before the
+/// long line), and its pages tile the bytes it selects.
+#[test]
+fn a_multi_range_walk_resumes_after_a_long_line_at_its_next_row() {
+    let fixture = Fixture::new();
+    let paths = Paths(fixture.0.clone());
+    let lines: Vec<String> = (1..=100)
+        .map(|n| match n {
+            50 => positional(40_000),
+            _ => format!("line {n}"),
+        })
+        .collect();
+    let path = fixture.write("multi.txt", format!("{}\n", lines.join("\n")));
+    for ranges in [
+        vec![(1, 5), (45, 55), (90, 95)],
+        vec![(1, 5), (10, 12), (45, 55), (90, 95)],
+    ] {
+        let selected: Vec<&str> = ranges
+            .iter()
+            .flat_map(|&(first, last)| lines[first - 1..last].iter().map(String::as_str))
+            .collect();
+        let query: LocalFetchQuery = serde_json::from_value(serde_json::json!({
+            "path": path,
+            "ranges": ranges
+                .iter()
+                .map(|&(first, last)| serde_json::json!({"startLine": first, "endLine": last}))
+                .collect::<Vec<_>>(),
+        }))
+        .expect("query");
+        for window in [None, Some(8_000), Some(2_500)] {
+            let (mut next, mut shown, mut windows) = (query.clone(), String::new(), Vec::new());
+            loop {
+                let read = execute_local_fetch(&next, &paths, &Safe, &NeverCancel, window, false);
+                assert_eq!(read.status, ReadStatus::Success, "{read:?}");
+                windows.push(serde_json::to_value(&read).expect("row")["pagination"].clone());
+                shown.push_str(read.content.as_deref().unwrap_or_default());
+                let Some(call) = read.next.and_then(|next| next.continue_window) else {
+                    break;
+                };
+                next = call.query;
+                assert!(windows.len() < 500, "the walk ends");
+            }
+            let at = format!("{ranges:?} at {window:?}: {windows:?}");
+            let rows: Vec<&str> = shown
+                .lines()
+                .filter(|line| !(line.starts_with("... [lines ") && line.ends_with("] ...")))
+                .collect();
+            assert_eq!(rows, selected, "every selected row once, in order, {at}");
+            let totals: std::collections::BTreeSet<u64> = windows
+                .iter()
+                .filter_map(|page| page["total"].as_u64())
+                .collect();
+            assert_eq!(totals.len(), 1, "one total, {at}");
+            let total = *totals.first().expect("a total");
+            assert_eq!(total, shown.len() as u64, "the selection's bytes, {at}");
+            let mut end = 0;
+            for page in &windows {
+                assert_eq!(page["offset"].as_u64(), Some(end), "contiguous, {at}");
+                end += page["length"].as_u64().expect("length");
+            }
+            assert_eq!(end, total, "the walk ends at its total, {at}");
+        }
     }
 }

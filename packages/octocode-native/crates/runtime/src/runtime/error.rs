@@ -1,6 +1,6 @@
 //! The one projection of a rejected call. The CLI (JSON and terminal), the
 //! warm server, and MCP all answer a [`RuntimeError`] with
-//! [`tool_error_result`]: the typed `{error, details?, errorCode}` envelope
+//! [`error_envelope`]: the typed `{error, details?, errorCode}` envelope
 //! (MCP text content and CLI JSON) and its one-line terminal text.
 
 use super::RuntimeError;
@@ -29,19 +29,45 @@ pub struct RejectedCall {
 /// to try next for that tool. Every string is secret-scrubbed.
 #[must_use]
 pub fn tool_error_result(tool: &str, error: &RuntimeError) -> RejectedCall {
-    let mut envelope = match error.payload.as_deref() {
-        Some(payload @ Value::Object(_)) => payload.clone(),
-        _ => octocode_runtime_base::contracts::tool_error(&error.message, Vec::new()),
+    let envelope = error_envelope(tool, error.code, &error.message, error.payload.clone());
+    let code = envelope["errorCode"]
+        .as_str()
+        .unwrap_or(octocode_runtime_base::id::error_codes::as_str(error.code));
+    let detail = error_line(&envelope)
+        .unwrap_or_else(|| octocode_runtime_base::security::scrub_error_text(&error.message));
+    // The MCP SDK's own wording for a rejected input, so a client keyed on it
+    // sees native validation the same way.
+    let text = if error.code == ErrorCode::InvalidInput {
+        format!(
+            "Input validation error: Invalid arguments for tool {tool}: {detail} (errorCode: {code})"
+        )
+    } else {
+        format!("{detail} (errorCode: {code})")
+    };
+    RejectedCall { envelope, text }
+}
+
+/// Only terminal callers need the additional single-line rendering.
+/// MCP owns the rejected request and can reuse its payload in place.
+fn error_envelope(
+    tool: &str,
+    code: ErrorCode,
+    message: &str,
+    payload: Option<Box<Value>>,
+) -> Sanitized {
+    let mut envelope = match payload {
+        Some(payload) if payload.is_object() => *payload,
+        _ => octocode_runtime_base::contracts::tool_error(message, Vec::new()),
     };
     if envelope.get("errorCode").is_none() {
-        envelope["errorCode"] = json!(error.code);
+        envelope["errorCode"] = json!(code);
     }
-    if error.code == ErrorCode::Timeout && envelope.get("details").is_none() {
+    if code == ErrorCode::Timeout && envelope.get("details").is_none() {
         if let Some(hint) = ToolId::from_name(tool)
             .and_then(|id| {
                 octocode_runtime_base::response::rows::error_code_hint(
                     id.output(),
-                    error.code,
+                    code,
                     &Value::Null,
                 )
             })
@@ -60,32 +86,11 @@ pub fn tool_error_result(tool: &str, error: &RuntimeError) -> RejectedCall {
     envelope["errorClass"] = json!(octocode_runtime_base::id::error_class(
         envelope["errorCode"].as_str().unwrap_or_default()
     ));
-    let envelope = Sanitized::scrubbed(envelope);
-    let code = envelope["errorCode"]
-        .as_str()
-        .unwrap_or(octocode_runtime_base::id::error_codes::as_str(error.code));
-    let detail = error_line(&envelope)
-        .unwrap_or_else(|| octocode_runtime_base::security::scrub_error_text(&error.message));
-    // The MCP SDK's own wording for a rejected input, so a client keyed on it
-    // sees native validation the same way.
-    let text = if error.code == ErrorCode::InvalidInput {
-        format!(
-            "Input validation error: Invalid arguments for tool {tool}: {detail} (errorCode: {code})"
-        )
-    } else {
-        format!("{detail} (errorCode: {code})")
-    };
-    RejectedCall { envelope, text }
+    Sanitized::scrubbed(envelope)
 }
 
-/// The parts of an MCP `CallToolResult`: one text block and the tool error
-/// flag. [`mcp_result`] fills the block with the shared compact JSON
-/// projection, which is what a session gets by default
-/// (`output.mcpResult: json`). Under `output.mcpResult: text` the MCP server
-/// sends the CLI's text view of the same result in that block instead
-/// (`cli/src/cli/mcp_server/reply.rs`; a result with no text view stays
-/// JSON), with the same error flag. No structured copy is produced in either
-/// format, so every host reads the same evidence exactly once.
+/// One compact JSON text block and the tool error flag. The server applies
+/// its lean projection before serialization, with no duplicate content.
 #[derive(Debug)]
 pub struct McpResult {
     pub text: String,
@@ -99,17 +104,29 @@ pub fn mcp_result(
     tool: &str,
     result: Result<ToolOutcome, RuntimeError>,
 ) -> Result<McpResult, RuntimeError> {
-    let (text, is_error) = match result {
-        Ok(outcome) => (wire_json(&outcome.structured_content), outcome.is_error()),
-        Err(error) if matches!(error.code, ErrorCode::Cancelled | ErrorCode::Closed) => {
-            return Err(error);
-        }
-        Err(error) => {
-            let projected = tool_error_result(tool, &error);
-            (wire_json(&projected.envelope), true)
-        }
-    };
-    Ok(McpResult { text, is_error })
+    match result {
+        Ok(outcome) => Ok(McpResult {
+            text: wire_json(&outcome.structured_content),
+            is_error: outcome.is_error(),
+        }),
+        Err(error) => mcp_rejection(tool, error, wire_json),
+    }
+}
+
+/// Preserve protocol errors and render the scrubbed payload once.
+pub fn mcp_rejection(
+    tool: &str,
+    error: RuntimeError,
+    render: impl FnOnce(&Sanitized) -> String,
+) -> Result<McpResult, RuntimeError> {
+    if matches!(error.code, ErrorCode::Cancelled | ErrorCode::Closed) {
+        return Err(error);
+    }
+    let envelope = error_envelope(tool, error.code, &error.message, error.payload);
+    Ok(McpResult {
+        text: render(&envelope),
+        is_error: true,
+    })
 }
 
 /// An error envelope as one line, preserving the error, details and prose hints.

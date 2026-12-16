@@ -35,7 +35,7 @@ fn a_tool_call_answers_alike_through_the_warm_server_and_in_process() {
     )
     .expect("source");
     let persistent = workspace.persistent_cli();
-    let query = r#"{"queries":[{"matchString": ["alpha"],"path":"."}]}"#;
+    let query = r#"{"queries":[{"rgCommand":"rg -i alpha"}]}"#;
     let run = |served: bool| {
         let mut command = if served {
             persistent.cli()
@@ -92,7 +92,7 @@ fn a_persistent_fixture_stops_its_server_when_an_assertion_unwinds() {
             .cli()
             .args([
                 "localSearch",
-                r#"{"queries":[{"matchString":["alpha"],"path":"."}]}"#,
+                r#"{"queries":[{"rgCommand":"rg -i alpha"}]}"#,
                 "--json",
             ])
             .output()
@@ -123,7 +123,7 @@ fn calls_starting_a_server_at_once_share_one() {
     let workspace = Workspace::new();
     workspace.write("lib.rs", "fn alpha() {}\nfn beta() { alpha(); }\n");
     let persistent = workspace.persistent_cli();
-    let query = r#"{"queries":[{"matchString": ["alpha"],"path":"."}]}"#;
+    let query = r#"{"queries":[{"rgCommand":"rg -i alpha"}]}"#;
     let in_process = workspace
         .cli()
         .env("TMPDIR", persistent.sockets())
@@ -171,7 +171,7 @@ fn a_server_that_cannot_start_is_named_and_the_call_runs_in_process() {
     let dir = persistent.sockets().join(format!("octocode-{uid}"));
     std::fs::create_dir(&dir).expect("socket dir");
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).expect("chmod");
-    let query = r#"{"queries":[{"matchString": ["alpha"],"path":"."}]}"#;
+    let query = r#"{"queries":[{"rgCommand":"rg -i alpha"}]}"#;
     let in_process = workspace
         .cli()
         .args(["localSearch", query, "--json"])
@@ -205,6 +205,27 @@ fn a_server_that_cannot_start_is_named_and_the_call_runs_in_process() {
         "named once: {stderr}"
     );
     assert!(persistent.server_pids().is_empty(), "no server");
+}
+
+/// A server is keyed by its binary's file ([`a_hard_linked_binary_shares_the_server_of_the_binary`]),
+/// and Cargo's is replaced whenever anyone relinks it: the fixture runs its own
+/// link, one file for as long as the test lasts, so a build beside the tests
+/// splits no test's server.
+#[cfg(unix)]
+#[test]
+fn a_persistent_fixture_runs_a_binary_no_build_replaces() {
+    use std::os::unix::fs::MetadataExt as _;
+    let workspace = Workspace::new();
+    let persistent = workspace.persistent_cli();
+    let own = std::path::PathBuf::from(persistent.cli().get_program());
+    let built = std::path::PathBuf::from(workspace.cli().get_program());
+    assert!(own.starts_with(persistent.sockets()), "{}", own.display());
+    let file = |path: &std::path::Path| std::fs::metadata(path).map(|meta| meta.ino()).ok();
+    let before = file(&own);
+    assert!(before.is_some(), "{}", own.display());
+    assert_eq!(persistent.cli().get_program(), own, "every call runs it");
+    assert_ne!(own, built, "a path no build writes");
+    assert_eq!(file(&own), before);
 }
 
 /// A server that cannot announce it is ready (its client is gone) leaves
@@ -255,7 +276,7 @@ fn calls_differing_only_in_an_unread_variable_share_a_server() {
     let workspace = Workspace::new();
     workspace.write("lib.rs", "fn alpha() {}\n");
     let persistent = workspace.persistent_cli();
-    let query = r#"{"queries":[{"matchString": ["alpha"],"path":"."}]}"#;
+    let query = r#"{"queries":[{"rgCommand":"rg -i alpha"}]}"#;
     for value in ["one", "two"] {
         let output = persistent
             .cli()
@@ -284,7 +305,7 @@ fn a_hard_linked_binary_shares_the_server_of_the_binary() {
     let workspace = Workspace::new();
     workspace.write("lib.rs", "fn alpha() {}\n");
     let persistent = workspace.persistent_cli();
-    let query = r#"{"queries":[{"matchString": ["alpha"],"path":"."}]}"#;
+    let query = r#"{"queries":[{"rgCommand":"rg -i alpha"}]}"#;
     let started = persistent
         .cli()
         .args(["localSearch", query, "--json"])
@@ -326,7 +347,7 @@ fn a_server_under_another_key_is_ignored_by_clients_and_stopped_by_stop_all() {
     let workspace = Workspace::new();
     workspace.write("lib.rs", "fn alpha() {}\n");
     let persistent = workspace.persistent_cli();
-    let query = r#"{"queries":[{"matchString": ["alpha"],"path":"."}]}"#;
+    let query = r#"{"queries":[{"rgCommand":"rg -i alpha"}]}"#;
     let started = persistent
         .cli()
         .args(["localSearch", query, "--json"])
@@ -380,7 +401,7 @@ fn clients_differing_only_in_call_environment_share_a_server() {
     let workspace = Workspace::new();
     workspace.write("lib.rs", "fn alpha() {}\n");
     let persistent = workspace.persistent_cli();
-    let query = r#"{"queries":[{"matchString": ["alpha"],"path":"."}]}"#;
+    let query = r#"{"queries":[{"rgCommand":"rg -i alpha"}]}"#;
     for (path, lang, gopath) in [
         ("/usr/bin:/bin", "C", "/go/a"),
         ("/bin:/usr/bin:/usr/local/bin", "en_US.UTF-8", "/go/b"),
@@ -438,7 +459,7 @@ fn a_sandboxed_client_runs_in_process_and_an_unsandboxed_one_keeps_its_server() 
     let env_file = workspace.home.join(".env");
     std::fs::write(&env_file, "OCTOCODE_REDACT_EMAILS=true\n").expect("home .env");
     let persistent = workspace.persistent_cli();
-    let query = r#"{"queries":[{"matchString": ["alpha"],"path":"."}]}"#;
+    let query = r#"{"queries":[{"rgCommand":"rg -i alpha"}]}"#;
     let call = || {
         let mut command = persistent.cli();
         command.args(["localSearch", query, "--json"]);
@@ -479,7 +500,7 @@ fn a_client_denied_a_configuration_file_reaches_a_server_of_its_own() {
     let env_file = workspace.home.join(".env");
     std::fs::write(&env_file, "OCTOCODE_REDACT_EMAILS=true\n").expect("home .env");
     let persistent = workspace.persistent_cli();
-    let query = r#"{"queries":[{"matchString": ["alpha"],"path":"."}]}"#;
+    let query = r#"{"queries":[{"rgCommand":"rg -i alpha"}]}"#;
     let call = |what: &str| {
         let output = persistent
             .cli()
@@ -605,7 +626,7 @@ fn a_client_with_another_path_discovers_and_starts_servers_under_its_own() {
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let persistent = workspace.persistent_cli();
-    let query = r#"{"queries":[{"matchString": ["x"],"path":"."}]}"#;
+    let query = r#"{"queries":[{"rgCommand":"rg -i x"}]}"#;
     let started = persistent
         .cli()
         .args(["localSearch", query, "--json"])
@@ -635,7 +656,8 @@ fn a_client_with_another_path_discovers_and_starts_servers_under_its_own() {
 }
 
 /// A language server that answers the handshake and counts its launches in
-/// `marker`, one line each.
+/// `marker`, one line each. It reports a load begun and over, so no caller
+/// waits to learn whether it loads.
 #[cfg(unix)]
 fn counting_language_server(bin: &std::path::Path, marker: &std::path::Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -659,7 +681,10 @@ while IFS= read -r header; do
       id=$(printf %s "$body" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
       [ -n "$method" ] || continue
       case "$method" in
-        initialize) reply '{{"jsonrpc":"2.0","id":'"$id"',"result":{{"capabilities":{{"textDocumentSync":1,"documentSymbolProvider":true}}}}}}' ;;
+        initialize)
+          reply '{{"jsonrpc":"2.0","id":'"$id"',"result":{{"capabilities":{{"textDocumentSync":1,"documentSymbolProvider":true}}}}}}'
+          reply '{{"jsonrpc":"2.0","method":"$/progress","params":{{"token":"load","value":{{"kind":"begin","title":"Loading"}}}}}}'
+          reply '{{"jsonrpc":"2.0","method":"$/progress","params":{{"token":"load","value":{{"kind":"end"}}}}}}' ;;
         exit) exit 0 ;;
         *) [ -z "$id" ] || reply '{{"jsonrpc":"2.0","id":'"$id"',"result":null}}' ;;
       esac ;;

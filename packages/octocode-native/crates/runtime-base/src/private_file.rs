@@ -13,7 +13,12 @@ pub use beneath::BeneathDir;
 
 /// Open a regular file without following a final symlink. Nonblocking, so a
 /// FIFO planted at `path` fails instead of hanging; `create` makes it 0600.
-pub(crate) fn open_no_follow(path: &Path, create: bool) -> io::Result<File> {
+pub fn open_no_follow(path: &Path, create: bool) -> io::Result<File> {
+    open_no_follow_with_metadata(path, create).map(|(file, _)| file)
+}
+
+/// [`open_no_follow`] with the opened file's metadata, read once.
+pub fn open_no_follow_with_metadata(path: &Path, create: bool) -> io::Result<(File, fs::Metadata)> {
     if let Ok(metadata) = fs::symlink_metadata(path)
         && !metadata.file_type().is_file()
     {
@@ -36,10 +41,11 @@ pub(crate) fn open_no_follow(path: &Path, create: bool) -> io::Result<File> {
     let file = options.open(path)?;
     #[cfg(windows)]
     windows::reject_reparse(&file)?;
-    if !file.metadata()?.is_file() {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
         return Err(not_regular());
     }
-    Ok(file)
+    Ok((file, metadata))
 }
 
 fn not_regular() -> io::Error {
@@ -64,7 +70,13 @@ fn names_beneath<'a>(boundary: &Path, path: &'a Path) -> io::Result<Vec<&'a OsSt
 
 /// Read at most `limit` bytes; a larger input is an error, never a prefix.
 pub fn read_limited(reader: impl Read, limit: u64) -> io::Result<Vec<u8>> {
-    octocode_io::read::read_limited(reader, limit)?.ok_or_else(|| {
+    read_limited_sized(reader, limit, 0)
+}
+
+/// [`read_limited`] of an input expected to hold about `expected` bytes (a
+/// file's length): the buffer is sized for it once.
+pub fn read_limited_sized(reader: impl Read, limit: u64, expected: u64) -> io::Result<Vec<u8>> {
+    octocode_io::read::read_limited_sized(reader, limit, expected)?.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("File exceeds {} KiB.", limit / 1024),

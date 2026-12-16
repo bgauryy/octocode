@@ -46,7 +46,7 @@ export type SidecarSource = SearchSidecar | null | (() => SearchSidecar | null);
 
 const sources = new WeakMap<object, SidecarSource>();
 
-/** Gives `D` its sidecar: a value, or a call made once, on the first search. */
+/** Gives `D` its sidecar: a value, or a call made once, on first search or exact declaration lookup. */
 export function attachSearchIndex(D: QueryData, source: SidecarSource) {
   sources.set(D, source);
   indexes.delete(D);
@@ -115,9 +115,18 @@ const hasVowel = (base: string) => /[aeiou]|(?<=.)y/.test(base);
 // Ends consonant-vowel-consonant, the last not w, x or y (`hop` → `hope`, never `bow`).
 const cvc = (s: string) => /[^aeiou][aeiouy][^aeiouwxy]$/.test(s);
 
+const STEM_CACHE_LIMIT = 32_768;
+const stemCache = new Map<string, string>();
+
 /** Porter's step 1 (plurals, -ed, -ing, final y): `retries`/`retry` → `retri`, `counted` → `count`. */
 export function stem(word: string) {
-  if (word.length < 4 || /\d/.test(word)) return word;
+  if (word.length < 4) return word;
+  const cached = stemCache.get(word);
+  if (cached !== undefined) return cached;
+  if (/\d/.test(word)) {
+    if (stemCache.size < STEM_CACHE_LIMIT) stemCache.set(word, word);
+    return word;
+  }
   let w = word;
   if (w.endsWith('sses')) w = w.slice(0, -2);
   else if (w.endsWith('ies')) w = w.slice(0, -2);
@@ -144,6 +153,7 @@ export function stem(word: string) {
     const m = measure(base);
     if (m > 1 || (m === 1 && !cvc(base))) w = base;
   }
+  if (stemCache.size < STEM_CACHE_LIMIT) stemCache.set(word, w);
   return w;
 }
 
@@ -258,6 +268,25 @@ function readSidecar(D: QueryData): {
       error: error instanceof Error ? error.message : String(error),
     };
   }
+}
+
+/** Resolve an exact search hit without building the text index just to open one id. */
+export function extraDeclaration(
+  D: QueryData,
+  file: string,
+  id: string
+): SearchSymbol | undefined {
+  const index = indexes.get(D);
+  if (!index) {
+    const { sidecar } = readSidecar(D);
+    if (sidecar) sources.set(D, sidecar);
+    return sidecar?.symbols.find(s => s.id === id && s.file === file);
+  }
+  for (const i of index.fileDocs[index.files.indexOf(file)] ?? []) {
+    const d = index.docs[i];
+    if (d.id === id && d.symbol && !d.called) return d;
+  }
+  return undefined;
 }
 
 // Every symbol data.json knows (declared rows, plus call endpoints it does not declare), then the sidecar's
@@ -534,6 +563,7 @@ export function searchIndexOf(D: QueryData): SearchIndex {
   if (!index) {
     index = buildIndex(D);
     indexes.set(D, index);
+    sources.delete(D); // the documents now live in the index
   }
   return index;
 }

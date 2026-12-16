@@ -33,8 +33,8 @@ fn skipped_paths_of_one_cause_are_one_counted_entry() {
                     tool.name
                 );
             }
-            // astSearch discloses only what its walk prunes or no flag lifts.
-            None => assert!(tool.name.starts_with("astSearch"), "{}: {out}", tool.name),
+            // A code-shape walk discloses only what it prunes or no flag lifts.
+            None => assert!(super::code_shape(tool.name), "{}: {out}", tool.name),
         }
     }
 }

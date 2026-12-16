@@ -129,7 +129,18 @@ impl ResolveContext {
                 let ext = file.rsplit_once('.').map_or("", |x| x.1);
                 if matches!(
                     ext,
-                    "h" | "hh" | "hpp" | "hxx" | "cuh" | "inc" | "c" | "cc" | "cpp" | "cxx"
+                    "h" | "hh"
+                        | "hpp"
+                        | "hxx"
+                        | "cuh"
+                        | "inc"
+                        | "inl"
+                        | "ipp"
+                        | "tpp"
+                        | "c"
+                        | "cc"
+                        | "cpp"
+                        | "cxx"
                 ) {
                     let name = file.rsplit('/').next().unwrap_or(file);
                     context
@@ -159,13 +170,12 @@ impl ResolveContext {
             return;
         }
         // A scan of a package subtree (`packages/app/src`) still honors the
-        // package's own tsconfig above the root; stop at the project boundary.
-        for directory in reader
-            .root
-            .ancestors()
-            .skip(1)
-            .take(MAX_OUTER_CONFIG_LEVELS)
-        {
+        // package's own tsconfig above the root; stop at the policy or
+        // project boundary instead of an arbitrary ancestor count.
+        for directory in reader.root.ancestors().skip(1) {
+            if reader.paths.validate(directory).is_err() {
+                return;
+            }
             if let Some(config) = config_file_in(directory) {
                 self.outer_ts_config = Some(Arc::new(reader.effective(&config)));
                 return;
@@ -199,19 +209,17 @@ impl ResolveContext {
     /// A scan of a package subtree (`packages/app/src`) still honors the
     /// package's own `package.json` above the root (`#` subpath imports,
     /// self-referencing exports), mirroring the outer tsconfig lookup: the
-    /// first manifest within the bounded ancestor walk governs the scan root,
-    /// its targets rebased onto the root; the walk stops at a repository
-    /// root ([`octocode_engine::search::repository`]).
+    /// first manifest within the policy-bounded ancestor walk governs the scan
+    /// root, its targets rebased onto the root; the walk stops at the path
+    /// policy boundary or a repository root ([`octocode_engine::search::repository`]).
     pub(super) fn load_outer_manifest(&mut self, reader: &ConfigReader<'_>) {
         if self.manifests.contains_key(".") {
             return;
         }
-        for directory in reader
-            .root
-            .ancestors()
-            .skip(1)
-            .take(MAX_OUTER_CONFIG_LEVELS)
-        {
+        for directory in reader.root.ancestors().skip(1) {
+            if reader.paths.validate(directory).is_err() {
+                return;
+            }
             let file = directory.join("package.json");
             if file.is_file() {
                 let (Some(value), Ok(offset)) =

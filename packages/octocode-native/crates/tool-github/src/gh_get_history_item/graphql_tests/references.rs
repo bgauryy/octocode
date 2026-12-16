@@ -327,3 +327,58 @@ async fn every_closing_reference_is_read_on_from_its_cursor() {
     assert_eq!(closed_by.map(Vec::len), Some(130), "{}", out.data);
     assert!(out.data.get("terminalLimit").is_none(), "{}", out.data);
 }
+
+/// GraphQL counts no inline review comment: when the first page does not
+/// hold them all, page 1 states their whole count from the REST pull request.
+#[tokio::test]
+async fn a_long_review_comment_list_is_counted_on_page_one() {
+    let server = MockServer::builder().start().await;
+    mount_graphql(
+        &server,
+        graphql_pr(json_fixture(
+            r#"{"commentsConn": {"pageInfo": {"hasNextPage": false}, "nodes": []}}"#,
+        )),
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/pulls/7"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "number": 7, "title": "Fix parser", "state": "open", "user": {"login": "bob"},
+            "base": {"ref": "main", "sha": BASE}, "head": {"ref": "feat", "sha": HEAD},
+            "comments": 0, "review_comments": 142, "commits": 1, "changed_files": 3
+        })))
+        .mount(&server)
+        .await;
+    let batch = (0..100)
+        .map(|i| {
+            json!({"id": i + 1, "user": {"login": "amy"}, "body": format!("nit {i}"),
+            "path": "src/a.rs", "line": 1, "commit_id": HEAD,
+            "created_at": "2026-01-01T00:00:00Z"})
+        })
+        .collect::<Vec<_>>();
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/pulls/7/comments"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(batch)
+                .insert_header(
+                    "Link",
+                    format!(
+                        "<{}/api/v3/repos/a/b/pulls/7/comments?per_page=100&page=2>; rel=\"next\"",
+                        server.uri()
+                    ),
+                ),
+        )
+        .mount(&server)
+        .await;
+    let out = read(
+        &server,
+        json_fixture(
+            r#"{"operation": "pullRequest", "owner": "a", "repo": "b", "number": 7,
+                "sections": ["comments", "reviewComments"]}"#,
+        ),
+    )
+    .await;
+    let pr = &out.data["pullRequests"][0];
+    assert_eq!(pr["reviewCommentsCount"], 142, "{pr}");
+}

@@ -3,7 +3,7 @@
 // heaviest first. `--diff` sets the output (and the chunks it loads statically) against the source graph's runtime
 // reach from its entry (`reach <entry> --runtime`): reached files it does not ship, and shipped files the reach lacks.
 // Pure over data.json, like every op: the offline viewer's worker runs it too.
-import type { Relation } from '../relations.ts';
+import type { Observation } from '../relations.ts';
 import { nearest } from './query-forgiving.ts';
 import {
   QueryError,
@@ -19,8 +19,6 @@ import {
 } from './query-ops.ts';
 import { bytesOf, formatBytes, packageOf } from './query-group.ts';
 import { reach } from './query-reach.ts';
-
-type Detailed = Relation & { artifact?: string; details?: unknown };
 
 interface Output {
   id: string;
@@ -44,7 +42,7 @@ interface Bundles {
   externals: Map<string, Set<string>>;
 }
 
-const detailsOf = (r: Detailed) =>
+const detailsOf = (r: Observation) =>
   (r.details && typeof r.details === 'object' ? r.details : {}) as Record<
     string,
     unknown
@@ -68,7 +66,7 @@ export const BUNDLE_FORMATS = [
 ];
 
 function bundlesOf(I: QueryIndex): Bundles {
-  const relations = (I.D.enrichment?.relations ?? []) as Detailed[];
+  const relations = I.D.enrichment?.relations ?? [];
   const known = cache.get(relations);
   if (known) return known;
   const B: Bundles = {

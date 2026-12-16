@@ -4,6 +4,7 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { errorMessage } from './error-message.mjs';
+import { callConsent } from './attach-consent.mjs';
 import { fail, optionValue, parse } from './cli-options.mjs';
 import {
   addToGroup,
@@ -107,6 +108,13 @@ export async function groupMain(args: string[]) {
   const request = parseGroupArgs(args);
   const note = (line: string) => process.stderr.write(`${line}\n`);
   const { port } = request;
+  // Group tabs live in the browser on the port: one this package did not launch needs consent first,
+  // and so does another browser's DevTools endpoint a tab would load.
+  const { refusal } = await callConsent(String(port), request.urls);
+  if (refusal) {
+    process.stderr.write(`[GROUP] ${refusal}\n`);
+    return 1;
+  }
   let reply;
   if (request.action === 'open') reply = await openGroup(port, request, note);
   else if (request.action === 'add')

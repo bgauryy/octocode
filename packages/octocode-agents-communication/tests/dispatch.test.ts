@@ -53,7 +53,7 @@ test('concurrent hooks offer once; a crashed stage requires explicit retry', asy
   f.call('attach', { transport: 'raw' }, f.b.id);
   const message = f.call('send_message', {parts: [{ text: 'one concurrent delivery' }],  to: f.b.id, }, f.a.id);
   const hook = () => new Promise<JsonRecord>((resolve, reject) => {
-    const child = spawn(binary, ['hook', '{"format":"json"}', '--workspace', f.workspace, '--database', f.database, '--session', f.b.id]);
+    const child = spawn(binary, ['hook', '{"format":"json","deferConfirm":true}', '--workspace', f.workspace, '--database', f.database, '--session', f.b.id]);
     let stdout = '', stderr = '';
     child.stdout.on('data', x => stdout += x); child.stderr.on('data', x => stderr += x);
     child.on('error', reject); child.on('close', code => code ? reject(Error(stderr)) : resolve(JSON.parse(stdout)));
@@ -61,7 +61,7 @@ test('concurrent hooks offer once; a crashed stage requires explicit retry', asy
   const offered = await Promise.all(Array.from({ length: 6 }, hook));
   assert.equal(offered.reduce((sum: number, result: JsonRecord) => sum + result.items.length, 0), 1);
   const db = new DatabaseSync(f.database); t.after(() => db.close());
-  db.prepare("UPDATE dispatches SET state='staged' WHERE message=?").run(message.id);
+  assert.equal(only(db.prepare('SELECT state FROM dispatches WHERE message=?').get(message.id)).state, 'staged');
   assert.deepEqual(f.call('hook', { format: 'json' }, f.b.id).items, []);
   assert.equal(f.call('retry_delivery', { message: message.id, reason: 'Host confirmed previous output was never consumed' }, f.b.id).ready, true);
   assert.equal(f.call('hook', { format: 'json' }, f.b.id).items[0].id, message.id);
@@ -78,9 +78,12 @@ test('retry_delivery never resends a message the host already accepted', t => {
   assert.throws(() => f.call('retry_delivery', { message: sent.id, reason: 'Operator retry after accepted submission' }, f.b.id), /already (submitted|accepted)/);
   assert.equal(state(), 'submitted', 'a refused retry leaves the receipt untouched');
   assert.deepEqual(f.call('hook', { format: 'json' }, f.b.id).items, [], 'nothing is offered a second time');
-  db.prepare("UPDATE dispatches SET state='uncertain',error='write failed' WHERE message=?").run(sent.id);
-  assert.equal(f.call('retry_delivery', { message: sent.id, reason: 'Host confirmed the write never landed' }, f.b.id).ready, true, 'an uncertain attempt remains retryable after inspection');
-  assert.equal(f.call('hook', { format: 'json' }, f.b.id).items[0].id, sent.id);
+  const uncertain = f.call('send_message', { parts: [{ text: 'Inspect uncertain submission' }], to: f.b.id }, f.a.id);
+  f.call('hook', { format: 'json', deferConfirm: true }, f.b.id);
+  db.prepare("UPDATE dispatches SET state='uncertain',error='write failed' WHERE message=?").run(uncertain.id);
+  assert.equal(f.call('retry_delivery', { message: uncertain.id, reason: 'Host confirmed the write never landed' }, f.b.id).ready, true, 'an uncertain attempt remains retryable after inspection');
+  assert.equal(f.call('hook', { format: 'json' }, f.b.id).items[0].id, uncertain.id);
+  assert.equal(state(), 'submitted', 'recovery of another attempt cannot change the accepted receipt');
 });
 test('broadcast snapshots reach raw hooks independently and usage keys are idempotent', t => {
   const f = fixture(t), c = f.call('join', { name: 'third', vendor: 'unrecognized' });

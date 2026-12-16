@@ -8,7 +8,7 @@ import { realpath } from './paths.js';
 import { codePointLength } from './text.js';
 import { monotonic, scaledMs } from './timing.js';
 import { Codex } from './transport-codex.js';
-import { isObject, isUuid, objectOrEmpty, type JsonObject } from './validation.js';
+import { canonicalUuid, isObject, objectOrEmpty, type JsonObject } from './validation.js';
 import { VERSION } from './version.js';
 import { MAX_FRAME, refusal } from './wire.js';
 
@@ -213,8 +213,9 @@ class Grok {
 
   static async open(endpoint: string, session: string, workspace: string): Promise<Grok> {
     validate('grok', endpoint);
-    if (!isUuid(session)) throw new ValidationError('badly formed hexadecimal UUID string');
-    const grok = new Grok(await unix(socketPath(endpoint), 'Grok leader closed; delivery may have succeeded; inspect before retrying'), session);
+    const normalized = canonicalUuid(session);
+    if (normalized === null) throw new ValidationError('badly formed hexadecimal UUID string');
+    const grok = new Grok(await unix(socketPath(endpoint), 'Grok leader closed; delivery may have succeeded; inspect before retrying'), normalized);
     try {
       await grok.register(workspace);
     } catch (error) {

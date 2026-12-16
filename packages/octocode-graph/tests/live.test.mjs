@@ -49,7 +49,11 @@ for (const [script, args] of Object.entries({
     const options = {
       cwd,
       encoding: 'utf8',
-      env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: join(cwd, 'absent-cli') },
+      env: {
+        ...process.env,
+        OCTOCODE_HOME: HOME,
+        OCTOCODE_CLI: join(cwd, 'absent-cli'),
+      },
     };
     const direct = spawnSync(
       process.execPath,
@@ -167,7 +171,7 @@ test('gzipped binary batches arrive intact and decode in a browser-compatible wa
 test("tool pages follow the reply's next first, then every row continuation, in order", async () => {
   const pages = {
     first: {
-      next: { tool: 'astSearch', input: { cursor: 'rp' } },
+      next: { tool: 'structureSearch', input: { cursor: 'rp' } },
       results: [{ data: { symbols: [{ n: 1 }] } }],
     },
     rp: {
@@ -178,7 +182,7 @@ test("tool pages follow the reply's next first, then every row continuation, in 
             next: {
               more: {
                 kind: 'continue',
-                tool: 'astSearch',
+                tool: 'structureSearch',
                 input: { cursor: 'row' },
               },
             },
@@ -202,7 +206,7 @@ test("tool pages follow the reply's next first, then every row continuation, in 
     seen.push(input.cursor ?? 'first');
     return pages[input.cursor ?? 'first'];
   };
-  const out = await pagedTool('astSearch', { queries: [{}] }, { run });
+  const out = await pagedTool('structureSearch', { queries: [{}] }, { run });
   assert.deepEqual(seen, ['first', 'rp', 'row']);
   assert.deepEqual(
     out.flatMap(p => p.results.flatMap(r => r.data.symbols.map(s => s.n))),
@@ -372,7 +376,7 @@ test('folded edges keep every witness line, the strongest confidence and test-on
       to: 'b#g',
       line: 3,
       confidence: 'high',
-      detail: 'import',
+      via: 'import',
       test: false,
     },
     {
@@ -479,7 +483,7 @@ const witnessPage = (o, target) => {
 };
 if (a[0] === 'schema') print({ querySchema: { $defs: { targets: { type: 'array', maxItems: 100 } }, properties: { target: { anyOf: [{ type: 'string' }, { $ref: '#/$defs/targets' }] } } } });
 else if (a[0] === 'structureSearch' && process.env.TEST_REFUSE_LIST) out({errorCode:'outsideAllowedRoots', errorClass:'refused', error:'scope is outside the workspace'});
-else if (a[0] === 'structureSearch') out({ files: [{ dir: root, files: ['a.ts', 'b.ts', 'notes.md'] }], summary: { files: 3 } });
+else if (a[0] === 'structureSearch') out({ files: [{ [root + '/']: ['a.ts', 'b.ts', 'notes.md'] }], summary: { files: 3 } });
 else if (a[0] === 'graphBuild') { console.error('# graphBuild: parsing 2 files'); out({ graph: 'snap', root: row.path, counts: { nodes: 4, edges: 3 } }); }
 else if (input.cursor) { const [o, t] = input.cursor.slice(1).split('|'); witnessPage(Number(o), t ? t.split(',') : undefined); }
 else if (a[0] === 'lspSearch') print({ results: input.queries.map((q, index) => ({
@@ -506,7 +510,11 @@ test('an incompatible CLI stops before listing files or building a chunk', () =>
     [join(here, 'commands', 'build.ts'), root, '--out', root],
     {
       encoding: 'utf8',
-      env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: `${process.execPath} ${cli}` },
+      env: {
+        ...process.env,
+        OCTOCODE_HOME: HOME,
+        OCTOCODE_CLI: `${process.execPath} ${cli}`,
+      },
     }
   );
   assert.notEqual(r.status, 0);
@@ -529,7 +537,12 @@ test('a refused file listing stops with the native cause', () => {
     {
       cwd: root,
       encoding: 'utf8',
-      env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: cli, TEST_REFUSE_LIST: '1' },
+      env: {
+        ...process.env,
+        OCTOCODE_HOME: HOME,
+        OCTOCODE_CLI: cli,
+        TEST_REFUSE_LIST: '1',
+      },
     }
   );
   assert.notEqual(run.status, 0);
@@ -578,7 +591,12 @@ test('a graph without an advertised LSP tool keeps its calls and skips confirmat
     {
       cwd: root,
       encoding: 'utf8',
-      env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: cli, TEST_NO_LSP: '1' },
+      env: {
+        ...process.env,
+        OCTOCODE_HOME: HOME,
+        OCTOCODE_CLI: cli,
+        TEST_NO_LSP: '1',
+      },
     }
   );
   assert.equal(run.status, 0, run.stderr);
@@ -611,7 +629,11 @@ test('the headless run streams rows whose fold is data.json, and every node and 
     {
       encoding: 'utf8',
       cwd: root,
-      env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: `${process.execPath} ${cli}` },
+      env: {
+        ...process.env,
+        OCTOCODE_HOME: HOME,
+        OCTOCODE_CLI: `${process.execPath} ${cli}`,
+      },
     }
   );
   assert.equal(r.status, 0, r.stderr);
@@ -781,7 +803,11 @@ test('the stitched graph answers a query before the first LSP probe and publishe
   const result = spawnSync(
     process.execPath,
     ['--input-type=module', '-e', source],
-    { cwd: root, encoding: 'utf8', env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: cli } }
+    {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: cli },
+    }
   );
   assert.equal(result.status, 0, result.stderr);
 });
@@ -814,7 +840,11 @@ for (const script of ['commands/build.ts', 'commands/serve.ts']) {
             value,
           ],
           {
-            env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: join(root, 'missing-cli') },
+            env: {
+              ...process.env,
+              OCTOCODE_HOME: HOME,
+              OCTOCODE_CLI: join(root, 'missing-cli'),
+            },
             encoding: 'utf8',
           }
         );
@@ -842,7 +872,11 @@ for (const script of ['commands/build.ts', 'commands/serve.ts']) {
           : []),
       ],
       {
-        env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: join(root, 'missing-cli') },
+        env: {
+          ...process.env,
+          OCTOCODE_HOME: HOME,
+          OCTOCODE_CLI: join(root, 'missing-cli'),
+        },
         encoding: 'utf8',
       }
     );
@@ -889,7 +923,7 @@ test('the graph package resolves its engine through the declared octocode-mcp de
   const root = tempDir('graph-mcp-dependency-');
   const req = createRequire(import.meta.url);
   const pkg = req('../package.json');
-  assert.ok(pkg.dependencies?.['octocode-mcp']);
+  assert.ok(pkg.dependencies?.['@octocodeai/octocode-mcp']);
   const bin = join(root, 'native');
   writeFileSync(bin, '#!/bin/sh\necho graph-package-test\n', { mode: 0o755 });
   const env = {
@@ -928,7 +962,11 @@ test('concurrent builds record complete tool events in their own result director
   const child = spawnSync(
     process.execPath,
     ['--input-type=module', '-e', source],
-    { cwd: root, env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: cli }, encoding: 'utf8' }
+    {
+      cwd: root,
+      env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: cli },
+      encoding: 'utf8',
+    }
   );
   assert.equal(child.status, 0, child.stderr);
 });
@@ -973,7 +1011,11 @@ for (const script of ['commands/build.ts', 'commands/serve.ts']) {
           ...args,
         ],
         {
-          env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: join(root, 'missing-cli') },
+          env: {
+            ...process.env,
+            OCTOCODE_HOME: HOME,
+            OCTOCODE_CLI: join(root, 'missing-cli'),
+          },
           encoding: 'utf8',
         }
       );
@@ -1085,14 +1127,124 @@ test('a listing outside the workspace root resolves its paths against the root i
   const outside = tempDir('graph-outside-');
   const project = join(outside, 'clone');
   const script = join(outside, 'fake-cli.mjs');
-  // The engine answers a path in an allowed root outside the workspace with that root and paths relative to it.
-  writeFileSync(script, `
+  // The engine answers a path in an allowed root outside the workspace with that root and row paths relative to it:
+  // a lone entry is its row path, a folder of several entries one {"<folder>/": [names]} group.
+  writeFileSync(
+    script,
+    `
     const tool = process.argv[2];
     if (tool === 'config') { console.log(JSON.stringify({ key: 'WORKSPACE_ROOT', value: '/elsewhere/workspace' })); process.exit(0); }
-    console.log(JSON.stringify({ results: [{ index: 0, data: { root: ${JSON.stringify(outside)}, files: [{ dir: 'clone', files: ['a.ts'] }, { dir: 'clone/src', files: ['b.ts'] }] } }] }));
-  `);
+    console.log(JSON.stringify({ results: [{ index: 0, data: { root: ${JSON.stringify(outside)}, files: ['clone/a.ts', { 'clone/src/': ['b.ts', 'c.ts'] }] } }] }));
+  `
+  );
   const source = `import { listFiles } from ${JSON.stringify(new URL('../src/runtime/pipeline.ts', import.meta.url).href)}; console.log(JSON.stringify(await listFiles(${JSON.stringify(project)}, () => {})));`;
-  const child = spawnSync(process.execPath, ['--input-type=module', '-e', source], { encoding: 'utf8', env: { ...process.env, OCTOCODE_HOME: HOME, OCTOCODE_CLI: `${process.execPath} ${script}` } });
+  const child = spawnSync(
+    process.execPath,
+    ['--input-type=module', '-e', source],
+    {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        OCTOCODE_HOME: HOME,
+        OCTOCODE_CLI: `${process.execPath} ${script}`,
+      },
+    }
+  );
   assert.equal(child.status, 0, child.stderr);
-  assert.deepEqual(JSON.parse(child.stdout), ['a.ts', 'src/b.ts']);
+  assert.deepEqual(JSON.parse(child.stdout), ['a.ts', 'src/b.ts', 'src/c.ts']);
+});
+
+const nativeBin = fileURLToPath(
+  new URL(
+    `../../octocode-native/npm/${process.platform}-${process.arch}/octocode-mcp${process.platform === 'win32' ? '.exe' : ''}`,
+    import.meta.url
+  )
+);
+
+test(
+  'the listing reads every file the engine lists: root entries, lone entries and folder groups',
+  { skip: !existsSync(nativeBin) },
+  () => {
+    const project = tempDir('graph-listing-');
+    const files = ['top.ts', 'src/lone/b.ts', 'src/many/c.ts', 'src/many/d.ts'];
+    for (const file of files) {
+      mkdirSync(dirname(join(project, file)), { recursive: true });
+      writeFileSync(join(project, file), 'export const x = 1;\n');
+    }
+    const source = `import { listFiles } from ${JSON.stringify(new URL('../src/runtime/pipeline.ts', import.meta.url).href)}; console.log(JSON.stringify(await listFiles(${JSON.stringify(project)}, () => {})));`;
+    const child = spawnSync(
+      process.execPath,
+      ['--input-type=module', '-e', source],
+      {
+        cwd: project,
+        encoding: 'utf8',
+        timeout: 30000,
+        env: {
+          ...process.env,
+          OCTOCODE_HOME: tempDir('graph-listing-home-'),
+          OCTOCODE_CLI: nativeBin,
+        },
+      }
+    );
+    assert.equal(child.status, 0, child.stderr);
+    assert.deepEqual(JSON.parse(child.stdout).toSorted(), files.toSorted());
+  }
+);
+
+test('WebSocket decoder rejects oversized headers immediately, enforces RFC 6455 framing, and safeRelativeFile blocks traversal', async () => {
+  const { safeRelativeFile } = await import('../src/runtime/pipeline.ts');
+  const { splitCliOverride } = await import('../src/runtime/lib.ts');
+
+  // 64-bit masked header claiming 1 GiB fails immediately on the 10-byte header without buffering payload.
+  const errs = [];
+  const hugeHeader = Buffer.alloc(14);
+  hugeHeader[0] = 0x81;
+  hugeHeader[1] = 0x80 | 127;
+  hugeHeader.writeBigUInt64BE(1024n * 1024n * 1024n, 2);
+  const feed = decoder(
+    {
+      onMessage: () => {},
+      onControl: () => {},
+      onError: e => errs.push(e.message),
+    },
+    1024
+  );
+  feed(hugeHeader);
+  feed(clientFrame('ignored-after-error'));
+  assert.deepEqual(errs, ['WebSocket payload exceeds limit']);
+
+  // Unexpected continuation frame and RSV bits are rejected.
+  const badCont = [];
+  decoder({
+    onMessage: () => {},
+    onControl: () => {},
+    onError: e => badCont.push(e.message),
+  })(clientFrame('orphan', { opcode: 0 }));
+  assert.deepEqual(badCont, ['unexpected continuation frame']);
+
+  const badRsv = [];
+  const rsvFrame = Buffer.from([0x91, 0x80, 1, 2, 3, 4]);
+  decoder({
+    onMessage: () => {},
+    onControl: () => {},
+    onError: e => badRsv.push(e.message),
+  })(rsvFrame);
+  assert.deepEqual(badRsv, ['reserved WebSocket bits are unsupported']);
+
+  // safeRelativeFile keeps valid inner paths and blocks absolute or `..` traversal.
+  assert.equal(safeRelativeFile('/repo/root', 'src/index.ts'), 'src/index.ts');
+  assert.throws(
+    () => safeRelativeFile('/repo/root', '../etc/passwd'),
+    /stay inside/
+  );
+  assert.throws(
+    () => safeRelativeFile('/repo/root', '/etc/passwd'),
+    /relative path/
+  );
+
+  // splitCliOverride preserves quoted paths with spaces.
+  assert.deepEqual(
+    splitCliOverride('"/opt/My Node/bin/node" "/path with spaces/cli.cjs"'),
+    ['/opt/My Node/bin/node', '/path with spaces/cli.cjs']
+  );
 });

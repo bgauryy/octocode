@@ -72,7 +72,7 @@ fn fallback_graph_walk(
             _ => words[2],
         };
         let start = text.find(name).expect("name position");
-        json!({"uri": octocode_engine::lsp::uri::path_to_uri(&root.join(file).to_string_lossy()).expect("uri"),
+        json!({"uri": octocode_lsp::uri::path_to_uri(&root.join(file).to_string_lossy()).expect("uri"),
             "range": {"start":{"line":line,"character":start},"end":{"line":line,"character":start+name.len()}}})
     };
     let mut graph = json_fixture(r#"{"definitions": {}, "implementations": {}}"#);
@@ -246,7 +246,7 @@ fn fallback_type_hierarchy_marks_unresolved_relations_partial_without_retry() {
 
 #[test]
 fn fallback_subtypes_page_the_anchor_candidates_by_window() {
-    let cap = crate::lsp_search::walk::MAX_HIERARCHY_NODES;
+    let cap = crate::lsp_search::walk::HierarchyBounds::for_window(16_000).max_nodes;
     let mut content = "export class Base {}\n".to_owned();
     for index in 0..=cap {
         content.push_str(&format!("export class Child{index} extends Base {{}}\n"));

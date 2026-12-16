@@ -1,14 +1,14 @@
 //! Text output for a terminal or a pipe. Stdout carries each row's evidence
 //! and, after it, the facts that decide "am I done" and how to read the
-//! answer; stderr carries the rest as `# key: value` notes. No field is
-//! dropped.
+//! answer; stderr carries the rest as `# key: value` notes. For explicit
+//! PR title or file selections, [`history`] projects the requested fields.
 //!
-//! A row's content: `localSearch`, `astSearch` and `lspSearch` print the
-//! line formats of rg and ast-grep, a file's rows under its path once
-//! (`path`, then `line:text` hits and `line-text` context, `--` between
-//! groups; `line: kind name` declarations), a lone row as `path:line:text` or
-//! `path:line: kind name`, sites as `path:line,line`, and a file without rows
-//! as its path. `path:N` is always a line. A file's other fields (counts, its
+//! A row's content: `localSearch`, `structureSearch`, `lspSearch` and
+//! `ghSearchCode` print the line formats of rg and ast-grep, a file's rows
+//! under its path once (`path`, then `line:text` hits and `line-text` context,
+//! `--` between groups; `line: kind name` declarations), a lone row as
+//! `path:line:text` or `path:line: kind name`, sites as `path:line,line`, and
+//! a file without rows as its path. `path:N` is always a line. A file's other fields (counts, its
 //! page) follow its path in `[ … ]`. Paths that share a directory (the
 //! files', a listing's and those the walk skipped) print relative to it,
 //! stated once before them as `# root: dir` ([`once::relative_paths`]): the
@@ -43,16 +43,12 @@
 //! the structured result only, never from rendered text, so fetched content
 //! that looks like a call is never rewritten.
 //!
-//! An MCP reply under `output.mcpResult: text` is this text in its MCP
-//! [`Form`], which differs in three ways only: a call prints as the call
-//! itself (`{"tool":…,"input":{…}}`, the object JSON holds), a fraction
-//! prints exactly, and the notes follow the content in the same text.
-//!
 //! Every value prints as data ([`printable`](fn@printable)): its control characters
 //! visible, and a line break in a value only where the layout puts its lines
 //! (indented under its key, or behind their line numbers), so no value
 //! prints a line of the renderer's own.
 mod follow;
+mod history;
 mod hits;
 mod listing;
 mod once;
@@ -70,34 +66,6 @@ use serde_json::{Map, Value, json};
 pub(super) struct Lines {
     pub out: String,
     pub notes: String,
-}
-
-/// Who reads the text: the three choices the one renderer makes by reader.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Form {
-    /// A call prints as the call object JSON holds, which an MCP client
-    /// sends unchanged; else as the shell command that runs it.
-    pub calls_as_json: bool,
-    /// A fraction prints exactly, as JSON does; else [`rounded`].
-    pub exact_fractions: bool,
-    /// The notes follow the content in [`Lines::out`]; else they are
-    /// [`Lines::notes`], for stderr.
-    pub notes_inline: bool,
-}
-
-impl Form {
-    /// A terminal or a pipe: commands, rounded fractions, notes on stderr.
-    pub(super) const TERMINAL: Self = Self {
-        calls_as_json: false,
-        exact_fractions: false,
-        notes_inline: false,
-    };
-    /// An MCP reply's one text block.
-    pub(super) const MCP: Self = Self {
-        calls_as_json: true,
-        exact_fractions: true,
-        notes_inline: true,
-    };
 }
 
 /// One row's text: the directory its paths are relative to, its content,
@@ -149,37 +117,12 @@ pub(super) fn render(
     query: &Value,
     cwd: Option<&std::path::Path>,
 ) -> Option<Lines> {
-    render_as(tool, structured, query, cwd, Form::TERMINAL)
-}
-
-/// [`render`] in `form`: the one renderer, for a terminal or an MCP reply.
-pub(super) fn render_as(
-    tool: ToolId,
-    structured: &Value,
-    query: &Value,
-    cwd: Option<&std::path::Path>,
-    form: Form,
-) -> Option<Lines> {
     let query = &printable(octocode_runtime_base::contracts::input_as_run(
         tool.as_str(),
         query.clone(),
     ));
-    let (display, calls) = follow::separate_calls_as(tool, structured, form.calls_as_json)?;
-    let display = printable(display);
-    let mut display = if form.exact_fractions {
-        display
-    } else {
-        rounded(display)
-    };
-    hit_objects(&mut display);
-    let rows = display.get("results")?.as_array()?;
-    let batch = is_batch(rows, query);
-    let (mut envelope, envelope_notes) = envelope_tail(&display, cwd);
-    let (commands, envelope_leads) = follow::notes_of(&calls, None);
-    envelope.extend(commands);
-    let mut out = Vec::new();
-    let mut notes = Vec::new();
-    let no_fields = Map::new();
+    let (display, calls) = follow::separate_calls(tool, structured)?;
+    let mut display = rounded(printable(display));
     // A row reads its own query (context lines, operation), whichever rows
     // share its page; a bare cursor names none, so it reads that.
     let asked_by = |row: &Map<String, Value>| {
@@ -188,6 +131,44 @@ pub(super) fn render_as(
             .and_then(|index| query["queries"].get(usize::try_from(index).ok()?))
             .map_or_else(|| query.clone(), |asked| json!({"queries": [asked]}))
     };
+    // What the response states once for its rows (`shared.data`) holds for
+    // each of them, its operation included.
+    let shared = display
+        .pointer("/shared/data")
+        .and_then(Value::as_object)
+        .cloned();
+    let listing_row = |row: &Map<String, Value>| {
+        let data = row.get("data").and_then(Value::as_object);
+        listing::is_listing_row(
+            tool,
+            &asked_by(row),
+            data.unwrap_or(&Map::new()),
+            shared.as_ref(),
+        )
+    };
+    hit_objects(tool, &mut display);
+    hits::folder_groups(&mut display);
+    hits::summary_objects(
+        tool,
+        &|row| {
+            let asked = asked_by(row);
+            asked
+                .pointer("/queries/0/view")
+                .or_else(|| asked.get("view"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        },
+        &listing_row,
+        &mut display,
+    );
+    let rows = display.get("results")?.as_array()?;
+    let batch = is_batch(rows, query);
+    let (mut envelope, envelope_notes) = envelope_tail(&display, cwd);
+    let (commands, envelope_leads) = follow::notes_of(&calls, None);
+    envelope.extend(commands);
+    let mut out = Vec::new();
+    let mut notes = Vec::new();
+    let no_fields = Map::new();
     // What the response states once for every row (`shared.data`, the
     // reading rule's step after a row's own data) prints once, first. What
     // it says of the answer being whole, and how to read it, prints where a
@@ -210,8 +191,9 @@ pub(super) fn render_as(
             out.push(format!("## {label}"));
         }
         let asked = asked_by(&row);
-        let mut text =
-            render_data(tool, &row, &asked).unwrap_or_else(|| outline::generic(&row, &asked));
+        let mut text = history::project(tool, &row, &asked, query)
+            .or_else(|| render_data(tool, &row, &asked, listing_row(&row)))
+            .unwrap_or_else(|| outline::generic(&row, &asked));
         let (commands, leads) = follow::notes_of(&calls, Some(position));
         let prefix = if batch {
             format!("# {label} ")
@@ -225,24 +207,14 @@ pub(super) fn render_as(
             out.extend(prefixed("# ", &envelope));
         }
         out.extend(prefixed(&prefix, &commands));
-        // Inline, a row's notes and `related[]` leads follow that row; on a
-        // terminal they all go to stderr after the rows.
-        let row_notes = if form.notes_inline {
-            &mut out
-        } else {
-            &mut notes
-        };
-        row_notes.extend(prefixed(&prefix, &text.notes));
-        row_notes.extend(prefixed(&prefix, &leads));
+        notes.extend(prefixed(&prefix, &text.notes));
+        notes.extend(prefixed(&prefix, &leads));
     }
     if batch {
         out.extend(prefixed("# ", &envelope));
     }
     notes.extend(prefixed("# ", &envelope_notes));
     notes.extend(prefixed("# ", &envelope_leads));
-    if form.notes_inline {
-        out.append(&mut notes);
-    }
     Some(Lines {
         out: out.join("\n"),
         notes: notes.join("\n"),
@@ -293,27 +265,54 @@ fn rounded(value: Value) -> Value {
 }
 
 /// An `lspSearch` answer's location rows, each with its path: `matches`, or
-/// the `files[].matches` a location answer groups them in. Call rows (their
-/// `sites`) and the files view (no `line`) print as their own shapes.
-fn location_rows(data: &Map<String, Value>) -> Option<Vec<Value>> {
+/// the `files[].matches` a location answer groups them in, each hit holding
+/// the file's declaration it names or opens ([`with_declarations`]), as a
+/// localSearch hit does; a declaration no hit claims rides its file's last
+/// row. What a file states beside its hits (its `worktree`, the `source` all
+/// its matches share) comes with its path. Call rows (their `sites`) and the
+/// files view (no `line`) print as their own shapes.
+fn location_rows(data: &Map<String, Value>) -> Option<(Vec<Value>, listing::FileNotes)> {
+    let mut notes = listing::FileNotes::new();
     if let Some(Value::Array(matches)) = data.get("matches") {
-        return Some(matches.clone());
+        return Some((matches.clone(), notes));
     }
     let files = data.get("files")?.as_array()?;
     let mut rows = Vec::new();
     for file in files {
         let path = file.get("path")?;
-        for row in file.get("matches")?.as_array()? {
+        let mut stated = file.as_object()?.clone();
+        stated.retain(|key, _| !matches!(key.as_str(), "path" | "matches" | "declarations"));
+        if !stated.is_empty() {
+            notes.insert(path.as_str()?.to_owned(), stated);
+        }
+        let matches = file.get("matches")?.as_array()?;
+        for row in matches {
             row.get("line")?;
             if row.get("sites").is_some() {
                 return None;
             }
+        }
+        let (Value::Array(matches), leftover) = with_declarations(
+            Value::Array(matches.clone()),
+            file.get("declarations"),
+            None,
+        ) else {
+            return None;
+        };
+        let first = rows.len();
+        for row in matches {
             let mut row = row.as_object()?.clone();
             row.insert("path".into(), path.clone());
             rows.push(Value::Object(row));
         }
+        let has_rows = rows.len() > first;
+        if let (Some(leftover), Some(Value::Object(last)), true) =
+            (leftover, rows.last_mut(), has_rows)
+        {
+            last.insert("declarations".into(), leftover);
+        }
     }
-    Some(rows)
+    Some((rows, notes))
 }
 
 /// `matches` with each hit's `enclosing` and `declaration` replaced by the
@@ -321,20 +320,32 @@ fn location_rows(data: &Map<String, Value>) -> Option<Vec<Value>> {
 /// `enclosing` may be one index per `matchedLines` entry, and its
 /// `declaration` one per declaring hit; each resolves to its own
 /// declaration.
-fn with_declarations(matches: Value, declarations: Option<&Value>) -> Value {
+fn with_declarations(
+    matches: Value,
+    declarations: Option<&Value>,
+    file_matched: Option<&[u64]>,
+) -> (Value, Option<Value>) {
     let Value::Array(mut rows) = matches else {
-        return matches;
+        return (matches, declarations.cloned());
     };
-    let declaration = |index: &Value| {
+    let listed = match declarations {
+        Some(Value::Array(items)) => items.len(),
+        _ => 0,
+    };
+    let mut referenced = vec![false; listed];
+    let mut declaration = |index: &Value| {
         let index = usize::try_from(index.as_u64()?).ok()?;
-        declarations?.get(index).cloned()
+        let named = declarations?.get(index).cloned()?;
+        referenced[index] = true;
+        Some(named)
     };
+    let mut indexed = false;
     for row in &mut rows {
         for field in ["enclosing", "declaration"] {
             let named = match row.get(field) {
                 Some(Value::Array(indexes)) => indexes
                     .iter()
-                    .map(&declaration)
+                    .map(&mut declaration)
                     .collect::<Option<Vec<_>>>()
                     .map(Value::Array),
                 Some(index) => declaration(index),
@@ -342,16 +353,36 @@ fn with_declarations(matches: Value, declarations: Option<&Value>) -> Value {
             };
             if let (Some(named), Some(row)) = (named, row.as_object_mut()) {
                 row.insert(field.into(), named);
+                indexed = true;
             }
         }
     }
-    Value::Array(rows)
+    if indexed
+        || rows
+            .iter()
+            .any(|row| row.get("enclosing").is_some() || row.get("declaration").is_some())
+    {
+        // The rows name their enclosing declarations by index; a hit on a
+        // declaration's first line declares it by that line alone, and a
+        // declaration neither claims is still printed: none is lost.
+        let leftover =
+            hits::attach_declared_lines(&mut rows, declarations, file_matched, referenced);
+        return (Value::Array(rows), leftover);
+    }
+    let leftover = hits::attach_span_declarations(&mut rows, declarations, file_matched);
+    (Value::Array(rows), leftover)
 }
 
-/// A row in its line format: a listing of any tool, or the hits, sites and
-/// declarations of a search tool. `None` for a failed row and for any shape
-/// without one, which print as `key: value` text.
-fn render_data(tool: ToolId, row: &Map<String, Value>, query: &Value) -> Option<Row> {
+/// A row in its line format: a listing of any tool (`listing_row`,
+/// [`listing::is_listing_row`]), or the hits, sites and declarations of a
+/// search tool. `None` for a failed row and for any shape without one, which
+/// print as `key: value` text.
+fn render_data(
+    tool: ToolId,
+    row: &Map<String, Value>,
+    query: &Value,
+    listing_row: bool,
+) -> Option<Row> {
     if row.get("status").and_then(Value::as_str) == Some("error") {
         return None;
     }
@@ -361,7 +392,7 @@ fn render_data(tool: ToolId, row: &Map<String, Value>, query: &Value) -> Option<
     // The directory a row's printed paths share prints once, first, and
     // the paths relative to it: hits, a listing's groups and its flat rows.
     let mut relative = data.clone();
-    let listed = listing::lists_flat_rows(tool, &relative);
+    let listed = listing::lists_flat_rows(listing_row, &relative);
     let root = once::relative_paths(&mut relative, listed);
     if listed && listing(&relative, &mut body).is_some() {
         let mut rest = relative;
@@ -372,8 +403,9 @@ fn render_data(tool: ToolId, row: &Map<String, Value>, query: &Value) -> Option<
     }
     if !matches!(
         tool,
-        ToolId::LocalSearch | ToolId::AstSearch | ToolId::LspSearch
+        ToolId::LocalSearch | ToolId::StructureSearch | ToolId::LspSearch | ToolId::GhSearchCode
     ) || (tool == ToolId::LocalSearch && query.get("cursor").is_some())
+        || listing_row
     {
         return None;
     }
@@ -384,15 +416,15 @@ fn render_data(tool: ToolId, row: &Map<String, Value>, query: &Value) -> Option<
     };
     let mut rest = data.clone();
     if tool == ToolId::LspSearch
-        && let Some(matches) = location_rows(data)
+        && let Some((matches, stated)) = location_rows(data)
     {
         let symbol = query["queries"][0]["symbolName"].as_str();
-        locations(&matches, symbol, &mut body, &mut marks)?;
+        locations(&matches, stated, symbol, &mut body, &mut marks)?;
         rest.shift_remove("matches");
         rest.shift_remove("files");
         return Some(rooted(tail(query, row, rest, marks, body)));
     }
-    // A single-file outline (`astSearch symbols`, `lspSearch
+    // A single-file outline (`structureSearch symbols`, `lspSearch
     // documentSymbols`): the row names its path only when the tool changed it.
     if let (Some(Value::Array(symbols)), Some(path)) = (
         data.get("symbols"),
@@ -416,7 +448,7 @@ fn render_data(tool: ToolId, row: &Map<String, Value>, query: &Value) -> Option<
     let term = (tool == ToolId::LocalSearch)
         .then(|| one_term(query))
         .flatten();
-    if let Some(mut counts) = table::count_table(&files) {
+    if let Some(mut counts) = table::count_table(&files).or_else(|| table::grouped_table(&files)) {
         body.append(&mut counts);
     } else {
         for file in &files {
@@ -453,7 +485,7 @@ fn with_term(mut matches: Option<Value>, term: Option<&str>) -> Option<Value> {
 /// One file of a search result: its hits, declarations or sites under its
 /// path, or the path alone; its other fields follow the path in `[ … ]`.
 /// `term` is the value a localSearch span without one holds ([`one_term`]).
-/// An `astSearch` group of the request's inline `code` names no path: its
+/// An `structureSearch` group of the request's inline `code` names no path: its
 /// hits print as `line:text` under no heading.
 fn file_rows(
     tool: ToolId,
@@ -463,7 +495,7 @@ fn file_rows(
 ) -> Option<()> {
     let path = match file.get("path") {
         Some(path) => path.as_str()?,
-        None if tool == ToolId::AstSearch => "",
+        None if tool == ToolId::StructureSearch => "",
         None => return None,
     };
     let mut rest = file.clone();
@@ -474,13 +506,44 @@ fn file_rows(
     let declarations_of_file = rest.shift_remove("declarations");
     match with_term(rest.shift_remove("matches"), term) {
         Some(Value::Array(matches)) if matches.iter().all(|item| item.get("value").is_some()) => {
-            let Value::Array(mut matches) =
-                with_declarations(Value::Array(matches), declarations_of_file.as_ref())
-            else {
+            // The file's hit lines the listed rows show set them apart from
+            // context; the rest (hits a cut row left unlisted) stay named.
+            let stated = rest
+                .get("matchedLines")
+                .and_then(|lines| serde_json::from_value::<Vec<u64>>(lines.clone()).ok())
+                .unwrap_or_default();
+            let (listed, unlisted): (Vec<u64>, Vec<u64>) = stated.into_iter().partition(|line| {
+                matches
+                    .iter()
+                    .any(|item| item.get("line").and_then(Value::as_u64) == Some(*line))
+            });
+            let file_matched = (!listed.is_empty()).then_some(listed);
+            if file_matched.is_some() {
+                if unlisted.is_empty() {
+                    rest.shift_remove("matchedLines");
+                } else {
+                    rest.insert("matchedLines".into(), json!(unlisted));
+                }
+            }
+            let (Value::Array(mut matches), leftover) = with_declarations(
+                Value::Array(matches),
+                declarations_of_file.as_ref(),
+                file_matched.as_deref(),
+            ) else {
                 return None;
             };
+            if let Some(leftover) = leftover {
+                rest.insert("declarations".into(), leftover);
+            }
             hits::attach_match_keys(&mut rest, &mut matches);
-            return hits(path, &matches, numbered, annotation(&rest).as_deref(), out);
+            return hits(
+                path,
+                &matches,
+                numbered,
+                file_matched.as_deref(),
+                annotation(&rest).as_deref(),
+                out,
+            );
         }
         // `lspSearch` call rows (`callers`, `callees`): the calling or
         // called declaration, its call sites in `[ … ]`.

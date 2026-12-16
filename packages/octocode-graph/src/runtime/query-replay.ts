@@ -1,6 +1,6 @@
 // Execution replay is separate from delivery: only an issued continuation reads a previous computation.
 // A fresh question always computes. The current graph content is checked even for an in-memory hit.
-import { sha256 } from './paging/hash.ts';
+import { memoizedGraphDigest, sha256 } from './paging/hash.ts';
 import {
   estimatedTokens,
   PageError,
@@ -40,6 +40,8 @@ export function freezeReplay<T>(value: T): T {
   return value;
 }
 const digest = (value: unknown) => sha256(JSON.stringify(value));
+const graphSha = (graph: QueryData) =>
+  memoizedGraphDigest(graph, () => JSON.stringify(graph));
 
 export function replayQuery(
   D: QueryData,
@@ -49,7 +51,7 @@ export function replayQuery(
 ): QueryResult {
   const store = stores.get(D);
   let graphIdentity: string | undefined;
-  const graphId = () => (graphIdentity ??= digest(D));
+  const graphId = () => (graphIdentity ??= graphSha(D));
   const key = () =>
     digest([
       graphId(),

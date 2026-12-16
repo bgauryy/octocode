@@ -51,7 +51,7 @@ pub(super) fn member_index<'a>(
     global_names: &HashMap<&'a str, Vec<u32>>,
     container_names: &HashMap<u32, &'a str>,
 ) -> MemberIndex<'a> {
-    let mut members = MemberIndex::new();
+    let mut members = MemberIndex::default();
     for (name, ids) in global_names {
         for id in ids {
             if let Some(container) = container_names.get(id) {
@@ -74,8 +74,8 @@ pub(super) fn link_scope<'a>(
     go_packages: Vec<&'a str>,
     workspace: &Workspace,
 ) -> LinkScope<'a> {
-    let mut modules = HashMap::<&str, Vec<&str>>::new();
-    let mut rust_files = HashSet::new();
+    let mut modules = HashMap::<&str, Vec<&str>>::default();
+    let mut rust_files = HashSet::default();
     for path in file_paths.iter().filter(|path| !path.is_empty()) {
         let Some(stem) = path.strip_suffix(".rs") else {
             continue;
@@ -437,7 +437,7 @@ fn resolve_call(
                     constructors::local(&site).or_else(|| linker.link(&site))
                 } else if let Some(declared) = call
                     .receiver_declared
-                    .as_ref()
+                    .as_deref()
                     .filter(|_| receiver_type.is_none() && ecosystem(unit.language) == "npm")
                 {
                     linker
@@ -519,7 +519,7 @@ pub(super) fn link_heritage(
     out: &mut Vec<PendingEdge>,
     scala: &mut HashMap<u32, Vec<ScalaBase>>,
 ) -> HashSet<u32> {
-    let mut unresolved = HashSet::new();
+    let mut unresolved = HashSet::default();
     for heritage in &facts.heritage {
         let Some(&src) = unit.index.decl_nodes.get(heritage.decl_id.as_str()) else {
             continue;

@@ -10,7 +10,7 @@ that configuration.
 - VS Code 1.107 or later, or an editor built on VS Code 1.107 or later
   (Cursor, Windsurf, Antigravity, Trae).
 - Node.js 24.15 or later, with `npx` on the `PATH` your editor sees: every entry
-  the extension writes runs `npx -y octocode-mcp@latest`.
+  the extension writes runs `npx -y @octocodeai/octocode-mcp@latest`.
 
 ## Set up Octocode
 
@@ -33,7 +33,7 @@ The entry the extension writes looks like this:
 "octocode": {
   "command": "npx",
   "type": "stdio",
-  "args": ["-y", "octocode-mcp@latest"],
+  "args": ["-y", "@octocodeai/octocode-mcp@latest"],
   "env": {"GH_TOKEN": "TOKEN_FROM_SIGN_IN", "OCTOCODE_ENABLE_LOCAL": "true"}
 }
 ```
@@ -77,7 +77,7 @@ Open the Command Palette and search for `Octocode MCP`:
 | **Install MCP Server** | Writes the entry for the editor you are running |
 | **Install for Cline**, **Install for Roo Code**, **Install for Trae** | Writes the entry for that client |
 | **Install for All Clients** | Writes the entry for the editor you are running and for each of Cline, Roo Code and Trae that is installed; the summary lists the others as not installed |
-| **Start Server**, **Stop Server** | Runs `npx -y octocode-mcp@latest` as a child process of the editor and logs its output to the `Octocode MCP` output channel. Clients start their own server from their entry. |
+| **Start Server**, **Stop Server** | Runs `npx -y @octocodeai/octocode-mcp@latest` as a child process of the editor and logs its output to the `Octocode MCP` output channel. Clients start their own server from their entry. |
 
 | Setting | Default | What it controls |
 |---|---|---|

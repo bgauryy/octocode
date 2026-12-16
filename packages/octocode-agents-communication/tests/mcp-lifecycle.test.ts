@@ -1,5 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn as spawnProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { writeFileSync } from 'node:fs';
 import { spawn, execFileSync } from './helpers.ts';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -7,10 +11,10 @@ import { binary, tempWorkspace, fastHeartbeatEnv, waitFor, only, isChildFailure 
 import type { TestContext } from 'node:test';
 import type { JsonRecord } from './json-record.ts';
 
-const { catalog } = await import('../dist/runtime.js');
+const { catalog, ownerLock } = await import('../dist/runtime.js');
 
 function fixture(t: TestContext) {
-  const workspace = tempWorkspace(t, 'communication-mcp-lifecycle-');
+  const workspace = tempWorkspace(t, 'communication-mcp-lifecycle-', { real: true });
   const database = join(workspace, 'communication.sqlite');
   const flags = ['--workspace', workspace, '--database', database];
   const call = (...args: string[]): JsonRecord => JSON.parse(execFileSync(binary, [...args, ...flags], {encoding:'utf8',stdio:['pipe','pipe','pipe']}));
@@ -58,6 +62,70 @@ test('managed MCP refuses another owner without ending its identity and leaves o
   assert.equal(f.call('peers').items[0].id,ready.session);
   worker.child.kill('SIGTERM');const ended=await worker.closed;assert.equal(ended.code,0,ended.stderr);
   assert.equal(f.call('peers').items.length,0);
+});
+
+test('automatic MCP borrows a stalled live owner without reviving it or releasing its leases', { timeout: 60000 }, async t => {
+  const f = fixture(t);
+  const vendorSession = `auto:${createHash('sha256').update(`${f.workspace}:${process.pid}`).digest('hex').slice(0, 16)}`;
+  const agent = f.call('join', JSON.stringify({ name: 'stalled-owner', vendor: 'mcp-host', vendorSession }));
+  const lease = f.call('lock', JSON.stringify({ path: 'owned.txt', reasoning: 'Preserve the live owner across a presence lapse' }), '--session', agent.id).lease;
+  const owner = await ownerLock.claimDeliveryOwner(f.database, agent.id);
+  t.after(() => owner.release());
+  const db = new DatabaseSync(f.database);
+  t.after(() => db.close());
+  db.prepare('UPDATE sessions SET expiresAt=1 WHERE id=?').run(agent.id);
+  const before = db.prepare('SELECT * FROM sessions WHERE id=?').get(agent.id);
+  const records = only(db.prepare('SELECT count(*) AS n FROM records').get()).n;
+
+  const borrower = start(t, f, ['--auto-session']);
+  borrower.child.stdin.end(initialize);
+  const result = await borrower.closed;
+
+  assert.deepEqual(db.prepare('SELECT * FROM sessions WHERE id=?').get(agent.id), before, 'borrowing cannot change another owner\'s presence');
+  assert.equal(only(db.prepare('SELECT count(*) AS n FROM leases WHERE id=?').get(lease.id)).n, 1, 'the live owner retains its lease');
+  assert.equal(only(db.prepare('SELECT count(*) AS n FROM records').get()).n, records, 'borrowing writes no lifecycle events');
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(JSON.parse(result.stdout.trim()).result.instructions, /external lifecycle owner/);
+});
+
+test('automatic MCP losing the ownership race borrows without closing the winning identity', { timeout: 60000 }, async t => {
+  const f = fixture(t);
+  const barrier = join(f.workspace, 'claim-barrier.mjs');
+  writeFileSync(barrier, `
+    import { Server } from 'node:net';
+    const listen = Server.prototype.listen;
+    Server.prototype.listen = function (...args) {
+      Server.prototype.listen = listen;
+      process.send('claim-ready');
+      process.once('message', () => {
+        listen.apply(this, args);
+        process.disconnect();
+      });
+      return this;
+    };
+  `);
+  const child = spawnProcess(process.execPath, ['--import', barrier, binary, 'mcp', '--auto-session', ...f.flags], { stdio: ['pipe', 'pipe', 'pipe', 'ipc'] });
+  assert.ok(child.stdin && child.stdout && child.stderr);
+  let stdout = '', stderr = '';
+  child.stdout.on('data', data => stdout += data);
+  child.stderr.on('data', data => stderr += data);
+  const closed = once(child, 'close');
+  t.after(async () => { if (child.exitCode === null) child.kill('SIGKILL'); await closed; });
+  const ready = await Promise.race([once(child, 'message'), closed.then(() => { throw new Error(stderr || 'MCP exited before claiming ownership'); })]);
+  assert.equal(ready[0], 'claim-ready');
+
+  const agent = f.call('peers').items[0];
+  const owner = await ownerLock.claimDeliveryOwner(f.database, agent.id);
+  t.after(() => owner.release());
+  const lease = f.call('lock', JSON.stringify({ path: 'winner.txt', reasoning: 'Keep the winning connection\'s lease' }), '--session', agent.id).lease;
+  child.send('continue');
+  child.stdin.end(initialize);
+  const [code] = await closed;
+
+  assert.equal(f.call('peers').items[0]?.id, agent.id, 'the losing connection cannot leave the winning identity');
+  assert.equal(f.call('locks', '{}', '--session', agent.id).items[0]?.id, lease.id);
+  assert.equal(code, 0, stderr);
+  assert.match(JSON.parse(stdout.trim()).result.instructions, /external lifecycle owner/);
 });
 
 test('managed MCP resumes expired identity and removes stale leases; plain MCP leaves live identity untouched', async t => {

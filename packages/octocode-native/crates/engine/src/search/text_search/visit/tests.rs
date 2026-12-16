@@ -90,6 +90,8 @@ fn starring(hidden: &'static str, held: bool) -> SourceJudge {
         held: held.then(|| JudgeHeld {
             limit: 1 << 20,
             serve: Arc::new(move |_: &Path, bytes: &[u8]| star(&String::from_utf8_lossy(bytes))),
+            stamped: None,
+            note_judged: None,
         }),
     }
 }

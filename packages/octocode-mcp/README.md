@@ -2,12 +2,26 @@
 
 Octocode's GitHub, package and local code research tools, as an MCP server and a CLI in one package and one command. Run bare by an MCP client, `octocode-mcp` is the MCP server over stdio; `octocode-mcp <command>` runs a CLI command (a research tool, `schema`, `auth`, `config`, `install`, `skill` and more). Typed bare in a terminal, it prints help; `octocode-mcp mcp` starts the server by hand.
 
-The package requires Node.js 24.15 or later and runs the native Octocode binary for your platform. Run it with `npx -y octocode-mcp`, or install it with `npm install -g octocode-mcp` and drop `npx -y`. When npm runs the package's install script, the installed `octocode-mcp` command is the binary itself, so calls skip Node's startup; otherwise (`--ignore-scripts`, Windows, Yarn 2 or later, a pnpm global install) a Node launcher starts it.
+The npm launcher requires Node.js 24.15 or later. Run `npx -y @octocodeai/octocode-mcp` or install it with `npm install -g @octocodeai/octocode-mcp`. Both start the same Rust MCP server and CLI as the [standalone binary](https://github.com/bgauryy/octocode/tree/main/packages/octocode-native#install). That binary can also run directly without Node.
+
+## Use the Rust server from Node
+
+With `@octocodeai/octocode-mcp` installed in your project, the public `/native` export gives a stdio client the executable and arguments to launch.
+
+```js
+import { resolveNativeBin } from '@octocodeai/octocode-mcp/native';
+
+const native = await resolveNativeBin();
+if ('error' in native) throw new Error(native.error);
+const server = { command: native.bin, args: ['mcp'] };
+```
+
+Pass `server` to your MCP client's stdio transport. Keep the session open for subsequent calls. The resolver can download a missing platform package. For an installed-only lookup, `resolveInstalledNativeBin()` returns the path or `undefined`.
 
 ## Connect a client
 
-1. In a terminal, run `npx -y octocode-mcp install --enable-local true` and choose a client. `--enable-local true` adds the tools that search and read code on this machine; without it, the server lists only the GitHub and package tools. `--preset full`, `--preset local` or `--preset github` picks a whole tool set instead (every tool, local tools only, GitHub tools only) and overrides the other tool settings. [Tool presets](https://github.com/bgauryy/octocode/blob/main/docs/CONFIGURATION.md#tool-presets)
-2. Sign in to GitHub: `npx -y octocode-mcp auth login`. Without a token, GitHub tools run anonymously, with no code search or private repositories. [Sign-in steps](https://github.com/bgauryy/octocode/blob/main/docs/AUTHENTICATION.md#oauth-device-login)
+1. In a terminal, run `npx -y @octocodeai/octocode-mcp install --enable-local true` and choose a client. `--enable-local true` adds the tools that search and read code on this machine; without it, the server lists only the GitHub and package tools. `--preset full`, `--preset local` or `--preset github` picks a whole tool set instead (every tool, local tools only, GitHub tools only) and overrides the other tool settings. [Tool presets](https://github.com/bgauryy/octocode/blob/main/docs/CONFIGURATION.md#tool-presets)
+2. Sign in to GitHub: `npx -y @octocodeai/octocode-mcp auth login`. Without a token, GitHub tools run anonymously, with no code search or private repositories. [Sign-in steps](https://github.com/bgauryy/octocode/blob/main/docs/AUTHENTICATION.md#oauth-device-login)
 3. Restart the client. In a project with a README, ask your agent to read the first line of `README.md` with Octocode. The answer quotes that line.
 
 For a manual entry, add this server to your client's MCP configuration. After a global install, the entry can run `"command": "octocode-mcp"` with no `args` instead.
@@ -17,7 +31,7 @@ For a manual entry, add this server to your client's MCP configuration. After a 
   "mcpServers": {
     "octocode": {
       "command": "npx",
-      "args": ["-y", "octocode-mcp@latest"],
+      "args": ["-y", "@octocodeai/octocode-mcp@latest"],
       "env": {"OCTOCODE_ENABLE_LOCAL": "true"}
     }
   }
@@ -29,18 +43,18 @@ For a manual entry, add this server to your client's MCP configuration. After a 
 In a project with a README, run:
 
 ```bash
-npx -y octocode-mcp localFetch '{"queries":[{"path":"README.md","ranges":[{"startLine":1,"endLine":1}]}]}'
+npx -y @octocodeai/octocode-mcp localFetch '{"queries":[{"path":"README.md","ranges":[{"startLine":1,"endLine":1}]}]}'
 ```
 
 The result contains the first source line. Add `--json` for an indexed result envelope. A tool accepts JSON inline, from `--input FILE` or from stdin with `--input -`. The CLI and MCP accept the same tool inputs. If a result has more pages, run its emitted continuation unchanged.
 
 | Goal | Command |
 |---|---|
-| List available tools | `npx -y octocode-mcp schema` |
-| See a tool's operations and example inputs | `npx -y octocode-mcp schema localSearch --view variants` |
-| Check which GitHub account is in use | `npx -y octocode-mcp auth status` |
-| Inspect settings, sources and defaults | `npx -y octocode-mcp config list` |
-| Browse bundled agent workflows | `npx -y octocode-mcp skill list` |
+| List available tools | `npx -y @octocodeai/octocode-mcp schema` |
+| See a tool's operations and example inputs | `npx -y @octocodeai/octocode-mcp schema localSearch --view variants` |
+| Check which GitHub account is in use | `npx -y @octocodeai/octocode-mcp auth status` |
+| Inspect settings, sources and defaults | `npx -y @octocodeai/octocode-mcp config list` |
+| Browse bundled agent workflows | `npx -y @octocodeai/octocode-mcp skill list` |
 
 ## Guides
 

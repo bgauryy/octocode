@@ -177,8 +177,8 @@ fn opaque_search_resumes_print_every_field_when_the_context_mode_is_unknown() {
         None,
     )
     .expect("text");
-    for evidence in ["25\tuse a;", "26\tuse SearcherBuilder;", "997\t  let sb"] {
-        assert!(lines.out.contains(evidence), "{}", lines.out);
+    for evidence in ["25-\tuse a;", "26\tuse SearcherBuilder;", "997\t  let sb"] {
+        assert!(lines.out.contains(&fixture_rows(evidence)), "{}", lines.out);
     }
     for token in ["issued-tool-page", "issued-response-page"] {
         assert_eq!(lines.out.matches(token).count(), 1, "{}", lines.out);
@@ -202,7 +202,9 @@ fn batches_and_other_tools_print_text() {
     );
     let lines = render(ToolId::LocalFetch, &sample(), &json!({}), None).expect("text");
     assert!(
-        lines.out.contains("26\tuse SearcherBuilder;"),
+        lines
+            .out
+            .contains(&fixture_rows("26\tuse SearcherBuilder;")),
         "{}",
         lines.out
     );
@@ -320,7 +322,7 @@ fn a_list_of_objects_in_a_note_prints_as_text_not_json() {
                 "severity": "info",
                 "stage": "match",
                 "message": "The pattern matches the path as written: 1 more match(es) in 1 file(s).",
-                "recovery": "The related astSearch rule with `any` lists every spelling found."
+                "recovery": "The related structureSearch rule with `any` lists every spelling found."
             }
         ]"#,
     );
@@ -354,7 +356,7 @@ fn a_list_of_objects_in_a_note_prints_as_text_not_json() {
                     .expect("queries")
                     .push(first);
             }
-            let notes = render(ToolId::AstSearch, &result, &asked, None)
+            let notes = render(ToolId::StructureSearch, &result, &asked, None)
                 .expect("text")
                 .notes;
             assert!(

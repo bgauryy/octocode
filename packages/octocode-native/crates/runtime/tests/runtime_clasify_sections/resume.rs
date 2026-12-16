@@ -214,13 +214,23 @@ async fn simultaneous_section_resume_in_independent_runtimes_replays_one_transac
         b["results"][0]["data"]["replayed"] == true,
         "{a:#} {b:#}"
     );
-    // One transaction: the page the two resumes share was judged once.
+    // One transaction: the page the two resumes share was judged once, its
+    // sections packed into the requests its first delivery counts.
     let judged = a["results"][0]["data"]["resources"]["file"]["sections"]
         .as_array()
         .expect("sections")
         .len();
     assert!(judged > 0);
-    assert_eq!(provider_calls(&provider).await - before, judged);
+    let first = if a["results"][0]["data"]["replayed"] == true {
+        &b
+    } else {
+        &a
+    };
+    let calls = first["results"][0]["data"]["usage"]["calls"]
+        .as_u64()
+        .expect("calls") as usize;
+    assert!((1..=judged).contains(&calls), "{first:#}");
+    assert_eq!(provider_calls(&provider).await - before, calls);
     first_runtime.close().await;
     second_runtime.close().await;
 }

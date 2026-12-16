@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 fn line_format(tool: ToolId) -> bool {
     matches!(
         tool,
-        ToolId::LocalSearch | ToolId::AstSearch | ToolId::LspSearch
+        ToolId::LocalSearch | ToolId::StructureSearch | ToolId::LspSearch
     )
 }
 
@@ -427,6 +427,42 @@ fn a_later_row_naming_only_a_stated_snapshot_prints_what_it_states() {
     }
 }
 
+/// A securityCheck batch as native sends it once an equal Scorecard is
+/// stated once (`pageContextFields.batchStatedOnce`): later rows keep only
+/// the `scoredAt` they read.
+#[test]
+fn a_later_row_naming_only_a_stated_scorecard_prints_what_it_states() {
+    let card = json!({"score":7.5,"scoredAt":"2026-08-24","checks":{"Code-Review":7,"SAST":9}});
+    let result = json!({"results":[
+        {"index":0,"data":{"advisoryCount":2,"scorecard":card}},
+        {"index":1,"data":{"advisoryCount":2,"scorecard":{"scoredAt":"2026-08-24"}}},
+        {"index":2,"data":{"advisoryCount":1,"scorecard":{"scoredAt":"2026-08-24"}}},
+    ]});
+    let asked = json_fixture(
+        r#"{"queries": [
+            {"operation": "package", "ecosystem": "npm", "packageName": "lodash", "version": "4.17.21"},
+            {"operation": "package", "ecosystem": "npm", "packageName": "lodash", "version": "4.17.20"},
+            {"operation": "package", "ecosystem": "npm", "packageName": "lodash", "version": "4.17.15"}
+        ]}"#,
+    );
+    let out = render(ToolId::SecurityCheck, &result, &asked, None)
+        .expect("text")
+        .out;
+    let json = result.to_string();
+    for fact in ["Code-Review", "SAST", "7.5"] {
+        assert_eq!(
+            out.matches(fact).count(),
+            json.matches(fact).count(),
+            "{fact} is printed as often as the response states it:\n{out}"
+        );
+    }
+    assert_eq!(
+        out.matches("2026-08-24").count(),
+        3,
+        "scoredAt on every row:\n{out}"
+    );
+}
+
 /// A batch row is headed by its query's place, on the page that holds it
 /// alone too, and every `# ` line it prints names it.
 #[test]
@@ -657,10 +693,9 @@ fn a_reads_numbered_lines_print_unindented() {
         let Some(content) = call.result["results"][0]["data"]["content"].as_str() else {
             continue;
         };
-        let numbered = content.lines().all(|line| {
-            line.split_once('\t')
-                .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        });
+        let numbered = content
+            .lines()
+            .all(|line| octocode_runtime_base::response::numbered::numbered_row(line).is_some());
         if !numbered || !content.contains('\n') {
             continue;
         }
@@ -840,4 +875,122 @@ fn what_the_response_shares_prints_once_before_the_rows() {
         lines.out,
         lines.notes
     );
+}
+
+/// A list of fact lines (`<id> k=v…: text`) prints as a table, `id`, each
+/// field, then `text`, the field names once in its head, shorter than the
+/// list; every line reads back whole from its row. A list with one line
+/// outside the grammar keeps its layout.
+#[test]
+fn fact_lines_print_as_a_table_that_reads_back_whole() {
+    let lines = [
+        "express-lazy-router@1.0.6 downloadsMonthly=69182: Lazy loading for express router",
+        "swagger-express-router@1.0.1 downloadsMonthly=3152: Swagger Express Router",
+        "@scope/pkg@0.6.1 downloadsMonthly=802: Handy router extensions: and more",
+        "bare@1.0.0",
+    ];
+    let query = json!({"queries":[{"operation":"search","ecosystem":"npm","keywords":["router"]}]});
+    let listed = |items: &[&str]| json!({"results":[{"index":0,"data":{"artifacts":items}}]});
+    let out = render(ToolId::ArtifactSearch, &listed(&lines), &query, None)
+        .expect("lines")
+        .out;
+    assert!(
+        out.contains("artifacts[]: id downloadsMonthly text"),
+        "{out}"
+    );
+    let read = super::table::fact_tables(&out);
+    assert_eq!(read.len(), lines.len(), "{out}");
+    for line in lines {
+        let fields = super::table::fact_fields(line).expect("the published grammar");
+        assert!(read.contains(&fields), "{line} is not read back:\n{out}");
+    }
+    let listed_size: usize = lines.iter().map(|line| line.len() + 4).sum();
+    assert!(out.len() < listed_size + "artifacts:\n".len(), "{out}");
+    // A line outside the grammar keeps the list.
+    let mixed = [lines[0], "two words: x"];
+    let out = render(ToolId::ArtifactSearch, &listed(&mixed), &query, None)
+        .expect("lines")
+        .out;
+    assert!(out.contains("  - two words: x"), "{out}");
+    assert!(super::table::fact_tables(&out).is_empty(), "{out}");
+}
+
+/// The text of a fact line is its row's last cell, whatever the lines hold:
+/// one word, the same word on every line, or a first line without a field.
+/// Every line reads back whole.
+#[test]
+fn a_fact_lines_text_is_the_last_cell_and_is_never_hoisted() {
+    let query = json!({"queries":[{"operation":"search","ecosystem":"npm","keywords":["x"]}]});
+    let mut wrong = Vec::new();
+    for (lines, head) in [
+        // One-word text beside a field only a later line states.
+        (
+            [
+                "pkg-a@1.0.0 downloadsMonthly=100: Router",
+                "pkg-b@2.0.0 downloadsMonthly=50 deprecated=true",
+            ],
+            "artifacts[]: id downloadsMonthly deprecated text\n",
+        ),
+        // The same one-word text on every line.
+        (
+            [
+                "@a/x@1.0.0 downloadsMonthly=10: SDK",
+                "@a/y@1.0.0 downloadsMonthly=20: SDK",
+            ],
+            "artifacts[]: id downloadsMonthly text\n",
+        ),
+        // A first line that states no field.
+        (
+            [
+                "pkg-a@1.0.0: Web server",
+                "pkg-b@2.0.0 downloadsMonthly=50: HTTP router",
+            ],
+            "artifacts[]: id downloadsMonthly text\n",
+        ),
+        // A field every line shares still prints once, in the head.
+        (
+            [
+                "a@1.0.0 license=MIT stars=1: One",
+                "b@1.0.0 license=MIT stars=2: Two",
+            ],
+            "artifacts[]: id stars text  [license MIT]\n",
+        ),
+    ] {
+        let listed = json!({"results":[{"index":0,"data":{"artifacts":lines}}]});
+        let out = render(ToolId::ArtifactSearch, &listed, &query, None)
+            .expect("lines")
+            .out;
+        let stated: Vec<_> = lines
+            .iter()
+            .map(|line| super::table::fact_fields(line).expect("the published grammar"))
+            .collect();
+        if !out.contains(head) || super::table::fact_tables(&out) != stated {
+            wrong.push(format!("want {head}got {out}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// `""` is how a cell spells an empty text, so a list where a text is
+/// those two characters is no table: its lines print as they are.
+#[test]
+fn a_text_of_two_quotes_is_not_printed_as_an_empty_one() {
+    let query = json!({"queries":[{"operation":"search","ecosystem":"npm","keywords":["x"]}]});
+    let out = |lines: [&str; 2]| {
+        let listed = json!({"results":[{"index":0,"data":{"artifacts":lines}}]});
+        render(ToolId::ArtifactSearch, &listed, &query, None)
+            .expect("lines")
+            .out
+    };
+    let quoted = "b@1.0.0 downloadsMonthly=2: \"\"";
+    let both = out(["a@1.0.0 downloadsMonthly=1: ", quoted]);
+    assert!(super::table::fact_tables(&both).is_empty(), "{both}");
+    assert!(both.contains(&format!("- {quoted}")), "{both}");
+    // An empty text alone is still a cell.
+    let empty = out([
+        "a@1.0.0 downloadsMonthly=1: ",
+        "b@1.0.0 downloadsMonthly=2: x",
+    ]);
+    let read = super::table::fact_tables(&empty);
+    assert_eq!(read[0]["text"], "", "{empty}");
 }

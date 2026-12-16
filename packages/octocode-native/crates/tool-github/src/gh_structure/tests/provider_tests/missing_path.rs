@@ -36,6 +36,7 @@ async fn a_missing_path_is_classified_as_missing_and_located_from_its_parent_lis
         Ok(&context),
         home.path(),
         None,
+        None,
     )
     .await
     .expect_err("missing path");
@@ -45,7 +46,8 @@ async fn a_missing_path_is_classified_as_missing_and_located_from_its_parent_lis
     assert_eq!(failure.message, "Path not found in a/b: docs/nope/missing");
     let calls = failure.calls.expect("recovery lead");
     assert_eq!(calls["viewTree"]["input"]["queries"][0]["path"], "docs");
-    // Cost: the repository and its head, the path's own tree read, the
+    // Cost: the repository and its head, the path's own tree read (its
+    // recursive tree, then the one level a folder walk reads), the
     // trees of its folders up to the deepest that answers (a Contents read
     // of a link to a file answers the target's bytes, so a tree types the
     // path first), the Contents read, then the folder trees from the missing
@@ -158,6 +160,7 @@ async fn a_missing_path_at_a_ref_names_the_ref() {
         Ok(&context),
         home.path(),
         None,
+        None,
     )
     .await
     .expect_err("missing path");
@@ -205,11 +208,41 @@ async fn a_missing_path_in_a_truncated_tree_says_it_may_be_past_the_cut() {
         Ok(&context),
         home.path(),
         None,
+        None,
     )
     .await
     .expect_err("missing path");
-    assert_eq!(
-        failure.hints,
-        [octocode_tools_shared::gh_shared::LISTING_MAY_BE_CUT_HINT]
+    assert_eq!(failure.hints, [crate::gh_shared::LISTING_MAY_BE_CUT_HINT]);
+}
+
+/// The one folder that differs from the path only in case is listed in the
+/// same call, at the commit the failed listing resolved, and the page names
+/// it.
+#[tokio::test]
+async fn a_path_wrong_only_in_case_lists_its_own_folder() {
+    let server = server().await;
+    let root = json_fixture(r#"[{"name": "docs", "path": "docs", "type": "dir", "size": 0}]"#);
+    mount_folder_tree(&server, "/api/v3/repos/a/b", SHA, "", &root).await;
+    let docs =
+        json_fixture(r#"[{"name": "a.md", "path": "docs/a.md", "type": "file", "size": 3}]"#);
+    mount_folder_tree(&server, "/api/v3/repos/a/b", SHA, "docs", &docs).await;
+    mount_json(&server, "/api/v3/repos/a/b/contents/docs", 200, docs).await;
+    let provider = mock_provider(&server, RetryPolicy::default());
+    let home = tempfile::tempdir().expect("home");
+    let out = run(
+        &provider,
+        &query(json!({"operation": "tree", "owner": "a", "repo": "b", "path": "Docs"})),
+        Ok(&default_context()),
+        home.path(),
+        None,
+        None,
+    )
+    .await
+    .unwrap_or_else(|failure| panic!("listed: {}", failure.message));
+    assert_eq!(listed_paths(&out.data), ["docs/a.md (3)"], "{}", out.data);
+    assert!(
+        out.data["warnings"].to_string().contains("`docs`"),
+        "{}",
+        out.data
     );
 }

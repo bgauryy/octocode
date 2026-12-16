@@ -213,7 +213,7 @@ fn extracted_facts_round_trip_as_an_artifact_writes_them() {
         ),
     ];
     for (file, source) in sources {
-        let facts = octocode_engine::signatures::extract_graph_facts(source, file)
+        let facts = octocode_syntax::signatures::extract_graph_facts(source, file)
             .unwrap_or_else(|| panic!("{file} parses"));
         let counts = facts
             .declarations

@@ -6,6 +6,7 @@ mod answer_gaps;
 mod code_use_memo;
 mod fingerprints;
 mod listing;
+mod module_reach;
 mod poisoned_locks;
 mod question;
 mod reach;
@@ -41,7 +42,7 @@ fn resolve(file: &Path, server_root: &Path, policy_root: &Path, id: &str) -> Sco
         None,
         &workspace_policy(policy_root),
         Some(id),
-        &octocode_engine::lsp::config::LspDiscoveryOptions::default(),
+        &octocode_lsp::config::LspDiscoveryOptions::default(),
     )
 }
 
@@ -327,7 +328,7 @@ fn an_explicit_workspace_root_holding_the_anchor_bounds_the_scope() {
             workspace_root.as_deref(),
             &policy,
             Some("typescript"),
-            &octocode_engine::lsp::config::LspDiscoveryOptions::default(),
+            &octocode_lsp::config::LspDiscoveryOptions::default(),
         )
     };
     let inner = scoped(Some(&package));
@@ -481,7 +482,7 @@ fn cargo_caches_are_unloaded_for_either_spelling_of_build_scripts_off() {
     write(&root.join("src/lib.rs"), "pub fn a() {}\n");
     let unloaded = |language: &str, options: Option<serde_json::Value>| {
         let scope = resolve(&root.join("src/lib.rs"), &root, &root, "rust");
-        let mut config = octocode_engine::lsp::types::LspLanguageServerConfig {
+        let mut config = octocode_lsp::types::LspLanguageServerConfig {
             command: "rust-analyzer".into(),
             args: None,
             workspace_root: root.to_string_lossy().into_owned(),

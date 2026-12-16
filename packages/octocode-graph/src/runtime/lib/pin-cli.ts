@@ -1,4 +1,5 @@
-import { createHash } from 'node:crypto';
+import { getOctocodeHome } from '@octocodeai/config';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
 import {
   chmod,
@@ -9,13 +10,13 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  realpath,
   rename,
   rm,
   stat,
   utimes,
   writeFile,
 } from 'node:fs/promises';
-import { tmpdir, userInfo } from 'node:os';
 import { basename, extname, join } from 'node:path';
 
 async function digest(file: string) {
@@ -26,22 +27,47 @@ async function digest(file: string) {
 
 // The source's digest, hashed once per file identity. Device, inode, size and both times name one content: a
 // rebuild or reinstall writes a new inode or new times, and the change time follows any edit and cannot be set
-// back. A run then pins in milliseconds instead of hashing the executable (hundreds of MB) again.
+// back. Re-stats the canonical file after hashing and retries once if the binary was being overwritten mid-read.
 async function sourceDigest(source: string, cache: string) {
-  const s = await stat(source, { bigint: true });
-  const stamp = join(
-    cache,
-    'digests',
-    `${s.dev}-${s.ino}-${s.size}-${s.mtimeNs}-${s.ctimeNs}`
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const real = await realpath(source);
+    const before = await stat(real, { bigint: true });
+    const stamp = join(
+      cache,
+      'digests',
+      `${before.dev}-${before.ino}-${before.size}-${before.mtimeNs}-${before.ctimeNs}`
+    );
+    const known = await readFile(stamp, 'utf8').catch(() => null);
+    if (known && /^[0-9a-f]{64}$/.test(known)) return known;
+    const key = await digest(real);
+    const after = await stat(real, { bigint: true });
+    const unchanged =
+      after.dev === before.dev &&
+      after.ino === before.ino &&
+      after.size === before.size &&
+      after.mtimeMs === before.mtimeMs &&
+      after.mtimeNs === before.mtimeNs &&
+      after.ctimeNs === before.ctimeNs;
+    if (!unchanged) {
+      if (attempt === 0) continue;
+      throw new Error(
+        'The Octocode executable changed while it was being pinned. Rerun the build.'
+      );
+    }
+    await mkdir(join(cache, 'digests'), { recursive: true, mode: 0o700 });
+    const temporary = `${stamp}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, key);
+      await rename(temporary, stamp);
+    } catch (error) {
+      await rm(temporary, { force: true }).catch(() => undefined);
+      throw error;
+    }
+    return key;
+  }
+  throw new Error(
+    'The Octocode executable changed while it was being pinned. Rerun the build.'
   );
-  const known = await readFile(stamp, 'utf8').catch(() => null);
-  if (known && /^[0-9a-f]{64}$/.test(known)) return known;
-  const key = await digest(source);
-  await mkdir(join(cache, 'digests'), { recursive: true, mode: 0o700 });
-  const temporary = `${stamp}.${process.pid}.tmp`;
-  await writeFile(temporary, key);
-  await rename(temporary, stamp);
-  return key;
 }
 
 // A filesystem error with this code (ENOENT, EEXIST); any other thrown value is not one.
@@ -171,7 +197,7 @@ export async function pruneImages(
 // Each call records this process's use of the image it returns and prunes the images nobody uses.
 export async function freezeExecutable(
   source: string,
-  cache = join(tmpdir(), `octocode-graph-cli-${userInfo().uid}`),
+  cache = join(getOctocodeHome(), 'cache', 'pinned-cli'),
   clock: CacheClock = {}
 ) {
   await mkdir(cache, { recursive: true, mode: 0o700 });
@@ -184,38 +210,51 @@ export async function freezeExecutable(
       `The graph executable cache must be a private directory: ${cache}`
     );
   }
-  const key = await sourceDigest(source, cache);
-  const image = join(cache, key + extname(source));
-  await recordUse(cache, basename(image), clock.now ?? Date.now());
-  // Pruning before publishing frees the space a new copy needs.
-  await pruneImages(cache, image, clock);
-  // An image is published only after its copy hashed to its name, and stays read-only in this private
-  // directory: a regular, unwritable file of the source's size is that image.
-  try {
-    const [found, original] = await Promise.all([lstat(image), stat(source)]);
-    if (!found.isFile() || found.mode & 0o222 || found.size !== original.size)
-      throw new Error(`Invalid frozen executable: ${image}`);
-    return image;
-  } catch (error) {
-    if (!isCode(error, 'ENOENT')) throw error;
-  }
-  // Named by this process, so a prune removes it only once the process has exited.
-  const staging = await mkdtemp(join(cache, `copy-${process.pid}-`));
-  const copy = join(staging, 'image');
-  try {
-    await copyFile(source, copy, constants.COPYFILE_FICLONE);
-    if ((await digest(copy)) !== key)
-      throw new Error(
-        'The Octocode executable changed while it was being pinned. Rerun the build.'
-      );
-    await chmod(copy, 0o500);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const key = await sourceDigest(source, cache);
+    const image = join(cache, key + extname(source));
+    await recordUse(cache, basename(image), clock.now ?? Date.now());
+    // Pruning before publishing frees the space a new copy needs.
+    await pruneImages(cache, image, clock);
+    // An image is published only after its copy hashed to its name, and stays read-only in this private
+    // directory: a regular, unwritable file of the source's size is that image.
     try {
-      await link(copy, image);
+      const real = await realpath(source);
+      const [found, original] = await Promise.all([lstat(image), stat(real)]);
+      if (!found.isFile() || found.mode & 0o222)
+        throw new Error(`Invalid frozen executable: ${image}`);
+      if (found.size !== original.size) {
+        if (attempt === 0) continue;
+        throw new Error(`Invalid frozen executable: ${image}`);
+      }
+      return image;
     } catch (error) {
-      if (!isCode(error, 'EEXIST')) throw error;
+      if (!isCode(error, 'ENOENT')) throw error;
     }
-    return image;
-  } finally {
-    await rm(staging, { recursive: true, force: true });
+    // Named by this process, so a prune removes it only once the process has exited.
+    const staging = await mkdtemp(join(cache, `copy-${process.pid}-`));
+    const copy = join(staging, 'image');
+    try {
+      const real = await realpath(source);
+      await copyFile(real, copy, constants.COPYFILE_FICLONE);
+      if ((await digest(copy)) !== key) {
+        if (attempt === 0) continue;
+        throw new Error(
+          'The Octocode executable changed while it was being pinned. Rerun the build.'
+        );
+      }
+      await chmod(copy, 0o500);
+      try {
+        await link(copy, image);
+      } catch (error) {
+        if (!isCode(error, 'EEXIST')) throw error;
+      }
+      return image;
+    } finally {
+      await rm(staging, { recursive: true, force: true });
+    }
   }
+  throw new Error(
+    'The Octocode executable changed while it was being pinned. Rerun the build.'
+  );
 }

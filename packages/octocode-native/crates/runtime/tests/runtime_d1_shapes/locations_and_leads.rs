@@ -24,7 +24,7 @@ fn source_ids<'a>(data: &'a Value, operation: &str, adapter: (&str, &str)) -> (&
         &json!({
             "snapshots":[{
                 "id":snapshot,"path":"pkg/src/lib.rs","digest":SOURCE_DIGEST,
-                "byteLength":RUST_SOURCE.len(),"encoding":"utf8","bomBytes":0.0
+                "byteLength":RUST_SOURCE.len(),"encoding":"utf8","bomBytes":0
             }],
             "representations":[{
                 "id":representation,"sourceDigest":SOURCE_DIGEST,"byteLength":RUST_SOURCE.len(),
@@ -74,10 +74,11 @@ async fn location_rows_are_objects_named_like_tool_inputs() {
     let hits = support::run(
         &runtime,
         "localSearch",
-        json_fixture(r#"{"path": "pkg", "matchString": ["let"]}"#),
+        json!({"rgCommand": "rg -i let pkg"}),
     )
     .await;
-    let file = &hits.data()["files"][0];
+    let data = hits.hit_data();
+    let file = &data["files"][0];
     let first = &file["matches"][0];
     let owner = first["enclosing"].as_u64().expect("enclosing index");
     let declaration = file["declarations"][usize::try_from(owner).expect("index")]
@@ -102,7 +103,7 @@ async fn location_rows_are_objects_named_like_tool_inputs() {
     // as its object; per-symbol provenance only on request.
     let compact = support::run(
         &runtime,
-        "astSearch",
+        "structureSearch",
         json_fixture(r#"{"operation": "symbols", "path": "pkg"}"#),
     )
     .await;
@@ -123,7 +124,7 @@ async fn location_rows_are_objects_named_like_tool_inputs() {
     assert!(compact.data().get("sourceEvidence").is_none());
     let outline = support::run(
         &runtime,
-        "astSearch",
+        "structureSearch",
         json_fixture(
             r#"{
                 "operation": "symbols",
@@ -160,7 +161,7 @@ async fn location_rows_are_objects_named_like_tool_inputs() {
     );
     let repeated = support::run(
         &runtime,
-        "astSearch",
+        "structureSearch",
         json_fixture(
             r#"{
                 "operation": "symbols",
@@ -182,7 +183,7 @@ async fn location_rows_are_objects_named_like_tool_inputs() {
     // start on one line. Provenance is on request.
     let matched = support::run(
         &runtime,
-        "astSearch",
+        "structureSearch",
         json_fixture(
             r#"{
                 "operation": "match",
@@ -206,10 +207,22 @@ async fn location_rows_are_objects_named_like_tool_inputs() {
     );
     assert_eq!(&RUST_SOURCE[7..10], "run");
     assert_eq!(&RUST_SOURCE[19..29], "let a = 1;");
+    // The row names the declaration it sits in by its index in the file's
+    // `declarations`, as a localSearch hit does.
+    let declarations = &matched.data()["files"][0]["declarations"];
     assert_eq!(
-        matched.data()["files"][0]["matches"][0],
+        declarations[0]
+            .as_str()
+            .and_then(octocode_runtime_base::response::symbol_outline::outline_row)
+            .map(|(_, row)| row["symbolName"].clone()),
+        Some(json!("run")),
+        "{}",
+        matched.structured_content
+    );
+    assert_eq!(
+        crate::support::hit_object(&matched.data()["files"][0]["matches"][0]),
         json!({
-            "line":2,"value":"let a = 1;","sourceDigest":SOURCE_DIGEST,
+            "line":2,"enclosing":0,"value":"let a = 1;","sourceDigest":SOURCE_DIGEST,
             "sourceRange":{"startByte":19,"endByte":29},
             "sourceOrigin":copied_origin(match_unit,match_snapshot,19,29)
         }),
@@ -220,7 +233,7 @@ async fn location_rows_are_objects_named_like_tool_inputs() {
     // inside the output contract.
     let lean = support::run(
         &runtime,
-        "astSearch",
+        "structureSearch",
         json_fixture(
             r#"{
                 "operation": "match",
@@ -234,10 +247,10 @@ async fn location_rows_are_objects_named_like_tool_inputs() {
     .await;
     // A capture on its match's line omits that line (hoist C-8): it reads
     // the row's `line`.
-    let row = &lean.data()["files"][0]["matches"][0];
+    let row = &support::hit_object(&lean.data()["files"][0]["matches"][0]);
     assert_eq!(
         row["metavarRanges"]["A"][0],
-        json_fixture(r#"{"column": 9, "endColumn": 10}"#),
+        json_fixture(r#"{"text": "a"}"#),
         "{}",
         lean.structured_content
     );
@@ -354,7 +367,7 @@ async fn error_codes_are_declared_camel_case_names() {
     let unsupported = runtime
         .run(
             "invalid-parser".into(),
-            "astSearch".into(),
+            "structureSearch".into(),
             json_fixture(
                 r#"{
                     "queries": [

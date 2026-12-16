@@ -116,6 +116,13 @@ pub(crate) struct ExecutorConfig {
 }
 
 impl ExecutorConfig {
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "GitHub REST/Octokit documented rate-limit protocol spacing, reset grace, and circuit cooldown"
+        )
+    )]
     pub(crate) fn octokit() -> Self {
         Self {
             global_concurrency: 10,
@@ -144,6 +151,13 @@ impl ExecutorConfig {
     }
 
     /// How long from now until [`Self::reset_until_ms`].
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "Converts server x-ratelimit-reset epoch delta into Duration"
+        )
+    )]
     pub(crate) fn reset_wait(&self, reset: u64) -> Duration {
         Duration::from_millis(self.reset_until_ms(reset).saturating_sub(now_ms()))
     }

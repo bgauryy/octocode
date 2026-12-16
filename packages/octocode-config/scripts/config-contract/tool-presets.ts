@@ -42,7 +42,8 @@ export function selectTools(
     .filter(
       tool =>
         (select.section === undefined || tool.section === select.section) &&
-        (select.family === undefined || tool.family === select.family)
+        (select.family === undefined || tool.family === select.family) &&
+        (select.names === undefined || select.names.includes(tool.name))
     )
     .map(tool => tool.name);
 }

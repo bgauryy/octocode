@@ -30,7 +30,7 @@ test('sessions live under the workspace with opaque, path-safe ids', t => {
   assert.match(session.id, /^s-[0-9a-f]{16}$/);
   assert.equal(
     store.sessionDir(ws, session.id),
-    join(ws, '.octocode', 'browser', session.id)
+    join(ws, '.octocode', 'octocode-browser-tools', 'sessions', session.id)
   );
   assert.deepEqual(store.listSessions(ws), [session.id]);
   assert.deepEqual(store.openSession(ws, session.id), session);

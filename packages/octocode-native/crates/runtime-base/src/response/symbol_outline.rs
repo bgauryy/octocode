@@ -1,4 +1,4 @@
-//! Declaration rows for astSearch `symbols` and lspSearch `documentSymbols`.
+//! Declaration rows for structureSearch `symbols` and lspSearch `documentSymbols`.
 //!
 //! Structured content carries the outline in source order, one object per
 //! declaration (`symbolName`, `kind`, `line`, `endLine`, …). A declaration
@@ -12,21 +12,28 @@
 
 use serde_json::Value;
 
+mod hits;
 mod lines;
-pub use lines::{outline_lines, outline_row, rows_of_lines};
+mod tags;
+pub use hits::{hit_row, hit_rows, hit_text, tag_group_units};
+pub use lines::{BASES, outline_lines, outline_row, rows_of_lines};
 
 // Private identities survive paging and filtering without entering the public outline.
 pub const DECLARATION_INDEX: &str = "_declarationIndex";
 pub const PARENT_INDEX: &str = "_parentIndex";
 
 /// Public key order of a declaration (see [`declaration_rows`]).
-const DECLARATION_ORDER: [&str; 11] = [
+const DECLARATION_ORDER: [&str; 15] = [
     "symbolName",
     "kind",
     "line",
     "endLine",
     "exported",
     "exportedAs",
+    "modifiers",
+    BASES[0],
+    BASES[1],
+    BASES[2],
     "docStartLine",
     "startLine",
     "column",
@@ -82,8 +89,10 @@ pub fn declaration_rows(rows: &[Value]) -> Vec<Value> {
 /// The enclosing row of each flat row: the nearest preceding ancestor it
 /// names (`parent`, and `parentLine` when given; the name is `symbolName`
 /// or an internal row's `name`), or `None` for a top-level row. A row of
-/// another file (`path`) than the row before it starts over.
-fn enclosing_rows(rows: &[Value]) -> Vec<Option<usize>> {
+/// another file (`path`) than the row before it starts over. The outline
+/// nests each row under this one ([`declaration_rows`]), so a row's depth
+/// is the length of its chain.
+pub fn enclosing_rows(rows: &[Value]) -> Vec<Option<usize>> {
     let name = |row: &Value| {
         row.get("symbolName")
             .or_else(|| row.get("name"))
@@ -111,6 +120,13 @@ fn enclosing_rows(rows: &[Value]) -> Vec<Option<usize>> {
         };
         match stack.iter().rposition(|&ancestor| names(ancestor)) {
             Some(position) => {
+                #[cfg_attr(
+                    octocode_clippy_ratchet,
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "Pop closed sibling scopes off the ancestor stack; drops no outline row"
+                    )
+                )]
                 stack.truncate(position + 1);
                 enclosing.push(Some(stack[position]));
             }

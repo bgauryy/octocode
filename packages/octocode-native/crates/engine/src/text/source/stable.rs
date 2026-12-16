@@ -49,7 +49,7 @@ pub fn unchanged_since(file: &std::fs::File, opened: &std::fs::Metadata) -> bool
 pub enum Settled {
     /// No write moved the stamp: the read is of one version, which this
     /// metadata, taken after it, describes.
-    Stable(std::fs::Metadata),
+    Stable(Box<std::fs::Metadata>),
     /// A write moved it: read the file again.
     Again,
     /// The file kept changing past its settle window: no read of it is
@@ -174,7 +174,7 @@ impl Settling {
             return Settled::Unsettled;
         };
         if same_stamp(opened, &after) {
-            return Settled::Stable(after);
+            return Settled::Stable(Box::new(after));
         }
         if self.within_window(&after) {
             Settled::Again

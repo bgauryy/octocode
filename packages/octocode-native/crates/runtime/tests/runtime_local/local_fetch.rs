@@ -21,12 +21,16 @@ async fn typed_ranges_preserve_requested_coordinates_and_unicode() {
         .as_str()
         .expect("source")
         .lines()
-        .filter(|line| {
-            line.split_once('\t')
-                .is_some_and(|(number, _)| number.parse::<u32>().is_ok())
-        })
+        .filter(|line| octocode_runtime_base::response::numbered::numbered_row(line).is_some())
         .collect::<Vec<_>>();
-    assert_eq!(lines, ["2\ttwo 😀", "4\tfour", "5\tfive λ"]);
+    assert_eq!(
+        lines,
+        [
+            octocode_runtime_base::response::numbered::fixture_rows("2\ttwo 😀"),
+            octocode_runtime_base::response::numbered::fixture_rows("4\tfour"),
+            octocode_runtime_base::response::numbered::fixture_rows("5\tfive λ")
+        ]
+    );
     runtime.close().await;
 }
 
@@ -86,7 +90,17 @@ async fn local_fetch_redacted_content_is_marked_not_verbatim() {
             "{extra}: {data}"
         );
         assert_eq!(data["redacted"], json!(true), "{extra}: {data}");
-        assert!(data.get("warnings").is_none(), "{extra}: {data}");
+        // One note states the redaction, naming the line its placeholder
+        // sits on (line 2), and no other.
+        let notes = data["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .filter(|warning| warning.contains("REDACTED"))
+            .collect::<Vec<_>>();
+        assert_eq!(notes.len(), 1, "{extra}: {data}");
+        assert!(notes[0].contains("line 2 "), "{extra}: {data}");
     }
     let outcome = call(&runtime, "localFetch", query_path(&clean, json!({})))
         .await
@@ -199,8 +213,9 @@ async fn a_long_lines_byte_pages_fill_each_rows_share() {
         let shown = data["pagination"]["length"].as_u64().expect("length") as usize;
         let content = data["content"].as_str().expect("content");
         let gutter = content.len() - shown;
+        let first = octocode_runtime_base::response::numbered::fixture_rows("1\t");
         assert!(
-            gutter == 0 || content.starts_with("1\t") && gutter == "1\t".len(),
+            gutter == 0 || content.starts_with(&first) && gutter == first.len(),
             "the row that starts line 1 carries its gutter, no other does: {data}"
         );
         shown

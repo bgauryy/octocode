@@ -96,36 +96,42 @@ fn a_cycle_eager_imports_close_alone_stays_runtime() {
     assert_eq!(cycle_runtime(root), [json!(true)]);
 }
 
-/// The route is disclosed per affected file: which file, by what producer, in
-/// the scan record both a build and `stats` answer with, and why in a
-/// `diagnostics` row.
+/// The snapshot records each file the fallback lane read; an answer states
+/// them as a count per producer (`stats`, like the build receipt), and per
+/// file, with why, in the `diagnostics` rows that page: a scope of thousands
+/// of fallback files never lists each one in a receipt.
 #[test]
-fn the_scan_names_each_file_the_fallback_lane_read() {
+fn the_scan_counts_the_fallback_lane_and_diagnostics_name_each_file() {
     let broken = source("export function run() {}\n");
     let temp = fixture(&[
         ("clean.ts", "export function clean() {}\n"),
         ("broken.ts", &broken),
+        ("broken2.ts", &broken),
     ]);
     let root = temp.0.as_path();
     let built = ingest(root, root).value;
-    let expected = json_fixture(r#"[{"file": "broken.ts", "producer": "tree-sitter-facts:ts"}]"#);
-    assert_eq!(built["scan"]["parserFallback"], expected, "{built}");
-    assert_eq!(ask(root, "stats", None)["scan"]["parserFallback"], expected);
+    let recorded = json_fixture(
+        r#"[{"file": "broken.ts", "producer": "tree-sitter-facts:ts"}, {"file": "broken2.ts", "producer": "tree-sitter-facts:ts"}]"#,
+    );
+    assert_eq!(built["scan"]["parserFallback"], recorded, "{built}");
+    let stated = json_fixture(r#"{"tree-sitter-facts:ts": 2}"#);
+    assert_eq!(ask(root, "stats", None)["scan"]["parserFallback"], stated);
     let diagnostics = ask(root, "diagnostics", None);
     let rows = diagnostics["rows"].as_array().cloned().unwrap_or_default();
-    let fallback = rows
+    let mut fallback = rows
         .iter()
         .filter(|row| row["code"] == "parser-fallback")
+        .map(|row| row["path"].as_str().unwrap_or_default().to_owned())
         .collect::<Vec<_>>();
-    assert_eq!(fallback.len(), 1, "{diagnostics}");
-    assert_eq!(fallback[0]["path"], "broken.ts");
-    let message = fallback[0]["message"].as_str().unwrap_or_default();
+    fallback.sort();
+    assert_eq!(fallback, ["broken.ts", "broken2.ts"], "{diagnostics}");
+    let message = rows[0]["message"].as_str().unwrap_or_default();
     assert!(
         message.contains("oxc") && message.contains("tree-sitter"),
         "{message}"
     );
     // A file the owning parser read names no route.
-    assert_eq!(rows.len(), 1, "{diagnostics}");
+    assert_eq!(rows.len(), 2, "{diagnostics}");
 }
 
 /// Facts are reused on a rebuild; the disclosure must not depend on a fresh
@@ -144,6 +150,10 @@ fn a_rebuild_keeps_the_route_disclosure() {
     assert_eq!(
         second["scan"]["parserFallback"][0]["file"], "broken.ts",
         "{second}"
+    );
+    assert_eq!(
+        ask(root, "stats", None)["scan"]["parserFallback"]["tree-sitter-facts:ts"],
+        1
     );
 }
 
@@ -185,10 +195,10 @@ fn a_fallback_file_keeps_its_reexport_edges() {
     );
 }
 
-fn symbol<'v>(symbols: &'v Value, name: &str) -> &'v Value {
-    symbols["rows"]
-        .as_array()
-        .and_then(|rows| rows.iter().find(|row| row["symbolName"] == name))
+fn symbol(symbols: &Value, name: &str) -> Value {
+    stated_rows(symbols)
+        .into_iter()
+        .find(|row| row["symbolName"] == name)
         .unwrap_or_else(|| panic!("no symbol {name}: {symbols}"))
 }
 

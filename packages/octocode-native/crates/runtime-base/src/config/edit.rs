@@ -50,6 +50,22 @@ pub fn backup_path(path: &Path) -> PathBuf {
         .unwrap_or("config");
     path.with_file_name(format!(".{name}.bak"))
 }
+/// On workspace scope, refuse to create or open files through a symlinked
+/// `.octocode` directory.
+pub(super) fn reject_symlinked_parent(path: &Path) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid("Configuration needs a parent directory."))?;
+    match fs::symlink_metadata(parent) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(invalid(
+            "Workspace configuration directory must not be a symbolic link.",
+        )),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 /// Replace `path` with `body` when its content still has `expected_revision`;
 /// returns whether bytes changed and, with `backup`, the rolling backup that
 /// now holds the previous content. Octocode's own files take no backup, so a
@@ -62,12 +78,25 @@ pub fn replace_private_config(
     body: &str,
     backup: bool,
 ) -> io::Result<(bool, Option<PathBuf>)> {
+    replace_private_config_scoped(path, expected_revision, body, backup, false)
+}
+
+pub(super) fn replace_private_config_scoped(
+    path: &Path,
+    expected_revision: &str,
+    body: &str,
+    backup: bool,
+    workspace: bool,
+) -> io::Result<(bool, Option<PathBuf>)> {
     if body.len() as u64 > MAX_CONFIG_BYTES {
         return Err(invalid("Configuration exceeds 4 MiB."));
     }
     let parent = path
         .parent()
         .ok_or_else(|| invalid("Configuration needs a parent directory."))?;
+    if workspace {
+        reject_symlinked_parent(path)?;
+    }
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -76,6 +105,9 @@ pub fn replace_private_config(
         builder.mode(0o700);
     }
     builder.create(parent)?;
+    if workspace {
+        reject_symlinked_parent(path)?;
+    }
     let lock = open_no_follow(
         &path.with_file_name(format!(
             "{}.lock",
@@ -149,6 +181,9 @@ pub fn edit_scoped_env(
     revision: Option<&str>,
 ) -> io::Result<bool> {
     validate_env_edit(key, value, workspace)?;
+    if workspace {
+        reject_symlinked_parent(path)?;
+    }
     let original = read_private_config(path)?;
     let newline = if original.as_deref().unwrap_or("").contains("\r\n") {
         "\r\n"
@@ -180,8 +215,14 @@ pub fn edit_scoped_env(
             _ => Ok(false),
         };
     }
-    replace_private_config(path, revision.unwrap_or(&current), &updated, false)
-        .map(|(changed, _)| changed)
+    replace_private_config_scoped(
+        path,
+        revision.unwrap_or(&current),
+        &updated,
+        false,
+        workspace,
+    )
+    .map(|(changed, _)| changed)
 }
 
 #[cfg(test)]

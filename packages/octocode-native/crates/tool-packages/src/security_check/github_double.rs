@@ -213,7 +213,7 @@ impl RepositoryRead for Double {
 pub(super) fn net<'a>(
     http: &'a crate::artifact::test_http::RouteHttp,
     budget: &'a octocode_io::budget::RequestBudget,
-    reused: &'a octocode_runtime_base::providers::saved_answers::ReusedSince,
+    reused: &'a octocode_providers::saved_answers::ReusedSince,
     config: &'a octocode_runtime_base::config::ResolvedConfig,
     github: &'a dyn RepositoryRead,
 ) -> super::Net<'a> {
@@ -225,8 +225,9 @@ pub(super) fn net<'a>(
         config,
         github: Some(github),
         osv_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.osv_api,
+        deps_dev_api: octocode_runtime_base::execution::RuntimeLimits::DEFAULT.deps_dev_api,
         // Each net is a row of its own call.
-        share: Box::leak(Box::new(crate::artifact::CallShare::new())),
+        share: octocode_test_support::kept(crate::artifact::CallShare::new()),
     }
 }
 

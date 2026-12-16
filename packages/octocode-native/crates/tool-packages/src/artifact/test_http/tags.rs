@@ -25,6 +25,8 @@ pub struct KnownTags {
     /// The files of the tree at each commit set.
     trees: Vec<(&'static str, Vec<&'static str>)>,
     seen: Mutex<Vec<String>>,
+    /// The lifetime each tag check was told to keep a missing tag for.
+    kept_absent: Mutex<Vec<Option<std::time::Duration>>>,
 }
 
 enum Answer {
@@ -41,6 +43,7 @@ impl KnownTags {
             listing_failure: None,
             trees: Vec::new(),
             seen: Mutex::new(Vec::new()),
+            kept_absent: Mutex::new(Vec::new()),
         }
     }
 
@@ -52,6 +55,7 @@ impl KnownTags {
             listing_failure: None,
             trees: Vec::new(),
             seen: Mutex::new(Vec::new()),
+            kept_absent: Mutex::new(Vec::new()),
         }
     }
 
@@ -98,6 +102,14 @@ impl KnownTags {
             .push(name);
     }
 
+    /// The lifetime each tag check was told to keep a missing tag for, in order.
+    pub fn kept_absent(&self) -> Vec<Option<std::time::Duration>> {
+        self.kept_absent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// Every check, as `owner/repo@ref`, in order.
     pub fn seen(&self) -> Vec<String> {
         self.seen
@@ -114,7 +126,12 @@ impl ReleaseTags for KnownTags {
         owner: &'a str,
         repo: &'a str,
         tag: &'a str,
+        keep_absent: Option<std::time::Duration>,
     ) -> TagCommitFuture<'a> {
+        self.kept_absent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(keep_absent);
         let name = format!("{owner}/{repo}@{tag}");
         let named = format!("{name}=");
         let plain = format!("commit-of-{tag}");
@@ -169,7 +186,7 @@ impl ReleaseTags for KnownTags {
             for tag in tags {
                 commits.push(match &tag.object {
                     Some(TagObject::Tagged(commit)) => Some(commit.clone()),
-                    _ => self.tag_commit(owner, repo, &tag.name).await?,
+                    _ => self.tag_commit(owner, repo, &tag.name, None).await?,
                 });
             }
             Ok(commits)

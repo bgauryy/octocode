@@ -34,41 +34,38 @@ use std::collections::BTreeMap;
 /// Sort the tag `names` of repository `repo` by prefix group, its own
 /// groups first, newest version first within each ([module docs](self)).
 pub(super) fn newest_first(names: &mut [String], repo: &str) {
-    // Parse each name once, not at every comparison of the sort.
-    let listed = names.to_vec();
-    let parsed = listed
+    // Sort indices while versions borrow the names, then move each string once.
+    let order = tag_order(names, repo);
+    let mut listed = names.iter_mut().map(std::mem::take).collect::<Vec<_>>();
+    for (slot, index) in names.iter_mut().zip(order) {
+        *slot = std::mem::take(&mut listed[index]);
+    }
+}
+
+fn tag_order(names: &[String], repo: &str) -> Vec<usize> {
+    let parsed = names
         .iter()
-        .map(|name| (name, TagVersion::of(name)))
+        .map(|name| TagVersion::of(name))
         .collect::<Vec<_>>();
     let mut newest: BTreeMap<Option<&str>, &TagVersion<'_>> = BTreeMap::new();
-    for (_, version) in &parsed {
+    for version in &parsed {
         let best = newest.entry(version.prefix()).or_insert(version);
         if version > *best {
             *best = version;
         }
     }
-    let mut keyed = parsed
+    let keys = parsed
         .iter()
-        .map(|(name, version)| (newest[&version.prefix()], version, *name))
+        .enumerate()
+        .map(|(index, version)| {
+            let prefix = version.prefix();
+            let own = prefix.is_some_and(|prefix| names_repository(prefix, repo));
+            (own, newest[&prefix], prefix, version, &names[index])
+        })
         .collect::<Vec<_>>();
-    keyed.sort_by(
-        |(left_best, left_version, left), (right_best, right_version, right)| {
-            let own = |version: &TagVersion<'_>| {
-                version
-                    .prefix()
-                    .is_some_and(|prefix| names_repository(prefix, repo))
-            };
-            own(right_version)
-                .cmp(&own(left_version))
-                .then_with(|| right_best.cmp(left_best))
-                .then_with(|| right_version.prefix().cmp(&left_version.prefix()))
-                .then_with(|| right_version.cmp(left_version))
-                .then_with(|| right.cmp(left))
-        },
-    );
-    for (slot, (_, _, name)) in names.iter_mut().zip(keyed) {
-        slot.clone_from(name);
-    }
+    let mut order = (0..names.len()).collect::<Vec<_>>();
+    order.sort_by(|&a, &b| keys[b].cmp(&keys[a]));
+    order
 }
 
 /// Whether a tag prefix names the repository `repo` itself: none, or a
@@ -111,24 +108,32 @@ impl<'a> TagVersion<'a> {
         let Some(start) = start else {
             return Self(None);
         };
-        let rest = &name[start..];
+        let Some(rest) = name.get(start..) else {
+            return Self(None);
+        };
         let end = rest
             .char_indices()
             .find(|&(at, c)| {
                 !(c.is_ascii_digit()
-                    || c == '.' && rest[at + 1..].starts_with(|next: char| next.is_ascii_digit()))
+                    || c == '.'
+                        && rest.get(at + 1..).is_some_and(|after| {
+                            after.starts_with(|next: char| next.is_ascii_digit())
+                        }))
             })
             .map_or(rest.len(), |(at, _)| at);
-        let numbers = rest[..end]
+        let numbers = rest
+            .get(..end)
+            .unwrap_or_default()
             .split('.')
             .map(|part| part.parse::<u64>().unwrap_or(u64::MAX))
             .collect();
         // A suffix starting with a letter or `-` + letter/digit is a
         // pre-release (`-rc.1`, `-beta`, `a1`); build metadata (`+…`) and a
         // trailing separator are not.
-        let suffix = rest[end..].trim_start_matches(['-', '.', '_']);
-        let pre = (!suffix.is_empty() && !rest[end..].starts_with('+')).then_some(suffix);
-        let before = &name[..start];
+        let tail = rest.get(end..).unwrap_or_default();
+        let suffix = tail.trim_start_matches(['-', '.', '_']);
+        let pre = (!suffix.is_empty() && !tail.starts_with('+')).then_some(suffix);
+        let before = name.get(..start).unwrap_or_default();
         let prefix = before
             .strip_suffix(['v', 'V'])
             .filter(|rest| !rest.ends_with(|c: char| c.is_ascii_alphanumeric()))

@@ -11,10 +11,11 @@ mod pages;
 #[cfg(test)]
 mod tests;
 
-pub(super) use budget::{auto_page, patch_window};
+pub(super) use budget::{auto_page, fit_patches, log_window, patch_room, refit};
 use pages::mark_capped;
 pub(super) use pages::{
     lift_page_limits, paginate_window, reconcile_collection_total, reconcile_file_totals,
+    restate_limit,
 };
 
 // GitHub's collection caps, in one table: provider facts, not tuning.
@@ -39,7 +40,9 @@ pub(super) const MAX_COMMIT_FILE_BATCHES: usize =
 /// call's own deadline bounds a filtered scan.
 pub(super) const MAX_COLLECTION_BATCHES: usize = usize::MAX;
 /// GitHub lists at most 250 commits for a pull request.
-pub(super) const MAX_PR_COMMIT_BATCHES: usize = 3;
+pub(super) const PR_COMMIT_LIMIT: usize = 250;
+/// The provider batches of 100 that hold [`PR_COMMIT_LIMIT`] commits.
+pub(super) const MAX_PR_COMMIT_BATCHES: usize = PR_COMMIT_LIMIT.div_ceil(MAX_PER_PAGE);
 
 /// The private `(page, pageSize)` pair whose page starts exactly at item `start`
 /// of a list GitHub pages by whole pages: the largest page size within
@@ -97,6 +100,7 @@ impl WindowState {
 /// Provider items loaded for one result page. The private saved `page` and
 /// `pageSize` define its item window; provider batch numbers are derived
 /// here and never exposed as authored input.
+#[derive(Clone)]
 pub(super) struct Loaded {
     pub(super) items: Vec<Value>,
     pub(super) state: WindowState,

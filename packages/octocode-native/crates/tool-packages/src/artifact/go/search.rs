@@ -39,7 +39,10 @@ pub(super) fn go_token<'a>(key: &str, cursor: &'a str) -> Option<&'a str> {
 
 fn go_cursor_binding(key: &str) -> String {
     // The first 8 bytes of the digest, as hex.
-    octocode_engine::digest::sha256(key.as_bytes())[..16].to_owned()
+    octocode_engine::digest::sha256(key.as_bytes())
+        .chars()
+        .take(16)
+        .collect()
 }
 
 /// One pkg.go.dev search page: the first, or the one `token` starts.
@@ -85,7 +88,7 @@ pub(super) async fn go_walk(
                     "Go search pages are walked one registry token at a time; the walk stopped at page {hop} of {page}."
                 );
                 error.hints = vec![
-                    "Follow an earlier page's nextPage to continue with its exact registry token (one request each).".into(),
+                    "Resume from the previous page using its next cursor (one request per page).".into(),
                 ];
             }
             error

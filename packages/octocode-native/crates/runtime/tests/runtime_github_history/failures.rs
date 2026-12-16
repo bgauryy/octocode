@@ -182,12 +182,17 @@ async fn bad_commit_sha_is_not_found() {
     .unwrap_or(&serde_json::Value::Null);
     assert_eq!(lead["tool"], "ghSearchHistory", "{data}");
     assert_eq!(lead["input"]["queries"][0]["operation"], "commit", "{data}");
-    Mock::given(method("GET"))
-        .and(path("/api/v3/repos/a/b/commits"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
-        .expect(1)
-        .mount(&server)
-        .await;
+    // The listing's first page, and beside it the list's size read (one
+    // row per page), which a page that is the whole list may drop unsent.
+    for (size_read, sent) in [(false, 1..=1), (true, 0..=1)] {
+        Mock::given(method("GET"))
+            .and(path("/api/v3/repos/a/b/commits"))
+            .and(crate::support::list_size_read(size_read))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .expect(sent)
+            .mount(&server)
+            .await;
+    }
     let discovered = call(&runtime, "ghSearchHistory", lead["input"].clone())
         .await
         .expect("commit discovery");

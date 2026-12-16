@@ -2,6 +2,7 @@
 //! guard, and waiting on another row's preparation.
 
 use super::*;
+use octocode_runtime_base::security::SourceLimits;
 use octocode_test_support::json_fixture;
 use octocode_tools_shared::source_view::prepare::prepared;
 
@@ -122,7 +123,7 @@ fn source_above_the_streaming_ceiling_returns_file_too_large() {
     // Sparse file just past the streaming ceiling — the size guard fires
     // before any bytes are read, so this stays cheap.
     let file = fs::File::create(&path).expect("create file");
-    let len = octocode_tools_shared::large_source::MAX_STREAM_SOURCE_BYTES + 1;
+    let len = crate::large_source::MAX_STREAM_SOURCE_BYTES + 1;
     file.set_len(len).expect("grow file");
     drop(file);
 
@@ -213,8 +214,12 @@ fn manifest(names_kind: bool, line: &[u8], pad: usize, size: Option<usize>) -> V
 }
 
 /// The reads a source is asked for: whole, by a range of its value's line, and
-/// by a match on that line.
-fn reads(path: &std::path::Path, dir: &std::path::Path) -> Vec<LocalFetchResult> {
+/// by a match on that line, under a scanner that judges sources at `limits`.
+fn reads(
+    path: &std::path::Path,
+    dir: &std::path::Path,
+    limits: SourceLimits,
+) -> Vec<LocalFetchResult> {
     [
         q(path),
         qj(
@@ -228,7 +233,7 @@ fn reads(path: &std::path::Path, dir: &std::path::Path) -> Vec<LocalFetchResult>
         execute_local_fetch(
             query,
             &Paths(dir.to_path_buf()),
-            &octocode_runtime_base::security::ContentSecurity::new(),
+            &octocode_runtime_base::security::ContentSecurity::with_limits(limits),
             &NeverCancel,
             None,
             false,
@@ -247,7 +252,7 @@ fn a_secret_is_hidden_up_to_the_last_byte_a_source_reads_whole() {
         let text = manifest(true, b"ordinary words\n", 0, Some(size));
         assert_eq!(text.len(), size);
         fs::write(&path, &text).expect("write");
-        for row in reads(&path, &temp.0) {
+        for row in reads(&path, &temp.0, SourceLimits::REAL) {
             assert_ne!(row.status, ReadStatus::Error, "{size}: {:?}", row.error);
             assert!(
                 !serde_json::to_string(&row)
@@ -266,13 +271,18 @@ fn a_secret_is_hidden_up_to_the_last_byte_a_source_reads_whole() {
 fn a_source_grown_past_the_bound_is_judged_as_any_other() {
     let temp = Fixture::new();
     let path = temp.0.join("dump.json");
+    let limits = SourceLimits::SMALL;
     let mut latin1 = vec![b'\xe9'; 79];
     latin1.push(b'\n');
-    let pad = (MAX_SOURCE_BYTES as usize - 1024) / latin1.len();
+    let pad = (limits.whole_source - 1024) / latin1.len();
     let text = manifest(true, &latin1, pad, None);
-    assert!(text.len() as u64 <= MAX_SOURCE_BYTES);
+    assert!(text.len() <= limits.whole_source, "read whole");
+    assert!(
+        text.len() + pad * 79 > limits.whole_source,
+        "each of its letters is two bytes once decoded"
+    );
     fs::write(&path, &text).expect("write");
-    for row in reads(&path, &temp.0) {
+    for row in reads(&path, &temp.0, limits) {
         assert_ne!(row.status, ReadStatus::Error, "{:?}", row.error);
         assert!(
             !serde_json::to_string(&row)
@@ -282,7 +292,7 @@ fn a_source_grown_past_the_bound_is_judged_as_any_other() {
     }
     // The same size naming no object reads the same.
     fs::write(&path, manifest(false, &latin1, pad, None)).expect("write");
-    for row in reads(&path, &temp.0) {
+    for row in reads(&path, &temp.0, limits) {
         assert_eq!(row.status, ReadStatus::Success, "{:?}", row.error);
     }
 }

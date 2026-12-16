@@ -207,7 +207,7 @@ async fn npm_versions_resolve_exact_range_and_tag() {
     .expect("range");
     let item = &range.artifacts[0];
     assert_eq!(item.version.as_deref(), Some("3.25.76"));
-    assert_eq!(item.published_at.as_deref(), Some("2026-09-13"));
+    assert_eq!(item.published_at.as_deref(), Some("2026-09-13T23:25:14Z"));
     assert_eq!(item.dependencies, Some(Vec::new()));
     assert_eq!(
         item.peer_dependencies.as_ref().map(Vec::len),
@@ -622,7 +622,7 @@ async fn an_old_version_is_dated_from_the_packument_time() {
     .expect("lookup");
     assert_eq!(
         page.artifacts[0].published_at.as_deref(),
-        Some("2015-08-24")
+        Some("2015-08-24T13:56:27Z")
     );
     let dated = routes(vec![]);
     let page = lookup(
@@ -639,7 +639,7 @@ async fn an_old_version_is_dated_from_the_packument_time() {
     .expect("lookup");
     assert_eq!(
         page.artifacts[0].published_at.as_deref(),
-        Some("2026-09-13")
+        Some("2026-09-13T23:25:14Z")
     );
     assert!(
         !dated

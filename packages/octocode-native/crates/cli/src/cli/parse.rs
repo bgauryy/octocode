@@ -16,7 +16,7 @@ pub(super) fn emit_error(code: ErrorCode, message: &str, mode: impl Into<OutputM
     if mode.json {
         write_json(&envelope);
     }
-    if !mode.json || mode.tells_stderr() {
+    if !mode.json {
         eprintln!("{}", envelope["error"].as_str().unwrap_or_default());
     }
 }
@@ -33,22 +33,10 @@ pub(super) fn error_envelope(code: ErrorCode, message: &str, details: &[&str]) -
     envelope
 }
 
-/// `schema` prints JSON Schema, so it answers a pipe in JSON; every other
-/// command prints text unless `--json` asks for JSON.
-pub(super) fn answers_pipe_in_json(name: &str) -> bool {
-    name == "schema"
-}
-
-/// How a parse error is reported: as JSON for `--json` anywhere, or for
-/// `schema` on a pipe; as text on stderr otherwise.
+/// How a parse error is reported: as JSON for `--json` anywhere; as text on
+/// stderr otherwise.
 pub(super) fn parse_error_mode(argv: &[std::ffi::OsString]) -> OutputMode {
-    let json_flag = argv.iter().any(|arg| arg == "--json");
-    let command = argv
-        .iter()
-        .skip(1)
-        .filter_map(|arg| arg.to_str())
-        .find(|arg| !arg.starts_with('-'));
-    OutputMode::new(json_flag, command.is_some_and(answers_pipe_in_json))
+    OutputMode::from(argv.iter().any(|arg| arg == "--json" || arg == "--lean"))
 }
 
 /// Clap's diagnostic without its "to pass '-L' as a value, use '-- -L'" tip:
@@ -84,11 +72,17 @@ pub(super) fn clap_error_envelope(error: &clap::Error) -> Value {
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .partition(|line| line.starts_with("error: ") || line.starts_with("tip: "));
-    let message = message
+    let mut message = message
         .iter()
         .map(|line| line.strip_prefix("error: ").unwrap_or(line))
         .collect::<Vec<_>>()
         .join("; ");
+    if message.is_empty() {
+        message = match details.iter().find(|line| line.starts_with("Usage:")) {
+            Some(usage) => format!("missing required argument or subcommand ({usage})"),
+            None => "missing required argument or subcommand".to_owned(),
+        };
+    }
     // A rejected command line is the caller's input, like a bad query.
     error_envelope(ErrorCode::InvalidInput, &message, &details)
 }
@@ -181,7 +175,12 @@ where
             Ok(args)
         }
         Err(error) => {
-            let error = if is_help(&error) {
+            let mode = parse_error_mode(&argv);
+            if mode.json && error.kind() == clap::error::ErrorKind::DisplayVersion {
+                return Err(write_json(&super::version_json(package)));
+            }
+            let show_raw_help = is_raw_help(&error, mode.json);
+            let error = if show_raw_help {
                 help_command(package)
                     .try_get_matches_from(&argv)
                     .err()
@@ -189,13 +188,12 @@ where
             } else {
                 error
             };
-            let displays_text =
-                is_help(&error) || error.kind() == clap::error::ErrorKind::DisplayVersion;
+            let displays_text = is_raw_help(&error, mode.json)
+                || error.kind() == clap::error::ErrorKind::DisplayVersion;
             if displays_text {
                 let _ = error.print();
                 return Err(clap_exit_code(&error));
             }
-            let mode = parse_error_mode(&argv);
             let elsewhere = other_package_tool_note(package, &error, &argv);
             if !mode.json {
                 print_clap_error(&error);
@@ -209,9 +207,6 @@ where
                 envelope["error"] = json!(format!("{message}; {note}"));
             }
             write_json(&envelope);
-            if mode.tells_stderr() {
-                print_clap_error(&error);
-            }
             Err(2)
         }
     }
@@ -261,6 +256,16 @@ pub(super) fn is_help(error: &clap::Error) -> bool {
     )
 }
 
+/// Under `--json`, only explicit `--help` (`DisplayHelp`) prints raw help text;
+/// `DisplayHelpOnMissingArgumentOrSubcommand` returns the structured JSON error.
+fn is_raw_help(error: &clap::Error, json: bool) -> bool {
+    if json {
+        error.kind() == clap::error::ErrorKind::DisplayHelp
+    } else {
+        is_help(error)
+    }
+}
+
 /// Help lists tools allowed by configuration; schema and execution also
 /// check provider readiness. A hidden tool keeps its own help. Help starts
 /// no runtime, cache maintenance, provider request, or config warnings.
@@ -296,15 +301,16 @@ pub(super) fn help_command(package: ToolPackage) -> clap::Command {
             hide_unavailable_tools(package_command(package)),
             |command, tool| {
                 let name = tool.as_str();
-                match octocode_runtime_base::contracts::cli_tool_help(name) {
-                    Some(help) => command.mut_subcommand(name, |sub| {
-                        sub.after_help(format!(
-                            "{help}\nOutput fields: {}",
-                            super::schema::output_command(name)
-                        ))
-                    }),
-                    None => command,
-                }
+                use octocode_runtime_base::contracts::{cli_tool_help, cli_tool_short_help};
+                let (Some(short), Some(full)) = (cli_tool_short_help(name), cli_tool_help(name))
+                else {
+                    return command;
+                };
+                let output = super::schema::output_command(name);
+                command.mut_subcommand(name, |sub| {
+                    sub.after_help(format!("{short}\nOutput fields: {output}"))
+                        .after_long_help(format!("{full}\nOutput fields: {output}"))
+                })
             },
         );
     if package == ToolPackage::Graph {

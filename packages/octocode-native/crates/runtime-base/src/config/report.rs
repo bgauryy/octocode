@@ -80,7 +80,7 @@ fn credential_report(config: &ConfigOutput, field: &'static ConfigFieldSpec) -> 
         setting: Some(field.path),
         key: name,
         value: set.then(|| {
-            Value::from(octocode_engine::security::redaction_placeholder(
+            Value::from(octocode_security::redaction_placeholder(
                 name.unwrap_or(field.path),
             ))
         }),
@@ -138,7 +138,7 @@ pub fn known_env_report(config: &ConfigOutput, known: &'static KnownEnv) -> Sett
         key: Some(known.name),
         value: raw.map(|value| {
             if known.credential {
-                Value::from(octocode_engine::security::redaction_placeholder(known.name))
+                Value::from(octocode_security::redaction_placeholder(known.name))
             } else if known.kind == "url" {
                 shown_url(Value::from(value))
             } else if known.kind == "path" {

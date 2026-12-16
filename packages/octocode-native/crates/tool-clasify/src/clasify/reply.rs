@@ -1,11 +1,11 @@
 //! A row's answer or failure as the row reports it.
 use super::{Input, Row, Target, recovery};
+use crate::judgment::{ClassificationError, Judged};
+use crate::source_capture::Captured;
 use octocode_contract_types::ErrorCode;
 use octocode_engine::num::saturating_i64;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::ErrorClass;
-use octocode_tools_shared::judgment::{ClassificationError, Judged};
-use octocode_tools_shared::source_capture::Captured;
 use serde_json::{Map, Value, json};
 
 pub(super) fn answered(
@@ -14,8 +14,9 @@ pub(super) fn answered(
     captured: Option<Box<Captured>>,
     assets: Option<Value>,
 ) -> Value {
-    let mut usage = octocode_tools_shared::judgment::stats::ClassificationUsage::default();
+    let mut usage = crate::judgment::stats::ClassificationUsage::default();
     usage.add_retry(&judged);
+    let reused = judged.reuse_notice();
     // An answer names its type by its value key (noul, choice, score, box), as
     // a sections answer does; the request's question states it too.
     let answers: Map<String, Value> = row
@@ -41,10 +42,16 @@ pub(super) fn answered(
             judged.output_tokens,
             judged.provider_calls,
             refused,
+            &judged.request_ids,
         ),
     });
-    if let Some(notice) = usage.long_context_notice() {
-        octocode_runtime_base::response::paging::push_warnings(&mut out, [notice]);
+    let notices: Vec<String> = usage
+        .long_context_notice()
+        .into_iter()
+        .chain(reused)
+        .collect();
+    if !notices.is_empty() {
+        octocode_runtime_base::response::paging::push_warnings(&mut out, notices);
     }
     if let Some(assets) = assets {
         out["assets"] = assets;
@@ -64,6 +71,16 @@ pub(super) fn answered(
     out
 }
 
+/// Say, as a warning of the row, which answers it reused ([`crate::judgment::reuse`]).
+pub(super) fn disclose_reuse(
+    output: &mut Value,
+    ages: impl IntoIterator<Item = std::time::Duration>,
+) {
+    if let Some(notice) = crate::judgment::reuse::notice_of(ages) {
+        octocode_runtime_base::response::paging::push_warnings(output, [notice]);
+    }
+}
+
 pub(super) fn failed(
     row: &Row,
     error: &ClassificationError,
@@ -72,18 +89,23 @@ pub(super) fn failed(
 ) -> Value {
     let mut failure = json!({
         "errorCode": error.code,
-        "error": error.message,
+        "error": billed_failure(error),
     });
+    if let Some(id) = error.request_id() {
+        failure["requestId"] = json!(id);
+    }
     octocode_runtime_base::response::result::add_hints(&mut failure, error.hints.clone());
     // Every request sent counts, a refused one included: whether the provider
     // bills it is not documented, and its source left this machine.
     if error.provider_calls > 0 {
         let usage = error.usage();
+        let ids: Vec<String> = error.request_id().map(str::to_owned).into_iter().collect();
         failure["usage"] = evaluation_usage(
             usage.input_tokens,
             usage.output_tokens,
             error.provider_calls,
             0,
+            &ids,
         );
     }
     octocode_runtime_base::response::result::attach_calls(
@@ -92,6 +114,33 @@ pub(super) fn failed(
     );
     recovery::add(row, captured, &mut failure, can_resume);
     failure
+}
+
+/// `error`'s text, and, for a row its request ceiling stopped after it sent
+/// requests that returned no answer, what those requests were: sent and
+/// billed, as its usage counts them. The ceiling's own text speaks only of
+/// the request it held back.
+fn billed_failure(error: &ClassificationError) -> String {
+    if error.code != ErrorCode::ClassificationOverBudget || error.provider_calls == 0 {
+        return error.message.clone();
+    }
+    // A request the provider refused as too large is sent and counted, yet
+    // whether it is billed is not documented: the text says only what is
+    // known.
+    let (were, them) = if error.provider_calls == 1 {
+        ("was", "it")
+    } else {
+        ("were", "them")
+    };
+    format!(
+        "{} Before it, {} {were} sent and returned no answer; usage counts {them}.",
+        error.message,
+        octocode_engine::text::counted(
+            error.provider_calls,
+            "provider request",
+            "provider requests"
+        )
+    )
 }
 
 /// One evaluation's provider spend as the contract types it
@@ -104,6 +153,7 @@ pub(super) fn evaluation_usage(
     output_tokens: u64,
     calls: u64,
     refused: u64,
+    request_ids: &[String],
 ) -> Value {
     let count = |value| saturating_i64(value);
     serde_json::to_value(octocode_contract_types::ClasifyEvaluationUsage {
@@ -111,6 +161,10 @@ pub(super) fn evaluation_usage(
         output_tokens: Some(count(output_tokens)),
         calls: Some(count(calls)),
         refused: std::num::NonZeroU64::new(refused),
+        request_ids: request_ids
+            .iter()
+            .filter_map(|id| octocode_contract_types::TextMin1::try_from(id.as_str()).ok())
+            .collect(),
         requests_planned: None,
         requests_ceiling: None,
         input_tokens_at_most: None,
@@ -177,6 +231,7 @@ fn price_fields(price: Price, tokens: Option<u64>) -> Map<String, Value> {
         output_tokens: None,
         calls: None,
         refused: None,
+        request_ids: Vec::new(),
         requests_planned: Some(count(price.planned)),
         requests_ceiling: price.ceiling.map(count),
         input_tokens_at_most: tokens.map(count),
@@ -218,7 +273,7 @@ pub(super) fn priced_with_sends(row: &mut Value, price: Option<Price>, sent: u64
 /// What a row without `maxRequests` that sent `calls` requests past its
 /// `ceiling` says: the provider refused a request its stated window holds,
 /// and the refusal's retry was sent anyway
-/// ([`octocode_tools_shared::judgment::RequestCap::implicit`]).
+/// ([`crate::judgment::RequestCap::implicit`]).
 pub(super) fn past_ceiling(calls: u64, ceiling: u64) -> Option<String> {
     let past = calls.checked_sub(ceiling).filter(|past| *past > 0)?;
     Some(format!(
@@ -227,23 +282,31 @@ pub(super) fn past_ceiling(calls: u64, ceiling: u64) -> Option<String> {
     ))
 }
 
-/// A row refused before anything was sent: its first round is past what
-/// bounds it ([`Limit`]). It states the price and offers the same row with
-/// `maxRequests` raised to the ceiling, its transient retries included
-/// (`next.confirm`, billed).
-pub(super) fn over_budget(row: &Row, over: &OverBudget, can_resume: bool) -> Value {
-    let ceiling = over.price.ceiling.unwrap_or(over.price.planned);
-    let what = if over.units == 1 {
-        "This source".to_owned()
+/// Keep the confirmation channel and its description together. A walk
+/// already accounts for earlier pages, so its cap must include them.
+pub(super) fn confirmation(
+    row: &Row,
+    ceiling: u64,
+    can_resume: bool,
+) -> Option<(Value, &'static str)> {
+    use octocode_runtime_base::response::result::Continuation;
+    let query = priced_query(row, Some(ceiling.saturating_add(row.walk_requests)))?;
+    Some(if can_resume {
+        (
+            Continuation::continued(ToolId::Clasify, query).build(),
+            "next.confirm",
+        )
     } else {
-        format!("These {} units", over.units)
-    };
-    let retries = match over.room {
-        0 => String::new(),
-        1 => " and the 1 transient retry it shares".to_owned(),
-        room => format!(" and the {room} transient retries it shares"),
-    };
-    let bound = match over.limit {
+        (
+            Continuation::related(ToolId::Clasify, query).build(),
+            "The related call",
+        )
+    })
+}
+
+/// What bounds `row`'s requests, as `limit` names it.
+pub(super) fn bound(row: &Row, limit: Limit) -> String {
+    match limit {
         Limit::Max(max) if row.walk_requests > 0 => format!(
             "maxRequests leaves {max} after the {} this walk's earlier pages sent",
             row.walk_requests
@@ -252,7 +315,28 @@ pub(super) fn over_budget(row: &Row, over: &OverBudget, can_resume: bool) -> Val
         Limit::Named(named) => format!(
             "without maxRequests a row sends at most one request per source, resource or item it names ({named})"
         ),
+    }
+}
+
+/// A row refused before the first round: its plan is past what
+/// bounds it ([`Limit`]). It states the price and offers the same row with
+/// `maxRequests` raised to the ceiling, its transient retries included
+/// (`next.confirm`, billed).
+pub(super) fn over_budget(row: &Row, over: &OverBudget, can_resume: bool) -> Value {
+    let ceiling = over.price.ceiling.unwrap_or(over.price.planned);
+    let resources = matches!(row.input, Input::Resources(_));
+    let what = match over.units {
+        1 if resources => "This resource".to_owned(),
+        1 => "This source".to_owned(),
+        units if resources => format!("These {units} resources"),
+        units => format!("These {units} units"),
     };
+    let retries = match over.room {
+        0 => String::new(),
+        1 => " including 1 shared transient retry".to_owned(),
+        room => format!(" including {room} shared transient retries"),
+    };
+    let bound = bound(row, over.limit);
     let requests = if over.price.planned == 1 {
         "request"
     } else {
@@ -260,7 +344,7 @@ pub(super) fn over_budget(row: &Row, over: &OverBudget, can_resume: bool) -> Val
     };
     let error = if over.spent == 0 {
         format!(
-            "{what} would send {} provider {requests}, at most {ceiling} (requestsCeiling) with every re-ask, split and transient retry it can add; {bound}, so nothing was sent.",
+            "{what} would send {} provider {requests}, at most {ceiling} with retries and splits. {bound}, so no evidence was sent.",
             over.price.planned,
         )
     } else {
@@ -278,7 +362,7 @@ pub(super) fn over_budget(row: &Row, over: &OverBudget, can_resume: bool) -> Val
     };
     let error = match over.whole_windows {
         Some(window) => format!(
-            "{error} No request of this model was taken here yet, so each is priced at its whole window ({window} input tokens)."
+            "{error} The prompt size is unknown, so each request is priced at its whole window ({window} input tokens)."
         ),
         None => error,
     };
@@ -303,27 +387,32 @@ pub(super) fn over_budget(row: &Row, over: &OverBudget, can_resume: bool) -> Val
     }
     usage.extend(price_fields(over.price, over.price.tokens));
     failure["usage"] = Value::Object(usage);
-    octocode_runtime_base::response::result::add_hints(
-        &mut failure,
-        vec![format!(
-            "next.confirm runs the same row with maxRequests at its ceiling, {ceiling}: those requests{retries} (billed); or narrow the source: fewer files, hits or resources."
-        )],
-    );
-    if let Some(mut query) = row.query.as_object().cloned() {
-        // The walk's requests already sent count against `maxRequests`.
-        query.insert(
-            "maxRequests".into(),
-            json!(ceiling.saturating_add(row.walk_requests)),
-        );
-        let query = Value::Object(query);
-        let call = if can_resume {
-            octocode_runtime_base::response::result::Continuation::continued(ToolId::Clasify, query)
+    if let Some((call, channel)) = confirmation(row, ceiling, can_resume) {
+        // The resources share one price: no one source is narrowed out of
+        // it, so the way under the bound is the split, as a `scopeTooBroad`
+        // refusal names it.
+        let cheaper = if resources {
+            let fit = match over.limit {
+                Limit::Max(max) => format!("To fit maxRequests {max}"),
+                Limit::Named(_) => "To fit one request per resource without maxRequests".to_owned(),
+            };
+            format!(
+                "{fit}, judge fewer resources per row (split them across rows); all {} together need maxRequests {}.",
+                over.units,
+                ceiling.saturating_add(row.walk_requests)
+            )
         } else {
-            octocode_runtime_base::response::result::Continuation::related(ToolId::Clasify, query)
+            "To reduce the cost, narrow the source.".to_owned()
         };
+        octocode_runtime_base::response::result::add_hints(
+            &mut failure,
+            vec![format!(
+                "{channel} reruns the row at its ceiling{retries} (billed). {cheaper}"
+            )],
+        );
         octocode_runtime_base::response::result::attach_calls(
             &mut failure,
-            json!({"confirm": call.build()}),
+            json!({"confirm": call}),
         );
     }
     failure
@@ -420,6 +509,7 @@ pub(super) fn resources_answered(
     let mut out = json!({"resources":{}});
     let mut model = None;
     let mut related = Vec::new();
+    let mut hints = Vec::new();
     // The resources a transient failure left unjudged, and their price.
     let mut again = Map::new();
     let mut again_ceiling = Some(0_u64);
@@ -436,7 +526,7 @@ pub(super) fn resources_answered(
             // A resource over the window, answered from its sections: its
             // row is whole already.
             super::RowOutcome::Combined(combined) => {
-                let mut value = combined.output;
+                let mut value = combined.finish();
                 if let Some(fields) = value.as_object_mut() {
                     model.get_or_insert_with(|| {
                         fields
@@ -450,6 +540,15 @@ pub(super) fn resources_answered(
                     }
                     if let Some(Value::Array(calls)) = fields.remove("related") {
                         related.extend(calls);
+                    }
+                    // An answered resource holds no hints: the row states
+                    // them, each naming its resource.
+                    if let Some(Value::Array(said)) = fields.remove("hints") {
+                        hints.extend(
+                            said.iter()
+                                .filter_map(Value::as_str)
+                                .map(|hint| format!("{}: {hint}", resource.key)),
+                        );
                     }
                 }
                 out["resources"][resource.key] = value;
@@ -550,6 +649,9 @@ pub(super) fn resources_answered(
         out["error"] = json!("No resource was judged; each resource's error says why.");
     }
     octocode_runtime_base::response::paging::push_warnings(&mut out, notices);
+    if !hints.is_empty() {
+        octocode_runtime_base::response::result::add_hints(&mut out, hints);
+    }
     for call in related {
         octocode_runtime_base::response::result::attach_related(&mut out, call);
     }
@@ -589,3 +691,6 @@ fn view(row: &Row, target: Target) -> Row {
         query: row.query.clone(),
     }
 }
+
+#[cfg(test)]
+mod tests;

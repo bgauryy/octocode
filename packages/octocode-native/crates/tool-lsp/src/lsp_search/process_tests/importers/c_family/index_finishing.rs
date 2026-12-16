@@ -44,11 +44,11 @@ fn a_window_lead_survives_the_index_finishing() {
     }
 }
 
-/// A location page of the first window, once the index has finished, cannot go
-/// on: the index's answer is another list. It says so and restarts, which answers
-/// from the index.
+/// A location page of the first window, once the index has finished, goes
+/// on: it is cut from the answer page 1 computed, whose files did not
+/// change, so the walk serves that answer's rows, each once, and ends.
 #[test]
-fn a_location_page_across_the_index_finishing_restarts() {
+fn a_location_page_across_the_index_finishing_serves_its_first_answer() {
     let extra = [
         ("c000.c", "int caller_fn(void) { return helper(1); }\n"),
         ("c001.c", "int caller_fn(void) { return helper(1); }\n"),
@@ -62,12 +62,20 @@ fn a_location_page_across_the_index_finishing_restarts() {
         limit: Some(1),
         lead: "nextPage",
     });
-    assert_eq!(pages.len(), 2, "{pages:?}");
-    assert_eq!(pages[1]["errorCode"], "staleSnapshot", "{}", pages[1]);
-    let restart =
-        &octocode_runtime_base::test_support::checks::related_call(&pages[1], "lspSearch", |_| {
-            true
-        })["input"]["queries"][0];
-    assert!(restart.get("snapshot").is_none(), "{restart}");
-    assert!(restart.get("page").is_none(), "{restart}");
+    assert!(pages.len() > 1, "{pages:?}");
+    for page in &pages {
+        assert!(page.get("errorCode").is_none(), "{page}");
+    }
+    let rows = pages
+        .iter()
+        .flat_map(octocode_runtime_base::test_support::checks::location_rows)
+        .map(|row| row.to_string())
+        .collect::<Vec<_>>();
+    let unique = rows.iter().collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(rows.len(), unique.len(), "each row once: {rows:?}");
+    assert_eq!(
+        pages.last().and_then(|page| page.pointer("/next/nextPage")),
+        None,
+        "the walk ends"
+    );
 }

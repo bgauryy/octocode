@@ -152,7 +152,7 @@ fn record(
     plan: &Plan<'_>,
     dir: &Path,
     checkout: &Checkout,
-) -> octocode_tools_shared::gh_git::clone_scope::CloneRecord {
+) -> octocode_tools_shared::clone_scope::CloneRecord {
     plan.record(
         &checkout.commit_sha,
         plan.held_paths(dir, &checkout.withheld),

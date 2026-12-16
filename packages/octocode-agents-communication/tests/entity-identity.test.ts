@@ -8,6 +8,7 @@ import {binary,only,tempWorkspace,withReasoning} from './helpers.ts';
 
 test('every public entity exposes its declared agent identity and documents preserve authorship',t=>{
  const workspace=tempWorkspace(t,'communication-entities-',{real:true}),database=join(workspace,'audit.sqlite');
+ execFileSync('git',['init','-q',workspace],{stdio:'pipe'});
  const call=(command:string,input:Record<string,unknown>={},session?:string):JsonRecord=>JSON.parse(execFileSync(binary,[...command.split(' '),JSON.stringify(withReasoning(command,input)),'--workspace',workspace,'--database',database,...(session?['--session',session]:[])],{encoding:'utf8',stdio:'pipe'}));
  const a=call('join',{name:'author',vendor:'raw'}).id,b=call('join',{name:'recipient',vendor:'raw'}).id;
  call('lock',{path:'fixture',reasoning:'Verify owner'},a);
@@ -31,11 +32,12 @@ test('every public entity exposes its declared agent identity and documents pres
   for(const field of Object.keys(row))assert.ok(field in catalog.recordEnvelope.properties,field);
  }
  const db=new DatabaseSync(database);t.after(()=>db.close());
- assert.equal(only(db.prepare('SELECT r.[from] author FROM documents d JOIN records r ON r.id=d.id WHERE d.name=?').get('context.md')).author,a);
+ assert.equal(only(db.prepare("SELECT [from] author FROM records WHERE type='document' AND key=?").get('context.md')).author,a);
  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
  assert.equal(catalog.database.applicationId,only(db.prepare('PRAGMA application_id').get()).application_id);
  assert.equal(catalog.database.schemaVersion,only(db.prepare('PRAGMA user_version').get()).user_version);
- assert.ok(catalog.database.relationships.some((r:JsonRecord)=>r.table==='documents'&&r.references.table==='records'));
+ assert.ok(catalog.database.relationships.some((r:JsonRecord)=>r.table==='records'&&r.references.table==='sessions'));
+ assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='documents'").get(),undefined);
  assert.throws(()=>db.prepare("INSERT INTO attachments VALUES('missing-session','raw',NULL,1)").run(),/Record path must match its author workspace/);
  assert.throws(()=>db.prepare("INSERT INTO dispatches VALUES(999,'missing-recipient','token','raw','staged',1,NULL,NULL)").run(),/Record path must match its author workspace/);
 });

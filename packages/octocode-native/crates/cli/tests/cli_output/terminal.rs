@@ -71,7 +71,7 @@ fn terminal_json_is_indented() {
     let (workspace, query) = search();
     for args in [
         vec!["localSearch", query, "--json"],
-        vec!["schema"],
+        vec!["schema", "--json"],
         vec!["schema", "localSearch", "--view", "query", "--json"],
         vec!["config", "--json"],
         vec!["config", "home", "--json"],
@@ -118,36 +118,37 @@ fn explicit_json_errors_on_a_terminal_are_indented_on_stdout() {
     assert!(shown.lines().count() > 1, "{shown}");
 }
 
-/// When a pipe (not `--json`) chose JSON and a person watches stderr, the
-/// error is also told there as text; stdout keeps the same JSON line.
+/// `schema` answers as every command does: the same text on a terminal and
+/// a pipe (each schema a signature after the legend of its notation), JSON
+/// only for `--json`; a text answer's error is text on stderr.
 #[test]
-fn pipe_implied_json_errors_are_also_told_to_a_terminal_stderr() {
+fn schema_answers_text_on_a_terminal_and_a_pipe() {
     let (workspace, _) = search();
-    // Only `schema` answers a pipe in JSON; tools print text there.
-    {
-        let (args, told) = (vec!["schema", "noSuchTool"], "Unknown tool: noSuchTool");
-        let piped = workspace.cli().args(&args).output().expect("piped");
-        let mut command = workspace.cli();
-        command.args(&args);
-        let (output, shown) = tty(command, Tty::Stderr);
-        assert_eq!(output.status.code(), piped.status.code(), "{args:?}");
-        assert_eq!(output.status.code(), Some(2), "{args:?}");
-        assert_eq!(stdout(&output), stdout(&piped), "{args:?}");
-        let envelope = compact_line(stdout(&output));
-        assert!(envelope["errorCode"].is_string(), "{args:?}: {envelope}");
-        assert!(shown.contains(told), "{args:?}: {shown}");
-        assert!(!shown.contains("\"errorCode\""), "{args:?}: {shown}");
-        // A piped stderr gets nothing, as before.
-        assert!(stderr(&piped).is_empty(), "{args:?}: {}", stderr(&piped));
-
-        // `--json` asked for JSON: no copy on the terminal.
-        let mut explicit = workspace.cli();
-        explicit.args(&args).arg("--json");
-        let (output, shown) = tty(explicit, Tty::Stderr);
-        assert_eq!(output.status.code(), Some(2), "{args:?}");
-        compact_line(stdout(&output));
-        assert!(shown.is_empty(), "{args:?} --json: {shown}");
-    }
+    let args = ["schema", "localSearch"];
+    let piped = workspace.cli().args(args).output().expect("piped");
+    let mut command = workspace.cli();
+    command.args(args);
+    let (output, shown) = tty(command, Tty::Stdout);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(piped.status.code(), Some(0), "{}", stderr(&piped));
+    assert_eq!(shown.trim_end(), stdout(&piped).trim_end());
+    assert!(serde_json::from_str::<Value>(&shown).is_err(), "{shown}");
+    assert!(
+        shown.lines().any(|line| line.starts_with("Legend: ")),
+        "{shown}"
+    );
+    let failed = workspace
+        .cli()
+        .args(["schema", "noSuchTool"])
+        .output()
+        .expect("unknown tool");
+    assert_eq!(failed.status.code(), Some(2));
+    assert!(stdout(&failed).is_empty(), "{}", stdout(&failed));
+    assert!(
+        stderr(&failed).contains("Unknown tool: noSuchTool"),
+        "{}",
+        stderr(&failed)
+    );
 }
 
 const BUILD_APP: &str = r#"{"queries":[{"path":"app"}]}"#;

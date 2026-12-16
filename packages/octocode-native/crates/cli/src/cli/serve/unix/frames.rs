@@ -34,7 +34,7 @@ pub(super) const PROGRESS: &str = "progress";
 /// The key of a heartbeat frame: the server is alive and the call runs.
 pub(super) const ALIVE: &str = "alive";
 
-/// The key of an MCP call's reply: `{"mcp":{"text","isError"}}`.
+/// The key of an MCP call's reply: `{"mcp":{"isError","raw"}}`.
 pub(super) const MCP: &str = "mcp";
 
 /// The key of the reply to an MCP call that is a protocol error (cancelled,
@@ -181,6 +181,18 @@ impl<W: AsyncWrite + Unpin> Frames<W> {
     pub(super) async fn send(&mut self, value: &serde_json::Value) -> Result<(), Gone> {
         self.finish().await?;
         self.start(value);
+        self.finish().await
+    }
+
+    /// Write a pre-formatted single-line JSON frame (`line`) without
+    /// re-serializing or double-escaping its payload.
+    pub(super) async fn send_raw_line(&mut self, mut line: Vec<u8>) -> Result<(), Gone> {
+        self.finish().await?;
+        if !line.ends_with(b"\n") {
+            line.push(b'\n');
+        }
+        self.line = line;
+        self.sent = 0;
         self.finish().await
     }
 

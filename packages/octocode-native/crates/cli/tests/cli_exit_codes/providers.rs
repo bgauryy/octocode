@@ -20,11 +20,10 @@ async fn github(
         .mount(&server)
         .await;
     let workspace = Workspace::new();
-    let persistent = workspace.persistent_cli();
-    let mut command = if resumable {
-        persistent.cli()
-    } else {
-        workspace.cli()
+    let persistent = resumable.then(|| workspace.persistent_cli());
+    let mut command = match &persistent {
+        Some(persistent) => persistent.cli(),
+        None => workspace.cli(),
     };
     command
         .env("GITHUB_API_URL", format!("{}/api/v3", server.uri()))
@@ -50,18 +49,24 @@ async fn github(
 
 #[tokio::test]
 async fn github_failures_exit_by_failure_kind() {
-    assert_exit(&github(404, &[], true).await.2, 2);
-    assert_exit(&github(401, &[], true).await.2, 4);
-    let denied = github(403, &[], true).await;
-    assert_exit(&denied.2, 4);
-    assert_eq!(first_data(&denied.2)["errorCode"], "permissionDenied");
-    let limited = [
+    let limit = [
         ("x-ratelimit-remaining", "0"),
         ("x-ratelimit-reset", "4102444800"),
     ];
-    assert_exit(&github(403, &limited, true).await.2, 7);
+    // Each call has its own workspace and provider, so they run side by side.
+    let (missing, unauthorized, denied, limited, memory) = tokio::join!(
+        github(404, &[], true),
+        github(401, &[], true),
+        github(403, &[], true),
+        github(403, &limit, true),
+        github(403, &limit, false),
+    );
+    assert_exit(&missing.2, 2);
+    assert_exit(&unauthorized.2, 4);
+    assert_exit(&denied.2, 4);
+    assert_eq!(first_data(&denied.2)["errorCode"], "permissionDenied");
+    assert_exit(&limited.2, 7);
     // A retry is retained work too: a one-shot memory call cannot publish it.
-    let memory = github(403, &limited, false).await;
     assert_exit(&memory.2, 5);
     let error = json_output(&memory.2);
     assert_eq!(error["errorCode"], "executionFailed", "{error}");
@@ -177,7 +182,7 @@ async fn clasify_exits_by_worst_row_outcome_and_states_its_ceiling() {
         );
     }
     // A one-shot memory runtime answers without an immutable source handle.
-    // Its answer lines and the known source identity form a fresh read.
+    // The known source identity forms a fresh read.
     let memory_server = classification_provider(std::time::Duration::ZERO).await;
     let command = clasify_command(workspace.cli(), &memory_server);
     let input = rows(vec![read(&file)]);
@@ -202,12 +207,10 @@ async fn clasify_exits_by_worst_row_outcome_and_states_its_ceiling() {
     assert!(data.get("related").is_none(), "{answered}");
     assert!(data.get("next").is_none(), "{answered}");
     assert!(!answered.to_string().contains("cursor"), "{answered}");
-    let lines = data["answers"]["q"]["lines"].clone();
-    assert_eq!(
-        lines,
-        json_fixture(r#"{"startLine": 1, "endLine": 1}"#),
-        "{answered}"
-    );
+    // The file is judged as one part, the whole text: the answer names no
+    // lines, and the known source identity forms a fresh read of it.
+    assert!(data["answers"]["q"].get("lines").is_none(), "{answered}");
+    let lines = json_fixture(r#"{"startLine": 1, "endLine": 1}"#);
     let fresh = run_json(
         workspace.cli(),
         "localFetch",
@@ -221,7 +224,9 @@ async fn clasify_exits_by_worst_row_outcome_and_states_its_ceiling() {
             .expect("fresh source")
             .lines()
             .collect::<Vec<_>>(),
-        ["1\tfn step() -> u32 {"]
+        [octocode_runtime_base::response::numbered::fixture_rows(
+            "1\tfn step() -> u32 {"
+        )]
     );
     let posts = memory_server.received_requests().await.unwrap();
     let posts = posts
@@ -333,7 +338,8 @@ async fn interrupted_call_exits_130() -> Result<(), String> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     let mut child = command.spawn().unwrap();
-    let started = std::time::Instant::now();
+    // No limit of its own: the first start of a new binary can take many
+    // seconds, and the runner ends a test that hangs.
     while !server
         .received_requests()
         .await
@@ -345,11 +351,6 @@ async fn interrupted_call_exits_130() -> Result<(), String> {
             return Err(format!(
                 "clasify exited before reaching the provider: {status}"
             ));
-        }
-        if started.elapsed() > std::time::Duration::from_secs(15) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("clasify did not reach the provider within 15 seconds".into());
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }

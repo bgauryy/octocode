@@ -13,7 +13,7 @@ fn scope() -> Scope<'static> {
 fn continuation_retains_complete_normalized_request_and_publishes_only_issued_handle() {
     let request = json_fixture(
         r#"{
-            "queries": [{"operation": "tree", "path": "src", "page": 2}],
+            "queries": [{"operation": "tree", "path": "src", "rowOffset": 2}],
             "responseChars": 2000
         }"#,
     );
@@ -33,7 +33,7 @@ fn continuation_retains_complete_normalized_request_and_publishes_only_issued_ha
     assert_eq!(saved[0].2, Some(7));
     assert_eq!(saved[0].0, ToolId::StructureSearch);
     assert_eq!(saved[0].1["queries"][0]["path"], "src");
-    assert_eq!(saved[0].1["queries"][0]["page"], 2);
+    assert_eq!(saved[0].1["queries"][0]["rowOffset"], 2);
     assert_eq!(saved[0].1["responseChars"], 2000);
     assert_eq!(
         output["results"][0]["data"]["next"]["nextPage"]["input"],
@@ -81,12 +81,12 @@ fn storage_failure_and_invalid_private_state_never_publish_a_handle() {
     for request in [
         json_fixture(
             r#"{
-                "queries": [{"operation": "tree", "path": "src", "page": 2}]
+                "queries": [{"operation": "tree", "path": "src", "rowOffset": 2}]
             }"#,
         ),
         json_fixture(
             r#"{
-                "queries": [{"operation": "tree", "path": "src", "page": -1}]
+                "queries": [{"operation": "tree", "path": "src", "rowOffset": -1}]
             }"#,
         ),
     ] {
@@ -126,7 +126,7 @@ fn unavailable_required_work_fails_and_optional_related_work_is_removed() {
     )
     .expect("optional unavailable lead");
     assert_eq!(output["results"][0]["data"]["related"], json!([]));
-    output["results"][0]["data"]["next"] = json!({"nextPage":Continuation::continued(ToolId::StructureSearch,json_fixture(r#"{"operation": "tree", "path": "src", "page": 2}"#)).build()});
+    output["results"][0]["data"]["next"] = json!({"nextPage":Continuation::continued(ToolId::StructureSearch,json_fixture(r#"{"operation": "tree", "path": "src", "rowOffset": 2}"#)).build()});
     assert!(
         finalize(
             &mut output,

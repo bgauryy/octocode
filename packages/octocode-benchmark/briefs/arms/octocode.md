@@ -17,7 +17,7 @@ Pick the tool by the question:
 | Pull requests, issues, commits, a comparison | `ghSearchHistory`, then `ghGetHistoryItem` |
 | A package version, its repository and commit | `artifactSearch` |
 | Known vulnerabilities of a package or advisory | `securityCheck` |
-| Code shape: declarations, calls, nesting | `astSearch` |
+| Code shape: declarations, calls, nesting | `structureSearch` `match`, `symbols` |
 | Definition, references, callers: identity | `lspSearch`, at a line a search or read gave you |
 | Many reads in one repository | `ghCloneRepo`, then the local tools |
 

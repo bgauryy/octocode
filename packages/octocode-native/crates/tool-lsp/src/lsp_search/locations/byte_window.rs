@@ -1,7 +1,8 @@
 //! A declaration too long for its page (a minified bundle's one line) as a
-//! byte window: it starts at the declaration and is cut from the redacted
-//! view localFetch pages, so its end is a byte offset a localFetch
-//! `readProgress` resumes at, and the window plus that walk are the rest of
+//! byte window: it starts at the declaration and is cut from the source as
+//! written. Its end stands at a byte offset of the view localFetch pages
+//! (secrets redacted there, `view_offset`), which a localFetch
+//! `readProgress` resumes at, so the window plus that walk are the rest of
 //! the declaration's lines exactly once. The text before the declaration on
 //! its first line is disclosed, with a related read of that line.
 use super::shaping::public_location;
@@ -19,16 +20,18 @@ use coordinates::{line_span, raw_byte_of_column, view_offset};
 /// The calls a windowed location's row carries: the read of the rest of its
 /// declaration's lines (none when the window reached their end) and the
 /// read of its first line from byte 0 (none when the window starts there).
+#[derive(Clone)]
 pub(super) struct Windowed {
     pub(super) read: Option<Continuation>,
     pub(super) related: Option<Value>,
-    /// Why no window of the redacted view could be cut: the row keeps its
-    /// location, shows no source, and is partial for this cause.
+    /// Why no window could be cut with a read of its rest: the row keeps
+    /// its location, shows no source, and is partial for this cause.
     pub(super) unsealed: Option<Unsealed>,
 }
 
-/// Why a declaration's lines could not be cut from the view localFetch
-/// serves: the partial reason and the cause in words.
+/// Why a declaration's lines could not be cut with a read of their rest
+/// from the view localFetch serves: the partial reason and the cause in
+/// words.
 #[derive(Clone, Debug)]
 pub(super) struct Unsealed {
     pub(super) reason: octocode_runtime_base::response::paging::PartialReason,
@@ -44,8 +47,9 @@ impl Unsealed {
     }
 }
 
-/// One file as localFetch serves it: the decoded text, the view it pages
-/// (private-key blocks and secrets redacted, line count kept), and the
+/// One file: the decoded text a window is cut from (the server's positions
+/// count it), the view localFetch pages (private-key blocks and secrets
+/// redacted, line count kept) where the window's rest is read, and the
 /// snapshot of its bytes.
 struct Sealed {
     raw: String,
@@ -53,9 +57,9 @@ struct Sealed {
     snapshot: String,
 }
 
-/// The text localFetch cuts its pages from for a whole in-memory read
-/// ([`octocode_tools_shared::source_view::prepare::sealed_view`]), beside the decoded
-/// text the server's positions count.
+/// The decoded text of the file at `path`, beside the text localFetch cuts
+/// its pages from for a whole in-memory read
+/// ([`octocode_tools_shared::source_view::prepare::sealed_view`]).
 fn seal(
     path: &std::path::Path,
     security: &octocode_runtime_base::security::ContentSecurity,
@@ -89,9 +93,9 @@ fn seal(
 }
 
 /// Window every entry whose declaration lines (its first line, or all of a
-/// `contextLines` window when `whole`) outgrow `budget`; entry `i`'s calls are at index `i`. The redacted view
-/// is the request's own: `security` is the scanner every other read of it
-/// uses.
+/// `contextLines` window when `whole`) outgrow `budget`; entry `i`'s calls
+/// are at index `i`. `security` is the content policy localFetch reads the
+/// rest with.
 pub(super) async fn window_long_declarations(
     entries: &mut [Value],
     (budget, whole): (usize, bool),
@@ -180,19 +184,22 @@ impl Target {
             Some(last) => last.max(first),
             None => first + u64::try_from(lines.len()).ok()? - 1,
         };
-        // A link names its declaration's start on the first line; otherwise
-        // the window starts at the range (a contextLines row's anchor) when
-        // the row shows its line, else at the first line's start.
-        let (anchor, column) = entry
-            .pointer("/displayRange/startCharacter")
-            .and_then(Value::as_u64)
-            .map(|character| (first, character.saturating_sub(1)))
-            .or_else(|| {
-                let line = entry.pointer("/range/start/line")?.as_u64()? + 1;
-                (first..=last).contains(&line).then_some(())?;
-                Some((line, entry.pointer("/range/start/character")?.as_u64()?))
-            })
-            .unwrap_or((first, 0));
+        // The window starts at the hit (the range) when the row shows its
+        // line: on a long line the reader's text is there, whatever byte its
+        // declaration starts at. Otherwise a link starts at its declaration's
+        // start on the first line, else at the first line's start.
+        let (anchor, column) = (|| {
+            let line = entry.pointer("/range/start/line")?.as_u64()? + 1;
+            (first..=last).contains(&line).then_some(())?;
+            Some((line, entry.pointer("/range/start/character")?.as_u64()?))
+        })()
+        .or_else(|| {
+            entry
+                .pointer("/displayRange/startCharacter")
+                .and_then(Value::as_u64)
+                .map(|character| (first, character.saturating_sub(1)))
+        })
+        .unwrap_or((first, 0));
         Some(Self {
             path: uri_to_path(entry.get("uri").and_then(Value::as_str)?),
             first,
@@ -205,7 +212,7 @@ impl Target {
 
     /// Replace `entry`'s content with its window of `source`; `None` (and
     /// the entry untouched) when the source no longer holds its lines or
-    /// the whole view of them fits.
+    /// all of them fit.
     fn window(&self, entry: &mut Value, source: &Sealed) -> Option<Windowed> {
         let first = octocode_engine::num::saturating_usize(self.first.checked_sub(1)?);
         let last = octocode_engine::num::saturating_usize(self.last.checked_sub(1)?);
@@ -227,17 +234,26 @@ impl Target {
             ))
             .map(str::len)
             .sum::<usize>();
-        let Some((start, start_line, end, window)) = (|| {
+        // The window is the source as written; the bytes around it are
+        // counted, and its rest read, in the view localFetch pages.
+        let Some((start, start_line, end, (omitted, resume), window)) = (|| {
             let at = anchor_line + raw_byte_of_column(raw.get(anchor_line..)?, self.column);
-            let window = octocode_runtime_base::response::cut::window_at(
-                view,
-                view_offset(raw, view, at)?,
-                self.room(entry, view),
-            );
+            let window =
+                octocode_runtime_base::response::cut::window_at(raw, at, self.room(entry, raw));
             // The line the window starts on: the related read reaches it.
             let start_line =
-                self.first + u64::try_from(view.get(..window.start)?.matches('\n').count()).ok()?;
-            Some((window.start, start_line, window.end, view.get(window)?))
+                self.first + u64::try_from(raw.get(..window.start)?.matches('\n').count()).ok()?;
+            let around = (
+                view_offset(raw, view, window.start)?,
+                view_offset(raw, view, window.end)?,
+            );
+            Some((
+                window.start,
+                start_line,
+                window.end,
+                around,
+                raw.get(window)?,
+            ))
         })() else {
             return self.unsealed(
                 entry,
@@ -248,21 +264,26 @@ impl Target {
                 ),
             );
         };
-        if start == 0 && end == view.len() {
+        if start == 0 && end == raw.len() {
             return None;
         }
         let mut content = String::new();
         if start > 0 {
-            content.push_str(&prefix_marker(start, start_line));
+            content.push_str(&prefix_marker(omitted, start_line));
             content.push('\n');
         }
         content.push_str(window);
-        let read = if end < view.len() {
+        let read = if end < raw.len() {
             if !content.ends_with('\n') {
                 content.push('\n');
             }
-            content.push_str(&tail_marker(view.len() - end, end, self.first, self.last));
-            Some(self.read_from(end, &source.snapshot)?)
+            content.push_str(&tail_marker(
+                view.len().saturating_sub(resume),
+                resume,
+                self.first,
+                self.last,
+            ));
+            Some(self.read_from(resume, &source.snapshot)?)
         } else {
             None
         };
@@ -273,8 +294,8 @@ impl Target {
             // it: the row needs it.
             .map(|line| Continuation::related_query(line).required().build());
         entry["value"] = json!(content);
-        // The window's lines are numbered (and judged) from the line it
-        // starts on, through the line it ends on.
+        // The window's lines are numbered from the line it starts on,
+        // through the line it ends on.
         let shown = window.trim_end_matches('\n').matches('\n').count();
         entry["displayRange"]["startLine"] = json!(start_line);
         entry["displayRange"]["endLine"] = json!(start_line + u64::try_from(shown).ok()?);
@@ -309,23 +330,27 @@ impl Target {
     /// Escaped UTF-16 units the window text may take: the page budget less
     /// the row around it (both markers at their widest, and a line number for
     /// each line the window can hold).
-    fn room(&self, entry: &Value, view: &str) -> usize {
-        let view_len = view.len();
+    fn room(&self, entry: &Value, text: &str) -> usize {
+        let text_len = text.len();
         let markers = format!(
             "{}\n\n{}",
-            prefix_marker(view_len, self.first),
-            tail_marker(view_len, view_len, self.first, self.last)
+            prefix_marker(text_len, self.first),
+            tail_marker(text_len, text_len, self.first, self.last)
         );
         // The window holds the lines within the first `budget` bytes.
         let lines = usize::try_from(self.last - self.first)
             .unwrap_or(usize::MAX)
             .min(
-                view.as_bytes()[..view_len.min(self.budget)]
+                text.as_bytes()[..text_len.min(self.budget)]
                     .iter()
                     .filter(|byte| **byte == b'\n')
                     .count(),
             );
-        let numbers = lines.saturating_mul(self.last.to_string().len() + 1);
+        let numbers = lines.saturating_mul(
+            octocode_engine::json_size::decimal_digits(
+                usize::try_from(self.last).unwrap_or(usize::MAX),
+            ) + 1,
+        );
         self.budget
             .saturating_sub(row_units(entry, markers))
             .saturating_sub(numbers)
@@ -359,7 +384,7 @@ pub(super) fn row_units(entry: &Value, content: String) -> usize {
 /// The disclosure of the `bytes` before the declaration on line `line`.
 fn prefix_marker(bytes: usize, line: u64) -> String {
     format!(
-        "… {bytes} bytes omitted before the window on line {line}; the related localFetch reads them."
+        "… {bytes} bytes omitted before the window on line {line}. Read the preceding source for context."
     )
 }
 

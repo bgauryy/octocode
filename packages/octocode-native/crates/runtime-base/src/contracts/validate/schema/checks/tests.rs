@@ -30,8 +30,7 @@ fn conditions_preserve_every_record_key_and_leave_values_unchanged() {
         }"#,
     );
     let before = value.clone();
-    let error =
-        super::validate(&schema, &mut value, &["row".into()]).expect_err("missing resource");
+    let error = super::validate(&schema, &value, &["row".into()]).expect_err("missing resource");
     assert_eq!(value, before);
     let paths: Vec<_> = error
         .issues
@@ -52,7 +51,7 @@ fn conditions_preserve_every_record_key_and_leave_values_unchanged() {
             .all(|issue| issue.message == "Resource required." && issue.rule_id == "probe.entries")
     );
     value["resource"] = json!(null);
-    super::validate(&schema, &mut value, &[]).expect("present null is still present");
+    super::validate(&schema, &value, &[]).expect("present null is still present");
 }
 
 #[test]
@@ -73,10 +72,10 @@ fn predicate_references_resolve_in_their_own_schema_document() {
             ]
         }"##,
     );
-    let error = super::validate(&schema, &mut json_fixture(r#"{"trigger": false}"#), &[])
+    let error = super::validate(&schema, &json_fixture(r#"{"trigger": false}"#), &[])
         .expect_err("dependency");
     assert_eq!(error.issues[0].path, ["dependency"]);
-    super::validate(&schema, &mut json!({}), &[]).expect("condition absent");
+    super::validate(&schema, &json!({}), &[]).expect("condition absent");
 }
 
 #[test]
@@ -139,8 +138,7 @@ fn invalid_predicates_are_contract_errors_not_negative_matches() {
         json_fixture(r#"{"type": "string", "pattern": "["}"#),
     ] {
         let schema = json!({"x-checks":[{"id":"probe", "message":"Required", "when":broken, "assert":false}]});
-        let error =
-            super::validate(&schema, &mut json!("text"), &[]).expect_err("broken predicate");
+        let error = super::validate(&schema, &json!("text"), &[]).expect_err("broken predicate");
         assert!(error.is_contract_error(), "{error:?}");
     }
 }
@@ -193,6 +191,21 @@ fn probes_propagate_broken_schemas_through_compositions() {
         .expect_err("invalid contract");
         assert!(error.is_contract_error(), "{error:?}");
     }
+}
+
+#[test]
+fn enum_error_truncates_overlong_offending_values() {
+    let schema = json!({"type": "string", "enum": ["asc", "desc"]});
+    let huge = "x".repeat(500);
+    let err = super::super::validate_read_only_ref(&schema, &schema, &json!(huge), &mut vec![])
+        .expect_err("long enum mismatch");
+    let msg = err.to_string();
+    assert!(msg.contains("..."), "expected truncation ellipsis: {msg}");
+    assert!(
+        msg.len() < 300,
+        "error message too long: {} bytes",
+        msg.len()
+    );
 }
 
 #[test]

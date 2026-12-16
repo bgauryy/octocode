@@ -2,13 +2,14 @@
   "name": "@octocodeai/config",
   "private": true,
   "description": "Octocode unified env + config loader (zero-dep '.' entry) plus the shared research-tool contract hub ('./schema') and the generated tool contract and Rust tool types, built from @octocodeai/octocode-core.",
-  "version": "20.2.0",
+  "version": "20.0.0",
   "author": "Guy Bary <bgauryy@octocodeai.com>",
   "bugs": "https://github.com/bgauryy/octocode/issues",
   "dependencies": {
-    "@octocodeai/octocode-core": "21.5.1"
+    "@octocodeai/octocode-core": "21.10.0"
   },
   "devDependencies": {
+    "@octocodeai/mcp-to-cli": "workspace:*",
     "@types/node": "^24.19.2",
     "@vitest/coverage-v8": "^5.1.2",
     "ajv": "^8.20.0",
@@ -49,7 +50,9 @@
   },
   "scripts": {
     "build": "node scripts/generate-config-contract.ts && node scripts/generate-tool-contract.ts --check && node build.mjs",
-    "check:core-contract-sync:published": "node scripts/check-core-contract-sync.cjs",
+    "build:dev": "node scripts/generate-config-contract.ts && node scripts/generate-tool-contract.ts --check=fast && node build.mjs",
+    "check:core-contract-sync:packed": "node scripts/check-core-contract-sync.cjs --packed",
+    "check:core-contract-sync:published": "node scripts/check-core-contract-sync.cjs --published",
     "check:tool-contract": "node scripts/generate-tool-contract.ts --check",
     "clean": "rm -rf dist/ coverage/",
     "generate:config-contract": "node scripts/generate-config-contract.ts",
@@ -57,7 +60,7 @@
     "lint:own": "node scripts/generate-config-contract.ts --check",
     "lint:oxlint": "yarn run -T oxlint -c ../../.oxlintrc.json .",
     "lint": "yarn lint:own && yarn lint:oxlint",
-    "test:scripts": "node ../../scripts/test-tmp.mjs node --test ../../scripts/test-tmp.test.mjs",
+    "test:scripts": "node ../../scripts/test-tmp.mjs node --test ../../scripts/test-tmp.test.mjs scripts/check-core-contract-sync.test.cjs",
     "test": "yarn test:scripts && node ../../scripts/test-tmp.mjs vitest run",
     "test:coverage": "yarn test:scripts && node ../../scripts/test-tmp.mjs vitest run --coverage",
     "typecheck": "yarn run -T tsgo --noEmit -p tsconfig.json",

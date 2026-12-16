@@ -4,6 +4,7 @@ use super::{MAX_FILE_BATCHES, WindowState};
 use crate::gh_get_history_item::DEFAULT_PAGE_SIZE;
 use crate::gh_get_history_item::inventory::max_inventory_page;
 use octocode_github::MAX_PER_PAGE;
+use octocode_runtime_base::response::paging::{PartialReason, set_terminal, terminal_limit};
 use serde_json::{Value, json};
 
 /// A provider list that ended before an authoritative item count is partial,
@@ -18,7 +19,7 @@ pub(in crate::gh_get_history_item) fn reconcile_collection_total(
     let missing = state.exhausted && total.is_some_and(|total| listed < total);
     if missing {
         page["countScope"] = json!("partial");
-        page["terminalLimit"] = json!(true);
+        set_terminal(page);
         page["providerLimit"] = json!({"reason": reason});
     }
     missing
@@ -65,7 +66,7 @@ pub(in crate::gh_get_history_item) fn reconcile_file_totals(
     };
     if unlisted && !state.capped {
         page["countScope"] = json!("partial");
-        page["terminalLimit"] = json!(true);
+        set_terminal(page);
         page["providerLimit"] = json!({
             "reason":"providerFileLimit",
             "listed": if state.exhausted { listed } else { listable },
@@ -119,9 +120,9 @@ pub(in crate::gh_get_history_item) fn paginate_window<T>(
 }
 
 /// A file page's counters are stats (dropped by default), so a limit that
-/// ends its coverage is restated on the row itself: `terminalLimit`, and
-/// the provider limit's reason in `partialReasons`. The page schema does not
-/// declare `terminalLimit`, so lifting moves it off the page.
+/// ends its coverage is restated on the row itself ([`restate_limit`]). The
+/// page schema does not declare `terminalLimit`, so lifting moves it off
+/// the page.
 pub(in crate::gh_get_history_item) fn lift_page_limits(row: &mut Value, page: &mut Value) {
     if page
         .as_object_mut()
@@ -130,16 +131,23 @@ pub(in crate::gh_get_history_item) fn lift_page_limits(row: &mut Value, page: &m
     {
         return;
     }
-    match page
-        .pointer("/providerLimit/reason")
+    restate_limit(row, page.get("providerLimit"));
+}
+
+/// A page's terminal limit restated on `row`: `terminalLimit`, and the
+/// reason of the page's `provider_limit` in `partialReasons` when it is a
+/// declared one.
+pub(in crate::gh_get_history_item) fn restate_limit(
+    row: &mut Value,
+    provider_limit: Option<&Value>,
+) {
+    match provider_limit
+        .and_then(|limit| limit.get("reason"))
         .and_then(Value::as_str)
-        .and_then(|reason| {
-            reason
-                .parse::<octocode_runtime_base::response::paging::PartialReason>()
-                .ok()
-        }) {
-        Some(reason) => octocode_runtime_base::response::paging::terminal_limit(row, reason, &[]),
-        None => row["terminalLimit"] = json!(true),
+        .and_then(|reason| reason.parse::<PartialReason>().ok())
+    {
+        Some(reason) => terminal_limit(row, reason, &[]),
+        None => set_terminal(row),
     }
 }
 
@@ -147,7 +155,7 @@ pub(super) fn mark_capped(page: &mut Value, capped: bool) {
     if capped {
         // Totals cover only the batches read before the cap, not the item.
         page["countScope"] = json!("partial");
-        page["terminalLimit"] = json!(true);
+        set_terminal(page);
         page["providerLimit"] = json!({"reason":"providerBatchLimit"});
     }
 }

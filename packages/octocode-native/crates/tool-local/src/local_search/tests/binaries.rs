@@ -30,7 +30,7 @@ fn a_match_inside_a_binary_header_yields_no_row_and_no_read() {
 }
 
 /// A binary file named alone searched nothing: refused as
-/// `binaryFileUnsupported` (as astSearch and localFetch refuse it), never
+/// `binaryFileUnsupported` (as structureSearch and localFetch refuse it), never
 /// an empty row that reads as absence.
 #[test]
 fn a_binary_file_named_alone_is_refused_not_empty() {
@@ -55,13 +55,15 @@ fn a_binary_file_named_alone_is_refused_not_empty() {
 /// text hits; as a row with evidence it states no hint and offers no call.
 #[test]
 fn a_partial_binary_cut_page_keeps_its_hits_and_guides_nothing() {
+    // The NUL sits past the first block, as in a text file with one stray NUL.
+    let blob = format!("needle\n{}\u{0}needle\n", "filler line\n".repeat(1000));
     let body = search_fixture(
         &[
             (
                 "a.rs",
                 "fn a() {}\nlet needle = 1;\nlet needle2 = needle;\n",
             ),
-            ("blob.dat", "needle\u{0}needle\n"),
+            ("blob.dat", blob.as_str()),
         ],
         ls_query(json_fixture(r#"{"matchString": ["needle"]}"#), None),
     );
@@ -148,4 +150,89 @@ fn binary_warning_never_names_a_capped_lead() {
         &body["warnings"],
         "hints.binarySkipped",
     );
+}
+
+/// An empty row over masked secrets says what else it did not search by
+/// the fields that state it: binaries it skipped are `binarySkipped`, never
+/// `skippedPaths` the row does not hold.
+#[test]
+fn an_empty_masked_row_names_only_the_fields_it_states() {
+    let files = [
+        (
+            "key.rs",
+            "const KEY: &str = \"ghp_H7Kq2Lm9Zp4Vw8Rt1Yb6Nc3Hd5Jf0GsAeUoI\"; // tokenType oauth\n",
+        ),
+        ("img.jpg", "\u{0}\u{1}alpha"),
+        ("photo.jpg", "\u{0}\u{2}beta"),
+    ];
+    let body = search_fixture(
+        &files,
+        ls_query(
+            serde_json::json!({"matchString": ["zzqqxx"], "caseMode": "sensitive"}),
+            None,
+        ),
+    );
+    assert_eq!(body["binarySkipped"], 2, "{body}");
+    assert!(body.get("skippedPaths").is_none(), "{body}");
+    let hint = body["hints"][0].as_str().expect("one hint");
+    assert!(hint.contains("binarySkipped"), "{hint}");
+    assert!(!hint.contains("skippedPaths"), "{hint}");
+}
+
+/// A file with a NUL in its first block is binary (ripgrep's rule), however
+/// much text precedes the NUL: it is skipped and counted (`binarySkipped`),
+/// never a partial result. A search that finds nothing else is `empty`.
+#[test]
+fn a_nul_in_the_first_block_skips_the_file_without_a_partial_flag() {
+    // A header of text lines, then the first NUL well inside the first block.
+    let header = format!("%PDF-1.4\n{}\u{0}\u{1}stream\n", "% line\n".repeat(200));
+    assert!(
+        header
+            .find('\u{0}')
+            .is_some_and(|at| at > 1024 && at < 8192)
+    );
+    let root = tempfile::tempdir().expect("fixture directory");
+    fs::write(root.path().join("a.rs"), "fn a() {}\n").expect("source");
+    fs::write(root.path().join("doc.pdf"), &header).expect("pdf");
+    let (policy, security) = policy_for(root.path());
+    let request = ls_query(
+        serde_json::json!({"path": root.path().to_string_lossy().into_owned(), "matchString": ["zzqqxxnotthere"]}),
+        None,
+    );
+    let result = search_in(&request, &policy, &security, None).expect("search");
+    assert_eq!(result.status, SearchStatus::Empty, "{result:?}");
+    assert!(!result.is_partial && !result.terminal_limit, "{result:?}");
+    let body = result.to_row().expect("row");
+    assert!(body.get("partialReasons").is_none(), "{body}");
+    assert_eq!(body["binarySkipped"], 1, "{body}");
+    // Text before the NUL that matches is no hit of a binary file.
+    let matching = search_fixture(
+        &[("doc.pdf", header.as_str())],
+        ls_query(json_fixture(r#"{"matchString": ["PDF"]}"#), None),
+    );
+    assert!(
+        matching["files"].as_array().is_none_or(Vec::is_empty),
+        "{matching}"
+    );
+    assert!(matching.get("partialReasons").is_none(), "{matching}");
+}
+
+/// A UTF-16 text file with a byte-order mark is text, not binary: its NULs
+/// are the encoding's, and its hits stay.
+#[test]
+fn a_bom_marked_utf16_file_is_still_searched_as_text() {
+    let root = tempfile::tempdir().expect("fixture directory");
+    let mut bytes = vec![0xff, 0xfe];
+    for unit in "alpha needle\nbeta\n".encode_utf16() {
+        bytes.extend(unit.to_le_bytes());
+    }
+    fs::write(root.path().join("wide.txt"), &bytes).expect("utf16");
+    let (policy, security) = policy_for(root.path());
+    let request = ls_query(
+        serde_json::json!({"path": root.path().to_string_lossy().into_owned(), "matchString": ["needle"]}),
+        None,
+    );
+    let result = search_in(&request, &policy, &security, None).expect("search");
+    println!("utf16 files: {:?}", result.files.len());
+    assert_eq!(result.files.len(), 1, "{:?}", result.files);
 }

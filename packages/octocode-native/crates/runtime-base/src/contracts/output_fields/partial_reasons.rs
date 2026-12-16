@@ -6,7 +6,7 @@ use crate::id::ToolId;
 use serde_json::{Map, Value};
 
 use ToolId::{
-    ArtifactSearch, AstSearch, GhGetFileContent, GhGetHistoryItem, GhSearchCode, GhSearchHistory,
+    ArtifactSearch, GhGetFileContent, GhGetHistoryItem, GhSearchCode, GhSearchHistory,
     GhSearchRepo, GhStructure, GraphBuild, GraphQuery, LocalFetch, LocalSearch, LspSearch,
     SecurityCheck, StructureSearch,
 };
@@ -26,17 +26,28 @@ const EMITTERS: &[(&str, &[ToolId])] = &[
     ("cfgNegatedFeatures", &[LspSearch]),
     ("closingReferenceLimit", &[GhGetHistoryItem]),
     ("contextClipped", &[GhGetHistoryItem]),
-    ("deadline", &[AstSearch]),
+    ("deadline", &[StructureSearch]),
     ("declarationClipped", &[LspSearch]),
     ("definitionHopFailed", &[LspSearch]),
     ("diagnosticsNotPublished", &[LspSearch]),
     ("documentAnalysisErrors", &[LspSearch]),
     ("dynamicDispatch", &[LspSearch]),
-    ("filesSkipped", &[LocalSearch, AstSearch, GraphQuery]),
-    ("filesUnevaluated", &[AstSearch, LspSearch, StructureSearch]),
+    (
+        "filesSkipped",
+        &[LocalSearch, StructureSearch, GraphQuery, GhSearchHistory],
+    ),
+    ("filesUnevaluated", &[StructureSearch, LspSearch]),
     (
         "fileTooLarge",
-        &[LocalSearch, LocalFetch, AstSearch, LspSearch],
+        &[
+            LocalSearch,
+            LocalFetch,
+            StructureSearch,
+            LspSearch,
+            GhSearchCode,
+            GhSearchHistory,
+            GhGetHistoryItem,
+        ],
     ),
     ("heritageUnread", &[LspSearch]),
     ("hierarchyCandidateLimit", &[LspSearch]),
@@ -56,7 +67,7 @@ const EMITTERS: &[(&str, &[ToolId])] = &[
     ("materializeIncomplete", &[GhStructure]),
     ("noCompileDatabase", &[LspSearch]),
     ("noProject", &[LspSearch]),
-    ("parseRecovered", &[AstSearch]),
+    ("parseRecovered", &[StructureSearch]),
     ("partialTreeFailures", &[GhStructure]),
     ("patchUnavailable", &[GhGetHistoryItem]),
     ("providerBatchLimit", &[GhGetHistoryItem]),
@@ -74,25 +85,24 @@ const EMITTERS: &[(&str, &[ToolId])] = &[
             SecurityCheck,
         ],
     ),
-    // ghSearchRepo states its cap once, as a warning: its rows never carry
-    // this reason (the registry test's `STRIPPED`).
     (
         "providerResultCap",
-        &[GhSearchCode, GhSearchHistory, ArtifactSearch],
+        &[GhSearchCode, GhSearchRepo, GhSearchHistory, ArtifactSearch],
     ),
     ("providerResultsShifted", &[GhSearchCode]),
-    ("regexMatchLimit", &[LocalSearch]),
+    ("regexMatchLimit", &[LocalSearch, GhSearchHistory]),
     (
         "scanBudget",
         &[
             LocalSearch,
             LocalFetch,
             GhGetFileContent,
-            AstSearch,
+            StructureSearch,
             GraphBuild,
         ],
     ),
     ("scanOnlyImplementations", &[LspSearch]),
+    ("sectionUnreachable", &[GhGetHistoryItem]),
     (
         "securitySelectedViewSizeLimit",
         &[LocalSearch, LocalFetch, GhGetFileContent, LspSearch],

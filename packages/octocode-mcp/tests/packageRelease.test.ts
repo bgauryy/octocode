@@ -9,17 +9,18 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { binEntry } from '../scripts/bin-entry.mjs';
 
 interface PackageManifest {
   name: string;
   version: string;
-  bin: string;
+  bin: string | Record<string, string>;
   main?: unknown;
   files: string[];
   exports: Record<string, string>;
-  scripts: { prepack: string; postinstall: string };
+  scripts: { prepack: string; postinstall?: string };
   dependencies: Record<string, string>;
   optionalDependencies: Record<string, string>;
 }
@@ -96,7 +97,7 @@ describe('published package release contract', () => {
     expect(registryManifest.version).toBe(packageJson.version);
     expect(registryManifest.packages).toContainEqual(
       expect.objectContaining({
-        identifier: 'octocode-mcp',
+        identifier: packageJson.name,
         version: packageJson.version,
       })
     );
@@ -110,14 +111,14 @@ describe('published package release contract', () => {
 
 describe('published launcher package', () => {
   const packageJson = readJson<PackageManifest>('package.json');
+  const { path: bin } = binEntry(packageJson);
 
   it('refuses to pack a missing launcher entry', () => {
     const dxt = readJson<DxtManifest>('manifest.json');
     const entries = [
-      packageJson.bin,
+      bin,
       packageJson.exports['./native']!,
       dxt.server.entry_point,
-      'dist/install.js',
     ];
     const dir = mkdtempSync(resolve(tmpdir(), 'mcp-prepack-'));
     try {
@@ -138,9 +139,38 @@ describe('published launcher package', () => {
           `missing ${entries.slice(index).join(', ')}`
         );
         mkdirSync(resolve(dir, entry, '..'), { recursive: true });
-        writeFileSync(resolve(dir, entry), '');
+        writeFileSync(
+          resolve(dir, entry),
+          entry === bin ? '#!/usr/bin/env node\n' : ''
+        );
       }
       expect(run().status).toBe(0);
+
+      // A swapped native binary (non-Node shebang) in out/octocode-mcp must fail prepack.
+      writeFileSync(resolve(dir, bin), '\x7fELFnot-a-node-stub');
+      const swapped = run();
+      expect(swapped.status).toBe(1);
+      expect(swapped.stderr).toContain('#!/usr/bin/env node');
+
+      // A bin that names no single command must fail prepack rather than
+      // packing an arbitrary entry.
+      writeFileSync(resolve(dir, bin), '#!/usr/bin/env node\n');
+      for (const invalid of [
+        [bin],
+        { a: bin, b: bin },
+        '',
+        { '': bin },
+        { a: '' },
+        null,
+      ]) {
+        writeFileSync(
+          resolve(dir, 'package.json'),
+          JSON.stringify({ ...packageJson, bin: invalid }, null, 2)
+        );
+        const refused = run();
+        expect(refused.status).toBe(1);
+        expect(refused.stderr).toContain('"bin" must be one path');
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -148,26 +178,42 @@ describe('published launcher package', () => {
 
   it('ships one command: the bin stub, the Node entry of the desktop extension, the native export', () => {
     const dxt = readJson<DxtManifest>('manifest.json');
-    // A string bin installs the command under the package name.
-    expect(packageJson.name).toBe('octocode-mcp');
-    expect(packageJson.bin).toBe('./out/octocode-mcp');
+    // One command, `octocode-mcp`, at a plain relative path, in either npm form.
+    expect(binEntry(packageJson)).toEqual({
+      command: 'octocode-mcp',
+      path: 'out/octocode-mcp',
+    });
     expect(packageJson.main).toBeUndefined();
-    expect(packageJson.scripts.postinstall).toBe(
-      'node scripts/postinstall.mjs'
-    );
-    // The postinstall may replace the bin with the native binary; the desktop
-    // extension runs the Node entry with node, so the two are different files.
+    // No install script: a package manager that blocks scripts changes nothing.
+    expect(packageJson.scripts.postinstall).toBeUndefined();
+    // The desktop extension runs the Node entry with node; the bin is a
+    // different file.
     expect(dxt.server.entry_point).toBe('dist/index.js');
     expect(dxt.server.mcp_config.args).toEqual(['${__dirname}/dist/index.js']);
-    expect(packageJson.bin).not.toContain(dxt.server.entry_point);
+    expect(bin).not.toBe(dxt.server.entry_point);
     for (const entry of [
       'out/octocode-mcp',
       dxt.server.entry_point,
       'dist/native.js',
-      'dist/install.js',
-      'scripts/postinstall.mjs',
     ]) {
       expect(packageJson.files, entry).toContain(entry);
+    }
+    // A shipped script runs from the tarball: every module it imports ships
+    // too (npm always packs package.json itself).
+    const packed = new Set([...packageJson.files, 'package.json']);
+    for (const script of packageJson.files.filter(file =>
+      file.endsWith('.mjs')
+    )) {
+      const source = readFileSync(resolve(packageRoot, script), 'utf8');
+      for (const [, spec] of source.matchAll(
+        /from\s+['"](\.{1,2}\/[^'"]+)['"]/g
+      )) {
+        const shipped = relative(
+          packageRoot,
+          resolve(packageRoot, script, '..', spec!)
+        );
+        expect(packed.has(shipped), `${script} imports ${spec}`).toBe(true);
+      }
     }
     // One command (the bin) and one import, the engine locator the graph package uses: no internal file is public.
     expect(packageJson.exports).toEqual({ './native': './dist/native.js' });

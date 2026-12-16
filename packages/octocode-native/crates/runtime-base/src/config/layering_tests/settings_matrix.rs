@@ -318,17 +318,3 @@ fn every_setting_states_its_default() {
         );
     }
 }
-
-/// The host and model the docs and `config list` name are the ones a call uses.
-#[test]
-fn the_displayed_classification_defaults_are_the_providers_own() {
-    let defaults = crate::providers::classification::provider().defaults();
-    assert_eq!(
-        field::CLASSIFICATION_API_HOST.display_default,
-        Some(defaults.host)
-    );
-    assert_eq!(
-        field::CLASSIFICATION_MODEL.display_default,
-        Some(defaults.model)
-    );
-}

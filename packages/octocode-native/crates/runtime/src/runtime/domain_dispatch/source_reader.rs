@@ -8,14 +8,14 @@ use octocode_runtime_base::{
     id::ToolId,
     policy::path::PathPolicy,
     response::outcome::DomainResult,
-    security::{CheckedQuery, ContentSecurity},
+    security::{CheckedQuery, ContentSecurity, Sanitized},
 };
-use octocode_tools_shared::source_capture::{SourceReader, withheld_github_source};
+use octocode_tool_clasify::source_capture::{SourceReader, withheld_github_source};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-fn retained_access_error() -> octocode_tools_shared::judgment::ClassificationError {
-    octocode_tools_shared::judgment::ClassificationError::new(
+fn retained_access_error() -> octocode_tool_clasify::judgment::ClassificationError {
+    octocode_tool_clasify::judgment::ClassificationError::new(
         ErrorCode::ClassificationContextUnavailable,
         "The saved source access identity changed or could not be verified. No saved evidence was returned.",
         "Check source access, then start a fresh request explicitly.",
@@ -56,7 +56,7 @@ impl SourceReader for DomainDispatcher {
         &self.availability
     }
 
-    fn evaluator(&self) -> &octocode_tools_shared::judgment::Evaluator {
+    fn evaluator(&self) -> &octocode_tool_clasify::judgment::Evaluator {
         &self.evaluator
     }
 
@@ -72,21 +72,44 @@ impl SourceReader for DomainDispatcher {
         tool: ToolId,
         query: &CheckedQuery,
         context: &ExecutionContext,
-    ) -> Result<DomainResult, ExecutionError> {
-        // A source reader's row goes to a classification provider.
-        self.execute_row_under(tool, query, context, true, None)
+    ) -> Result<(Sanitized, Option<String>), ExecutionError> {
+        let mut result = self.execute_row_under(tool, query, context, true, None)?;
+        // What a source reader captures goes to a provider: a row served as
+        // written (structureSearch code shape, lspSearch) shows what the
+        // whole-source judgment of each file it cites hides, as a read of
+        // that file does, and the gate then judges it.
+        let sources = if result.judged.is_written() {
+            judged_sources(query, &result.data, self.read_paths(), &self.security)
+        } else {
+            Vec::new()
+        };
+        let judged = result.judged.for_egress(&mut result.data, &sources);
+        let row = octocode_runtime_base::response::rows::result_row(0, result.data, result.status);
+        let response = octocode_runtime_base::response::rows::seal(
+            tool,
+            vec![row],
+            &judged.under("/results/0/data"),
+            &octocode_runtime_base::security::Admitted::of([query]),
+            &self.security,
+            octocode_runtime_base::security::Pii {
+                emails: self.config.resolved.output.redact_emails && tool.is_github(),
+                uuids: self.config.resolved.output.redact_uuid,
+            },
+            || context.check(),
+        )?;
+        Ok((response, result.source_digest))
     }
 
     fn artifact_preview_destinations(
         &self,
         query: &octocode_contract_types::ArtifactSearchQuery,
-    ) -> Result<Vec<Value>, octocode_tools_shared::judgment::ClassificationError> {
+    ) -> Result<Vec<Value>, octocode_tool_clasify::judgment::ClassificationError> {
         octocode_tool_packages::artifact_search::preview_destinations(
             query,
             &self.config.resolved.github.api_url,
         )
         .map_err(|error| {
-            octocode_tools_shared::judgment::ClassificationError::new(
+            octocode_tool_clasify::judgment::ClassificationError::new(
                 error.code,
                 error.message,
                 "Correct the registry selection.",
@@ -97,7 +120,7 @@ impl SourceReader for DomainDispatcher {
     fn retained_github_identity(
         &self,
         context: &ExecutionContext,
-    ) -> Result<Option<String>, octocode_tools_shared::judgment::ClassificationError> {
+    ) -> Result<Option<String>, octocode_tool_clasify::judgment::ClassificationError> {
         let observed = self
             .github_access
             .identity()
@@ -110,10 +133,10 @@ impl SourceReader for DomainDispatcher {
         &self,
         expected: Option<&str>,
         context: &ExecutionContext,
-    ) -> Result<(), octocode_tools_shared::judgment::ClassificationError> {
+    ) -> Result<(), octocode_tool_clasify::judgment::ClassificationError> {
         let check = || {
             context.check().map_err(|error| {
-                octocode_tools_shared::judgment::ClassificationError::new(
+                octocode_tool_clasify::judgment::ClassificationError::new(
                     error.code(),
                     error.to_string(),
                     "Retry the request explicitly.",
@@ -141,10 +164,10 @@ impl SourceReader for DomainDispatcher {
         &self,
         query: &Value,
         context: &ExecutionContext,
-    ) -> Result<(String, PathBuf, String), octocode_tools_shared::judgment::ClassificationError>
+    ) -> Result<(String, PathBuf, String), octocode_tool_clasify::judgment::ClassificationError>
     {
         let parsed = serde_json::from_value(query.clone()).map_err(|_| {
-            octocode_tools_shared::judgment::ClassificationError::new(
+            octocode_tool_clasify::judgment::ClassificationError::new(
                 ErrorCode::InvalidClassificationContext,
                 "The local resource query could not be decoded.",
                 "Inspect the localFetch schema.",
@@ -156,7 +179,7 @@ impl SourceReader for DomainDispatcher {
             context,
         );
         context.check().map_err(|error| {
-            octocode_tools_shared::judgment::ClassificationError::new(
+            octocode_tool_clasify::judgment::ClassificationError::new(
                 error.code(),
                 error.to_string(),
                 "Retry the request explicitly.",
@@ -175,7 +198,7 @@ impl SourceReader for DomainDispatcher {
         max_bytes: usize,
     ) -> Result<
         octocode_github::ContentResponse,
-        octocode_tools_shared::judgment::ClassificationError,
+        octocode_tool_clasify::judgment::ClassificationError,
     > {
         if let Some(withheld) = withheld_github_source(query, &self.paths) {
             return Err(withheld);
@@ -200,9 +223,9 @@ impl SourceReader for DomainDispatcher {
             });
         let read = acquired.map_err(|error| {
             let row = github::provider_error(error);
-            octocode_tools_shared::judgment::ClassificationError {
+            octocode_tool_clasify::judgment::ClassificationError {
                 failure: row.failure,
-                ..octocode_tools_shared::judgment::ClassificationError::with_hints(
+                ..octocode_tool_clasify::judgment::ClassificationError::with_hints(
                     row.data["errorCode"]
                         .as_str()
                         .and_then(octocode_runtime_base::id::error_codes::parse)
@@ -227,7 +250,7 @@ impl SourceReader for DomainDispatcher {
             Err(target) => Err(
                 withheld_github_source(&serde_json::json!({"path": &target}), &self.paths)
                     .unwrap_or_else(|| {
-                        octocode_tools_shared::judgment::ClassificationError::new(
+                        octocode_tool_clasify::judgment::ClassificationError::new(
                             ErrorCode::PathPolicyDenied,
                             format!(
                                 "The symlink resolves to '{target}', which the security path policy withholds from classification: nothing was fetched or sent to the provider."
@@ -259,7 +282,7 @@ pub(super) fn withheld_github_read(query: &Value, reads: &PathPolicy) -> Option<
 /// code, message, hints and leads (`viewTree`, `findFile`, `read`).
 pub(super) fn local_capture_failure(
     result: Box<octocode_tools_shared::source_view::LocalFetchResult>,
-) -> octocode_tools_shared::judgment::ClassificationError {
+) -> octocode_tool_clasify::judgment::ClassificationError {
     let leads = result
         .next
         .as_ref()
@@ -267,9 +290,9 @@ pub(super) fn local_capture_failure(
         .and_then(|next| next.as_object().cloned())
         .map(|next| next.into_iter().collect())
         .unwrap_or_default();
-    octocode_tools_shared::judgment::ClassificationError {
+    octocode_tool_clasify::judgment::ClassificationError {
         leads,
-        ..octocode_tools_shared::judgment::ClassificationError::with_hints(
+        ..octocode_tool_clasify::judgment::ClassificationError::with_hints(
             result
                 .error_code
                 .unwrap_or(ErrorCode::ClassificationContextUnavailable),
@@ -280,3 +303,73 @@ pub(super) fn local_capture_failure(
         )
     }
 }
+
+/// The whole-source judgment of every file a row served as written cites:
+/// the query's `path` and every `path` its data states, named as rows name
+/// them ([`octocode_runtime_base::response::paths::shown_paths`]): from the
+/// row's `root` when it states one (an allowed root outside the workspace, a
+/// clone), else from the workspace; a `path` inside an object that states
+/// its own is also tried against it. Each a regular file the read policy
+/// admits, read whole as a structureSearch parse or a language server sync
+/// reads it.
+fn judged_sources(
+    query: &Value,
+    data: &Value,
+    paths: &PathPolicy,
+    security: &ContentSecurity,
+) -> Vec<octocode_runtime_base::security::JudgedText> {
+    fn cited(value: &Value, root: Option<&Path>, parent: Option<&Path>, out: &mut Vec<PathBuf>) {
+        match value {
+            Value::Object(fields) => {
+                let own = fields.get("path").and_then(Value::as_str).map(Path::new);
+                if let Some(path) = own {
+                    out.push(root.map_or_else(|| path.to_path_buf(), |root| root.join(path)));
+                    if let Some(parent) = parent {
+                        out.push(parent.join(path));
+                    }
+                }
+                let below = own.map(|path| match parent {
+                    Some(parent) => parent.join(path),
+                    None => root.map_or_else(|| path.to_path_buf(), |root| root.join(path)),
+                });
+                for field in fields.values() {
+                    cited(field, root, below.as_deref().or(parent), out);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    cited(item, root, parent, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut cited_paths = Vec::new();
+    cited(query, None, None, &mut cited_paths);
+    let root = data["root"].as_str().map(Path::new);
+    cited(data, root, None, &mut cited_paths);
+    let limit = octocode_lsp::MAX_LSP_SOURCE_BYTES
+        .max(u64::try_from(security.limits().whole_source).unwrap_or(u64::MAX));
+    let mut seen = std::collections::BTreeSet::new();
+    cited_paths
+        .into_iter()
+        .filter_map(|path| paths.validate_read(&path).ok())
+        .map(|validated| validated.canonical)
+        .filter(|canonical| seen.insert(canonical.clone()))
+        .filter_map(|canonical| {
+            let bytes = octocode_engine::text::read_source(&canonical, limit)
+                .ok()?
+                .bytes;
+            let text =
+                octocode_engine::text::admit(&bytes, octocode_engine::text::Decoding::Lenient)
+                    .ok()?
+                    .text;
+            let judged =
+                octocode_tools_shared::judged_rows::judged_text(&text, &canonical, security);
+            judged.is_redacted().then_some(judged)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

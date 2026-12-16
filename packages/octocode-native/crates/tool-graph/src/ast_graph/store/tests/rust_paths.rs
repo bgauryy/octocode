@@ -487,3 +487,76 @@ fn a_path_mounted_module_keeps_its_home_crates_links() {
         diagnostics.value
     );
 }
+
+/// A `mod c;` declaration is a `contains` edge (module structure, no
+/// dependency), which the default `imports` edges of `dependents`, `deps` and
+/// `path` leave out. An answer those edges leave empty or partial says so and
+/// leads to the call that lists the declarations; none of that adds an import
+/// cycle for a child that `use`s its parent.
+#[test]
+fn a_declared_module_is_not_reported_as_having_no_dependents() {
+    let dir = git_app(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "src/lib.rs",
+            "mod a;\nmod c;\npub fn run() -> u8 { a::fa() }\n",
+        ),
+        ("src/a.rs", "pub fn fa() -> u8 { 1 }\n"),
+        ("src/c.rs", "pub fn fc() -> u8 { 2 }\nuse super::run;\n"),
+    ]);
+    let root = dir.0.as_path();
+    assert_eq!(ingest_fixture(root, None).class, ExitClass::Success);
+    let leads_to_contains = |out: &GraphOutput| {
+        let lead = out.value["related"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|call| call["input"]["queries"][0].clone())
+            .find(|query| query["edges"].to_string().contains("contains"))
+            .unwrap_or_else(|| panic!("a contains lead: {}", out.value));
+        assert!(
+            out.value["hints"].to_string().contains("contains"),
+            "{}",
+            out.value
+        );
+        lead
+    };
+
+    let dependents = ask(root, "dependents", Some("src/c.rs"), |_| {});
+    assert!(ids(&dependents).is_empty(), "{}", dependents.value);
+    let lead = leads_to_contains(&dependents);
+    let listed = ask(root, "dependents", Some("src/c.rs"), |o| {
+        o.edges = serde_json::from_value(lead["edges"].clone()).expect("edges");
+    });
+    assert_eq!(ids(&listed), ["app/src/lib.rs"], "{}", listed.value);
+
+    let deps = ask(root, "deps", Some("src/lib.rs"), |_| {});
+    assert_eq!(ids(&deps), ["app/src/a.rs"], "{}", deps.value);
+    let lead = leads_to_contains(&deps);
+    let listed = ask(root, "deps", Some("src/lib.rs"), |o| {
+        o.edges = serde_json::from_value(lead["edges"].clone()).expect("edges");
+        o.kind = Some("file".into());
+    });
+    assert!(
+        ids(&listed).contains(&"app/src/c.rs".to_owned()),
+        "{}",
+        listed.value
+    );
+
+    let path = ask(root, "path", Some("src/lib.rs"), |o| {
+        o.to = Some("src/c.rs".into());
+    });
+    assert_eq!(path.value["found"], false, "{}", path.value);
+    let lead = leads_to_contains(&path);
+    let found = ask(root, "path", Some("src/lib.rs"), |o| {
+        o.to = Some("src/c.rs".into());
+        o.edges = serde_json::from_value(lead["edges"].clone()).expect("edges");
+    });
+    assert_eq!(found.value["found"], true, "{}", found.value);
+
+    let cycles = ask(root, "cycles", None, |_| {});
+    assert_eq!(cycles.value["pagination"]["total"], 0, "{}", cycles.value);
+}

@@ -56,6 +56,16 @@ impl Default for RetryPolicy {
     }
 }
 
+/// Which equivalent GraphQL reads may share a response. Live issue state
+/// can join a concurrent request but never reuses a previous call's answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GraphQlSharing {
+    None,
+    Concurrent,
+    PullRequest,
+    Listing,
+}
+
 #[derive(Clone, Debug)]
 pub struct RequestSpec {
     pub method: HttpMethod,
@@ -65,11 +75,12 @@ pub struct RequestSpec {
     /// The repository file this request reads when its URL names none (a blob).
     /// Included in [`evidence::request_key`] and exposed by [`requested_file`].
     file: Option<String>,
-    /// A read of one pull request by a route with no validator (GraphQL): the
-    /// only GraphQL answer kept, since something later says how long it
-    /// stands, the lifetime GitHub states for that pull request's REST read
-    /// ([`GitHubTransport::reuse_window`]).
-    reads_pull_request: bool,
+    sharing: GraphQlSharing,
+    /// A GraphQL read that is part of a search's answer (repositories counted
+    /// by a query, facts of the pull requests a search page lists): kept and
+    /// reused as a REST search's answer is, for the search window
+    /// ([`SEARCH_REUSE_WINDOW`]), disclosed by when it was observed.
+    reads_search: bool,
     /// A GraphQL read of git objects named by their ids, which cannot
     /// change: its answer, once its caller found every object in it, is kept
     /// pinned like a REST read at a commit ([`GitHubTransport::execute_object_graphql`]).
@@ -78,6 +89,10 @@ pub struct RequestSpec {
     /// a second time ([`GitHubTransport::keep`]), and no continuation's
     /// evidence does either (`Journal::record_page`).
     kept_by_caller: bool,
+    /// A route GitHub answers with a redirect to a signed download on
+    /// another host (a job's log): that one redirect is followed, without
+    /// the token ([`Self::download`]).
+    download: bool,
 }
 impl RequestSpec {
     pub fn get(url: Url) -> Self {
@@ -87,9 +102,11 @@ impl RequestSpec {
             body: None,
             headers: HeaderMap::new(),
             file: None,
-            reads_pull_request: false,
+            sharing: GraphQlSharing::None,
+            reads_search: false,
             reads_objects: false,
             kept_by_caller: false,
+            download: false,
         }
     }
     pub(crate) fn graphql(url: Url, body: Value) -> Self {
@@ -99,9 +116,22 @@ impl RequestSpec {
             body: Some(body),
             headers: HeaderMap::new(),
             file: None,
-            reads_pull_request: false,
+            sharing: GraphQlSharing::None,
+            reads_search: false,
             reads_objects: false,
             kept_by_caller: false,
+            download: false,
+        }
+    }
+
+    /// A read of a route GitHub redirects to a signed download URL on
+    /// another host: the redirect is followed once, and that request carries
+    /// no token (the URL's own signature grants it), so the credential never
+    /// leaves the API origin.
+    pub fn download(url: Url) -> Self {
+        Self {
+            download: true,
+            ..Self::get(url)
         }
     }
 
@@ -118,9 +148,23 @@ impl RequestSpec {
         self
     }
 
+    fn cacheable_graphql(&self) -> bool {
+        self.reads_search
+            || matches!(
+                self.sharing,
+                GraphQlSharing::PullRequest | GraphQlSharing::Listing
+            )
+    }
+
     /// This query reads one pull request.
     pub(crate) fn reading_pull_request(mut self) -> Self {
-        self.reads_pull_request = true;
+        self.sharing = GraphQlSharing::PullRequest;
+        self
+    }
+
+    /// This query is a search.
+    pub(crate) fn reading_search(mut self) -> Self {
+        self.reads_search = true;
         self
     }
 
@@ -266,6 +310,9 @@ impl GraphQlError {
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct GraphQlPage {
+    /// An aliased batch cannot create reusable answers when its HTTP response forbids it.
+    #[serde(skip)]
+    pub restricted: bool,
     pub data: Option<Value>,
     #[serde(default)]
     pub errors: Vec<GraphQlError>,

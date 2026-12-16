@@ -71,6 +71,11 @@ fn write_sources(workspace: &Workspace) {
         .map(|line| format!("export const line{line} = {line};\n"))
         .collect();
     workspace.write("src/long.ts", long);
+    // Outside `src`: more matching lines than one page of a search row holds.
+    let wide: String = (1..=300)
+        .map(|line| format!("needle wide line {line} {}\n", "padding ".repeat(6)))
+        .collect();
+    workspace.write("wide/wide.txt", wide);
 }
 
 /// A language-server double for `.ts`: one definition, four references, in
@@ -128,34 +133,34 @@ fn workspace() -> Workspace {
 }
 
 fn search_cases() -> Vec<Case> {
-    let search = json_fixture(r#"{"path": "src", "matchString": ["needle"]}"#);
-    let with = |extra: Value| merged(&search, &extra);
+    let search = json!({"rgCommand": "rg -i needle src"});
     vec![
         case("localSearch", "hit", search.clone()),
         case(
             "localSearch",
             "hit",
-            with(json_fixture(r#"{"view": "files"}"#)),
+            json!({"rgCommand": "rg -i -l needle src"}),
         ),
         case(
             "localSearch",
             "hit",
-            with(json_fixture(r#"{"view": "countMatches"}"#)),
+            json!({"rgCommand": "rg -i --count-matches needle src"}),
         ),
+        // More evidence than one page of the row holds: the row's own walk.
         case(
             "localSearch",
             "paged",
-            with(json_fixture(r#"{"limit": 1}"#)),
+            json!({"rgCommand": "rg -i needle wide"}),
         ),
         case(
             "localSearch",
             "empty",
-            json!({"path":"src","matchString":[NEVER]}),
+            json!({"rgCommand": format!("rg {NEVER} src")}),
         ),
         case(
             "localSearch",
             "error",
-            json_fixture(r#"{"path": "missing", "matchString": ["x"]}"#),
+            json!({"rgCommand": "rg -i x missing"}),
         ),
         case("localFetch", "hit", json_fixture(r#"{"path": "src/a.ts"}"#)),
         paged("localFetch", json_fixture(r#"{"path": "src/long.ts"}"#)),
@@ -208,12 +213,12 @@ fn code_cases() -> Vec<Case> {
     let never = json!({"terms":[NEVER],"mode":"exact"});
     vec![
         case(
-            "astSearch",
+            "structureSearch",
             "hit",
             json_fixture(r#"{"operation": "symbols", "path": "src"}"#),
         ),
         case(
-            "astSearch",
+            "structureSearch",
             "hit",
             json_fixture(
                 r#"{
@@ -224,17 +229,17 @@ fn code_cases() -> Vec<Case> {
             ),
         ),
         case(
-            "astSearch",
+            "structureSearch",
             "paged",
             json_fixture(r#"{"operation": "symbols", "path": "src", "limit": 2}"#),
         ),
         case(
-            "astSearch",
+            "structureSearch",
             "empty",
             json!({"operation":"symbols","path":"src","symbolFilter":never}),
         ),
         case(
-            "astSearch",
+            "structureSearch",
             "error",
             json_fixture(r#"{"operation": "symbols", "path": "missing"}"#),
         ),
@@ -375,7 +380,7 @@ pub(super) async fn recorded(name: &str, state: &'static str, with_paged: bool) 
     })
     .await;
     let workspace = workspace();
-    let osv_api: &'static str = Box::leak(format!("{}/v1", server.uri()).into_boxed_str());
+    let osv_api: &'static str = octocode_test_support::kept::<str>(format!("{}/v1", server.uri()));
     let mut env = support::github_api(&server).to_vec();
     env.extend([
         ("OCTOCODE_ENABLE_SECURITY", "true".to_owned()),
@@ -385,6 +390,7 @@ pub(super) async fn recorded(name: &str, state: &'static str, with_paged: bool) 
         &env,
         RuntimeLimits {
             osv_api,
+            deps_dev_api: octocode_test_support::kept::<str>(format!("{}/v3", server.uri())),
             ..PROVIDER_LIMITS
         },
     );
@@ -406,14 +412,15 @@ pub(super) async fn recorded(name: &str, state: &'static str, with_paged: bool) 
         cases.push(case(tool, state, Value::Object(summary)));
     }
     if with_paged {
-        // A commit's summary fits any page; the read that pages is its
-        // file list.
+        // A commit's summary fits any page, and so does the recorded
+        // commit's one-file list (`"M +1 -1 README"`); the read that pages
+        // is its patch text.
         let mut row = row;
         if tool == "ghGetHistoryItem"
             && row["operation"] == "commit"
             && row.get("sections").is_none()
         {
-            row["sections"] = json!(["files"]);
+            row["sections"] = json!(["patches"]);
         }
         cases.push(paged(tool, row));
     }

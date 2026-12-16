@@ -5,10 +5,8 @@
 //!
 //! Sanitizing replaces secret text and nothing else: no evidence is dropped,
 //! and every key and string leaf of the envelope is scanned, error rows and
-//! continuation leads included, except what the runtime authored itself: the
-//! state a continuation carries, which is never judged, and the envelope's
-//! messages (warnings, hints, notices), never judged as the row's file text:
-//! only by the pathless net and for the values the gate hid elsewhere.
+//! continuation leads and state included. Envelope messages (warnings, hints,
+//! notices) are scanned without file context and for values hidden elsewhere.
 
 use std::ops::Deref;
 
@@ -145,8 +143,8 @@ impl ContentSecurity {
     /// on a GitHub tool). `check` runs before each pass so a cancelled call
     /// stops between them. A leaf whose source `path` is credential-named
     /// ([`crate::policy::discovery::is_sensitive_repository_file`]) marks the
-    /// envelope [`Sanitized::held`]. Continuation state is not judged, and
-    /// the envelope's own messages not as file text
+    /// envelope [`Sanitized::held`]. The envelope's own messages are not
+    /// judged as file text
     /// ([`super::walk::Messages::Authored`]).
     pub fn seal_output<E>(
         &self,
@@ -168,9 +166,14 @@ impl ContentSecurity {
 
     /// [`Self::seal_output`] of a value some of whose leaves a tool judged
     /// against their whole source (`judged`, held beside the value): a
-    /// marked leaf whose text still has the marked digest passes only the
-    /// patterns that whole pass did not apply
-    /// ([`Self::sanitize_judged_leaf`]); every other leaf the full gate.
+    /// marked leaf whose text still has the marked digest keeps that whole
+    /// judgment without rescanning a fragment out of context. A value marked
+    /// as served as written ([`JudgedLeaves::as_written`]) is passed as it
+    /// is, and the envelope is held ([`Sanitized::held`]): it is not
+    /// judged, so no copy of it reaches a file. Only the source text such a
+    /// row shows passes as written (`judged::written_leaves`): its
+    /// paths, calls and notes are judged. An error row is never served as
+    /// written. Every other leaf passes the full gate.
     /// `own` is the text of the rows the value answers: where a leaf repeats
     /// a string of it, the gate leaves those bytes as the caller sent them
     /// ([`Self::sanitize_response_leaf`]). A marked leaf is text of a file
@@ -185,14 +188,37 @@ impl ContentSecurity {
         check: impl Fn() -> Result<(), E>,
     ) -> Result<Sanitized, E> {
         check()?;
+        // The source text a row served as written shows, taken out first:
+        // nothing in it is judged, and no value hidden elsewhere is looked
+        // for in it. The row's paths, calls and notes stay and are judged.
+        // An error row (`errorCode`) echoes the caller's input and the
+        // runtime's words, never a file's text: it is judged as every tool's
+        // error row is, wherever it is marked.
+        let mut pointers = Vec::new();
+        for pointer in judged.written() {
+            if let Some(row) = value.pointer(pointer)
+                && row.get("errorCode").is_none()
+            {
+                super::judged::written_leaves(row, pointer, &mut pointers);
+            }
+        }
+        let written = super::walk::Held::take_at(&mut value, pointers);
         #[cfg(test)]
-        let honored: Vec<(String, String)> = judged
-            .verified(&value)
-            .map(|(text, source)| (text.to_owned(), source.to_owned()))
-            .collect();
+        let honored: Vec<(String, String)> = {
+            let mut honored: Vec<(String, String)> = judged
+                .verified(&value)
+                .map(|(text, source)| (text.to_owned(), source.to_owned()))
+                .collect();
+            for value in written.values() {
+                string_leaves(value, &mut |text| {
+                    honored.push((text.to_owned(), "as written".to_owned()));
+                });
+            }
+            honored
+        };
         #[cfg(not(test))]
         let honored = Vec::new();
-        let mut held = false;
+        let mut held = written.values().any(|value| !value.is_null());
         let messages = super::walk::Messages::Authored;
         super::walk::sanitize_judged_json(
             &mut value,
@@ -202,16 +228,34 @@ impl ContentSecurity {
             &mut |text, path, source| {
                 held |= path.is_some_and(crate::policy::discovery::is_sensitive_repository_file);
                 Ok(match source {
-                    Some(_) => self.sanitize_judged_leaf(text),
+                    Some(_) => None,
                     None => self.sanitize_response_leaf(text, own),
                 })
             },
         )?;
+        written.restore(&mut value);
         if pii.any() {
             check()?;
             sanitize_json(&mut value, &mut |text, _| Ok(self.redact_pii(text, pii)))?;
         }
         Ok(Sanitized::of(value, held, honored, own))
+    }
+}
+
+/// Tests: every key and string leaf of `value`, for the fixed-point check of
+/// a value served as written.
+#[cfg(test)]
+fn string_leaves(value: &Value, out: &mut impl FnMut(&str)) {
+    match value {
+        Value::String(text) => out(text),
+        Value::Array(items) => items.iter().for_each(|item| string_leaves(item, out)),
+        Value::Object(fields) => {
+            for (key, field) in fields {
+                out(key);
+                string_leaves(field, out);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -242,7 +286,7 @@ fn assert_gate_fixed_point(value: &Value, judged: &[(String, String)], own: &Adm
                 .iter()
                 .find(|(whole, _)| !text.is_empty() && whole.contains(text));
             Ok::<_, std::convert::Infallible>(match source {
-                Some(_) => security.sanitize_judged_leaf(text),
+                Some(_) => None,
                 None => security.sanitize_response_leaf(text, own),
             })
         },

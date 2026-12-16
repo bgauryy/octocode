@@ -14,6 +14,8 @@ use wiremock::matchers::{method, path, path_regex, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 mod contents_walk_links;
+mod echoes;
+mod filters;
 mod listing;
 mod materialize;
 mod page_walks;

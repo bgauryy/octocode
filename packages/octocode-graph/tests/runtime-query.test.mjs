@@ -136,6 +136,8 @@ test('hubs: ranked by importers × bytes one import loads; per importer, names t
   assert.equal(util.closureBytes, BYTES['src/util.ts'] + BYTES['src/leaf.ts']);
   assert.equal(util.value, 2 * util.closureBytes);
   const r = runQuery(D, 'hubs src/util.ts');
+  assert.equal(r.stats.basis, 'modeled');
+  assert.equal(runQuery(D, 'hubs').stats.basis, 'modeled');
   const by = Object.fromEntries(r.rows.map((x) => [x.id, x]));
   assert.equal(by['src/fence.ts'].verdict, 'reexports-only');
   assert.deepEqual(by['src/fence.ts'].direct, ['src/leaf.ts']);
@@ -216,8 +218,8 @@ test('a pair joined by import type and import() cites the import() line, and hub
 test('folding witnesses keeps each import kind with its lines', async () => {
   const { foldEdges } = await import('../src/runtime/section.ts');
   const [edge] = foldEdges([
-    { edge: 'imports', from: 'a.ts', to: 'b.ts', line: 3, confidence: 'high', detail: 'type-import' },
-    { edge: 'imports', from: 'a.ts', to: 'b.ts', line: 40, confidence: 'high', detail: 'dynamic-import' },
+    { edge: 'imports', from: 'a.ts', to: 'b.ts', line: 3, confidence: 'high', via: 'type-import' },
+    { edge: 'imports', from: 'a.ts', to: 'b.ts', line: 40, confidence: 'high', via: 'dynamic-import' },
   ], 'imports');
   assert.deepEqual(edge.kindLines, { 'type-import': [3], 'dynamic-import': [40] });
 });
@@ -237,7 +239,7 @@ test('the reach summary counts what it names: its own code by package, then pack
   const r = runQuery(D, 'reach src/entry.ts');
   assert.match(r.summary, /own code: pkg:@x\/app /);
   assert.match(r.summary, /2 imported packages \(2 external, 0 workspace\)/);
-  assert.match(formatResult(runQuery(D, 'hubs')), /= \d+(\.\d+)? (B|KiB|MiB) loaded across importers/);
+  assert.match(formatResult(runQuery(D, 'hubs')), /= \d+(\.\d+)? (B|KiB|MiB) modeled across importers/);
 });
 
 test('every hop cites the line of the import that decides its load, in any walk', () => {
@@ -357,7 +359,7 @@ test('V5: why <entry> <pkg> lists the route through every first hop, each hop wi
   const typeOnly = runQuery(data, 'why src/worker.ts src/types.ts');
   assert.equal(typeOnly.ok, true);
   assert.equal(typeOnly.found, false);
-  assert.match(typeOnly.summary, /does not load src\/types\.ts at run time/);
+  assert.match(typeOnly.summary, /no modeled route .*src\/types\.ts at run time/i);
   const typo = runQuery(data, 'why src/worker.ts pkg:@x/a1');
   assert.equal(typo.ok, false);
   assert.ok(typo.candidates.some((c) => c.id === 'pkg:@x/ai'));
@@ -426,4 +428,98 @@ test('a file path written from a directory above the build root names the same g
   // A path whose leading directories are not the root's own is never trimmed to a file of the same name.
   assert.equal(runQuery(data, 'files other/cli.ts').ok, false);
   assert.equal(runQuery(data, 'about other/src/cli.ts').ok, false);
+});
+
+function compiledCalls() {
+  return {
+    files: ['main.rs', 'strong.rs', 'weak.rs', 'lib.rs'].map(id => ({ id, language: 'rust' })),
+    imports: [imp('main.rs', 'lib.rs', 1, ['rust-use'])],
+    calls: ['strong', 'weak'].map(name => ({
+      source: 'main.rs#main', target: `${name}.rs#run`, line: 2,
+      confidence: name === 'strong' ? 'high' : 'medium',
+    })),
+  };
+}
+
+test('incoming and outgoing walks compose load, imports and weak flags in either query order', () => {
+  const modes = [
+    ['', ['lib.rs', 'strong.rs']],
+    [' --weak', ['lib.rs', 'strong.rs', 'weak.rs']],
+    [' --imports', ['lib.rs']],
+    [' --imports --weak', ['lib.rs']],
+  ];
+  for (const load of ['--runtime', '--eager']) {
+    for (const order of [modes, modes.toReversed()]) {
+      const data = compiledCalls();
+      for (const [flags, expected] of order) {
+        const suffix = load + flags;
+        assert.deepEqual(ids(runQuery(data, `deps main.rs ${suffix}`)), expected, suffix);
+        for (const target of ['lib.rs', 'strong.rs', 'weak.rs']) {
+          const parents = expected.includes(target) ? ['main.rs'] : [];
+          assert.deepEqual(ids(runQuery(data, `dependents ${target} ${suffix}`)), parents, suffix);
+        }
+      }
+    }
+  }
+});
+
+test('reach, why and hubs carry the same edge filters into runtime and startup walks', () => {
+  const data = compiledCalls();
+  assert.deepEqual(ids(runQuery(data, 'reach main.rs --weak')), ['lib.rs', 'strong.rs', 'weak.rs']);
+  assert.equal(runQuery(data, 'why main.rs weak.rs --weak').found, true);
+  assert.deepEqual(ids(runQuery(data, 'hubs all --imports')), ['lib.rs']);
+  assert.deepEqual(ids(runQuery(data, 'reach main.rs --imports --eager')), ['lib.rs']);
+  assert.equal(runQuery(data, 'why main.rs strong.rs --imports').found, false);
+});
+
+test('one saved graph shares raw evidence and file lookups across filtered walks', async () => {
+  const { indexOf } = await import('../src/runtime/query-index.ts');
+  const data = compiledCalls();
+  const base = indexOf(data);
+  const eager = indexOf(data, { load: 'eager' });
+  assert.equal(base.file, eager.file);
+  assert.equal(base.symbols(), eager.symbols());
+  assert.equal(base.evidence(), eager.evidence());
+  assert.equal(base.callsBy('source'), eager.callsBy('source'));
+  assert.notEqual(base.evidence(), indexOf(data, { tests: true }).evidence());
+});
+
+test('a possible dynamic import stays modeled even with a profile attached', () => {
+  const data = workerFixture();
+  data.enrichment = {providers: [{ format: 'cpuprofile', file: 'cpu.json' }], relations: [], kinds: ['SAMPLED']};
+  for (const question of ['reach src/worker.ts', 'why src/worker.ts src/lazy.ts', 'why src/worker.ts src/lazy.ts --eager']) {
+    const r = runQuery(data, question);
+    assert.equal(r.stats.basis, 'modeled');
+    assert.match(r.summary, /model/i);
+    assert.doesNotMatch(r.summary, /worker.ts loads/);
+  }
+  const result = runQuery(data, 'evidence src/lazy.ts');
+  assert.equal(result.stats.status, 'noMatch');
+  assert.match(result.summary, /execution remains unknown/i);
+  assert.equal(runQuery(workerFixture(), 'evidence src/lazy.ts').stats.status, 'unavailable');
+  assert.equal(runQuery(data, 'evidence src/lazy.ts --eager').ok, false);
+  assert.equal(runQuery(data, 'evidence src/lazyy.ts').ok, false);
+});
+
+test('file-qualified methods inspect only symbols with the same short name', async () => {
+  const { indexOf, resolveSymbol } = await import('../src/runtime/query-index.ts');
+  const worker = 'src/worker.ts';
+  const other = 'src/other.ts';
+  const names = ['Outer.A.run', 'Outer.B.run', ...Array.from({ length: 256 }, (_, i) => `other${i}`)];
+  const index = indexOf({
+    files: [{ id: worker }, { id: other }],
+    symbols: names.map(name => ({ file: worker, name, id: `${worker}#${name}` })),
+    calls: [{ source: `${worker}#Outer.A.run`, target: `${other}#Outer.A.run` }],
+  });
+  let unrelatedReads = 0;
+  for (const symbol of index.symbols().byId.values()) {
+    if (symbol.name.startsWith('other'))
+      Object.defineProperty(symbol, 'file', { get() { unrelatedReads++; return worker; } });
+  }
+  assert.equal(resolveSymbol(index, 'worker.ts#A.run'), `${worker}#Outer.A.run`);
+  assert.equal(resolveSymbol(index, 'other.ts#run'), `${other}#Outer.A.run`);
+  assert.throws(() => resolveSymbol(index, 'worker.ts#run'), {
+    candidates: [`${worker}#Outer.A.run`, `${worker}#Outer.B.run`],
+  });
+  assert.equal(unrelatedReads, 0);
 });

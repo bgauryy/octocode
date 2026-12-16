@@ -11,6 +11,12 @@
 //! query of its input in the order the target tool publishes its fields; a
 //! field it does not publish keeps its place after them.
 //!
+//! A result row states whether it holds evidence before the evidence: its
+//! `status` (and `rowPart`) before its `data`; in its `data`, after its
+//! identity, the disclosures and totals its contract leads with
+//! (`hoistPlan.lead`: why it is short, its other disclosures, its counts),
+//! then everything else in the order it was built.
+//!
 //! The pass moves keys and nothing else: no key or value is added, dropped
 //! or changed.
 use crate::contracts::output_fields::executable_call;
@@ -286,12 +292,50 @@ pub fn order_rows(tool: ToolId, structured: &mut Value) {
         output,
         queries: HashMap::new(),
     };
+    let lead = lead_names(tool);
     for row in rows {
+        if let Some(fields) = row.as_object_mut() {
+            reorder(fields, &ROW_LEAD);
+        }
         if let Some(data) = row.get_mut("data") {
             identity_first(data);
+            lead_after_identity(data, &lead);
             pass.order(data, ROOT, false);
         }
     }
+}
+
+/// The keys a result row states before its `data`, in this order: which
+/// question it answers, whether it holds evidence, which part of a split
+/// row it is.
+const ROW_LEAD: [&str; 3] = ["index", "status", "rowPart"];
+
+/// The row fields `tool`'s contract states first after the identity
+/// (`hoistPlan.lead`), in its order.
+fn lead_names(tool: ToolId) -> Vec<String> {
+    crate::contracts::tool_contract(tool)
+        .ok()
+        .and_then(|contract| contract["hoistPlan"]["lead"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// After its identity, a row's data states `lead` (the disclosures and
+/// totals its contract leads with), in that order, then the rest in their
+/// own order. It moves keys only.
+fn lead_after_identity(data: &mut Value, lead: &[String]) {
+    let Some(map) = data.as_object_mut() else {
+        return;
+    };
+    let order: Vec<&str> = identity_names()
+        .iter()
+        .chain(lead)
+        .map(String::as_str)
+        .collect();
+    reorder(map, &order);
 }
 
 /// The identity names every tool's rows may state (each tool's

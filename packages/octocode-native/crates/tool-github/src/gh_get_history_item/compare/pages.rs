@@ -10,9 +10,9 @@ use crate::gh_get_history_item::pr_menu::{base_public_query, remove_key};
 use crate::gh_get_history_item::util::{array, str_at};
 use crate::gh_get_history_item::window::WindowState;
 use crate::gh_get_history_item::{HistoryItemRequest, ItemOperation, validation};
+use crate::gh_shared::commit;
 use octocode_github::ProviderError;
 use octocode_runtime_base::response::paging::push_warnings;
-use octocode_tools_shared::gh_shared::commit;
 use serde_json::{Value, json};
 
 /// The comparison's commit page a read asked for.
@@ -22,6 +22,8 @@ pub(super) struct CommitPage {
     /// GitHub's count of the range's commits (`total_commits`).
     pub(super) total: usize,
     pub(super) more: bool,
+    /// What `include` kept of the page's commits, when it names one.
+    pub(super) scoped: Option<super::touching::Touching>,
 }
 
 /// What a listed commit page leaves to the row's leads.
@@ -46,7 +48,40 @@ pub(super) fn attach_commit_page(
     query: &HistoryItemRequest,
     at: CommitPage,
 ) -> ListedCommits {
-    let commits = array(raw.get("commits").cloned().unwrap_or(json!([])));
+    let mut commits = array(raw.get("commits").cloned().unwrap_or(json!([])));
+    // `include` kept the commits that change a matching path
+    // ([`super::touching`]); a literal beside no file list keeps the ones
+    // whose message holds it. Either way the page counts what it shows.
+    let filter_commits =
+        (out.get("files").is_none() && query.matcher.is_some()) || at.scoped.is_some();
+    if let Some(scoped) = at.scoped {
+        push_warnings(out, scoped.warnings(at.more || at.page > 1));
+    }
+    if let Some(needle) = query
+        .matcher
+        .as_deref()
+        .filter(|_| out.get("files").is_none())
+    {
+        let before = commits.len();
+        commits.retain(|v| str_at(v, "/commit/message").is_some_and(|m| needle.matches(m)));
+        let dropped = before.saturating_sub(commits.len());
+        if dropped > 0 {
+            let noun = if at.more {
+                "commits scanned so far"
+            } else {
+                "commits"
+            };
+            push_warnings(
+                out,
+                [crate::gh_get_history_item::filter::match_dropped_warning(
+                    dropped,
+                    before,
+                    noun,
+                    "commit message",
+                )],
+            );
+        }
+    }
     let shas = commits
         .iter()
         .filter_map(|v| str_at(v, "/sha"))
@@ -70,8 +105,16 @@ pub(super) fn attach_commit_page(
     // counts the range (`total_commits`): a count-cut page states that
     // total unless the provider's links say otherwise.
     use octocode_runtime_base::response::pages::PageFacts;
-    let counted = at.total > 0 && (at.page.saturating_mul(at.per) < at.total) == at.more;
+    let counted =
+        !filter_commits && at.total > 0 && (at.page.saturating_mul(at.per) < at.total) == at.more;
     let shown = out["commits"].as_array().map_or(0, Vec::len);
+    let files_listed = out
+        .get("files")
+        .and_then(Value::as_array)
+        .is_some_and(|files| !files.is_empty());
+    if filter_commits && shown == 0 && !at.more && !files_listed {
+        out["status"] = json!("empty");
+    }
     let facts = if counted {
         PageFacts::nth(at.page, at.per, at.total)
     } else {
@@ -81,10 +124,6 @@ pub(super) fn attach_commit_page(
     // response stage states `page N of M` and the restart), unless the same
     // page still lists files. The commit page continuation
     // (`sectionPagination.commits.next.nextPage`) is the cursor.
-    let files_listed = out
-        .get("files")
-        .and_then(Value::as_array)
-        .is_some_and(|files| !files.is_empty());
     let past_end = !files_listed && facts.is_past_end();
     out["sectionPagination"][Axis::Commits.key()] = facts.out_of_range(past_end).to_value();
     ListedCommits {

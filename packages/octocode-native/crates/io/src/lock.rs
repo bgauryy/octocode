@@ -48,7 +48,7 @@ pub fn open_lock_file(path: &std::path::Path) -> std::io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     options.open(path)
 }
@@ -66,6 +66,13 @@ pub fn try_lock(file: File) -> std::io::Result<TryLock> {
 /// How often a busy lock held across one short file read-modify-write is
 /// retried. A wait on a peer's long operation (a token refresh, a download)
 /// polls slower.
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "Poll cadence for advisory flock retry; caller wait deadline bounds the lock attempt"
+    )
+)]
 pub const LOCK_POLL: Duration = Duration::from_millis(10);
 
 /// Take an exclusive lock on `file`, polling every `poll` for at most `wait`.
@@ -85,6 +92,13 @@ pub fn lock_within(
                     return Err(LockError::Busy);
                 }
                 file = busy;
+                #[cfg_attr(
+                    octocode_clippy_ratchet,
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "octocode_io::lock::lock_within is the canonical synchronous advisory-lock retry sleep"
+                    )
+                )]
                 std::thread::sleep(poll.min(remaining));
             }
         }

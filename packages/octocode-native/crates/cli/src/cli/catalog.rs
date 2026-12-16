@@ -49,23 +49,17 @@ pub(super) fn availability_entry(
     entry
 }
 
-/// The machine catalog: runtime availability joined with the compact field
-/// lists the embedded CLI presentation precomputes from the core Zod rows.
+/// The machine catalog: each tool's runtime availability, beside the
+/// grammars, source decoding, language servers and storage `schema` reads.
 pub(super) fn machine_catalog(runtime: &ToolRuntime) -> Result<Value, String> {
     let catalog = runtime.catalog();
-    let presentation = octocode_runtime_base::contracts::cli_presentation()
-        .map_err(|error| format!("Embedded CLI presentation is invalid: {error}"))?;
     let dotenv = &runtime.config().dotenv;
     let tools = ToolId::ALL
         .into_iter()
         .map(|tool| {
             let name = tool.as_str();
-            let fields = super::schema::tool_entry(presentation, name)
-                .and_then(|tool| tool["fields"].as_str())
-                .unwrap_or("[]");
             json!({
                 "name": name,
-                "fields": fields,
                 "availability": availability_entry(runtime.availability(name), dotenv),
             })
         })

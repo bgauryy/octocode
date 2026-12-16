@@ -83,6 +83,7 @@ impl MaterializeWriter<'_> {
                 if error.reason == Some(ProviderErrorReason::BinaryFile) {
                     self.skips.binary.push(entry.path.clone());
                 } else {
+                    self.skips.retryable |= error.retryable;
                     self.skips
                         .unreadable
                         .push((entry.path.clone(), error.message.to_string()));
@@ -92,7 +93,7 @@ impl MaterializeWriter<'_> {
             Acquired::Read(Err(error)) => return Err(error),
         };
         self.cursor += 1;
-        if !octocode_tools_shared::gh_shared::is_repo_relative(&entry.path) {
+        if !crate::gh_shared::is_repo_relative(&entry.path) {
             self.skips.unreadable.push((
                 entry.path.clone(),
                 "the provider path leaves the materialize root or names a git directory".to_owned(),
@@ -132,6 +133,8 @@ pub(in crate::gh_structure) struct MaterializeSkips {
     pub(in crate::gh_structure) read_limit: usize,
     pub(in crate::gh_structure) oversized: Vec<(String, usize)>,
     pub(in crate::gh_structure) unreadable: Vec<(String, String)>,
+    /// A transient read on this pass. Restored skips precede the cursor.
+    pub(in crate::gh_structure) retryable: bool,
     /// Not text: nothing a local text tool could read is missing.
     pub(in crate::gh_structure) binary: Vec<String>,
     /// Credential-named files, withheld by policy: the local tools would not

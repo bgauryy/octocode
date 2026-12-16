@@ -1,19 +1,24 @@
 //! Provider evidence retained only for explicitly emitted LSP continuations.
 //!
-//! Answers are retained as the output gate leaves them
-//! ([`ContentSecurity::seal_output`]): a later page renders from them and
-//! passes the same gate, a fixed point, so its rows equal a whole pass while
-//! no credential a server returned (hover text, symbol details) reaches the
-//! store. Data a later page sends back to the server (hierarchy items,
-//! opaque `data`, URIs) must stay byte-exact: where the gate rewrites it
-//! (a JDT handle spells `key="L…"`), the store keeps the gated bytes and
-//! the server's own bytes stay in this process only ([`Held`]), so a page
-//! read after a restart restarts instead of sending the server a rewritten
-//! item. No continuation is refused for it.
+//! A later page renders from the server's answers as written, as the first
+//! page did, so its rows equal a whole pass. The store keeps the answers as
+//! the output gate leaves them ([`ContentSecurity::seal_output`]), so no
+//! credential a server returned (hover text, symbol details) reaches it:
+//! where the gate rewrote a value, the server's own bytes stay in this
+//! process only ([`Held`]) and are put back when a page opens. Data a later
+//! page sends back to the server (hierarchy items, opaque `data`, URIs)
+//! stays byte-exact the same way. A page read after a restart, whose held
+//! bytes are gone, restarts instead of showing or sending a rewritten value.
+//!
+//! A page's gated answers are one blob stored under its content digest, once
+//! however many continuations (and later pages) read it; each continuation
+//! stores only its query and the blob's digest. A later page that recorded
+//! nothing new since its open names the blob it opened: no second gate pass,
+//! no write.
 use super::{LspFailure, lsp_search_query};
 use octocode_contract_types::{ErrorCode, LspSearchQuery};
-use octocode_engine::lsp::client::{ProviderAnswers, ResponseScope};
-use octocode_runtime_base::cache::{CacheConfig, CacheKey, Store};
+use octocode_lsp::client::{ProviderAnswers, ResponseScope};
+use octocode_runtime_base::cache::{CacheConfig, CacheKey, CompressedCodec, Store};
 use octocode_runtime_base::security::ContentSecurity;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,21 +29,43 @@ use std::sync::{Arc, Mutex};
 struct Selected {
     query: LspSearchQuery,
     revision: String,
-    answers: ProviderAnswers,
-    /// JSON pointers (into `answers`) of the protocol values the gate
-    /// rewrote: `answers` holds them gated; their server bytes are [`Held`].
+    /// The content digest of the answers blob the page reads
+    /// ([`Stored::Answers`]): the gated answers and the server bytes held
+    /// for them, so two answers that gate alike but differ in held bytes are
+    /// two blobs.
+    answers: String,
+    /// JSON pointers (into `answers`) of the values the gate rewrote:
+    /// `answers` holds them gated; their server bytes are [`Held`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     held: Vec<String>,
 }
 
-/// The server's bytes of the protocol values a [`Selected`] holds gated,
-/// by pointer, in this process only: they go back to the server and are
-/// never shown, and no store writes them.
+/// What the continuation store keeps: a continuation's selection, or the
+/// answers blob selections name by digest.
+#[derive(Clone, Serialize, Deserialize)]
+enum Stored {
+    Page(Box<Selected>),
+    Answers(ProviderAnswers),
+}
+
+/// The server's bytes of the values a [`Selected`] holds gated, by
+/// pointer, in this process only: a page shows them and sends them back to
+/// the server as written, and no store writes them.
 type Held = Vec<(String, Value)>;
 
+/// What [`ContinuationAnswers::open`] restored: the answers the page starts
+/// from (shared with its scope), and the blob and held pointers they came
+/// from, which [`ContinuationAnswers::retain`] names again when the page
+/// recorded nothing new.
+pub(super) struct Opened {
+    answers: ProviderAnswers,
+    blob: String,
+    held: Vec<String>,
+}
+
 pub struct ContinuationAnswers {
-    store: Store<Selected>,
-    /// Always in memory, whatever the storage mode.
+    store: Store<Stored, CompressedCodec>,
+    /// Always in memory, whatever the storage mode; by answers blob.
     held: Store<Held>,
     policy: String,
 }
@@ -81,21 +108,40 @@ impl ContinuationAnswers {
     }
     fn key(&self, snapshot: &str) -> CacheKey {
         CacheKey {
-            namespace: "lsp-selected-answers-v1".into(),
+            namespace: "lsp-selected-answers-v2".into(),
             scope: self.policy.clone(),
             resource: snapshot.into(),
+        }
+    }
+    fn blob_key(&self, blob: &str) -> CacheKey {
+        CacheKey {
+            namespace: "lsp-answers-blob-v1".into(),
+            scope: self.policy.clone(),
+            resource: blob.into(),
         }
     }
     pub(super) fn open(
         &self,
         query: LspSearchQuery,
-    ) -> Result<(LspSearchQuery, ResponseScope), LspFailure> {
+    ) -> Result<(LspSearchQuery, ResponseScope, Option<Opened>), LspFailure> {
         if !pinned(&query) {
-            return Ok((query, ResponseScope::default()));
+            return Ok((query, ResponseScope::default(), None));
         }
+        let expired = || {
+            failure(
+                ErrorCode::ResponseSnapshotExpired,
+                "The selected LSP provider answer is no longer retained. Restart the original request without its cursor.",
+            )
+        };
         let snapshot = lsp_search_query::snapshot(&query).unwrap_or_default();
-        let saved = self.store.get(&self.key(snapshot)).ok_or_else(|| failure(ErrorCode::ResponseSnapshotExpired,
-            "The selected LSP provider answer is no longer retained. Restart the original request without its cursor."))?.value;
+        let page = self
+            .store
+            .get(&self.key(snapshot))
+            .ok_or_else(expired)?
+            .value;
+        let Stored::Page(saved) = &*page else {
+            return Err(expired());
+        };
         let expected = with_snapshot(&saved.query, snapshot)?;
         if lsp_search_query::to_row(&expected) != lsp_search_query::to_row(&query) {
             return Err(failure(
@@ -103,12 +149,22 @@ impl ContinuationAnswers {
                 "The LSP continuation does not match its issued query.",
             ));
         }
+        let blob_key = self.blob_key(&saved.answers);
+        let blob = self.store.get(&blob_key).ok_or_else(expired)?.value;
+        let Stored::Answers(gated) = &*blob else {
+            return Err(expired());
+        };
         let answers = if saved.held.is_empty() {
-            saved.answers.clone()
+            gated.clone()
         } else {
-            let held = self.held.get(&self.key(snapshot)).ok_or_else(|| failure(ErrorCode::ResponseSnapshotExpired,
+            let held = self.held.get(&blob_key).ok_or_else(|| failure(ErrorCode::ResponseSnapshotExpired,
                 "The selected LSP provider answer is no longer retained in this process. Restart the original request without its cursor."))?.value;
-            restore(&saved.answers, &held)?
+            restore(gated, &held)?
+        };
+        let opened = Opened {
+            answers: answers.clone(),
+            blob: saved.answers.clone(),
+            held: saved.held.clone(),
         };
         Ok((
             saved.query.clone(),
@@ -117,12 +173,14 @@ impl ContinuationAnswers {
                 answers: Some(Arc::new(Mutex::new(answers))),
                 ..Default::default()
             },
+            Some(opened),
         ))
     }
     pub(super) fn retain(
         &self,
         row: &mut Value,
         scope: &ResponseScope,
+        opened: Option<&Opened>,
         deadline: std::time::Instant,
     ) -> Result<(), LspFailure> {
         if row.get("status").and_then(Value::as_str) == Some("error") {
@@ -136,24 +194,81 @@ impl ContinuationAnswers {
             if paths.is_empty() {
                 return Ok(());
             }
-            let sealed = sealed(
-                &answers
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            )?;
+            let answers = answers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let blob = self.stored_blob(&answers, opened, deadline)?;
             for path in paths {
                 if let Some(call) = output.pointer_mut(&path) {
-                    self.retain_call(call, &scope.generation, &sealed, deadline)?;
+                    self.retain_call(call, &scope.generation, &blob, deadline)?;
                 }
             }
             Ok(())
         })
     }
+
+    /// The digest of the stored answers blob of `answers`, and the pointers
+    /// of the values it holds gated: the blob `opened` came from when the
+    /// page recorded nothing new and the blob is still retained; else
+    /// `answers` through the output gate, stored once under its digest.
+    fn stored_blob(
+        &self,
+        answers: &ProviderAnswers,
+        opened: Option<&Opened>,
+        deadline: std::time::Instant,
+    ) -> Result<(String, Vec<String>), LspFailure> {
+        if let Some(opened) = opened
+            && answers.same_as(&opened.answers)
+        {
+            let key = self.blob_key(&opened.blob);
+            if self.store.refresh(&key) && (opened.held.is_empty() || self.held.refresh(&key)) {
+                return Ok((opened.blob.clone(), opened.held.clone()));
+            }
+        }
+        let (gated, held) = sealed(answers)?;
+        let blob = octocode_runtime_base::digest::json_sha256(
+            &serde_json::to_value((&gated, &held)).map_err(|_| encode_failure())?,
+        );
+        let key = self.blob_key(&blob);
+        let mut retained = true;
+        if !held.is_empty() && !self.held.refresh(&key) {
+            let held_bytes = octocode_engine::json_size::bytes(&held).unwrap_or(usize::MAX);
+            retained = self
+                .held
+                .put_until(
+                    deadline,
+                    key.clone(),
+                    held.clone(),
+                    held_bytes,
+                    octocode_runtime_base::cache::CONTINUATION_RETENTION,
+                )
+                .1;
+        }
+        if retained && !self.store.refresh(&key) {
+            let bytes = octocode_engine::json_size::bytes(&gated).unwrap_or(usize::MAX);
+            retained = self
+                .store
+                .put_until(
+                    deadline,
+                    key,
+                    Stored::Answers(gated),
+                    bytes,
+                    octocode_runtime_base::cache::CONTINUATION_RETENTION,
+                )
+                .1;
+        }
+        if !retained {
+            return Err(not_retained());
+        }
+        Ok((blob, held.into_iter().map(|(pointer, _)| pointer).collect()))
+    }
+
     fn retain_call(
         &self,
         value: &mut Value,
         revision: &str,
-        (answers, held): &(ProviderAnswers, Held),
+        (blob, held): &(String, Vec<String>),
         deadline: std::time::Instant,
     ) -> Result<(), LspFailure> {
         if value.get("tool").and_then(Value::as_str)
@@ -176,50 +291,26 @@ impl ContinuationAnswers {
                 let selected = Selected {
                     query: parsed,
                     revision: revision.into(),
-                    answers: answers.clone(),
-                    held: held.iter().map(|(pointer, _)| pointer.clone()).collect(),
+                    answers: blob.clone(),
+                    held: held.clone(),
                 };
-                // The held bytes are part of what the snapshot names: two
-                // answers that gate alike but differ in them are two.
-                let named = if held.is_empty() {
-                    serde_json::to_value(&selected)
-                } else {
-                    serde_json::to_value((&selected, held))
-                };
+                // The blob's digest names the answers and their held bytes.
                 let snapshot = octocode_runtime_base::digest::json_sha256(
-                    &named.map_err(|_| encode_failure())?,
+                    &serde_json::to_value(&selected).map_err(|_| encode_failure())?,
                 );
                 let bytes = octocode_engine::json_size::bytes(&selected).unwrap_or(usize::MAX);
-                let mut retained = true;
-                if !held.is_empty() {
-                    let held_bytes = octocode_engine::json_size::bytes(held).unwrap_or(usize::MAX);
-                    retained = self
-                        .held
-                        .put_until(
-                            deadline,
-                            self.key(&snapshot),
-                            held.clone(),
-                            held_bytes,
-                            octocode_runtime_base::cache::CONTINUATION_RETENTION,
-                        )
-                        .1;
-                }
-                retained = retained
-                    && self
-                        .store
-                        .put_until(
-                            deadline,
-                            self.key(&snapshot),
-                            selected,
-                            bytes,
-                            octocode_runtime_base::cache::CONTINUATION_RETENTION,
-                        )
-                        .1;
+                let retained = self
+                    .store
+                    .put_until(
+                        deadline,
+                        self.key(&snapshot),
+                        Stored::Page(Box::new(selected)),
+                        bytes,
+                        octocode_runtime_base::cache::CONTINUATION_RETENTION,
+                    )
+                    .1;
                 if !retained {
-                    return Err(failure(
-                        ErrorCode::RequestFailed,
-                        "The selected LSP evidence could not be retained; no continuation was issued. Restart the original request.",
-                    ));
+                    return Err(not_retained());
                 }
                 query["snapshot"] = Value::String(snapshot);
             }
@@ -269,6 +360,13 @@ fn in_output<T>(row: &mut Value, visit: impl FnOnce(&mut Value) -> T) -> T {
     visited
 }
 
+fn not_retained() -> LspFailure {
+    failure(
+        ErrorCode::RequestFailed,
+        "The selected LSP evidence could not be retained; no continuation was issued. Restart the original request.",
+    )
+}
+
 fn encode_failure() -> LspFailure {
     failure(
         ErrorCode::RequestFailed,
@@ -277,9 +375,9 @@ fn encode_failure() -> LspFailure {
 }
 
 /// `answers` through the output gate, with the server's bytes of each
-/// protocol value the gate rewrote (see [`protocol_rewrites`]). A gate that
-/// changed the answer's shape (a key) leaves nothing to restore by pointer:
-/// no continuation is issued.
+/// value the gate rewrote (see [`rewrites`]). A gate that changed the
+/// answer's shape (a key) leaves nothing to restore by pointer: no
+/// continuation is issued.
 fn sealed(answers: &ProviderAnswers) -> Result<(ProviderAnswers, Held), LspFailure> {
     let raw = serde_json::to_value(answers).map_err(|_| encode_failure())?;
     let clean = ContentSecurity::new()
@@ -290,7 +388,7 @@ fn sealed(answers: &ProviderAnswers) -> Result<(ProviderAnswers, Held), LspFailu
         return Ok((answers.clone(), Held::new()));
     }
     let mut held = Held::new();
-    if !protocol_rewrites(&raw, &clean, false, &mut String::new(), &mut held) {
+    if !rewrites(&raw, &clean, &mut String::new(), &mut held) {
         return Err(failure(
             ErrorCode::ContentSecurityLimit,
             "The output gate changed the shape of the language server's answer, so it cannot be retained and no continuation was issued. Request a narrower answer (a smaller line window, another anchor or operation) that fits one page.",
@@ -310,29 +408,19 @@ fn restore(answers: &ProviderAnswers, held: &Held) -> Result<ProviderAnswers, Ls
 }
 
 /// Collect into `held`, by JSON pointer, the server's bytes of every value
-/// the gate rewrote inside a URI, opaque `data`, or a hierarchy item (an
-/// object with `uri` and `selectionRange`, which incoming/outgoing and
-/// super/subtype requests send back whole). `false` when `clean` differs
-/// from `raw` in shape: an object key or an array length.
-fn protocol_rewrites(
-    raw: &Value,
-    clean: &Value,
-    protocol: bool,
-    pointer: &mut String,
-    held: &mut Held,
-) -> bool {
+/// the gate rewrote. `false` when `clean` differs from `raw` in shape: an
+/// object key or an array length.
+fn rewrites(raw: &Value, clean: &Value, pointer: &mut String, held: &mut Held) -> bool {
     match (raw, clean) {
         (Value::Object(raw), Value::Object(clean)) => {
             if raw.len() != clean.len() || raw.keys().any(|key| !clean.contains_key(key)) {
                 return false;
             }
-            let item = protocol || (raw.contains_key("uri") && raw.contains_key("selectionRange"));
             raw.iter().all(|(key, value)| {
-                let protocol = item || matches!(key.as_str(), "data" | "uri" | "targetUri");
                 let at = pointer.len();
                 pointer.push('/');
                 pointer.push_str(&octocode_runtime_base::json_pointer::escape(key));
-                let same_shape = protocol_rewrites(value, &clean[key], protocol, pointer, held);
+                let same_shape = rewrites(value, &clean[key], pointer, held);
                 #[cfg_attr(
                     octocode_clippy_ratchet,
                     expect(
@@ -356,7 +444,7 @@ fn protocol_rewrites(
                         let at = pointer.len();
                         pointer.push('/');
                         pointer.push_str(&index.to_string());
-                        let same_shape = protocol_rewrites(raw, clean, protocol, pointer, held);
+                        let same_shape = rewrites(raw, clean, pointer, held);
                         #[cfg_attr(
                             octocode_clippy_ratchet,
                             expect(
@@ -371,7 +459,7 @@ fn protocol_rewrites(
                     })
         }
         (raw, clean) => {
-            if protocol && raw != clean {
+            if raw != clean {
                 held.push((pointer.clone(), raw.clone()));
             }
             true

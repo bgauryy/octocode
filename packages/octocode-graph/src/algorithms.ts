@@ -15,19 +15,24 @@ export function scc(G: Graph): Components {
     low = new Int32Array(n),
     comp = new Int32Array(n).fill(-1);
   const onStack = new Uint8Array(n),
-    stack: number[] = [],
+    stack = new Int32Array(n),
+    workV = new Int32Array(n),
+    workEdge = new Int32Array(n),
     comps: number[][] = [];
-  let next = 0;
-  const open = (v: number, work: [number, number][]) => {
+  let next = 0,
+    stackTop = 0,
+    workTop = 0;
+  const open = (v: number) => {
     index[v] = low[v] = next++;
-    stack.push(v);
+    stack[stackTop++] = v;
     onStack[v] = 1;
-    work.push([v, out.offsets[v]]);
+    workV[workTop] = v;
+    workEdge[workTop++] = out.offsets[v];
   };
   const close = (v: number) => {
-    const members = [];
+    const members: number[] = [];
     for (let w = -1; w !== v;) {
-      w = stack.pop()!;
+      w = stack[--stackTop];
       onStack[w] = 0;
       comp[w] = comps.length;
       members.push(w);
@@ -36,20 +41,23 @@ export function scc(G: Graph): Components {
   };
   for (let s = 0; s < n; s++) {
     if (index[s] >= 0) continue;
-    const work: [number, number][] = [];
-    open(s, work);
-    while (work.length) {
-      const top = work.at(-1)!,
-        v = top[0];
-      if (top[1] < out.offsets[v + 1]) {
-        const w = out.targets[top[1]++];
-        if (index[w] < 0) open(w, work);
-        else if (onStack[w]) low[v] = Math.min(low[v], index[w]);
+    open(s);
+    while (workTop > 0) {
+      const top = workTop - 1,
+        v = workV[top],
+        edge = workEdge[top];
+      if (edge < out.offsets[v + 1]) {
+        workEdge[top] = edge + 1;
+        const w = out.targets[edge];
+        if (index[w] < 0) open(w);
+        else if (onStack[w] && index[w] < low[v]) low[v] = index[w];
         continue;
       }
-      work.pop();
-      if (work.length)
-        low[work.at(-1)![0]] = Math.min(low[work.at(-1)![0]], low[v]);
+      workTop--;
+      if (workTop > 0) {
+        const parent = workV[workTop - 1];
+        if (low[v] < low[parent]) low[parent] = low[v];
+      }
       if (low[v] === index[v]) close(v);
     }
   }
@@ -77,25 +85,29 @@ export function cycleGroups(G: Graph, { comps }: Components) {
 // ring starts at s and lists each node once; ties resolve by neighbours in ascending id order, which the CSR holds.
 // null when s is on no cycle.
 export function shortestRing(G: Graph, s: number, members: Set<number>) {
-  const { out } = G;
-  const prev = new Map([[s, -1]]);
-  for (let frontier = [s]; frontier.length;) {
-    const next: number[] = [];
-    for (const u of frontier)
-      for (let k = out.offsets[u]; k < out.offsets[u + 1]; k++) {
-        const v = out.targets[k];
-        if (v === s) {
-          const ring = [u];
-          while (ring[ring.length - 1] !== s)
-            ring.push(prev.get(ring.at(-1)!)!);
-          return ring.reverse();
-        }
-        if (members.has(v) && !prev.has(v)) {
-          prev.set(v, u);
-          next.push(v);
-        }
+  const { n, out } = G;
+  if (s < 0 || s >= n) return null;
+  const prev = new Int32Array(n).fill(-2);
+  const queue = new Int32Array(n);
+  prev[s] = -1;
+  let head = 0,
+    tail = 0;
+  queue[tail++] = s;
+  while (head < tail) {
+    const u = queue[head++];
+    for (let k = out.offsets[u]; k < out.offsets[u + 1]; k++) {
+      const v = out.targets[k];
+      if (v === s) {
+        const ring = [u];
+        while (ring[ring.length - 1] !== s)
+          ring.push(prev[ring[ring.length - 1]]);
+        return ring.reverse();
       }
-    frontier = next;
+      if (members.has(v) && prev[v] === -2) {
+        prev[v] = u;
+        queue[tail++] = v;
+      }
+    }
   }
   return null;
 }
@@ -108,22 +120,27 @@ export function fewestHopPath(
   t: number,
   blocked?: Uint8Array
 ) {
-  const { out } = G;
-  const prev = new Int32Array(G.n).fill(-1);
-  const queue = [s];
+  const { n, out } = G;
+  if (s < 0 || s >= n || t < 0 || t >= n) return null;
+  const prev = new Int32Array(n).fill(-1);
+  const queue = new Int32Array(n);
+  let head = 0,
+    tail = 0;
+  queue[tail++] = s;
   prev[s] = s;
-  for (let head = 0; head < queue.length && prev[t] < 0; head++) {
-    const u = queue[head];
+  while (head < tail && prev[t] < 0) {
+    const u = queue[head++];
     for (let k = out.offsets[u]; k < out.offsets[u + 1]; k++) {
       const v = out.targets[k];
       if (prev[v] >= 0 || blocked?.[v]) continue;
       prev[v] = u;
-      queue.push(v);
+      queue[tail++] = v;
     }
   }
   if (prev[t] < 0) return null;
   const route = [t];
-  while (route[route.length - 1] !== s) route.push(prev[route.at(-1)!]);
+  while (route[route.length - 1] !== s)
+    route.push(prev[route[route.length - 1]]);
   return route.reverse();
 }
 
@@ -147,10 +164,16 @@ export function depths(G: Graph, { comp, comps }: Components) {
 // outgoing edges spread theirs evenly. Power iteration until the L1 change is below `tolerance`.
 export function pagerank(G: Graph, { damping = 0.85, tolerance = 1e-10 } = {}) {
   const { n, out } = G;
+  if (n === 0) return { rank: new Float64Array(0), iterations: 0 };
   const strength = new Float64Array(n);
-  for (let u = 0; u < n; u++)
+  const invStrength = new Float64Array(n);
+  for (let u = 0; u < n; u++) {
+    let sum = 0;
     for (let k = out.offsets[u]; k < out.offsets[u + 1]; k++)
-      strength[u] += out.weights[k];
+      sum += out.weights[k];
+    strength[u] = sum;
+    if (sum > 0) invStrength[u] = damping / sum;
+  }
   let r = new Float64Array(n).fill(1 / n),
     next = new Float64Array(n),
     iterations = 0;
@@ -158,9 +181,13 @@ export function pagerank(G: Graph, { damping = 0.85, tolerance = 1e-10 } = {}) {
     let dangling = 0;
     for (let u = 0; u < n; u++) if (!strength[u]) dangling += r[u];
     next.fill((1 - damping) / n + (damping * dangling) / n);
-    for (let u = 0; u < n; u++)
+    for (let u = 0; u < n; u++) {
+      const scale = invStrength[u];
+      if (!scale) continue;
+      const contrib = r[u] * scale;
       for (let k = out.offsets[u]; k < out.offsets[u + 1]; k++)
-        next[out.targets[k]] += (damping * r[u] * out.weights[k]) / strength[u];
+        next[out.targets[k]] += contrib * out.weights[k];
+    }
     diff = 0;
     for (let u = 0; u < n; u++) diff += Math.abs(next[u] - r[u]);
     [r, next] = [next, r];
@@ -255,6 +282,7 @@ export function louvain(adj: Neighbors) {
   }
   return { membership, modularity: modularity(adj, membership) };
 }
+const MAX_LOUVAIN_PASSES = 64;
 function localMoving(g: Neighbors) {
   const n = g.length;
   const k = g.map(m => [...m.values()].reduce((a, w) => a + w, 0));
@@ -262,7 +290,11 @@ function localMoving(g: Neighbors) {
   const community = Array.from({ length: n }, (_, i) => i),
     tot = [...k];
   let moved = false;
-  for (let improved = m2 > 0; improved;) {
+  for (
+    let pass = 0, improved = m2 > 0;
+    improved && pass < MAX_LOUVAIN_PASSES;
+    pass++
+  ) {
     improved = false;
     for (let i = 0; i < n; i++) {
       const best = bestCommunity(g, i, { community, tot, k, m2 });
@@ -292,10 +324,11 @@ function bestCommunity(
   const own = community[i];
   const gain = (c: number) =>
     (links.get(c) ?? 0) - ((tot[c] - (c === own ? k[i] : 0)) * k[i]) / m2;
+  const eps = 1e-12 * Math.max(1, m2);
   let best = own,
     bestGain = gain(own);
   for (const c of links.keys())
-    if (gain(c) > bestGain + 1e-12) {
+    if (gain(c) > bestGain + eps) {
       best = c;
       bestGain = gain(c);
     }

@@ -2,14 +2,12 @@
 // tests), per-pair evidence (import lines, symbol calls) and the symbol table, built once per D and mode. Argument
 // resolution lives here too: a file is a root-relative path, a unique suffix or a node id; a symbol is file#name or
 // a bare name. Ambiguity is an error carrying every candidate, never a guess.
-import { RelationIndex, type Relation } from '../relations.ts';
 import {
-  callEvidence,
-  csr,
-  fileEdges,
-  type FileEdge,
-  type Graph,
-} from '../graph-model.ts';
+  RelationIndex,
+  type Observation,
+  type Relation,
+} from '../relations.ts';
+import { callEvidence, csr, fileEdges, type Graph } from '../graph-model.ts';
 import { scc, type Components } from '../algorithms.ts';
 import {
   keeps,
@@ -70,6 +68,7 @@ export interface SymbolInfo {
   name: string;
   line: number | null;
   endLine?: number;
+  exported?: boolean;
   kind: string;
 }
 
@@ -93,6 +92,8 @@ export interface QueryIndex {
   byBasename(): Map<string, string[]>;
   byAbsolutePath(): Map<string, string>;
   relations(): RelationIndex;
+  runtimeProviders(): Record<string, unknown>[];
+  measurements(): ReturnType<typeof measurements>;
   callsBy(endpoint: 'source' | 'target'): Map<string, CallEdge[]>;
   evidence(): Map<string, PairEvidence>;
   symbols(): SymbolTable;
@@ -109,8 +110,7 @@ export const textOf = (value: unknown) =>
       ? ''
       : JSON.stringify(value);
 const pairKey = (u: string, v: string) => `${u}\0${v}`;
-const cache = new WeakMap<QueryData, Record<string, QueryIndex>>();
-const production = new WeakMap<QueryData, FileEdge[]>();
+const cache = new WeakMap<QueryData, ReturnType<typeof savedIndex>>();
 
 /** A query the graph cannot answer as asked; `candidates` lists every re-runnable argument. */
 export class QueryError extends Error {
@@ -154,7 +154,7 @@ function append<K, V>(map: Map<K, V[]>, key: K, value: V) {
 
 const linesOf = (x: { lines?: number[]; line?: number | null }) =>
   x.lines ?? (x.line ? [x.line] : []);
-const callRow = (c: CallEdge): CallEvidence => ({
+export const callRow = (c: CallEdge): CallEvidence => ({
   source: c.source,
   target: c.target,
   lines: linesOf(c),
@@ -201,6 +201,8 @@ function pairEvidence(D: QueryData, tests: boolean) {
   return by;
 }
 
+const shortName = (name: string) => name.slice(name.lastIndexOf('.') + 1);
+
 // Every symbol: declared rows, plus call endpoints the declarations do not list (stitched or external targets).
 function symbolTable(D: QueryData): SymbolTable {
   const byId = new Map<string, SymbolInfo>();
@@ -212,6 +214,7 @@ function symbolTable(D: QueryData): SymbolTable {
       line: s.line ?? 1,
       ...(s.endLine != null && { endLine: s.endLine }),
       kind: s.kind ?? 'symbol',
+      exported: s.exported,
     });
   for (const c of D.calls ?? [])
     for (const id of [c.source, c.target]) {
@@ -226,7 +229,7 @@ function symbolTable(D: QueryData): SymbolTable {
     }
   const byName = new Map<string, string[]>();
   for (const s of byId.values()) {
-    const short = s.name.split('.').pop() ?? s.name;
+    const short = shortName(s.name);
     for (const k of new Set([s.name, short])) append(byName, k, s.id);
   }
   return { byId, byName };
@@ -287,69 +290,64 @@ function moduleLoading(D: QueryData, files: Map<string, FileNode>) {
   return languages;
 }
 
-// Mode: tests adds test-only edges; imports keeps only file pairs with an import; weak adds edges backed only by
-// medium/low-confidence calls bound by name (by default walks follow strong edges: an import or a full-evidence call);
-// load keeps only file pairs whose strongest import runs (loads.ts): a call alone loads no module.
-function buildIndex(D: QueryData, mode: Required<QueryMode>): QueryIndex {
-  const { tests, imports, weak, load } = mode;
+// Index references only, independently of walk flags. Profiles already provide a file
+// rollup, so including their function rows here would count the same samples twice.
+function measurements(D: QueryData, providers: Record<string, unknown>[]) {
+  const byFile = new Map<string, Observation[]>();
+  const workloads = new Map<string, string | undefined>();
+  if (!providers.length) return { byFile, workloads };
+  for (const p of providers) {
+    if (typeof p.file !== 'string' || typeof p.workload !== 'string') continue;
+    // A manifest can repeat an artifact. Never assign a measurement to an arbitrary workload.
+    workloads.set(
+      p.file,
+      workloads.has(p.file) && workloads.get(p.file) !== p.workload
+        ? undefined
+        : p.workload
+    );
+  }
+  for (const edge of D.enrichment?.relations ?? []) {
+    if (
+      edge.relation !== 'EXECUTES_FILE' &&
+      edge.relation !== 'COVERS' &&
+      !(
+        edge.relation === 'SAMPLED' &&
+        (edge.details as { level?: unknown } | undefined)?.level === 'file'
+      )
+    )
+      continue;
+    const rows = byFile.get(edge.target) ?? [];
+    rows.push(edge);
+    byFile.set(edge.target, rows);
+  }
+  return { byFile, workloads };
+}
+
+// File and symbol identity belongs to the saved graph. Evidence and weights vary only
+// with test inclusion. Each filtered walk owns its adjacency and connected components.
+function savedIndex(D: QueryData) {
   const files = D.files ?? [];
   const root = rootOf(D);
   const ids = files.map(f => f.id);
   const file = new Map(files.map(f => [f.id, f]));
-  const edges = memo(() => {
-    if (load) {
-      // Saved fileEdges predate `load`: recount from the import kinds.
-      const loading = moduleLoading(D, file);
-      return fileEdges(
-        { imports: D.imports ?? [], calls: D.calls ?? [] },
-        tests
-      )
-        .flatMap(e => {
-          if (e.imports) return e.load && keeps(load, e.load) ? [e] : [];
-          // A call alone: a compile-time dependency where the caller's language binds by reference, never a load
-          // where modules load through imports. Name-bound calls only with --weak, as in every walk.
-          const language = file.get(e.source)?.language ?? '';
-          return !loading.has(language) && (weak || e.strong)
-            ? [{ ...e, load: 'compile' as const }]
-            : [];
-        })
-        .map(e => (tests ? { ...e, test: false } : e));
-    }
-    let all = D.fileEdges;
-    if (!tests && (D.imports || D.calls)) {
-      let rows = production.get(D);
-      if (!rows) {
-        rows = fileEdges(
-          { imports: D.imports ?? [], calls: D.calls ?? [] },
-          false
-        );
-        production.set(D, rows);
-      }
-      all = rows;
-    }
-    all ??= fileEdges({ imports: D.imports ?? [], calls: D.calls ?? [] });
-    return all
-      .filter(e => (imports ? e.imports : weak || e.strong !== false))
-      .map(e => (tests ? { ...e, test: false } : e));
-  });
-  const graph = memo(() => csr(ids, edges()));
-  const pairs = memo(
-    () =>
-      new Map(
-        edges()
-          .filter(e => !e.test)
-          .map(e => [pairKey(e.source, e.target), e])
-      )
+  const runtimeProviders = memo(() =>
+    (D.enrichment?.providers ?? []).filter(p =>
+      [
+        'otlp-json',
+        'llvm-cov',
+        'v8-coverage',
+        'cpuprofile',
+        'heapprofile',
+      ].includes(String(p.format))
+    )
   );
-  const calls = new Map<string, Map<string, CallEdge[]>>();
-  return {
+  const shared = {
+    runtimeProviders,
+    measurements: memo(() => measurements(D, runtimeProviders())),
     D,
-    tests,
-    imports,
-    weak,
-    load,
     ids,
     file,
+    root,
     byBasename: memo(() =>
       Map.groupBy(ids, id => id.slice(id.lastIndexOf('/') + 1))
     ),
@@ -363,47 +361,107 @@ function buildIndex(D: QueryData, mode: Required<QueryMode>): QueryIndex {
           )
         )
     ),
-    get G() {
-      return graph();
-    },
-    get edge() {
-      return pairs();
-    },
-    root,
-    relations: memo(
-      () =>
-        new RelationIndex(
-          ['DEFINES', 'IMPORTS', 'CALLS', ...(D.enrichment?.kinds ?? [])],
-          relations(D, file, mode)
-        )
-    ),
-    callsBy(endpoint) {
-      let bySymbol = calls.get(endpoint);
-      if (!bySymbol) {
-        bySymbol = new Map();
-        for (const call of D.calls ?? [])
-          if (tests || !call.test) append(bySymbol, call[endpoint], call);
-        calls.set(endpoint, bySymbol);
-      }
-      return bySymbol;
-    },
-    evidence: memo(() => pairEvidence(D, tests)),
     symbols: memo(() => symbolTable(D)),
-    components: memo(() => scc(graph())),
   };
+  const loading = memo(() => moduleLoading(D, file));
+  function scope(tests: boolean) {
+    const calls = new Map<string, Map<string, CallEdge[]>>();
+    const evidence = memo(() => pairEvidence(D, tests));
+    const weighted = memo(() =>
+      fileEdges({ imports: D.imports ?? [], calls: D.calls ?? [] }, tests)
+    );
+    const modes = new Map<string, QueryIndex>();
+    return (
+      imports: boolean,
+      weak: boolean,
+      load: LoadMode | null
+    ): QueryIndex => {
+      const key = `${imports}:${weak}:${load}`;
+      const cached = modes.get(key);
+      if (cached) return cached;
+      const mode = { tests, imports, weak, load };
+      const edges = memo(() => {
+        // Older saved weights have no load. Recompute from native witnesses for
+        // load filters and to exclude test contributions from mixed pairs.
+        const all =
+          !load && (tests || !(D.imports || D.calls)) && D.fileEdges
+            ? D.fileEdges
+            : weighted();
+        const kept: WeightedEdge[] = [];
+        for (const edge of all) {
+          if (!tests && edge.test) continue;
+          let e = edge;
+          if (e.imports) {
+            if (load && (!e.load || !keeps(load, e.load))) continue;
+          } else {
+            if (imports || (!weak && e.strong === false)) continue;
+            if (load) {
+              // Calls alone can bind compile-time dependencies, never module loads.
+              if (loading().has(file.get(e.source)?.language ?? '')) continue;
+              e = { ...e, load: 'compile' };
+            }
+          }
+          kept.push(e.test ? { ...e, test: false } : e);
+        }
+        return kept;
+      });
+      const graph = memo(() => csr(ids, edges()));
+      const pairs = memo(
+        () => new Map(edges().map(e => [pairKey(e.source, e.target), e]))
+      );
+      const index: QueryIndex = {
+        ...shared,
+        ...mode,
+        get G() {
+          return graph();
+        },
+        get edge() {
+          return pairs();
+        },
+        relations: memo(
+          () =>
+            new RelationIndex(
+              ['DEFINES', 'IMPORTS', 'CALLS', ...(D.enrichment?.kinds ?? [])],
+              relations(D, file, mode)
+            )
+        ),
+        callsBy(endpoint) {
+          let bySymbol = calls.get(endpoint);
+          if (!bySymbol) {
+            bySymbol = new Map();
+            for (const call of D.calls ?? [])
+              if (tests || !call.test) append(bySymbol, call[endpoint], call);
+            calls.set(endpoint, bySymbol);
+          }
+          return bySymbol;
+        },
+        evidence,
+        components: memo(() => scc(graph())),
+      };
+      modes.set(key, index);
+      return index;
+    };
+  }
+  return { production: scope(false), tests: scope(true) };
 }
 
-// One index per data object and mode; a reloaded data.json is a new object, so a refresh never reads a stale index.
 export function indexOf(
   D: QueryData,
   { tests = false, imports = false, weak = false, load = null }: QueryMode = {}
 ) {
-  let modes = cache.get(D);
-  if (!modes) cache.set(D, (modes = {}));
-  const walked = load ?? (imports ? 'imports' : weak ? 'weak' : 'strong');
-  const key = `${tests ? 'tests' : 'production'}:${walked}`;
-  modes[key] ??= buildIndex(D, { tests, imports, weak, load });
-  return modes[key];
+  let saved = cache.get(D);
+  if (!saved) cache.set(D, (saved = savedIndex(D)));
+  return (tests ? saved.tests : saved.production)(imports, weak, load);
+}
+
+/** Change only the load filter, retaining the caller's choice of evidence. */
+export function withLoad(I: QueryIndex, load: LoadMode | null) {
+  return indexOf(I.D, {
+    tests: I.tests,
+    imports: I.imports,
+    weak: I.weak,
+    load,
+  });
 }
 
 export const edgeOf = (I: QueryIndex, u: string, v: string) =>
@@ -530,13 +588,13 @@ export const resolveFile = (I: QueryIndex, arg: unknown) =>
 
 function symbolsInFile(I: QueryIndex, fileArg: string, name: string) {
   const file = resolveFile(I, fileArg);
-  const { byId } = I.symbols();
+  const { byId, byName } = I.symbols();
   if (byId.has(`${file}#${name}`)) return [`${file}#${name}`];
-  return [...byId.values()]
-    .filter(
-      s => s.file === file && (s.name === name || s.name.endsWith(`.${name}`))
-    )
-    .map(s => s.id);
+  // A partial qualifier (A.run in Outer.A.run) shares the indexed final name.
+  return (byName.get(shortName(name)) ?? []).filter(id => {
+    const s = byId.get(id)!;
+    return s.file === file && (s.name === name || s.name.endsWith(`.${name}`));
+  });
 }
 
 /** A symbol argument (file#name with any file form, or a bare name) → its symbol id; ambiguity lists candidates. */

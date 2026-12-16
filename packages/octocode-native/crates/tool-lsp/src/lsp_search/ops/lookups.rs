@@ -22,19 +22,21 @@ pub(super) fn match_tier(candidate: &str, query: &str) -> u8 {
 /// The language id of a project-marker extension (`.rs` → `rust`), from the
 /// engine's grammar registry.
 pub(super) fn language_name(extension: &str) -> &'static str {
-    octocode_engine::signatures::languages::find_entry(extension.trim_start_matches('.'))
+    octocode_syntax::signatures::languages::find_entry(extension.trim_start_matches('.'))
         .and_then(|entry| entry.language_id)
         .unwrap_or("unknown")
 }
 
 /// Servers return fuzzy matches in their own order (rust-analyzer:
 /// alphabetical), which can bury the exact name past the first page. Public
-/// rows are ranked by `symbolName` tier; within a tier, declarations come
-/// before variable bindings (tsserver lists every `import { Scene }` as a
-/// `variable` named Scene ahead of `class Scene`). Stable sort keeps server
-/// order otherwise.
-pub(super) fn rank_workspace_symbols(symbols: &mut [Value], name: &str) {
-    symbols.sort_by_key(|symbol| {
+/// rows are ranked by `symbolName` tier; within a tier, a declaration in the
+/// source of the workspace at `root` comes before one in a build output
+/// ([`build_output`]), and declarations before variable bindings (tsserver
+/// lists every `import { Scene }` as a `variable` named Scene ahead of
+/// `class Scene`). No row is dropped; a stable sort keeps server order
+/// otherwise.
+pub(super) fn rank_workspace_symbols(symbols: &mut [Value], name: &str, root: &str) {
+    symbols.sort_by_cached_key(|symbol| {
         (
             match_tier(
                 symbol
@@ -43,9 +45,29 @@ pub(super) fn rank_workspace_symbols(symbols: &mut [Value], name: &str) {
                     .unwrap_or(""),
                 name,
             ),
+            build_output(
+                symbol.get("path").and_then(Value::as_str).unwrap_or(""),
+                root,
+            ),
             binding_rank(symbol.get("kind").and_then(Value::as_str).unwrap_or("")),
         )
     });
+}
+
+/// Whether `path` lies in a build output of the workspace at `root`: under
+/// a directory the default walk prunes (`dist/`, `build/`, `target/`, …),
+/// named below `root` (a pruned name above the workspace is not the row's).
+pub(super) fn build_output(path: &str, root: &str) -> bool {
+    let path = std::path::Path::new(path);
+    let below = path.strip_prefix(root).unwrap_or(path);
+    let mut dirs = below
+        .parent()
+        .into_iter()
+        .flat_map(std::path::Path::components);
+    dirs.any(|part| {
+        matches!(part, std::path::Component::Normal(name)
+            if octocode_runtime_base::policy::prune::defaults().any(|pruned| name == pruned))
+    })
 }
 
 /// Bindings (variables, fields, properties) rank after declarations of the
@@ -56,8 +78,8 @@ pub(super) fn binding_rank(kind: &str) -> u8 {
 
 /// The canonical files a references answer already names.
 pub(super) fn known_files(
-    found: &[octocode_engine::lsp::types::LspCodeSnippet],
-    recovered: &[octocode_engine::lsp::types::LspCodeSnippet],
+    found: &[octocode_lsp::types::LspCodeSnippet],
+    recovered: &[octocode_lsp::types::LspCodeSnippet],
 ) -> HashSet<String> {
     found
         .iter()
@@ -67,9 +89,7 @@ pub(super) fn known_files(
 }
 
 /// A location's canonical file and start position.
-pub(super) fn site_start(
-    snippet: &octocode_engine::lsp::types::LspCodeSnippet,
-) -> (String, u32, u32) {
+pub(super) fn site_start(snippet: &octocode_lsp::types::LspCodeSnippet) -> (String, u32, u32) {
     (
         super::super::scope::canonical_uri(&snippet.uri),
         snippet.range.start.line,
@@ -90,6 +110,9 @@ pub(in crate::lsp_search) struct WorkspaceSymbols<'a, 'p> {
     pub(in crate::lsp_search) root_only: bool,
     /// Characters a page of rows may spend.
     pub(in crate::lsp_search) budget: usize,
+    /// The call's cancellation, which the outline parses behind each row's
+    /// end line stop with.
+    pub(in crate::lsp_search) cancel: &'a dyn CancellationCheck,
 }
 
 impl WorkspaceSymbols<'_, '_> {
@@ -97,22 +120,29 @@ impl WorkspaceSymbols<'_, '_> {
     /// it reached (`capped_at`).
     pub(in crate::lsp_search) async fn render(
         self,
-        symbols: Value,
+        symbols: &Value,
         name: &str,
         capped_at: Option<(usize, &str)>,
     ) -> Value {
         let query = self.query;
         // workspace/symbol URIs are server-controlled and span the whole
         // project; drop any that fall outside the read policy before emitting.
-        let mut symbols = items(&filter_authorized_items(symbols, self.sources.policy()))
+        // The raw answer is only read: each public row is built anew.
+        let mut gate = PathGate::new(self.sources.policy());
+        let mut symbols = items(symbols)
             .iter()
+            .filter(|symbol| gate.item(symbol))
             .map(public_workspace_symbol)
             .collect::<Vec<_>>();
-        rank_workspace_symbols(&mut symbols, name);
+        rank_workspace_symbols(&mut symbols, name, &self.scope.root);
         let exact = symbols
             .iter()
             .any(|symbol| symbol.get("symbolName").and_then(Value::as_str) == Some(name));
         let mut row = items_payload(query, "symbols", json!(symbols), self.budget);
+        // Each row names where its declaration ends, for the read after it.
+        if let Some(rows) = row.get_mut("matches").and_then(Value::as_array_mut) {
+            super::super::locations::state_end_lines(rows, self.sources, self.cancel).await;
+        }
         let shown = row
             .get("matches")
             .and_then(Value::as_array)
@@ -182,13 +212,10 @@ impl WorkspaceSymbols<'_, '_> {
         // The server answers for the one project it loads for the directory
         // (or workspace root): symbols of other projects are not in the
         // list, so an empty one is no absence.
-        let project = directory_representative(self.path, &self.scope.root).map(|file| {
-            std::path::Path::new(&file)
-                .strip_prefix(&self.scope.root)
-                .map_or(file.clone(), |relative| {
-                    relative.to_string_lossy().into_owned()
-                })
-        });
+        // Named as rows name a path, so the next call takes it unchanged.
+        let policy = self.sources.policy();
+        let project = directory_representative(self.path, &self.scope.root)
+            .map(|file| octocode_runtime_base::response::paths::shown_path(policy, &file));
         let note = match &project {
             Some(file) => format!(
                 "No file was given: the {searched} server searched only the one project that holds {file}."
@@ -240,7 +267,7 @@ pub(in crate::lsp_search) fn directory_members(
     if directory_languages(directory, workspace_root).first() != Some(&".ts") {
         return None;
     }
-    let mut files = octocode_engine::lsp::config::member_projects_under(directory, workspace_root)
+    let mut files = octocode_lsp::config::member_projects_under(directory, workspace_root)
         .into_iter()
         .filter_map(|member| {
             let file = representative_source_for(&member.to_string_lossy(), ".ts")?;
@@ -265,6 +292,17 @@ struct MemberAnswer {
     capped: Option<usize>,
     /// Member files whose project had not finished loading when asked.
     unloaded: Vec<String>,
+}
+
+/// Whether the server of a file in `language_id` scopes `workspace/symbol`
+/// by the first document it holds open (`typescript-language-server` asks
+/// tsserver for that file's projects), so the answer depends on which
+/// documents are open.
+fn scopes_by_open_document(language_id: Option<&str>) -> bool {
+    matches!(
+        language_id,
+        Some("typescript" | "typescriptreact" | "javascript" | "javascriptreact")
+    )
 }
 
 /// `workspace/symbol` for each member project in turn. A server that scopes
@@ -299,9 +337,11 @@ async fn member_symbols(
             Ok(readiness) if readiness != Some(Readiness::Timeout) => {
                 match cancellable(cancel, client.load_project_of(file.clone())).await? {
                     Ok(_) => true,
-                    Err(error) => {
-                        !matches!(error.kind(), octocode_engine::error::ErrorKind::Timeout)
-                    }
+                    Err(error) => !matches!(
+                        error.kind(),
+                        octocode_engine::error::ErrorKind::Timeout
+                            | octocode_engine::error::ErrorKind::IdleTimeout
+                    ),
                 }
             }
             _ => false,
@@ -404,6 +444,20 @@ impl Operation<'_, '_> {
             self.character,
         )
         .await?;
+        // One complete answer is what the store may keep (`symbol_cache`).
+        // A build output's declaration leads to its source (`next.sourceDefinition`),
+        // which the saved answer does not carry.
+        let declaration_file = found.iter().any(|snippet| {
+            super::super::build_output::is_declaration_file(std::path::Path::new(&uri_to_path(
+                &snippet.uri,
+            )))
+        });
+        if warnings.is_empty() && withheld.is_empty() && !found.is_empty() && !declaration_file {
+            super::super::symbol_cache::received(
+                std::sync::Arc::new(serde_json::to_value(&found).unwrap_or_default()),
+                None,
+            );
+        }
         let source = self.source_definition(&found).await;
         let mut row = if found.is_empty() && !withheld.is_empty() {
             super::super::locations::withheld(query, &withheld, self.sources.policy())
@@ -434,7 +488,7 @@ impl Operation<'_, '_> {
     /// (`next.sourceDefinition`).
     async fn source_definition(
         &mut self,
-        found: &[octocode_engine::lsp::types::LspCodeSnippet],
+        found: &[octocode_lsp::types::LspCodeSnippet],
     ) -> Option<octocode_contract_types::LocalFetchQuery> {
         use super::super::build_output::{
             BuildOutput, declaration_lines, identifier_at, is_declaration_file,
@@ -487,46 +541,25 @@ impl Operation<'_, '_> {
                 .get_hover(self.path.to_owned(), self.line, self.character),
         )
         .await??;
-        Ok(match hover {
-            Value::Null => no_answer(
+        Ok(if hover.is_null() {
+            no_answer(
                 query,
                 "noHover",
                 "hoverProvider returned no hover at this position",
-            ),
-            hover => {
-                Box::pin(self.note_declaring_files()).await?;
-                json!({
-                    "lsp": { "serverAvailable": true, "provider": "hoverProvider" },
-                    "operation": "hover",
-                    "hover": public_hover(hover)
-                })
-            }
+            )
+        } else {
+            json!({
+                "lsp": { "serverAvailable": true, "provider": "hoverProvider" },
+                "operation": "hover",
+                "hover": public_hover(std::sync::Arc::unwrap_or_clone(hover))
+            })
         })
-    }
-
-    /// Names the files that declare the anchor and its type as files this
-    /// row's hover is about ([`crate::lsp_search::server_text::is_about`]): the server computed
-    /// its text from them, so their whole-source judgment decides what it
-    /// shows of their values. Two location requests under the request's
-    /// cancellation and deadline, their snippet reads shared with the
-    /// request's. A server that cannot answer one names no file: what the
-    /// hover then quotes from an unnamed file is withheld.
-    async fn note_declaring_files(&self) -> Result<(), LspFailure> {
-        for request in [LocationRequest::Definition, LocationRequest::TypeDefinition] {
-            match self.location_request(request).await {
-                Ok(found) => found.iter().for_each(|snippet| {
-                    crate::lsp_search::server_text::is_about(uri_to_path(&snippet.uri));
-                }),
-                Err(_) => self.cancel.check().map_err(LspFailure::cancelled)?,
-            }
-        }
-        Ok(())
     }
 
     pub(super) async fn location_request(
         &self,
         request: LocationRequest,
-    ) -> Result<Vec<octocode_engine::lsp::types::LspCodeSnippet>, LspFailure> {
+    ) -> Result<Vec<octocode_lsp::types::LspCodeSnippet>, LspFailure> {
         get_locations(
             self.client,
             self.snippet_policy,
@@ -553,6 +586,7 @@ impl Operation<'_, '_> {
             found,
             self.budget,
             self.security,
+            self.cancel,
         )
         .await
     }
@@ -563,17 +597,23 @@ impl Operation<'_, '_> {
             .map(str::to_owned)
             .ok_or_else(|| LspFailure::invalid_query("workspaceSymbol requires symbolName"))?;
         let members = directory_members(self.path, &self.scope.root).filter(|_| self.root_only);
-        let (symbols, capped, unloaded) = match members {
-            Some(members) => {
-                let answer = member_symbols(
-                    self.client,
-                    self.sources,
-                    self.cancel,
-                    &name,
-                    &members.searched,
+        // A file's project is the one searched: asked with that file alone
+        // open, after its project loaded, whatever earlier calls left open.
+        let own_file = [self.path.to_owned()];
+        let searched = match &members {
+            Some(members) => Some(members.searched.as_slice()),
+            None => (!self.root_only && scopes_by_open_document(self.language_id))
+                .then_some(own_file.as_slice()),
+        };
+        let (symbols, capped, unloaded) = match searched {
+            Some(files) => {
+                let answer =
+                    member_symbols(self.client, self.sources, self.cancel, &name, files).await?;
+                (
+                    std::sync::Arc::new(answer.symbols),
+                    answer.capped,
+                    answer.unloaded,
                 )
-                .await?;
-                (answer.symbols, answer.capped, answer.unloaded)
             }
             None => {
                 let symbols =
@@ -588,7 +628,7 @@ impl Operation<'_, '_> {
         // The server's own cap is judged on its raw answer, before the
         // read policy drops any rows.
         let capped_at = capped.map(|limit| (limit, self.client.workspace_symbol_cap_advice()));
-        super::super::symbol_cache::received(&symbols, capped_at);
+        super::super::symbol_cache::received(std::sync::Arc::clone(&symbols), capped_at);
         let mut row = WorkspaceSymbols {
             query,
             sources: self.sources,
@@ -596,8 +636,9 @@ impl Operation<'_, '_> {
             path: self.path,
             root_only: self.root_only,
             budget: self.budget,
+            cancel: self.cancel,
         }
-        .render(symbols, &name, capped_at)
+        .render(&symbols, &name, capped_at)
         .await;
         if !unloaded.is_empty() {
             octocode_runtime_base::response::paging::mark_partial(
@@ -626,7 +667,7 @@ impl Operation<'_, '_> {
             cancellable(
                 self.cancel,
                 self.client
-                    .get_push_diagnostics(self.path.to_owned(), Some(PUSH_DIAGNOSTICS_WAIT_MS)),
+                    .get_push_diagnostics(self.path.to_owned(), Some(DOCUMENT_DIAGNOSTICS_WAIT_MS)),
             )
             .await??
         };
@@ -639,13 +680,13 @@ impl Operation<'_, '_> {
         let items = diagnostic_items(report);
         let mut row = items_payload(query, "diagnostics", dedupe_diagnostics(items), self.budget);
         if !published {
-            mark_diagnostics_unpublished(&mut row, query, PUSH_DIAGNOSTICS_WAIT_MS);
+            mark_diagnostics_unpublished(&mut row, query, DOCUMENT_DIAGNOSTICS_WAIT_MS);
         }
         if superseded {
             octocode_runtime_base::response::paging::push_warnings(
                 &mut row,
                 [format!(
-                    "The server published these diagnostics before the document's last change and sent no newer report while it worked or in the {PUSH_DIAGNOSTICS_WAIT_MS} ms after; a server that publishes only when its diagnostics change (typescript-language-server) has nothing newer to say."
+                    "The server published these diagnostics before the document's last change and sent no newer report while it worked or in the {DOCUMENT_DIAGNOSTICS_WAIT_MS} ms after; a server that publishes only when its diagnostics change (typescript-language-server) has nothing newer to say."
                 )],
             );
         }

@@ -40,6 +40,7 @@ const KINDS: Record<string, Record<string, Kind>> = {
     SNAPSHOT_CONTEXT: flag,
     SNAPSHOT_URLS: flag,
     SNAPSHOT_CLICKABLE: flag,
+    SNAPSHOT_FIND: text,
     SNAPSHOT_STDOUT: oneOf('summary'),
   },
   'page-screenshot': {

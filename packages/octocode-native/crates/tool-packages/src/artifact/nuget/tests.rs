@@ -270,7 +270,7 @@ async fn nuget_exact_rows_state_the_publish_day_and_dependencies() {
         ("/v3/index.json", service_index()),
     ]);
     let item = &newtonsoft_exact(&http).await.artifacts[0];
-    assert_eq!(item.published_at.as_deref(), Some("2026-07-10"));
+    assert_eq!(item.published_at.as_deref(), Some("2026-07-10T03:35:24Z"));
     assert_eq!(
         item.dependencies,
         Some(vec![
@@ -546,4 +546,157 @@ async fn a_nuspec_commit_the_release_tag_names_is_tag_verified() {
     );
     assert_eq!(item.release_tag.as_deref(), Some("13.0.4"));
     assert!(item.source_tag);
+}
+
+#[tokio::test]
+async fn nuget_leaf_fetches_run_concurrently_bounded_to_eight_and_preserve_version_order() {
+    use super::super::http::{
+        ArtifactHttp, ArtifactHttpFuture, ArtifactHttpRequest, ArtifactHttpResponse,
+    };
+    use octocode_io::budget::RequestBudget;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    struct WiremockNugetHttp {
+        base_uri: String,
+        http: reqwest::Client,
+        in_flight: Arc<AtomicUsize>,
+        max_in_flight: Arc<AtomicUsize>,
+    }
+
+    impl ArtifactHttp for WiremockNugetHttp {
+        fn get<'a>(
+            &'a self,
+            req: ArtifactHttpRequest,
+            _budget: &'a RequestBudget,
+        ) -> ArtifactHttpFuture<'a> {
+            let is_leaf = req.url.path().contains("/page/");
+            let target = match req.url.query() {
+                Some(query) => format!("{}{}?{query}", self.base_uri, req.url.path()),
+                None => format!("{}{}", self.base_uri, req.url.path()),
+            };
+            let http = self.http.clone();
+            let in_flight = Arc::clone(&self.in_flight);
+            let max_in_flight = Arc::clone(&self.max_in_flight);
+            Box::pin(async move {
+                if is_leaf {
+                    let active = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_in_flight.fetch_max(active, Ordering::SeqCst);
+                }
+                let response = http.get(target).send().await.map_err(|err| {
+                    ArtifactError::new(ErrorCode::ProviderError, format!("wiremock get: {err}"))
+                })?;
+                let status = response.status().as_u16();
+                let body = response
+                    .bytes()
+                    .await
+                    .map_err(|err| {
+                        ArtifactError::new(
+                            ErrorCode::ProviderError,
+                            format!("wiremock body: {err}"),
+                        )
+                    })?
+                    .to_vec();
+                if is_leaf {
+                    in_flight.fetch_sub(1, Ordering::SeqCst);
+                }
+                Ok(ArtifactHttpResponse {
+                    status,
+                    body,
+                    headers: Vec::new(),
+                })
+            })
+        }
+    }
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v3/index.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(service_index()))
+        .mount(&server)
+        .await;
+
+    // 12 linked registration pages: pages 12..=3 hold only prereleases with
+    // reverse response delays so older pages finish before newer pages; pages 2
+    // and 1 hold stable releases (`2.0.0` vs `1.0.0`), where `1.0.0` responds
+    // faster than `2.0.0` to prove deterministic newest-page-first ordering.
+    let mut page_descriptors = Vec::new();
+    for page_num in (1..=12usize).rev() {
+        let leaf_path = format!("/v3/registration5/demo.pkg/page/{page_num}.json");
+        let version = match page_num {
+            2 => "2.0.0".to_owned(),
+            1 => "1.0.0".to_owned(),
+            n => format!("{n}.0.0-preview.1"),
+        };
+        let delay_ms = match page_num {
+            2 => 60,
+            1 => 5,
+            n => (n as u64) * 5,
+        };
+        page_descriptors.push(json!({
+            "lower": version,
+            "upper": version,
+            "@id": format!("https://api.nuget.org{leaf_path}"),
+        }));
+        let page_body = json!({
+            "items": [
+                {
+                    "catalogEntry": {
+                        "id": "Demo.Pkg",
+                        "version": version,
+                    }
+                }
+            ]
+        });
+        Mock::given(method("GET"))
+            .and(path(leaf_path))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(page_body)
+                    .set_delay(Duration::from_millis(delay_ms)),
+            )
+            .mount(&server)
+            .await;
+    }
+
+    Mock::given(method("GET"))
+        .and(path("/v3/registration5/demo.pkg/index.json"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "items": page_descriptors })),
+        )
+        .mount(&server)
+        .await;
+
+    let transport = WiremockNugetHttp {
+        base_uri: server.uri(),
+        http: reqwest::Client::new(),
+        in_flight: Arc::new(AtomicUsize::new(0)),
+        max_in_flight: Arc::new(AtomicUsize::new(0)),
+    };
+    let budget = test_budget();
+    let client = RegistryClient::new(&transport, &budget);
+    let query = artifact_query(
+        json!({
+            "operation": "resolve",
+            "ecosystem": ArtifactType::Nuget,
+            "packageName": "Demo.Pkg"
+        }),
+        None,
+    );
+    let page = nuget(&query, &ArtifactProviderState::default(), &client)
+        .await
+        .expect("concurrent nuget resolve");
+    let peak = transport.max_in_flight.load(Ordering::SeqCst);
+    assert!(
+        (2..=LEAF_PAGE_CONCURRENCY).contains(&peak),
+        "expected concurrent NuGet leaf GETs bounded by {LEAF_PAGE_CONCURRENCY}, observed peak={peak}"
+    );
+    assert_eq!(
+        page.artifacts[0].version.as_deref(),
+        Some("2.0.0"),
+        "buffered leaf fetches must preserve deterministic newest-first page/version order"
+    );
 }

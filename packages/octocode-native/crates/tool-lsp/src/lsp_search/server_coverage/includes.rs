@@ -151,8 +151,8 @@ pub(super) fn record_text_coverage(row: &mut Value, query: &LspSearchQuery, scop
 pub(in super::super) fn package_includes(
     anchor: &str,
     stopped: &dyn Fn() -> bool,
-) -> Option<octocode_engine::lsp::workspace::PackageIncludes> {
-    octocode_engine::lsp::workspace::cargo_package_includes(Path::new(anchor), stopped)
+) -> Option<octocode_lsp::workspace::PackageIncludes> {
+    octocode_lsp::workspace::cargo_package_includes(Path::new(anchor), stopped)
 }
 
 /// Where an outside `include!` declares a name: the include target and the

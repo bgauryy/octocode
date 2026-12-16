@@ -10,6 +10,11 @@ pub(super) const MATCH_KEYS: [&str; 4] = ["matchString", "contextLines", "regexE
 pub(super) struct Matcher {
     query: LocalFetchQuery,
     failure: Mutex<Option<String>>,
+    /// `regexEngine` was not named: text that holds no entry as text may read
+    /// it as a regex.
+    fallback: bool,
+    /// What each regex reading said, once.
+    disclosed: Mutex<Vec<String>>,
 }
 impl Matcher {
     pub(super) fn of(
@@ -34,11 +39,13 @@ impl Matcher {
         Ok(Some(Arc::new(Self {
             query: local,
             failure: Mutex::new(failure),
+            fallback: !super::gh_get_history_item_query::regex_engine_named(query),
+            disclosed: Mutex::new(Vec::new()),
         })))
     }
     pub(super) fn matches(&self, text: &str) -> bool {
         match octocode_tools_shared::source_view::match_spans(&self.query, text) {
-            Ok(found) if !found.truncated => !found.spans.is_empty(),
+            Ok(found) if !found.truncated => !found.spans.is_empty() || self.reads_as_regex(text),
             result => {
                 let message = match result {
                     Err(error) => error.detail,
@@ -51,6 +58,33 @@ impl Matcher {
                 false
             }
         }
+    }
+    /// Whether `text` holds an entry only as a regex, the way a file read
+    /// widens a literal read; the reading is disclosed ([`Self::warnings`]).
+    fn reads_as_regex(&self, text: &str) -> bool {
+        if !self.fallback {
+            return false;
+        }
+        let Some((_, warning)) =
+            octocode_tools_shared::source_view::regex_reading(&self.query, text)
+        else {
+            return false;
+        };
+        let mut said = self
+            .disclosed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !said.contains(&warning) {
+            said.push(warning);
+        }
+        true
+    }
+    /// The disclosures of every regex reading so far.
+    pub(super) fn warnings(&self) -> Vec<String> {
+        self.disclosed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
     pub(super) fn result(&self) -> Result<(), ProviderError> {
         match &*self

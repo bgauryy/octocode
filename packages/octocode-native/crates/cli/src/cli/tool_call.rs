@@ -4,13 +4,22 @@ use super::output::Printed;
 use super::tool_package::ToolPackage;
 use super::{OutputMode, cli_host, serve, start_failed};
 use octocode_contract_types::ErrorCode;
-use octocode_native::runtime::{Channel, HostOptions, RuntimeError, ToolRuntime};
+use octocode_native::runtime::{Channel, HostLifetime, HostOptions, RuntimeError, ToolRuntime};
+use octocode_runtime_base::contracts::text_query;
 use octocode_runtime_base::id::ToolId;
 use serde_json::Value;
 
 /// Parse the query, then run it on the workspace's warm server (read-only
 /// tools) or in this process.
 pub(super) async fn run_tool(tool: commands::ToolCommand, mode: OutputMode) -> u8 {
+    let mode = if tool.args.lean {
+        OutputMode {
+            json: true,
+            lean: true,
+        }
+    } else {
+        mode
+    };
     let input = match tool_input(tool.name, &tool.args) {
         Ok(input) => input,
         // No query to run is a rejected call, printed as the runtime's are.
@@ -22,14 +31,15 @@ pub(super) async fn run_tool(tool: commands::ToolCommand, mode: OutputMode) -> u
                 validation_issues: None,
             };
             return Printed::finish(tool.name, Err(rejected), mode.json, &Value::Null, None)
-                .print(mode);
+                .print();
         }
     };
     if tool.args.all_pages {
         return super::all_pages::run(tool.name, input, mode).await;
     }
     let mut loaded = None;
-    if ToolId::from_name(tool.name).is_some_and(serve::runs_on_server)
+    if !tool.args.stats
+        && ToolId::from_name(tool.name).is_some_and(serve::runs_on_server)
         && let Some(code) = serve::call(tool.name, &input, mode, &mut loaded).await
     {
         return code;
@@ -39,24 +49,47 @@ pub(super) async fn run_tool(tool: commands::ToolCommand, mode: OutputMode) -> u
         Err(error) => return start_failed(&error, mode),
     };
     let code = execute(&runtime, tool.name, input, mode).await;
+    if tool.args.stats {
+        eprintln!("{}", stats_line(&runtime));
+    }
     runtime.close().await;
     code
+}
+
+/// The `--stats` line: per provider, the requests sent and the reads answered
+/// from saved answers while this process ran the call.
+fn stats_line(runtime: &ToolRuntime) -> Value {
+    let stats = runtime.provider_stats();
+    let reading = |stats: &octocode_io::stats::RequestStats| {
+        let seen = stats.snapshot();
+        serde_json::json!({"requests": seen.requests, "reused": seen.reused})
+    };
+    serde_json::json!({"stats": {
+        "github": reading(&stats.github),
+        "packages": reading(&stats.packages),
+        "classification": reading(&stats.classification),
+    }})
 }
 
 /// The runtime a call runs on in this process, with `loaded` when the
 /// config files were read already. Progress (a build's stages, a
 /// rate-limit wait) goes to a terminal's stderr as notes; stdout keeps only
-/// the result.
+/// the result. It ends with the command ([`HostLifetime::OneCall`]): it
+/// starts no language server in the background and writes what it saves
+/// before it answers.
 pub(super) fn in_process_runtime(
     loaded: Option<octocode_runtime_base::config::ConfigInput>,
 ) -> Result<ToolRuntime, RuntimeError> {
     if let Some(print) = progress_printer(stderr_is_terminal()) {
         octocode_io::notice::report_progress_to(print);
     }
-    ToolRuntime::from_host(HostOptions {
+    let runtime = ToolRuntime::from_host(HostOptions {
         loaded,
+        lifetime: HostLifetime::OneCall,
         ..cli_host()
-    })
+    })?;
+    super::keep_facts_for(&runtime);
+    Ok(runtime)
 }
 
 /// Where a CLI call's progress lines (a build's stages, a rate-limit wait, a
@@ -94,7 +127,7 @@ pub(super) fn tool_input(tool: &str, args: &ToolArgs) -> Result<Value, String> {
             "--content - and --input - both read stdin: pass the JSON as an argument or with --input FILE. Usage: {cli} {tool} --content - '<json>'"
         ));
     }
-    let query = parse_json_query(tool, args.query_text()?)?;
+    let query = parse_query(tool, args.query_text()?)?;
     if !args.content_stdin {
         return Ok(query);
     }
@@ -154,11 +187,24 @@ pub(super) fn with_content(tool: &str, mut query: Value, content: String) -> Res
 }
 
 /// The JSON form's query text, parsed.
-fn parse_json_query(tool: &str, json: Option<String>) -> Result<Value, String> {
-    let query_text = json.ok_or_else(|| {
+fn parse_query(tool: &str, text: Option<String>) -> Result<Value, String> {
+    let text_field = ToolId::from_name(tool).and_then(text_query::field);
+    let query_text = text.ok_or_else(|| {
         let cli = ToolPackage::for_name(tool).cli();
-        format!("Missing query. Usage: {cli} {tool} '<json>' or --input FILE|-")
+        let form = if text_field.is_some() {
+            "'<command line>' or '<json>'"
+        } else {
+            "'<json>'"
+        };
+        format!("Missing query. Usage: {cli} {tool} {form} or --input FILE|-")
     })?;
+    // A tool whose query is one command line takes that line as the query:
+    // the one row holding it. A JSON envelope starts with `{`.
+    if let Some(field) = text_field
+        && !query_text.trim_start().starts_with('{')
+    {
+        return Ok(serde_json::json!({"queries": [{field: query_text.trim()}]}));
+    }
     serde_json::from_str::<Value>(&query_text)
         .map_err(|parse_error| format!("Invalid JSON query: {parse_error}"))
 }
@@ -189,15 +235,15 @@ pub(in crate::cli) async fn drain_after_interrupt<T>(
 /// A tool call that ended: as printed, or with an exit code and nothing to
 /// print (an interrupt).
 pub(in crate::cli) enum Answered {
-    Printed(Printed),
+    Printed(Box<Printed>),
     Exit(u8),
 }
 
 /// Execute one tool call and print its result. Exits with the code of the
 /// runtime's [`ExitClass`](octocode_runtime_base::response::exit::ExitClass).
 async fn execute(runtime: &ToolRuntime, tool: &str, input: Value, mode: OutputMode) -> u8 {
-    match answer(runtime, tool, input, mode.json).await {
-        Answered::Printed(printed) => printed.print(mode),
+    match answer(runtime, tool, input, mode).await {
+        Answered::Printed(printed) => (*printed).print(),
         Answered::Exit(code) => code,
     }
 }
@@ -208,16 +254,28 @@ pub(super) async fn answer(
     runtime: &ToolRuntime,
     tool: &str,
     input: Value,
-    json_out: bool,
+    mode: OutputMode,
 ) -> Answered {
     const REQUEST: &str = "cli-1";
     let admission = match runtime.admit(REQUEST.into()) {
         Ok(admission) => admission.requiring_persistent_continuations(),
         Err(error) => {
-            return Answered::Printed(Printed::finish(tool, Err(error), json_out, &input, None));
+            return Answered::Printed(Box::new(Printed::finish(
+                tool,
+                Err(error),
+                mode,
+                &input,
+                None,
+            )));
         }
     };
-    let query = input.clone();
+    let query = if mode.lean {
+        super::lean::projection_query(tool, &input)
+    } else if mode.json {
+        Value::Null
+    } else {
+        input.clone()
+    };
     let execution = runtime.execute(admission, tool.into(), input, Channel::Cli);
     tokio::pin!(execution);
     let result = tokio::select! {
@@ -242,11 +300,11 @@ pub(super) async fn answer(
         }
     };
     let cwd = std::env::current_dir().ok();
-    Answered::Printed(Printed::finish(
+    Answered::Printed(Box::new(Printed::finish(
         tool,
         result,
-        json_out,
+        mode,
         &query,
         cwd.as_deref(),
-    ))
+    )))
 }

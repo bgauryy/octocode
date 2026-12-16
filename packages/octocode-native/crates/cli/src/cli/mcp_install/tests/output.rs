@@ -158,7 +158,7 @@ fn an_entry_without_its_launch_shape_is_not_valid() {
         cursor,
         &json_fixture(
             r#"{
-                "mcpServers": {"octocode": {"args": ["octocode-mcp@latest"]}}
+                "mcpServers": {"octocode": {"args": ["@octocodeai/octocode-mcp@latest"]}}
             }"#
         ),
         &cursor.server_keys()
@@ -269,11 +269,11 @@ fn run_refuses_requests_it_cannot_act_on() {
 /// one and link the guide; with one, they keep the plain restart line.
 #[test]
 fn install_without_a_github_token_says_how_to_add_one() {
-    use octocode_runtime_base::providers::github::GITHUB_TOKEN_GUIDE;
+    use octocode_providers::github::GITHUB_TOKEN_GUIDE;
     let missing = super::super::apply::next_steps("cursor", true, None, false).join("\n");
     assert!(missing.contains("No GitHub token found"), "{missing}");
     assert!(
-        missing.contains("Sign in once:    npx -y octocode-mcp auth login"),
+        missing.contains("Sign in once:    npx -y @octocodeai/octocode-mcp auth login"),
         "{missing}"
     );
     assert!(
@@ -574,11 +574,11 @@ fn check_accepts_the_native_entry_it_suggests() {
         assert_eq!(report["launcherOnPath"], false, "{document}: {report}");
         let warning = warning.expect("octocode-mcp is not on this PATH");
         assert!(
-            warning.contains("`npm install -g octocode-mcp`"),
+            warning.contains("`npm install -g @octocodeai/octocode-mcp`"),
             "{warning}"
         );
         assert!(
-            warning.contains("`npx -y octocode-mcp install --ide "),
+            warning.contains("`npx -y @octocodeai/octocode-mcp install --ide "),
             "{warning}"
         );
 

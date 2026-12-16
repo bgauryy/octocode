@@ -5,11 +5,11 @@
 use super::CollectSink;
 use crate::num::saturating_u32;
 use crate::search::declaration;
-use crate::security::{LONG_LINE_BYTES, LongLine};
 use crate::text::utf8_offsets::byte_to_utf16_offset;
 use crate::text::{Decoded, interior_offset};
 use crate::types::TextSearchMatch;
 use grep_matcher::Matcher;
+use octocode_security::{LONG_LINE_BYTES, LongLine};
 
 /// Whether `bytes`, one matched block, is one line past the bound.
 pub(super) fn is_long(bytes: &[u8]) -> bool {
@@ -65,7 +65,6 @@ impl<M: Matcher> CollectSink<'_, M> {
                 match_len,
                 value_digest: TextSearchMatch::digest_of(&value),
                 value,
-                count: None,
                 rank: Some(declaration::line_rank(bytes, start)),
                 window_start,
             });
@@ -133,7 +132,6 @@ impl<M: Matcher> CollectSink<'_, M> {
                 match_len: saturating_u32(shown.len()),
                 value_digest: TextSearchMatch::digest_of(&value),
                 value,
-                count: None,
                 rank: None,
                 window_start: None,
             };

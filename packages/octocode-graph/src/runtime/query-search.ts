@@ -25,7 +25,6 @@ import {
   metricOf,
   plural,
   readCall,
-  sourcePath,
   type NextCalls,
   type OpResult,
   type QueryArgs,
@@ -33,6 +32,7 @@ import {
 } from './query-ops.ts';
 import {
   bm25f,
+  extraDeclaration,
   queryTerms,
   ranked,
   searchIndexOf,
@@ -324,27 +324,6 @@ function nameMatch(q: Query, d: SearchDoc, form: NameForm): Match | null {
   );
 }
 
-/** A localFetch call for a document: its declaration span, or the whole file. */
-function readDoc(I: QueryIndex, d: SearchDoc): NonNullable<NextCalls['read']> {
-  if (!d.symbol || !d.line) return readCall(I, d.file);
-  return {
-    tool: 'localFetch',
-    input: {
-      queries: [
-        {
-          path: sourcePath(I, d.file),
-          ranges: [
-            {
-              startLine: d.line,
-              endLine: Math.max(d.line, d.endLine ?? d.line),
-            },
-          ],
-        },
-      ],
-    },
-  };
-}
-
 interface Hit {
   doc: number;
   match: Match;
@@ -579,7 +558,7 @@ export function search(I: QueryIndex, { args, tests }: QueryArgs): OpResult {
     edges: [],
     nodes: [...new Set(rows.map(r => r.id))],
     ...(warnings.length && { warnings }),
-    ...(best && { next: { read: readDoc(I, best) } }),
+    ...(best && { next: { read: readCall(I, best.file, best) } }),
     stats: {
       matches: hits.length,
       shown: rows.length,
@@ -670,7 +649,7 @@ function aboutFile(I: QueryIndex, id: string, line?: number): OpResult {
     m?.cycle != null ? `in cycle ${m.cycle}` : null,
     count(uses.rows.length, 'direct dependency', 'direct dependencies'),
     plural(usedBy.rows.length, 'direct dependent'),
-    `${plural(declared.length, 'declaration')}${called[0]?.calls ? `; most called ${called[0].s.name} (${plural(called[0].calls, 'site')})` : ''}`,
+    `${plural(declared.length, 'call-graph symbol')}${called[0]?.calls ? `; most called ${called[0].s.name} (${plural(called[0].calls, 'site')})` : ''}`,
   ].filter(Boolean);
   const docs = documentedBy(I, id);
   if (docs.length) parts.push(`${plural(docs.length, 'doc line')} document it`);
@@ -704,37 +683,69 @@ function aboutSymbol(I: QueryIndex, sym: string): OpResult {
   const into = callers(I, q);
   const out = callees(I, q);
   const file = fileOf(sym);
+  const docs = documentedBy(I, sym);
   const self: Row = {
     ...fileRow(I, file, { line: info?.line ?? undefined }),
     role: 'subject',
     symbol: sym,
     name: info?.name ?? sym.split('#').pop(),
     kind: info?.kind ?? 'symbol',
-    exported: (I.D.symbols ?? []).find(s => s.id === sym)?.exported ?? null,
+    exported: info?.exported ?? null,
   };
   return {
     symbol: sym,
     ...(into.warnings ? { warnings: into.warnings } : {}),
+    ...(into.isPartial === true && {
+      isPartial: true,
+      partialReasons: into.partialReasons,
+    }),
     next: {
       read: readCall(I, sym),
-      ...((into.next as NextCalls | undefined)?.confirm && {
-        confirm: (into.next as NextCalls).confirm,
-      }),
+      ...(into.next as NextCalls | undefined),
     },
     rows: [
       self,
       ...tag(into.rows, 'caller'),
       ...tag(out.rows, 'callee'),
-      ...documentedBy(I, sym),
+      ...docs,
     ],
     edges: [...into.edges, ...out.edges],
     nodes: [...new Set([file, ...into.nodes, ...out.nodes])],
     stats: {
       callers: into.stats,
       callees: out.stats,
-      ...(I.D.links && { documentedBy: documentedBy(I, sym).length }),
+      ...(I.D.links && { documentedBy: docs.length }),
     },
-    summary: `${sym}: ${info?.kind ?? 'symbol'} at ${file}${info?.line ? `:${info.line}` : ''}; ${into.summary}; ${out.summary}${documentedBy(I, sym).length ? `; ${plural(documentedBy(I, sym).length, 'doc line')} document it` : ''}`,
+    summary: `${into.summary.replace(/\.$/, '')}. ${sym}: ${info?.kind ?? 'symbol'} at ${file}${info?.line ? `:${info.line}` : ''}. ${out.summary}${docs.length ? `; ${plural(docs.length, 'doc line')} document it` : ''}`,
+  };
+}
+
+// Only exact ids from search may extend the call graph's symbol resolver.
+function declarationCard(I: QueryIndex, id: string): OpResult | undefined {
+  const file = fileOf(id);
+  if (!I.file.has(file) || I.symbols().byId.has(id)) return undefined;
+  const d = extraDeclaration(I.D, file, id);
+  if (!d) return undefined;
+  const subject = fileRow(I, file, {
+    symbol: id,
+    role: 'subject',
+    name: d.name.split('.').pop(),
+    kind: d.kind,
+    exported: !!d.exported,
+    line: d.line,
+  });
+  return {
+    symbol: id,
+    rows: [subject, ...documentedBy(I, id)],
+    nodes: [file],
+    edges: [],
+    next: { read: readCall(I, file, d) },
+    isPartial: true,
+    partialReasons: ['declarationOnly'],
+    warnings: [
+      'Only the declaration is indexed. Check references before inferring usage.',
+    ],
+    summary: `${id} (${d.kind}) · call evidence unavailable`,
   };
 }
 
@@ -743,7 +754,9 @@ export function about(I: QueryIndex, { args }: QueryArgs): OpResult {
   const target = args.join(' ').trim();
   if (!target) throw new QueryError('about needs a file or a symbol');
   if (target.includes('#') && !I.file.has(target))
-    return aboutSymbol(I, resolveSymbol(I, target));
+    return (
+      declarationCard(I, target) ?? aboutSymbol(I, resolveSymbol(I, target))
+    );
   let fileError: QueryError;
   try {
     const { id, line } = resolveLocation(I, target);

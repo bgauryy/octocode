@@ -145,7 +145,9 @@ async fn a_permanent_failure_offers_no_retry() {
     )
     .await
     .expect("row");
-    assert!(row_data(&outcome).pointer("/next/retry").is_none());
+    let data = row_data(&outcome);
+    assert_eq!(data["errorClass"], "correctInput", "{data}");
+    assert!(data.pointer("/next/retry").is_none(), "{data}");
     runtime.close().await;
 }
 

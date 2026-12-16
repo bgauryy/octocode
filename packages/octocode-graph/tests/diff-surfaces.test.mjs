@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -175,4 +175,84 @@ test('text diff replies disclose partial output and carry the executable continu
     assert.ok(output.includes(page.next.arguments.cursor), 'the exact issued cursor is reachable from the text reply');
     assert.ok(output.includes(f.before) && output.includes(f.after), 'the continuation pins both saved snapshot files');
   }
+});
+
+test('quick separates membership from declarations, pins ordered files and agrees across transports', async t => {
+  const f = fixture();
+  const ask = await mcp(t, f);
+  const args = {before:f.before,after:f.after,format:'json',view:'quick'};
+  const p=cli(f,[f.before,f.after,'--quick','--json']);
+  assert.equal(p.status,0,p.stderr);
+  const d=JSON.parse(p.stdout);
+  assert.deepEqual(JSON.parse((await ask(args)).result.content[0].text),d);
+  assert.ok(p.stdout.length<=2048);
+  assert.equal(d.structure.status,'changed');
+  assert.equal(d.structure.counts.calls,24);
+  assert.equal(d.structure.counts.callGraphMembership,1);
+  assert.equal(d.structure.counts.symbolEvidence,1);
+  assert.equal(d.structure.counts.declarations,null);
+  assert.equal(d.source.status,'unavailable');
+  const action=d.details.arguments;
+  const full=JSON.parse((await ask(action)).result.content[0].text);
+  assert.equal(full.summary.declarationsAdded,0);
+  assert.equal(full.summary.callGraphSymbolsAdded,1);
+  assert.doesNotMatch(JSON.stringify(full.review),/declaration added/);
+  assert.equal((await ask({...action,before:f.after,after:f.before})).result.isError,true);
+  writeFileSync(f.after,JSON.stringify(f.beforeData));
+  assert.equal((await ask(action)).result.isError,true);
+  const equal=JSON.parse((await ask(args)).result.content[0].text);
+  assert.equal(equal.structure.status,'unchanged');
+  assert.equal(equal.source.status,'unavailable');
+});
+
+test('quick excludes outside changes and rejects disjoint scopes even with identical files',()=>{
+  const f=fixture();
+  const side=(file,scopes,data)=>writeFileSync(file,JSON.stringify({...data,coverage:{scopes,isPartial:true}}));
+  side(f.before,['lib'],f.beforeData);
+  side(f.after,['lib','extra'],f.afterData);
+  const run=()=>cli(f,[f.before,f.after,'--quick','--json']);
+  const d=JSON.parse(run().stdout);
+  assert.deepEqual(d.scope.shared,['lib']);
+  assert.equal(d.structure.status,'partial');
+  assert.equal(d.structure.counts.files,0);
+  side(f.after,['other'],f.beforeData);
+  assert.match(run().stderr,/shared scope/);
+});
+
+test('profile view preserves workload and pins on every CLI and MCP page',async t=>{
+ const f=fixture(),ask=await mcp(t,f);
+ const stacks=[{parent:-1,frame:{name:'(root)',reason:'(root)'},self:0,samples:0},...f.beforeData.symbols.map(s=>({parent:0,frame:{file:s.file,name:s.name,symbol:s.id},self:1,samples:1}))];
+ const provider={format:'cpuprofile',sha256:'a'.repeat(64),unit:'us',sampled:25,mapped:25,workload:'tiny',timing:'timeDeltas',comparisonKey:'a',stacks};
+ for(const path of [f.before,f.after])writeFileSync(path,JSON.stringify({...f.beforeData,enrichment:{providers:[provider],relations:[]}}));
+ const args={...firstArgs(f,900),profiles:'cpu',workload:'tiny'};
+ const first=cli(f,[...cliArgs(args),'--profiles','cpu','--workload','tiny']);
+ assert.equal(first.status,0,first.stderr);
+ let page=JSON.parse((await ask(args)).result.content[0].text);
+ assert.deepEqual(page,JSON.parse(first.stdout));
+ assert.equal(page.next.arguments.workload,'tiny');
+ assert.equal((await ask({...page.next.arguments,workload:'wrong'})).result.isError,true);
+ const paths=[];
+ while(true){
+  paths.push(...page.paths);
+  if(!page.next)break;
+  page=JSON.parse((await ask(page.next.arguments)).result.content[0].text);
+ }
+ assert.equal(paths.length,25);
+ assert.equal(new Set(paths.map(p=>p.before.frames.at(-1).symbol)).size,25);
+});
+
+test('equal quick reviews survive corrupt derived records without trusting stale bytes',()=>{
+ const f=fixture();
+ const run=()=>JSON.parse(cli(f,[f.before,f.before,'--quick','--json']).stdout);
+ const first=run();
+ const dir=join(f.env.OCTOCODE_HOME,'graph-cache','derived','equal-review-v1');
+ const file=readdirSync(dir,{recursive:true}).find(s=>s.endsWith('.gz'));
+ assert.ok(file);
+ writeFileSync(join(dir,file),'corrupt');
+ assert.deepEqual(run(),first);
+ writeFileSync(f.before,JSON.stringify({files:[],section:f.base}));
+ const changed=run();
+ assert.notEqual(changed.details.arguments.pair,first.details.arguments.pair);
+ assert.equal(changed.structure.status,'partial');
+ assert.equal(changed.structure.counts.calls,null);
 });

@@ -1,6 +1,6 @@
 use octocode_contract_types::ErrorCode;
-use octocode_github::{CredentialSource, ResolvedCredential};
 use octocode_io::cancellation::Cancellation;
+use octocode_io::credentials::{CredentialSource, ResolvedCredential};
 use secrecy::SecretString;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -88,6 +88,8 @@ pub enum ExecutionError {
     ContinuationLifetime,
     WorkerFailed,
 }
+
+const _: () = assert!(std::mem::size_of::<ExecutionError>() <= 4);
 
 impl ExecutionError {
     /// The declared `errorCodes` entry this failure reports.

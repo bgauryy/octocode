@@ -61,9 +61,6 @@ pub(super) fn ranged() -> LocalFetchQuery {
     ))
 }
 
-/// A source whose `password:` line redacts only in a configuration file: in
-/// Rust it is a struct field set from an identifier (code, shown); as YAML it
-/// is a secret value (hidden).
 /// A source with a token, hidden at every path, and a name that reads.
 fn config(seed: &str) -> String {
     format!(
@@ -72,22 +69,28 @@ fn config(seed: &str) -> String {
     )
 }
 
-/// A key path redacts what a code path shows, whichever scanned first.
+/// A config password redacts what code reads as an identifier, whichever scanned first.
 #[test]
-fn a_key_path_does_not_share_a_code_paths_scan() {
+fn a_config_path_does_not_share_a_code_paths_scan() {
     let body = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo";
-    for (first, second) in [("a.rs", "a.pem"), ("a.pem", "a.rs")] {
-        let source = format!("{first}\n{body}0\n{body}1\n");
+    for (first, second) in [("a.rs", "a.yaml"), ("a.yaml", "a.rs")] {
+        let source = format!("{first}\npassword: hunter2x\n{body}0\n");
         let facts = SourceFacts::default();
         let at = |path: &str| read(&ranged(), &source, path, &facts, &ContentSecurity::new());
         at(first);
         at(second);
         let code = at("a.rs");
-        let key = at("a.pem");
-        assert!(code["content"].as_str().unwrap().contains(body));
-        assert!(!key["content"].as_str().unwrap().contains(body), "{key}");
+        let config = at("a.yaml");
+        assert!(code["content"].as_str().unwrap().contains("hunter2x"));
+        assert!(
+            !config["content"].as_str().unwrap().contains("hunter2x"),
+            "{config}"
+        );
+        for row in [&code, &config] {
+            assert!(row["content"].as_str().unwrap().contains(body), "{row}");
+        }
         assert_eq!(at("a.rs"), code);
-        assert_eq!(at("a.pem"), key);
+        assert_eq!(at("a.yaml"), config);
     }
 }
 

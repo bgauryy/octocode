@@ -2,10 +2,13 @@
 //! or metadata. Walk-only by construction — this module never loads a grammar.
 mod cut;
 mod files;
+mod fit;
+mod folder_counts;
+mod joined;
 mod listing;
 mod memo;
 mod probe;
-pub mod selected;
+pub mod publish;
 use cut::Move;
 use listing::Listing;
 use octocode_contract_types::{
@@ -13,7 +16,6 @@ use octocode_contract_types::{
     StructureSearchView,
 };
 use octocode_runtime_base::response::result::Continuation;
-pub use selected::Output;
 mod resume;
 mod rows;
 mod standing;
@@ -47,6 +49,7 @@ const WALK_BUDGET: std::time::Duration = octocode_engine::scan_budget::SCAN_TIME
 
 use octocode_runtime_base::response::result::ToolError;
 use octocode_tools_shared::display_name;
+use octocode_tools_shared::structure_rows::ListingRow;
 use serde_json::{Value, json};
 
 /// The policy error for `requested`; a missing path also leads to a tree of
@@ -60,7 +63,7 @@ fn validated_root(
 ) -> Result<octocode_runtime_base::policy::path::ValidatedPath, ToolError> {
     cancel.check().map_err(ToolError::cancelled)?;
     paths.validate(requested).map_err(|error| {
-        octocode_tools_shared::gh_git::sparse_miss::outside_checkout(
+        octocode_tools_shared::clone_scope::sparse_miss::outside_checkout(
             ToolError::root_policy(error, requested, paths),
             requested,
             paths,
@@ -80,7 +83,7 @@ fn file_root(
         .unwrap_or_else(|| file.to_string_lossy().into_owned());
     let mut out = ToolError::new(
         ErrorCode::NotADirectory,
-        format!("{name} is a file, not a directory; read it with localFetch or list its parent."),
+        format!("{name} is a file. List its parent directory with tree."),
     );
     if let Some(read) = octocode_tools_shared::source_view::local_fetch_query::open_lead(&name) {
         let lead = Continuation::related_query(read).build();
@@ -161,8 +164,8 @@ fn narrow_scope(query: &impl Listing) -> Option<Value> {
             limit: None,
             max_depth: std::num::NonZeroU64::MIN,
             operation: StructureSearchQueryTreeOperation::Tree,
-            page: std::num::NonZeroU64::MIN,
             path,
+            row_offset: None,
             scan_offset: None,
             snapshot: None,
             view: StructureSearchView::Details,
@@ -223,21 +226,41 @@ pub(super) fn listing_prefix(
         .unwrap_or_else(|| dir.to_string_lossy().into_owned())
 }
 
-/// The walk for this page: a continuation reuses the walk its first page
-/// stored when the listed entries are unchanged; otherwise walk now.
+/// Where a page's walk came from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Source {
+    /// Walked now.
+    Fresh,
+    /// A continuation's stored walk.
+    Snapshot,
+    /// A repeat of the first page's query, its stored walk still proven.
+    Query,
+}
+
+/// The walk for this page: a continuation (`rowOffset` > 0) reuses the walk
+/// its window's first page stored, and a repeat of a first page reuses the
+/// walk of the same query (`query`), each when the listed entries are
+/// unchanged; otherwise walk now.
 fn walked(
-    page: usize,
-    snapshot: Option<&str>,
+    row_offset: usize,
+    (snapshot, query): (Option<&str>, Option<&str>),
     policy: &str,
     walk: impl FnOnce() -> Result<Walked, ToolError>,
-) -> Result<(std::sync::Arc<Walked>, bool), ToolError> {
-    if page > 1
+) -> Result<(std::sync::Arc<Walked>, Source), ToolError> {
+    if row_offset > 0
         && let Some(snapshot) = snapshot
         && let Some(stored) = memo::get(snapshot, policy)
     {
-        return Ok((stored, true));
+        return Ok((stored, Source::Snapshot));
     }
-    walk().map(|walk| (std::sync::Arc::new(walk), false))
+    if row_offset == 0
+        && snapshot.is_none()
+        && let Some(query) = query
+        && let Some(stored) = memo::get_query(query, policy)
+    {
+        return Ok((stored, Source::Query));
+    }
+    walk().map(|walk| (std::sync::Arc::new(walk), Source::Fresh))
 }
 
 /// A walk-order walk cut by time lists at most `window_end` rows (the
@@ -274,41 +297,75 @@ fn end_window(
 /// Execute one typed row. The runtime parses the validated row with its
 /// shared `parse_query`, so a shape mismatch has one code across tools.
 pub fn execute_structure(
-    query: &StructureSearchQuery,
+    query: &ListingRow,
     paths: &octocode_runtime_base::policy::path::PathPolicy,
     security: &octocode_runtime_base::security::ContentSecurity,
     cancellation: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
     response_window: Option<usize>,
 ) -> Result<Value, ToolError> {
-    execute_structure_within(
+    execute_structure_with_index(query, paths, security, cancellation, response_window, None)
+}
+
+pub fn execute_structure_with_index(
+    query: &ListingRow,
+    paths: &octocode_runtime_base::policy::path::PathPolicy,
+    security: &octocode_runtime_base::security::ContentSecurity,
+    cancellation: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
+    response_window: Option<usize>,
+    index_store: Option<&dyn octocode_engine::search::trigram_index::IndexPersistence>,
+) -> Result<Value, ToolError> {
+    execute_structure_within_index(
         query,
         paths,
         security,
         cancellation,
         response_window,
         WALK_BUDGET,
+        index_store,
     )
 }
 
 /// [`execute_structure`] with the listing walk's time budget named.
+#[cfg(test)]
 fn execute_structure_within(
-    query: &StructureSearchQuery,
+    query: &ListingRow,
     paths: &octocode_runtime_base::policy::path::PathPolicy,
     security: &octocode_runtime_base::security::ContentSecurity,
     cancellation: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
     response_window: Option<usize>,
     budget: std::time::Duration,
 ) -> Result<Value, ToolError> {
+    execute_structure_within_index(
+        query,
+        paths,
+        security,
+        cancellation,
+        response_window,
+        budget,
+        None,
+    )
+}
+
+fn execute_structure_within_index(
+    query: &ListingRow,
+    paths: &octocode_runtime_base::policy::path::PathPolicy,
+    security: &octocode_runtime_base::security::ContentSecurity,
+    cancellation: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
+    response_window: Option<usize>,
+    budget: std::time::Duration,
+    index_store: Option<&dyn octocode_engine::search::trigram_index::IndexPersistence>,
+) -> Result<Value, ToolError> {
     match query {
-        StructureSearchQuery::Tree(query) => listing::execute_listing(
+        ListingRow::Tree(query) => listing::execute_listing(
             query,
             paths,
             security,
             cancellation,
             response_window,
             budget,
+            index_store,
         ),
-        StructureSearchQuery::Files(query) => {
+        ListingRow::Files(query) => {
             // A duration back from now resolves once, here: every walk,
             // page cursor and lead of the query applies the same bounds.
             let (query, window) =
@@ -320,6 +377,7 @@ fn execute_structure_within(
                 cancellation,
                 response_window,
                 budget,
+                index_store,
             )
             .map(|mut data| {
                 if let (Some(window), Some(data)) = (window, data.as_object_mut()) {

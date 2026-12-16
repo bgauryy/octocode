@@ -6,11 +6,11 @@ use serde_json::json;
 /// `row` answered as the build `build` would.
 fn answer(build: &str, row: &Value, root: &std::path::Path) -> Result<Value, ToolError> {
     let (paths, _) = simple_policy(root);
-    let query: crate::ast_search::AstSearchQuery =
+    let query: crate::ast_search::CodeShape =
         serde_json::from_value(row.clone()).expect("canonical match row");
     let q = match &query {
-        crate::ast_search::AstSearchQuery::Match0(query) => MatchQuery::Content(query),
-        crate::ast_search::AstSearchQuery::MatchView(query) => MatchQuery::Summary(query),
+        crate::ast_search::CodeShape::Match(query) => MatchQuery::Content(query),
+        crate::ast_search::CodeShape::MatchPaths(query) => MatchQuery::Summary(query),
         other => panic!("not a match row: {other:?}"),
     };
     run_match_under(
@@ -61,9 +61,12 @@ fn a_page_cursor_of_another_build_is_stale_with_a_restart_lead() {
     assert_ne!(served["errorCode"], "staleSnapshot", "{served}");
     let refused = answer("build-b", &page_two, &root.0).expect("a refusal is an answer");
     assert_eq!(refused["errorCode"], "staleSnapshot", "{refused}");
-    let restart =
-        octocode_runtime_base::test_support::checks::related_call(&refused, "astSearch", |_| true);
-    assert_eq!(restart["tool"], "astSearch", "{refused}");
+    let restart = octocode_runtime_base::test_support::checks::related_call(
+        &refused,
+        "structureSearch",
+        |_| true,
+    );
+    assert_eq!(restart["tool"], "structureSearch", "{refused}");
     let restarted = answer("build-b", &restart["input"]["queries"][0], &root.0).expect("restart");
     assert!(restarted.get("errorCode").is_none(), "{restarted}");
 }

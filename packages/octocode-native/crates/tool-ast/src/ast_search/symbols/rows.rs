@@ -1,10 +1,10 @@
 use super::super::RowPaths;
 use octocode_engine::graph::{GraphFactDeclaration, GraphParseAssessment};
 use octocode_runtime_base::response::symbol_outline::{
-    DECLARATION_INDEX, PARENT_INDEX, declaration_rows,
+    BASES, DECLARATION_INDEX, PARENT_INDEX, declaration_rows,
 };
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 #[cfg(test)]
 mod tests;
@@ -59,7 +59,7 @@ pub(super) fn row_sizes(
                 .into_iter()
                 .map(|mut row| {
                     octocode_runtime_base::response::hoist::apply_at(
-                        octocode_runtime_base::id::ToolId::AstSearch,
+                        octocode_runtime_base::id::ToolId::StructureSearch,
                         at,
                         &mut row,
                     );
@@ -132,36 +132,36 @@ pub(super) fn error_text(source: &str, spans: &[[u32; 2]]) -> String {
 /// A declaration's shown name: a Rust trait impl reads `Trait for Type` (as
 /// rust-analyzer and the source spell it), so the type's impl blocks are
 /// told apart; every other declaration keeps its name.
-fn display_name<'a>(
-    d: &'a GraphFactDeclaration,
-    implements: &HashMap<&str, &str>,
-) -> std::borrow::Cow<'a, str> {
-    match implemented(d, implements) {
+fn display_name<'a>(d: &'a GraphFactDeclaration, bases: &Bases<'_>) -> std::borrow::Cow<'a, str> {
+    match implemented(d, bases) {
         Some(implemented) => format!("{implemented} for {}", d.name).into(),
         None => d.name.as_str().into(),
     }
 }
 
-/// The trait a Rust `impl` declaration implements, from the extractor's
-/// syntactic heritage edges ([`implemented_traits`]).
-fn implemented<'a>(
-    d: &GraphFactDeclaration,
-    implements: &HashMap<&str, &'a str>,
-) -> Option<&'a str> {
-    (d.kind == "impl")
-        .then(|| implements.get(d.id.as_str()).copied())
-        .flatten()
+/// The trait a Rust `impl` declaration implements.
+fn implemented<'a>(d: &GraphFactDeclaration, bases: &Bases<'a>) -> Option<&'a str> {
+    let (_, to) = (d.kind == "impl")
+        .then(|| bases.get(d.id.as_str()))
+        .flatten()?
+        .iter()
+        .find(|(relation, _)| *relation == "implements")?;
+    Some(to)
 }
 
-/// The trait each `impl` declaration implements, by declaration id, for
-/// [`display_name`].
-pub(super) fn implemented_traits<'a>(
+/// The types each declaration's header names, by declaration id, as
+/// `(relation, type)` in source order ([`BASES`] holds the relations).
+pub(super) type Bases<'a> = HashMap<&'a str, Vec<(&'a str, &'a str)>, foldhash::fast::FixedState>;
+
+/// [`Bases`] from the extractor's syntactic `(from, relation, to)` edges.
+pub(super) fn base_types<'a>(
     edges: impl Iterator<Item = (&'a str, &'a str, &'a str)>,
-) -> HashMap<&'a str, &'a str> {
-    edges
-        .filter(|(_, relation, _)| *relation == "implements")
-        .map(|(from, _, to)| (from, to))
-        .collect()
+) -> Bases<'a> {
+    let mut bases = Bases::default();
+    for (from, relation, to) in edges.filter(|(_, relation, _)| BASES.contains(relation)) {
+        bases.entry(from).or_default().push((relation, to));
+    }
+    bases
 }
 
 /// Projects engine declaration facts (one file) onto compact response rows.
@@ -177,23 +177,21 @@ pub(super) fn implemented_traits<'a>(
 /// filter drops the parent row; `parentLine` is added only when another
 /// declaration in the file has the same name. Private row identities distinguish
 /// parents sharing both name and line. `exported` appears only when the engine tags the declaration exported (a member is exported only when its owning type is), with
-/// `exportedAs` listing public names that differ from `name`. Rows are
-/// returned in input order, one per engine declaration, each with the
-/// 1-based column its name starts at on its `line`, in the engine's unit:
-/// the place its name is cut from the judged source at
-/// ([`super::super::judged_rows::NamePlaces`]), which no row states unless
-/// it is the `character` above.
+/// `exportedAs` listing public names that differ from `name`. `modifiers`
+/// and the [`BASES`] lists appear when the header writes any (an `impl`'s
+/// trait is in its name already). Rows are
+/// returned in input order, one per engine declaration.
 ///
 /// Per-declaration provenance (`occurrenceId`, `sourceRange`,
 /// `selectionByteRange`, and a clean `parseAssessment`) is added only when
 /// `provenance` asks for it.
 pub(super) fn compact_declarations(
     raw: &[&GraphFactDeclaration],
-    implements: &HashMap<&str, &str>,
+    bases: &Bases<'_>,
     provenance: bool,
-) -> (Vec<Value>, Vec<u32>) {
+) -> Vec<Value> {
     let names: Vec<std::borrow::Cow<'_, str>> =
-        raw.iter().map(|d| display_name(d, implements)).collect();
+        raw.iter().map(|d| display_name(d, bases)).collect();
     let anchors: Vec<(&str, u32, u32)> = raw
         .iter()
         .zip(&names)
@@ -202,9 +200,10 @@ pub(super) fn compact_declarations(
             (name.as_ref(), start.line + 1, start.character)
         })
         .collect();
-    let mut per_name = HashMap::<&str, usize>::new();
-    let mut per_anchor = HashMap::<(&str, u32), usize>::new();
-    let mut per_name_line = HashMap::<(&str, u32, &str), usize>::new();
+    let mut per_name = HashMap::<&str, usize, foldhash::fast::FixedState>::default();
+    let mut per_anchor = HashMap::<(&str, u32), usize, foldhash::fast::FixedState>::default();
+    let mut per_name_line =
+        HashMap::<(&str, u32, &str), usize, foldhash::fast::FixedState>::default();
     for (d, (name, line, _)) in raw.iter().zip(&anchors) {
         *per_name.entry(name).or_default() += 1;
         *per_anchor.entry((name, *line)).or_default() += 1;
@@ -212,7 +211,7 @@ pub(super) fn compact_declarations(
             .entry((name, *line, d.kind.as_str()))
             .or_default() += 1;
     }
-    let by_engine_id: HashMap<&str, usize> = raw
+    let by_engine_id: HashMap<&str, usize, foldhash::fast::FixedState> = raw
         .iter()
         .enumerate()
         .map(|(index, d)| (d.id.as_str(), index))
@@ -225,7 +224,7 @@ pub(super) fn compact_declarations(
     };
     // Names and lines cannot distinguish a class from its same-line constructor,
     // or two same-named impl blocks. Keep the exact parent only where necessary.
-    let ambiguous_parents: HashSet<usize> = raw
+    let ambiguous_parents: rustc_hash::FxHashSet<usize> = raw
         .iter()
         .filter_map(|d| parent_of(d))
         .filter(|&index| {
@@ -258,8 +257,26 @@ pub(super) fn compact_declarations(
             if let Some(identity) = &d.test_identity {
                 row["testIdentity"] = json!(identity);
             }
-            if implemented(d, implements).is_some() {
+            if implemented(d, bases).is_some() {
                 row["typeName"] = json!(d.name);
+            } else if let Some(named) = bases.get(d.id.as_str()) {
+                for relation in BASES {
+                    let types = named
+                        .iter()
+                        .filter(|(stated, _)| *stated == relation)
+                        .map(|(_, to)| *to)
+                        .collect::<Vec<_>>();
+                    if !types.is_empty() {
+                        row[relation] = json!(types);
+                    }
+                }
+            }
+            if !d.modifiers.is_empty() {
+                row["modifiers"] = d
+                    .modifiers
+                    .iter()
+                    .map(|modifier| modifier.as_str())
+                    .collect();
             }
             if per_name_line.get(&(name, line, kind)).copied().unwrap_or(0) > 1 {
                 // 1-based, like every column.
@@ -298,7 +315,7 @@ pub(super) fn compact_declarations(
                     row[PARENT_INDEX] = json!(index);
                 }
             }
-            (row, character + 1)
+            row
         })
-        .unzip()
+        .collect()
 }

@@ -1,5 +1,6 @@
 // The one CDP safety policy: every raw method an agent sends is classified here and nowhere else.
 // Unlisted methods are free; the installed Chrome's schema (cdp-schema.mts) decides whether they exist.
+import { originViolation } from './session-meta.mjs';
 
 export type CdpPolicy = 'free' | 'needsAck';
 export type PolicyEntry = {
@@ -440,6 +441,24 @@ export const CDP_POLICY_TABLE: readonly PolicyEntry[] = [
     'FileSystem.getDirectory',
     'reads a directory handle of the file system'
   ),
+  needsAck(
+    'DOM.setFileInputFiles',
+    'attaches local host files to page file inputs'
+  ),
+  needsAck(
+    'Network.getRequestPostData',
+    'reads request POST bodies which may contain credentials'
+  ),
+  needsAck(
+    'Network.continueInterceptedRequest',
+    'modifies or redirects live network requests'
+  ),
+  needsAck(
+    'Network.getResponseBodyForInterception',
+    'reads intercepted network response bodies'
+  ),
+  needsAck('Fetch.enable', 'intercepts browser network traffic'),
+  needsAck('Runtime.addBinding', 'exposes host bindings into page JS context'),
 ];
 
 /**
@@ -472,7 +491,6 @@ export const CONNECTION_OVERRIDE_METHODS: readonly string[] = [
   'Emulation.setPageScaleFactor',
   'Emulation.setScriptExecutionDisabled',
   'Emulation.setTouchEmulationEnabled',
-  'Emulation.setVirtualTimePolicy',
   'Emulation.setLocaleOverride',
   'Emulation.setTimezoneOverride',
   'Emulation.setVisibleSize',
@@ -496,6 +514,21 @@ export const CONNECTION_OVERRIDE_METHODS: readonly string[] = [
   'Browser.grantPermissions',
   'Browser.setPermission',
 ];
+
+/** Methods whose effect stays on the tab after the connection closes and cannot be undone over CDP. */
+export const TAB_LASTING_METHODS: readonly string[] = [
+  'Emulation.setVirtualTimePolicy',
+];
+
+/** The reply warning for a run that called a tab-lasting method; undefined otherwise. */
+export const tabLastingNote = (methods: (string | undefined)[]) => {
+  const method = methods.find(
+    name => name && TAB_LASTING_METHODS.includes(name)
+  );
+  return method
+    ? `[NOTE] ${method} keeps this tab on virtual time until the tab closes (Chrome cannot return it to real time); unless the connection had closeTab: true, use another tab for later timer-dependent work`
+    : undefined;
+};
 
 /** The reply warning for a run whose last step is a connection-bound override; undefined otherwise. */
 export const connectionOverrideNote = (method: string | undefined) =>
@@ -619,6 +652,10 @@ const SCRIPT_HARD_STOP: ReadonlyMap<string, string> = new Map([
     'Target.sendMessageToTarget',
     'It wraps a raw method; a script cannot acknowledge the wrapped call. Send the method itself.',
   ],
+  [
+    'WebMCP.invokeTool',
+    'Use the webmcp check or run {op:"webmcp"} instead of invoking page tools from a script.',
+  ],
 ]);
 
 /** The refusal of a script's `cdp.send`; undefined when the method may be sent from a script. */
@@ -669,16 +706,28 @@ export function wrappedCallRefusal(
   method: string,
   params: unknown,
   acknowledge: boolean | undefined,
-  twins?: TwinEntries
+  twins?: TwinEntries,
+  allowOrigins?: readonly string[]
 ): string | undefined {
   if (method !== 'Target.sendMessageToTarget') return undefined;
   const inner = parseWrappedCall(params);
   if (!inner.ok)
     return `[POLICY] Target.sendMessageToTarget wraps a raw call and the wrapped call must be inspectable: ${inner.reason}`;
   return (
-    wrappedCallRefusal(inner.method, inner.params, acknowledge, twins) ??
+    wrappedCallRefusal(
+      inner.method,
+      inner.params,
+      acknowledge,
+      twins,
+      allowOrigins
+    ) ??
     policyRefusal(inner.method, acknowledge, twins) ??
-    navigationParamRefusal(inner.method, inner.params, acknowledge)
+    navigationParamRefusal(
+      inner.method,
+      inner.params,
+      acknowledge,
+      allowOrigins
+    )
   );
 }
 
@@ -738,11 +787,28 @@ export function urlSchemeRefusal(
   return `[POLICY] ${where}: ${scheme}: URLs are refused because they ${entry.reason}; ${way}`;
 }
 
-/** The refusal for a navigation method whose `url` param uses a refused scheme; undefined otherwise. */
+/** Validates dynamically resolved `$step` / runtime navigation URLs against scheme policy and `allowOrigins`. */
+export function dynamicNavigationUrlRefusal(
+  url: string,
+  where: string,
+  acknowledge: boolean | null | undefined,
+  allowOrigins?: readonly string[]
+): string | undefined {
+  const schemeErr = urlSchemeRefusal(url, where, acknowledge);
+  if (schemeErr) return schemeErr;
+  if (allowOrigins) {
+    const originErr = originViolation(url, allowOrigins);
+    if (originErr) return `[POLICY] ${where}: ${originErr}`;
+  }
+  return undefined;
+}
+
+/** The refusal for a navigation method whose `url` param uses a refused scheme or disallowed origin; undefined otherwise. */
 export function navigationParamRefusal(
   method: string,
   params: unknown,
-  acknowledge: boolean | undefined
+  acknowledge: boolean | undefined,
+  allowOrigins?: readonly string[]
 ): string | undefined {
   if (!NAVIGATION_METHODS.includes(method)) return undefined;
   const url =
@@ -750,6 +816,11 @@ export function navigationParamRefusal(
       ? (params as Record<string, unknown>).url
       : undefined;
   return typeof url === 'string'
-    ? urlSchemeRefusal(url, method, acknowledge === true)
+    ? dynamicNavigationUrlRefusal(
+        url,
+        method,
+        acknowledge === true,
+        allowOrigins
+      )
     : undefined;
 }

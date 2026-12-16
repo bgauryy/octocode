@@ -79,7 +79,7 @@ impl Linker<'_> {
         } else {
             vec![(owner, strong, false)]
         };
-        let mut seen = HashMap::<u32, Confidence>::new();
+        let mut seen = HashMap::<u32, Confidence>::default();
         let mut found = BTreeMap::<u32, Confidence>::new();
         let mut inherited = false;
         let mut uncertain = skip_owner && self.bases.unresolved.contains(&owner);

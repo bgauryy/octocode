@@ -103,42 +103,39 @@ async fn a_walk_discloses_a_changed_match_count_without_a_repeat() {
     assert!(warnings.contains("re-walk"), "{second}");
 }
 
-/// Each extension's search holds `total` files of its own, `per` to each
+/// Each term's search holds `total` files of its own, `per` to each
 /// of its pages, answered at any `page`/`per_page` as GitHub does.
-async fn mount_extension_pages(server: &MockServer, extension: &str, total: usize, per: usize) {
+async fn mount_term_pages(server: &MockServer, term: &str, total: usize, per: usize) {
     let items = (0..total)
         .map(|index| {
             let (page, file) = (index / per + 1, index % per);
-            let name = format!("{extension}_p{page}_{file}.{extension}");
+            let name = format!("{term}_p{page}_{file}.{term}");
             json!({"name":name,"path":name,"sha":"1","html_url":"https://x",
              "repository":{"full_name":"a/b","html_url":"https://x","url":"https://x"}})
         })
         .collect::<Vec<_>>();
     Mock::given(method("GET"))
         .and(path("/api/v3/search/code"))
-        .and(wiremock::matchers::query_param_contains(
-            "q",
-            format!("extension:{extension}"),
-        ))
+        .and(wiremock::matchers::query_param_contains("q", term))
         .respond_with(octocode_test_support::mock_http::SearchIndex(items))
         .mount(server)
         .await;
 }
 
-/// A `nextPage` walk over k extensions carries each search's match count in
+/// A `nextPage` walk over k terms carries each search's match count in
 /// its continuation: every page costs k code searches (never k more to
 /// re-read page 1 of each), and the walk reaches every hit exactly once.
 #[tokio::test]
-async fn a_multi_extension_walk_costs_one_search_per_extension_each_page() {
+async fn a_merged_walk_costs_one_search_per_term_each_page() {
     let server = MockServer::builder().start().await;
-    let extensions = ["ts", "js", "py"];
-    for extension in extensions {
-        mount_extension_pages(&server, extension, 6, 2).await;
+    let terms = ["tsNeedle", "jsNeedle", "pyNeedle"];
+    for term in terms {
+        mount_term_pages(&server, term, 6, 2).await;
     }
     let provider = one_shot_provider(&server);
     let mut query: GhSearchCodeQuery = serde_json::from_value(json!({
         "owner":"a","repo":"b","keywords":["needle"],"matchIn":["path"],
-        "extensions":extensions,"limit":6
+        "matchString":terms,"limit":6
     }))
     .expect("query");
     let mut listed = Vec::new();
@@ -158,8 +155,8 @@ async fn a_multi_extension_walk_costs_one_search_per_extension_each_page() {
         let requests = server.received_requests().await.unwrap_or_default().len();
         assert_eq!(
             requests - counted,
-            extensions.len(),
-            "page {pages} reads each extension's search once"
+            terms.len(),
+            "page {pages} reads each term's search once"
         );
         counted = requests;
         listed.extend(paths_of(&out));
@@ -176,23 +173,23 @@ async fn a_multi_extension_walk_costs_one_search_per_extension_each_page() {
     assert_eq!(listed.len(), 18, "every hit once: {listed:?}");
 }
 
-/// Every response of a multi-`extensions` walk holds at most `limit` files,
-/// whatever `limit` and the number of extensions are, and the walk's
+/// Every response of a multi-`matchString` walk holds at most `limit` files,
+/// whatever `limit` and the number of terms are, and the walk's
 /// continuations reach every hit exactly once: a page whose merged searches
 /// list more than `limit` files shows the rest as the next part of the page.
 #[tokio::test]
-async fn a_multi_extension_response_holds_at_most_limit_files() {
-    let extensions = ["ts", "js", "py"];
+async fn a_merged_response_holds_at_most_limit_files() {
+    let terms = ["tsNeedle", "jsNeedle", "pyNeedle"];
     let each = 6;
-    for limit in 1..=extensions.len() * 2 + 1 {
+    for limit in 1..=terms.len() * 2 + 1 {
         let server = MockServer::builder().start().await;
-        for extension in extensions {
-            mount_extension_pages(&server, extension, each, 1).await;
+        for term in terms {
+            mount_term_pages(&server, term, each, 1).await;
         }
         let provider = one_shot_provider(&server);
         let mut query: GhSearchCodeQuery = serde_json::from_value(json!({
             "owner":"a","repo":"b","keywords":["needle"],"matchIn":["path"],
-            "extensions":extensions,"limit":limit
+            "matchString":terms,"limit":limit
         }))
         .expect("query");
         let mut listed = Vec::new();
@@ -225,14 +222,14 @@ async fn a_multi_extension_response_holds_at_most_limit_files() {
             );
             assert_eq!(pagination["length"], paths.len(), "limit {limit}");
             listed.extend(paths);
-            assert!(listed.len() <= extensions.len() * each, "{listed:?}");
+            assert!(listed.len() <= terms.len() * each, "{listed:?}");
             assert_eq!(
                 pagination["hasMore"], continues,
                 "limit {limit}: {pagination}"
             );
             assert_eq!(
                 pagination["hasMore"],
-                listed.len() < extensions.len() * each,
+                listed.len() < terms.len() * each,
                 "limit {limit} after {} files: {pagination}",
                 listed.len()
             );
@@ -246,31 +243,28 @@ async fn a_multi_extension_response_holds_at_most_limit_files() {
         let mut unique = listed.clone();
         unique.sort_unstable();
         unique.dedup();
-        assert_eq!(unique.len(), extensions.len() * each, "limit {limit}");
+        assert_eq!(unique.len(), terms.len() * each, "limit {limit}");
         assert_eq!(listed.len(), unique.len(), "limit {limit}: every hit once");
     }
 }
 
-/// The same bound on a page that reads its hit lines: more extensions than
+/// The same bound on a page that reads its hit lines: more terms than
 /// `limit` list one file each, the response shows `limit` of them with
 /// their lines, and the page's continuation shows the rest.
 #[tokio::test]
-async fn a_multi_extension_line_page_holds_at_most_limit_files() {
+async fn a_merged_line_page_holds_at_most_limit_files() {
     let server = MockServer::builder().start().await;
-    let extensions = ["ts", "js", "py"];
+    let terms = ["tsNeedle", "jsNeedle", "pyNeedle"];
     Mock::given(method("GET"))
         .and(path("/api/v3/repos/a/b/commits/HEAD"))
         .respond_with(ResponseTemplate::new(200).set_body_string(SHA))
         .mount(&server)
         .await;
-    for extension in extensions {
-        let name = format!("only.{extension}");
+    for term in terms {
+        let name = format!("only.{term}");
         Mock::given(method("GET"))
             .and(path("/api/v3/search/code"))
-            .and(wiremock::matchers::query_param_contains(
-                "q",
-                format!("extension:{extension}"),
-            ))
+            .and(wiremock::matchers::query_param_contains("q", term))
             .respond_with(octocode_test_support::mock_http::SearchIndex(vec![json!({
                 "name":name,"path":name,"sha":"1","html_url":"https://x",
                 "repository":{"full_name":"a/b","html_url":"https://x","url":"https://x"}
@@ -281,15 +275,15 @@ async fn a_multi_extension_line_page_holds_at_most_limit_files() {
         Mock::given(method("GET"))
             .and(path(format!("/api/v3/repos/a/b/contents/{name}")))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "type":"file","encoding":"base64","content":STANDARD.encode(format!("let {extension} = needle();\n"))
+                "type":"file","encoding":"base64","content":STANDARD.encode(format!("let {term} = needle();\n"))
             })))
             .mount(&server)
             .await;
     }
     let provider = one_shot_provider(&server);
-    let limit = extensions.len() - 1;
+    let limit = terms.len() - 1;
     let mut query: GhSearchCodeQuery = serde_json::from_value(json!({
-        "owner":"a","repo":"b","keywords":["needle"],"extensions":extensions,"limit":limit
+        "owner":"a","repo":"b","keywords":["needle"],"matchString":terms,"limit":limit
     }))
     .expect("query");
     let mut listed = Vec::new();
@@ -312,12 +306,12 @@ async fn a_multi_extension_line_page_holds_at_most_limit_files() {
             );
         }
         listed.extend(paths_of(&out));
-        assert!(listed.len() <= extensions.len(), "{listed:?}");
+        assert!(listed.len() <= terms.len(), "{listed:?}");
         if out.data["next"].get("nextPage").is_none() {
             break;
         }
         query = next_page(&out);
     }
     listed.sort_unstable();
-    assert_eq!(listed, ["only.js", "only.py", "only.ts"]);
+    assert_eq!(listed, ["only.jsNeedle", "only.pyNeedle", "only.tsNeedle"]);
 }

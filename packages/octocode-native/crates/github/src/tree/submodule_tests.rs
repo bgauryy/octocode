@@ -41,3 +41,44 @@ fn a_file_entry_without_an_object_url_is_a_submodule() {
     ));
     assert!(linked.is_submodule());
 }
+
+#[test]
+fn contents_reads_typed_entries_and_checks_the_entire_response() {
+    use super::parse_contents_listing;
+    let one = parse_contents_listing(
+        br#"  {"name":"a","path":"a","type":"file","content":"ignored","_links":{"git":"unused"}}"#,
+    )
+    .expect("file");
+    assert_eq!(one.raw_entry_count, 1);
+    assert_eq!(one.entries[0].name, "a");
+    let group = parse_contents_listing(
+        br#"
+        [{"name":"a","path":"a","type":"dir","sha":"tree"},
+         {"name":"b","path":"b","type":"file","size":0,"git_url":null}]"#,
+    )
+    .expect("folder");
+    assert_eq!(group.raw_entry_count, 2);
+    assert_eq!(group.entries[0].sha.as_deref(), Some("tree"));
+    assert!(group.entries[1].is_submodule());
+    assert_eq!(
+        parse_contents_listing(b"[]")
+            .expect("empty")
+            .raw_entry_count,
+        0
+    );
+    // Duplicate paths must not silently shadow an earlier entry field.
+    for bad in [
+        r#"[{"name":"file","path":"old","path":"new","type":"file"}]"#,
+        r#"[{"name":"a","path":"a","type":"dir"},{}]"#,
+        r#"{"name":"a","path":"a","type":"file"} []"#,
+        "null",
+        " ",
+    ] {
+        assert_eq!(
+            parse_contents_listing(bad.as_bytes())
+                .expect_err("invalid listing")
+                .kind,
+            super::ProviderErrorKind::Decode
+        );
+    }
+}

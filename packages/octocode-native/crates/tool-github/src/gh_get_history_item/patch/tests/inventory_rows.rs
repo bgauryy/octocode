@@ -302,6 +302,35 @@ fn changed_file_globs_follow_the_one_include_rule_from_the_repository_root() {
     }
 }
 
+/// Changed files are listed without their folders, so a glob that names a
+/// folder (a trailing `/`) keeps the files below it instead of none. Replays
+/// `include:["src/click/"]`.
+#[test]
+fn a_folder_glob_keeps_the_changed_files_below_it() {
+    for (glob, path, kept) in [
+        ("src/click/", "src/click/core.py", true),
+        ("src/click/", "src/click/deep/core.py", true),
+        ("/src/", "src/click/core.py", true),
+        ("docs/", "docs/a.md", true),
+        ("docs/", "packages/x/docs/a.md", true),
+        ("src/*/", "src/click/core.py", true),
+        ("src/click/", "src/clicker/core.py", false),
+        ("src/click/", "other/src/click/core.py", false),
+        ("docs/", "docs", false),
+        ("/", "a.md", false),
+    ] {
+        let query = inventory_request(json!({ "include": [glob] }));
+        let scope = FileScope::from_query(&query)
+            .expect("valid file filter")
+            .expect("a scope");
+        assert_eq!(
+            scope.matches(&listed(path, "modified", 1, 0, true)),
+            kept,
+            "{glob} on {path}"
+        );
+    }
+}
+
 /// The review pick names every qualifying file its `include` lead can
 /// carry: the contract's `include` bound, not a fixed count of its own.
 #[test]

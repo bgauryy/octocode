@@ -6,7 +6,7 @@ use serde_json::json;
 #[test]
 fn a_section_walks_by_its_own_name() {
     assert_eq!(walk_name(ToolId::GhGetHistoryItem, "commits"), "commits");
-    assert_eq!(walk_name(ToolId::AstSearch, "files"), NEXT_PAGE);
+    assert_eq!(walk_name(ToolId::StructureSearch, "files"), NEXT_PAGE);
 }
 
 #[test]
@@ -62,7 +62,7 @@ fn continued_page_advances_one_cursor_past_any_size() {
 /// [`insert_walk`] holds at every emitter.
 const WALKERS: [ToolId; 12] = [
     ToolId::ArtifactSearch,
-    ToolId::AstSearch,
+    ToolId::StructureSearch,
     ToolId::Clasify,
     ToolId::GhGetHistoryItem,
     ToolId::GhSearchCode,

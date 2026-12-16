@@ -136,7 +136,14 @@ impl Query<'_> {
         seeds.dedup();
         let max_depth = self.flags.depth.unwrap_or(DEFAULT_IMPACT_DEPTH);
         let unextracted = super::super::manifest::unextracted_arguments_of(&g.manifest);
-        let impact = super::super::impact::run(&g.t, &seeds, &global, &unextracted, max_depth);
+        let impact = super::super::impact::run(
+            &g.t,
+            &seeds,
+            &global,
+            &unextracted,
+            max_depth,
+            self.flags.weakest,
+        );
         let mut extra = Map::new();
         let mut summary = impact.summary;
         summary["maxDepth"] = json!(max_depth);

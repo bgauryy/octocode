@@ -19,6 +19,7 @@ import {
   callChanges,
   changedFields,
   comparisonAvailability,
+  comparisonScope,
   declarationChanges,
   importChanges,
   snapshotEvidence,
@@ -88,6 +89,7 @@ export interface Finding {
     | 'reach'
     | 'rank'
     | 'doc-link'
+    | 'callGraphMembership'
     | 'declaration'
     | 'call'
     | 'dependency';
@@ -401,14 +403,17 @@ function couplingChanges(
 
 // How many files depend on each file, transitively (reverse reachability over production edges).
 function dependents(ids: string[], edges: Map<string, FileEdge>, of: string[]) {
-  const G = csr(ids, [...edges.values()]);
   const out = new Map<string, number>();
+  if (!of.length || !edges.size) return out;
+  const G = csr(ids, [...edges.values()]);
+  // Reuse traversal storage, clearing only the nodes reached on the last walk.
+  const seen = new Uint8Array(G.n);
+  const queue: number[] = [];
   for (const id of of) {
     const start = G.index.get(id);
     if (start === undefined) continue;
-    const seen = new Uint8Array(G.n);
     seen[start] = 1;
-    const queue = [start];
+    queue.push(start);
     for (let head = 0; head < queue.length; head++) {
       const u = queue[head];
       for (let k = G.in.offsets[u]; k < G.in.offsets[u + 1]; k++) {
@@ -420,6 +425,8 @@ function dependents(ids: string[], edges: Map<string, FileEdge>, of: string[]) {
       }
     }
     out.set(id, queue.length - 1);
+    for (const i of queue) seen[i] = 0;
+    queue.length = 0;
   }
   return out;
 }
@@ -517,7 +524,12 @@ function review(d: Omit<GraphDiff, 'review' | 'summary'>): Finding[] {
 }
 
 /** The structural change from `before` to `after` (two saved graphs of the same project). */
-export function diffGraphs(before: QueryData, after: QueryData): GraphDiff {
+export function diffGraphs(
+  originalBefore: QueryData,
+  originalAfter: QueryData
+): GraphDiff {
+  const selection = comparisonScope(originalBefore, originalAfter);
+  const { before, after } = selection;
   const available = comparisonAvailability(before, after);
   const was = available.files ? sources(before) : [],
     now = available.files ? sources(after) : [];
@@ -554,21 +566,19 @@ export function diffGraphs(before: QueryData, after: QueryData): GraphDiff {
   );
   // Match in head-relative names, but cite each witness exactly as its snapshot recorded it.
   const edgeKey = (e: WeightedEdge) => `${e.source}\0${e.target}`;
-  const originalBefore = new Map(
+  const priorEdges = new Map(
     (before.fileEdges ?? []).map(e => [
       `${name(e.source)}\0${name(e.target)}`,
       e,
     ])
   );
-  const originalAfter = new Map(
-    (after.fileEdges ?? []).map(e => [edgeKey(e), e])
-  );
+  const nextEdges = new Map((after.fileEdges ?? []).map(e => [edgeKey(e), e]));
   const edges = {
     ...computedEdges,
     changed: computedEdges.changed.map(row => ({
       ...row,
-      before: originalBefore.get(edgeKey(row.before)) ?? row.before,
-      after: originalAfter.get(edgeKey(row.after)) ?? row.after,
+      before: priorEdges.get(edgeKey(row.before)) ?? row.before,
+      after: nextEdges.get(edgeKey(row.after)) ?? row.after,
     })),
   };
   const calls = callChanges(before, after, name);
@@ -638,18 +648,21 @@ export function diffGraphs(before: QueryData, after: QueryData): GraphDiff {
     reach,
     ranks,
     links,
-    ...snapshotEvidence(before, after),
+    ...snapshotEvidence(originalBefore, originalAfter, selection, available),
   };
   const findings = review(parts);
+  const complete = parts.coverage.declarationPopulation === 'declarations';
+  const symbolKind = complete ? 'declaration' : 'callGraphMembership';
+  const population = complete ? 'declaration' : 'call-graph symbol';
   for (const [change, rows] of [
     ['added', declarations.added],
     ['removed', declarations.removed],
   ] as const)
     for (const row of rows)
       findings.push({
-        kind: 'declaration',
+        kind: symbolKind,
         severity: 'medium',
-        text: `declaration ${change}: ${row.id}`,
+        text: `${population} ${change}: ${row.id}`,
         files: [row.file],
       });
   for (const row of declarations.changed)
@@ -731,9 +744,15 @@ export function diffGraphs(before: QueryData, after: QueryData): GraphDiff {
       callsAdded: calls.added,
       callsRemoved: calls.removed,
       callsChanged: calls.changedEdges.length,
-      declarationsAdded: declarations.added.length,
-      declarationsRemoved: declarations.removed.length,
-      declarationsChanged: declarations.changed.length,
+      declarationsAdded: complete ? declarations.added.length : 0,
+      declarationsRemoved: complete ? declarations.removed.length : 0,
+      declarationsChanged: complete ? declarations.changed.length : 0,
+      ...(!complete &&
+        parts.coverage.declarationPopulation === 'callGraphMembership' && {
+          callGraphSymbolsAdded: declarations.added.length,
+          callGraphSymbolsRemoved: declarations.removed.length,
+          callGraphSymbolsChanged: declarations.changed.length,
+        }),
       importsAdded: imports.added.length,
       importsRemoved: imports.removed.length,
       importsChanged: imports.changed.length,
@@ -756,11 +775,16 @@ export function diffGraphs(before: QueryData, after: QueryData): GraphDiff {
 }
 
 /** Plain text: review findings first, then every saved evidence value. */
-export function formatDiff(d: PagedDiff) {
+export function formatDiff(d: PagedDiff, includeEvidence = true) {
   const s = d.summary;
   const lines = [
-    `files +${s.filesAdded} −${s.filesRemoved} renamed ${s.filesRenamed} · dependencies +${s.edgesAdded} −${s.edgesRemoved} reweighted ${s.edgesReweighted} (${s.crossChunkEdgesAdded} new between chunks) · calls +${s.callsAdded} −${s.callsRemoved}`,
-    `cycles new ${s.cyclesNew}, grown ${s.cyclesGrown}, resolved ${s.cyclesResolved} · package links +${s.packageLinksAdded} (${s.againstStability} against stability) · ${s.reachGrew} files with more dependents`,
+    ...(d.coverage.scopeWarning ? [d.coverage.scopeWarning] : []),
+    ...(d.pagination?.continuation
+      ? ['Continuation. See page one for the full summary and coverage.']
+      : [
+          `files +${s.filesAdded} −${s.filesRemoved} renamed ${s.filesRenamed} · dependencies +${s.edgesAdded} −${s.edgesRemoved} reweighted ${s.edgesReweighted} (${s.crossChunkEdgesAdded} new between chunks) · calls +${s.callsAdded} −${s.callsRemoved}`,
+          `cycles new ${s.cyclesNew}, grown ${s.cyclesGrown}, resolved ${s.cyclesResolved} · package links +${s.packageLinksAdded} (${s.againstStability} against stability) · ${s.reachGrew} files with more dependents`,
+        ]),
   ];
   if (d.pagination)
     lines.push(
@@ -800,6 +824,12 @@ export function formatDiff(d: PagedDiff) {
   ] as const)
     if (list.length)
       lines.push(`${title} (${list.length}):`, ...list.map(id => `  ${id}`));
+  // MCP already carries the complete page in structuredContent.
+  if (!includeEvidence) {
+    if (d.next)
+      lines.push(`Next: ${d.next.tool}(${JSON.stringify(d.next.arguments)})`);
+    return lines.join('\n');
+  }
   // Preserve every evidence field the compact introduction does not render, including nested witnesses.
   lines.push(
     JSON.stringify({

@@ -15,7 +15,7 @@ use std::borrow::Cow;
 /// exactly the lines between its windows. `None` when the text is not that
 /// selection (a range cut at the end of the file, a marker that states other
 /// lines, lines left over), so no label could name a wrong line.
-pub(super) fn file_lines(source: &Value, text: &str) -> Option<Vec<Option<usize>>> {
+pub(in crate::clasify) fn file_lines(source: &Value, text: &str) -> Option<Vec<Option<usize>>> {
     let mut records = text.split_inclusive('\n');
     let windows = windows(source)?;
     if windows.is_empty() {
@@ -64,7 +64,7 @@ fn windows(source: &Value) -> Option<Vec<(usize, usize)>> {
 
 /// A text without its gap markers, for cutting into parts: the lines that
 /// are file lines, their numbers, and where each marker goes back.
-pub(super) struct Gapped<'a> {
+pub(in crate::clasify) struct Gapped<'a> {
     pub text: Cow<'a, str>,
     /// The file line of each line of `text`.
     pub at: Vec<usize>,
@@ -74,7 +74,7 @@ pub(super) struct Gapped<'a> {
 
 /// `text` split at `at` ([`file_lines`]): a text with no marker is borrowed
 /// as it is.
-pub(super) fn without_gaps<'a>(text: &'a str, at: &[Option<usize>]) -> Gapped<'a> {
+pub(in crate::clasify) fn without_gaps<'a>(text: &'a str, at: &[Option<usize>]) -> Gapped<'a> {
     if !at.contains(&None) {
         return Gapped {
             text: Cow::Borrowed(text),

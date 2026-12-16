@@ -1,6 +1,6 @@
 //! Text windows: the one comment row shape, window edges that never split a
-//! redaction marker, CRLF or char, bodies that share one offset, and verbatim
-//! pull-request text.
+//! redaction marker, CRLF or char, bodies that share one offset, and windows
+//! that drop nothing of their text.
 use super::*;
 use octocode_test_support::json_fixture;
 use serde_json::json;
@@ -235,11 +235,11 @@ fn default_text_window_uses_the_core_policy_and_advances() {
     assert_eq!(page["hasMore"], false);
 }
 
-/// Every pull-request text surface is the raw GitHub text by default:
-/// an HTML comment, an image attachment, a warning line and emoji are
-/// evidence a view must not drop (react#30774's review discussion).
+/// A body window drops nothing of the text it is given (the source seam
+/// already cut what a reader cannot see, [`shown`]): an image attachment,
+/// a warning line and emoji are evidence (react#30774's review discussion).
 #[test]
-fn pull_request_text_is_verbatim_by_default() {
+fn a_body_window_drops_nothing_of_its_text() {
     let raw = "Fixes #1\n<!-- danger: header -->\n![image](https://github.com/user-attachments/assets/05746ddc)\n\u{1f6a8} WARNING \u{1f6a8}<br/>\n[![ci](https://x/badge.svg)](https://x)\nBody";
     let pr = HistoryItemRequest::from_row(json_fixture(
         r#"{

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { captureResult } from '../../dist/engine/capture-result.mjs';
-import { connectStdio } from '../../dist/runtime.js';
+import { connectStdio } from '../fixtures/mcp-client.mjs';
 export const bin = resolve(
   import.meta.dirname,
   '../../bin/octocode-browser-tools.mjs'

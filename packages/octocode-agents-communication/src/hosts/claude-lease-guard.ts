@@ -44,6 +44,9 @@ async function guard(values: Values) {
   if (!isObject(event) || event.hook_event_name !== 'PreToolUse' || typeof event.tool_name !== 'string' || !Object.hasOwn(EDIT_TOOLS, event.tool_name)) return {};
   validate(values);
   if (event.session_id !== values['host-session']) throw Error('Wrong native session');
+  if (event.agent_id !== undefined && event.agent_id !== null) {
+    return deny('File edit blocked: Claude subagents cannot write under the parent communication lease.');
+  }
   if (typeof event.cwd !== 'string') throw Error('Missing hook working directory');
   const pathField = EDIT_TOOLS[event.tool_name]!;
   const covered = await checkHostWrite(values, {vendorSession: event.session_id, cwd: event.cwd, path: isObject(event.tool_input) ? event.tool_input[pathField] : undefined});

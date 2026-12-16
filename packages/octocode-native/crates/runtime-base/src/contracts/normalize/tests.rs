@@ -4,17 +4,54 @@
 //! own examples, one per form of each tool's rows, so a field or tool added
 //! to the contract is covered without a line here.
 use super::*;
-use crate::contracts::validate::validate_batch;
+use crate::contracts::text_query::Caller;
+use crate::contracts::validate::{checked_by, validate_batch};
 use crate::contracts::{format_input_error, prepare_rows};
 use octocode_test_support::json_fixture;
 use serde_json::json;
+use std::collections::BTreeSet;
 
 mod beside_cursor;
 mod ignored;
+mod misplaced;
+mod narrowing;
+mod one_item;
 mod readings;
+mod repairs;
 mod strictness;
 
 /// Core's example row of each form of each tool's rows.
+/// Runs `check` on each tool's `items` at once, and returns what each gave, by
+/// tool in order. A check that fails fails the test with its own message.
+fn on_each_tool<T: Send, R: Send>(
+    items: Vec<T>,
+    tool: impl Fn(&T) -> ToolId,
+    check: impl Fn(Vec<T>) -> R + Sync,
+) -> Vec<R> {
+    let mut by_tool: Vec<(ToolId, Vec<T>)> = Vec::new();
+    for item in items {
+        let tool = tool(&item);
+        match by_tool.iter_mut().find(|(known, _)| *known == tool) {
+            Some((_, items)) => items.push(item),
+            None => by_tool.push((tool, vec![item])),
+        }
+    }
+    std::thread::scope(|scope| {
+        let check = &check;
+        let running: Vec<_> = by_tool
+            .into_iter()
+            .map(|(_, items)| scope.spawn(move || check(items)))
+            .collect();
+        running
+            .into_iter()
+            .map(|tool| {
+                tool.join()
+                    .unwrap_or_else(|failure| std::panic::resume_unwind(failure))
+            })
+            .collect()
+    })
+}
+
 fn examples() -> Vec<(ToolId, Value)> {
     let presentation = crate::contracts::cli_presentation().expect("presentation");
     let rows: Vec<(ToolId, Value)> = presentation["tools"]
@@ -44,9 +81,49 @@ fn request(row: &Value) -> Value {
     json!({ "queries": [row] })
 }
 
+/// Reading a call, and writing its refusal, each try many requests (a field in
+/// another place, under another operation, left out) and validate each one
+/// once: no reply costs the same check twice.
+#[test]
+fn no_request_is_validated_twice_for_one_call() {
+    let sent = [
+        (
+            "ghSearchHistory",
+            json!({"state": "merged", "queries": [{"operation": "pullRequest", "owner": "a", "repo": "b"}]}),
+        ),
+        (
+            "ghSearchHistory",
+            json!({"labels": ["x"], "author": "z", "queries": [
+                {"operation": "commit", "owner": "a", "repo": "b"},
+                {"operation": "release", "owner": "a", "repo": "b"}]}),
+        ),
+        (
+            "ghGetFileContent",
+            json!({"queries": [{"owner": "a", "repo": "b", "path": "c", "startLine": "x"}]}),
+        ),
+        (
+            "structureSearch",
+            json!({"queries": [{"path": ".", "pattern": "x", "symbolKind": "y"}]}),
+        ),
+    ];
+    let once = |checked: &[String], of: &str| {
+        let distinct: BTreeSet<_> = checked.iter().collect();
+        assert_eq!(checked.len(), distinct.len(), "{of}: {checked:#?}");
+        assert!(!distinct.is_empty(), "{of}");
+    };
+    for (tool, call) in sent {
+        let ((read, _), checked) = checked_by(|| normalized_input(tool, call.clone()));
+        once(&checked, &format!("reading {call}"));
+        let error = crate::contracts::validate(tool, read.clone()).expect_err("refused");
+        let (_, checked) = checked_by(|| format_input_error(tool, &error, &read));
+        once(&checked, &format!("refusing {call}"));
+    }
+}
+
 /// The issues of the one row of `request`, and of its envelope.
 fn issues(tool: ToolId, request: &Value) -> Vec<ValidationIssue> {
-    let (_, batch) = validate_batch(tool.as_str(), request.clone(), false).expect("contract");
+    let (_, batch) =
+        validate_batch(tool.as_str(), request.clone(), Caller::Internal).expect("contract");
     batch
         .rows
         .into_iter()
@@ -63,6 +140,11 @@ fn refusal(tool: ToolId, request: &Value) -> Option<String> {
     };
     let shown = format_input_error(tool.as_str(), &error, request);
     Some(shown["error"].as_str().expect("an error line").to_owned())
+}
+
+/// Whether `tool` runs `request` as it is: [`refusal`] without writing one.
+fn runs(tool: ToolId, request: &Value) -> bool {
+    prepare_rows(tool.as_str(), request.clone()).is_ok_and(|rows| rows.iter().all(Result::is_ok))
 }
 
 /// `row` with `field` set to `value`.
@@ -137,4 +219,44 @@ fn a_page_size_beside_a_cursor_is_left_for_the_opened_cursor() {
         assert_eq!(input, sent);
         crate::contracts::validate("localSearch", input).expect_err("refused");
     }
+}
+
+#[test]
+fn history_item_bots_drops_without_discussion_and_stays_when_comments_apply() {
+    let summary = json!({
+        "queries": [{
+            "operation": "pullRequest",
+            "owner": "o",
+            "repo": "r",
+            "number": 1,
+            "bots": false
+        }]
+    });
+    let (cleaned, notes) = normalized_readings("ghGetHistoryItem", summary.clone());
+    assert!(cleaned["queries"][0].get("bots").is_none(), "{cleaned}");
+    assert!(
+        notes.iter().any(|msg| msg.contains("bots dropped")),
+        "{notes:?}"
+    );
+    // One section sent as text is read before the filter is judged.
+    let mut discussed = summary;
+    discussed["queries"][0]["sections"] = json!("comments");
+    let (kept, _) = normalized_readings("ghGetHistoryItem", discussed);
+    assert_eq!(kept["queries"][0]["sections"], json!(["comments"]));
+    assert_eq!(kept["queries"][0]["bots"], false);
+    assert_eq!(refusal(ToolId::GhGetHistoryItem, &kept), None);
+
+    let issue_match = json!({
+        "queries": [{
+            "operation": "issue",
+            "owner": "o",
+            "repo": "r",
+            "number": 7,
+            "matchString": ["needle"],
+            "bots": false
+        }]
+    });
+    let (kept, notes) = normalized_readings("ghGetHistoryItem", issue_match.clone());
+    assert_eq!(kept, issue_match);
+    assert!(notes.is_empty(), "{notes:?}");
 }

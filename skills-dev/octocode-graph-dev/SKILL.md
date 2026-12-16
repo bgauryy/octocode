@@ -1,18 +1,22 @@
 ---
 name: octocode-graph-dev
-description: "Load this skill first when changing or benchmarking Octocode's native graph engine (extraction, linking, snapshots, detectors): engine map, cache versions and the language battery."
+description: "Load before evaluating an Octocode graph engine change, benchmarking a language extractor, measuring recall or testing import linking. Include changed corpora and regression comparisons."
 ---
 
 # Octocode graph dev
 
-Graph tools run from `node packages/octocode-graph/bin/octocode-graph.mjs graphBuild|graphQuery '<json>'`, not the `octocode-mcp` CLI; they are CLI commands, and no MCP server lists them (`octocode-graph mcp` serves the saved-graph tools). `$DEV`: [AGENTS.md](../../AGENTS.md#work-locally).
+Compare pinned builds on the same labeled corpus with the same settings. A corpus change confounds recall. Include a focused regression for the affected language and stage. For linking check import resolution separately from extraction. Count the full capped reply.
+
+From the repo root use `node packages/octocode-graph/bin/octocode-graph.mjs graphBuild '<json>'` or replace `graphBuild` with `graphQuery`. `octocode-graph mcp` serves saved graphs. In `packages/octocode-graph` run `node ../../scripts/test-tmp.mjs node --test tests/*.test.mjs`. From root run `node scripts/test-tmp.mjs node --test skills-dev/octocode-graph-dev/scripts/*.test.mjs`. Define `dev` per [AGENTS.md](../../AGENTS.md#work-locally).
 
 ## Change the engine
 
-1. Before changing linking, recall or timing, run the [language battery](references/battery.md) on a `$DEV pin` of the current binary; keep its receipts. If `pin` answers `noBinary` or native sources changed since the build, `$DEV build:dev` before editing, so the baseline measures the unchanged engine.
-2. Find the owning module, its tests and the cache version it may invalidate in the [engine map](references/engine-map.md).
-3. Write the failing case first; per-language linking cases go in `ast_graph/link_tests/<language>.rs`, expected target from the language's binding rules, never a matching name; leave an unsettled site unresolved with a named reason, or document why a link is `medium` or `low`.
-4. Fix the owner, bump the [cache version](references/engine-map.md#cache-versions) the change invalidates, and test with `$DEV test:dev --crate tool-graph [--crate engine] [-- <module filter>]`. Run CODE_GRAPH.md's evaluation suite as `--crate engine -- graph::` plus `--crate tool-graph -- ast_graph`, not its bare `cargo test` lines.
-5. After `build:dev` and a new pin, run the graph calls of [tool checks](../../packages/octocode-benchmark/CHECKS.md#graphbuild-and-graphquery) on the CLI, then rerun the battery on that pin and [judge](references/battery-judge.md) every row against the baseline.
+1. Before linking, recall or timing edits, `dev pin` the unchanged binary and run the [language battery](references/battery.md). For `noBinary` or stale builds, run `dev build:dev` first. Keep receipts in `.octocode/tmp/graph-battery/` or `packages/octocode-benchmark/campaigns/v<major>-<YYYY-MM-DD>-graph-battery/`.
+2. Find the owner, tests and potentially invalidated cache version in the [engine map](references/engine-map.md).
+3. Reproduce defects first. Put per-language linking cases in `ast_graph/link_tests/<language>.rs`, using the language’s binding rules. Explain unresolved, `medium` or `low` links.
+4. Fix the owner. Bump the [cache version](references/engine-map.md#cache-versions) only for invalidated data. Test engine code with `dev test:dev --crate tool-graph [--crate engine] [-- <module filter>]`. Run CODE_GRAPH.md's evaluation suite as `--crate engine -- graph::` plus `--crate tool-graph -- ast_graph`, not its bare `cargo test` lines.
+5. For runtime edits rebuild, pin and run [CLI checks](../../packages/octocode-benchmark/CHECKS.md#graphbuild-and-graphquery). Repeat any baseline battery and [judge](references/battery-judge.md) each row. Otherwise test affected behavior and explain the exemption.
 
-Stop when every battery row is judged and [CODE_GRAPH.md](../../packages/octocode-native/docs/engine/CODE_GRAPH.md#evaluation)'s evaluation, per-language limits and open decisions match it. Return the result, then per row before → after (recall, precision, link rate, build ms) explained from source, the cache version bumped or why none, tests run, and recall or precision changes for the owner to accept ([HTML report](references/battery.md#run) on request).
+Report result, tests, cache decision and gaps. Update [CODE_GRAPH.md](../../packages/octocode-native/docs/engine/CODE_GRAPH.md#evaluation) for measurements, limits and open decisions. Explain recall, precision, link rate and build ms changes per row. Flag recall or precision changes for owner acceptance. Offer an [HTML report](references/battery.md#run) on request.
+
+Use [battery](scripts/battery.mjs) to measure languages, [generator](scripts/gen-python-stdlib.mjs) for Python standard library changes and [renderer](scripts/render-report.mjs) for requested reports.

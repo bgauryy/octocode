@@ -8,9 +8,9 @@ One query language answers over the whole stitched, weighted file graph of a res
 
 | Need | Read |
 |---|---|
-| `search`, `context`, `about`, `files`, `links` | [Find code](query-search.md) |
+| `overview`, `search`, `context`, `about`, `files`, `links` | [Find code](query-search.md) |
 | `impact`, `deps`, `dependents`, `path`, `region`, `order`, `trace`, `cycle`, `community`, `callers`, `callees`, `critical`, `top` | [Walks and rankings](query-walks.md) |
-| `reach`, `why`, `hubs`, `bundle`, `hot`, a minified frame | [What loads and what it costs](query-loads.md) |
+| `evidence`, `reach`, `why`, `hubs`, `bundle`, `hot`, a minified frame | [What loads and what it costs](query-loads.md) |
 | Several questions in one load; asking from the viewer, the library, MCP or the channel | [Where to ask](query-surfaces.md) |
 | Pointing at nodes in a reply · the wiki through `reply wiki` or the channel | [Chat](chat.md) · [wiki operations](wiki.md#operations) |
 
@@ -20,14 +20,14 @@ Every import records its kind (`static-import`, `type-import`, `dynamic-import`,
 
 | Flag | Walks |
 |---|---|
-| `--runtime` | Imports that run: drops type-only imports (`import type`, `export type`, an import TypeScript elides). In JS/TS and Python a call alone loads nothing, so only import pairs; where a language binds at compile time (Go files of one package, C# and Scala namespaces, Java, Rust, C) a resolved call is a dependency too, so its call pairs stay as `compile`. `top`, `cycle` and `critical points` measure again over these edges |
-| `--eager` | Imports that run while the importer loads: also drops `import()` and Python imports inside functions. What loads at startup |
+| `--runtime` | Modeled runtime edges. Drops type-only imports (`import type`, `export type`, an import TypeScript elides). In JS/TS and Python a call alone loads nothing, so only import pairs; where a language binds at compile time (Go files of one package, C# and Scala namespaces, Java, Rust, C) a resolved call is a dependency too, so its call pairs stay as `compile`. `top`, `cycle` and `critical points` measure again over these edges |
+| `--eager` | Modeled startup edges. Also drops `import()` and Python imports inside functions. What loads at startup |
 | `--count` | The count only (`count`), rows left out |
 | `--group dir\|dir:N\|chunk\|package\|depth` | One row per group with its `count` and `bytes`: `dependents util.ts depth all --group dir:2` |
 
 An import whose load the graph cannot establish (a parser fallback, a value import used only as a type, an import between chunks from an engine that did not record its kind) counts as loading; `reach` lists each as `unsettled`.
 
-Ranked answers (`top`, `hubs`, `critical`, `hot`) select the best 20 rows unless given a count or `all`; the summary names the form that selects every row. This selection is independent of delivery pages. `search` selects every matched row and continues through them automatically; `--all` is still accepted but is not needed to reach the remaining matches.
+`overview` selects five multi-file communities by default. Other ranked answers (`top`, `hubs`, `critical`, `hot`) select the best 20 rows unless given a count or `all`; the summary names the form that selects every row. This selection is independent of delivery pages. `search` selects every matched row and continues through them automatically; `--all` is still accepted but is not needed to reach the remaining matches.
 
 ## Delivery pages
 
@@ -43,6 +43,6 @@ Every top-level evidence array is delivered in order, each element once. Keep ea
 
 A file is a root-relative path, an absolute path under the root, `path:line`, a unique suffix (`pipeline.ts`) or a node id. An ambiguous or unknown argument is an error with every candidate as a re-runnable query (`impact b/util.ts`, `impact c/util.ts`); nothing is guessed.
 
-Queries may be written naturally: filler words (`callers of x`, `path from a to b`), op typos and synonyms (`serach`, `cycles`, `dependencies`, `who calls x`), metric nicknames (`top pr`, `top in`), a whole query in quotes, and a misspelled file or symbol with one near match are each read as one exact query. The result's `readAs` gives that query and each change, and the text output starts with `read as:`. When a misspelling or a typo is near several names, nothing is answered and the candidates come back instead.
+Queries may be written naturally: filler words (`callers of x`, `path from a to b`), op typos and synonyms (`serach`, `cycles`, `dependencies`), questions, misspelled or not (`who calls x`, `whoo calls x`, `what imports a.ts`), metric nicknames where `top` takes its metric, first or after `by` (`top pr`, `top in 3`, `top 5 by pr`), a ranking phrase with a metric's full name and the count anywhere (`rank files by pagerank top 5` reads as `top pagerank 5`) except after a connecting word (`of`, `for`, `on`, `in`, `from`, `to`), punctuation around a word (`rank files by pagerank, top 5`, `top pagerank 5.`, `who calls runQuery?`), a whole query in quotes, and a misspelled file or symbol with one near match are each read as one exact query. Punctuation never hides an op, a phrase or connecting word, a metric, a form or a count; a file or symbol is looked up as written first and without its punctuation only when that is unknown. The result's `readAs` gives that query and each change, and the text output starts with `read as:`. When a misspelling or a typo is near several names, or a ranking phrase names several metrics, nothing is answered and the candidates come back instead. A phrase whose only metric words are plain words in another role (`top 5 files in src`, `top 5 files in core`) reads no metric, so `top` refuses with the metric list.
 
 Results include `scope` with the export root, snapshot label and known coverage status. A null coverage status means the export did not record it. `nodes` are the ids to highlight, `edges` the `[u, v]` pairs that carry the answer, each row `{ id, label, chunk, loc: { path, line }, ... }` plus its op's fields (`depth`, `weight`, `through`, `nextFile`, `order`, `rank`, `value`, `symbol`, `via`, `evidence`).

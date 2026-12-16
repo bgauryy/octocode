@@ -20,7 +20,7 @@ fn each_representation_version_changes_the_build_identity() {
             ..Versions::CURRENT
         },
     ];
-    let patterns = octocode_engine::security::patterns_identity();
+    let patterns = octocode_security::patterns_identity();
     for versions in bumps {
         assert_ne!(
             identity_of(versions, &options, None, "registry", patterns, None),
@@ -34,7 +34,7 @@ fn each_representation_version_changes_the_build_identity() {
 #[test]
 fn the_known_format_list_changes_the_build_identity() {
     let options = IngestOptions::default();
-    let own = octocode_engine::security::patterns_identity();
+    let own = octocode_security::patterns_identity();
     assert_eq!(
         identity_of(Versions::CURRENT, &options, None, "registry", own, None),
         build_identity(&options, None, "registry", None)

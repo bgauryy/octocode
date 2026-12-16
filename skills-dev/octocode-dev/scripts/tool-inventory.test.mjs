@@ -28,6 +28,26 @@ test('every contract tool resolves to a native module in the repo, whatever the 
     assert.ok(moduleDir.startsWith('packages/octocode-native/crates/'), `${tool}: ${moduleDir} is a crate path, not the working directory`);
     assert.ok(fs.existsSync(path.join(ROOT, moduleDir)), `${tool}: ${moduleDir} exists`);
   }
+  const localSearch = tools.find(entry => entry.tool === 'localSearch');
+  // Every field core describes in cli-presentation.json is reported at that description's length
+  // (which fields carry text is core's choice: `matchString` is described by the tool's text now).
+  const presentation = JSON.parse(fs.readFileSync(path.join(ROOT, 'packages/octocode-config/contract/cli-presentation.json'), 'utf8'));
+  const described = Object.entries(presentation.tools.find(entry => entry.name === 'localSearch').views.query.querySchema.properties)
+    .filter(([, schema]) => schema.description);
+  assert.ok(described.length > 0, 'cli-presentation.json describes some localSearch field');
+  for (const [field, { description }] of described) {
+    assert.equal(localSearch.fields.find(entry => entry.path === field)?.descriptionChars, description.length, `reads ${field}'s description from cli-presentation.json`);
+  }
+  const localFetch = tools.find(entry => entry.tool === 'localFetch');
+  assert.ok(!localFetch.fields.some(field => field.path.startsWith('readProgress')), 'excludes $ref-wrapped x-cursor fields');
+  // A member its described parent covers (`ranges[].startLine`) is described; a field with no text
+  // on it or any ancestor stays listed.
+  const ranges = localFetch.fields.find(field => field.path === 'ranges');
+  assert.ok(ranges?.descriptionChars > 0, 'ranges carries its description');
+  assert.ok(!localFetch.undescribedFields.includes('ranges[].startLine'), localFetch.undescribedFields.join(', '));
+  for (const { path: field, descriptionChars, describedBy } of localFetch.fields) {
+    assert.equal(localFetch.undescribedFields.includes(field), descriptionChars === 0 && !describedBy, field);
+  }
 });
 
 test('a module is its folder and .rs root, else the one crate whose description names the tool', t => {

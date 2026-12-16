@@ -27,7 +27,7 @@ fn symbol_root(
     let resolved = resolve_paths(
         &mut q,
         paths,
-        &octocode_engine::lsp::config::LspDiscoveryOptions::default(),
+        &octocode_lsp::config::LspDiscoveryOptions::default(),
     )
     .expect("a directory path");
     assert_eq!(resolved, directory.to_string_lossy(), "the query keeps it");
@@ -60,10 +60,8 @@ fn workspace_symbol_in_a_member_crate_runs_from_its_cargo_workspace() {
         text(&root)
     );
     assert_eq!(
-        octocode_engine::lsp::workspace::resolve_workspace_root_for_file(text(
-            &member.join("src/lib.rs")
-        ))
-        .expect("root of a file"),
+        octocode_lsp::workspace::resolve_workspace_root_for_file(text(&member.join("src/lib.rs")))
+            .expect("root of a file"),
         text(&root),
         "a file anchor names the same root"
     );
@@ -129,10 +127,9 @@ fn a_directory_routed_by_its_files_runs_from_its_files_root() {
     for name in ["flows.py", "walk.py", "stub.mjs"] {
         std::fs::write(scripts.join(name), "").expect("script");
     }
-    let file_root = octocode_engine::lsp::workspace::resolve_workspace_root_for_file(text(
-        &scripts.join("flows.py"),
-    ))
-    .expect("root of a file");
+    let file_root =
+        octocode_lsp::workspace::resolve_workspace_root_for_file(text(&scripts.join("flows.py")))
+            .expect("root of a file");
     assert_eq!(file_root, text(&root), "the Python project");
     assert_eq!(
         symbol_root(&scripts, serde_json::json!({}), &paths),

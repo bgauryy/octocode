@@ -21,8 +21,13 @@ use std::{
 /// What one walk searched and what its ignore rules depend on.
 pub(super) struct Walked {
     pub(super) root: PathBuf,
-    /// Searched files, walked directories, and their ignore files.
+    /// Walked directories, their ignore files, and searched files the
+    /// search reported no stamp for: each is stamped by the proof.
     pub(super) entries: Vec<PathBuf>,
+    /// Searched files with the stamp the search read them at
+    /// ([`TextSearchPathFilter::searched`]): the proof takes it, no second
+    /// stat.
+    pub(super) taken: Vec<(PathBuf, octocode_engine::stamp::SourceStamp)>,
     /// Ignore inputs outside the walk.
     pub(super) rules: Vec<PathBuf>,
     /// Repository markers whose presence decides the rules.
@@ -43,6 +48,7 @@ impl Walked {
     pub(super) fn weight(&self) -> usize {
         self.entries
             .iter()
+            .chain(self.taken.iter().map(|(path, _)| path))
             .chain(&self.rules)
             .chain(&self.markers)
             .map(|path| path_weight(path))
@@ -56,6 +62,7 @@ impl Walked {
         Self {
             root,
             entries,
+            taken: Vec::new(),
             rules: Vec::new(),
             markers: Vec::new(),
             untracked: false,
@@ -75,7 +82,11 @@ impl Walked {
             rules: &self.rules,
             markers: &self.markers,
         }
-        .capture(octocode_engine::stamp::Link::Follow, Some(self.started))
+        .capture_with_taken(
+            octocode_engine::stamp::Link::Follow,
+            Some(self.started),
+            self.taken.clone(),
+        )
     }
 }
 
@@ -116,6 +127,8 @@ struct Weight {
 struct Seen {
     /// Files the walk admitted to search, apart from what it only watches.
     searched: Vec<PathBuf>,
+    /// Searched files with the stamp the search read them at.
+    stamped: Vec<(PathBuf, octocode_engine::stamp::SourceStamp)>,
     entries: Vec<PathBuf>,
     /// The positions in `entries` of the walked directories whose ignore
     /// inputs are read when the record is taken ([`Recorder::walked`]).
@@ -167,6 +180,7 @@ impl Seen {
     fn drop_entries(&mut self) {
         self.entries = Vec::new();
         self.searched = Vec::new();
+        self.stamped = Vec::new();
         self.dirs = Vec::new();
     }
 }
@@ -253,12 +267,25 @@ impl Recorder {
         for shard in shards {
             if !oversize {
                 seen.searched.extend(shard.searched);
+                seen.stamped.extend(shard.stamped);
                 seen.entries.extend(shard.entries);
             }
             seen.rules.extend(shard.rules);
             seen.untracked |= shard.untracked;
         }
-        let mut entries = seen.searched;
+        // A searched file the search stamped is proved by that stamp; any
+        // other is stamped by the proof.
+        let taken = seen.stamped;
+        let stamped = taken
+            .iter()
+            .map(|(path, _)| path.as_path())
+            .collect::<std::collections::HashSet<_>>();
+        let mut entries = seen
+            .searched
+            .into_iter()
+            .filter(|path| !stamped.contains(path.as_path()))
+            .collect::<Vec<_>>();
+        drop(stamped);
         entries.append(&mut seen.entries);
         Walked {
             markers: if self.ignore_rules {
@@ -268,6 +295,7 @@ impl Recorder {
             },
             root: self.root.clone(),
             entries,
+            taken,
             rules: seen.rules.into_iter().collect(),
             untracked: seen.untracked,
             oversize,
@@ -285,7 +313,7 @@ impl Recorder {
             .iter()
             .flat_map(|shard| shard.dirs.iter().map(|&at| shard.entries[at].as_path()))
             .collect::<Vec<_>>();
-        let threads = octocode_engine::cpu::host().share().min(dirs.len());
+        let threads = input_threads(dirs.len());
         let mut inputs = if threads <= 1 {
             dirs.iter()
                 .map(|dir| self.directory_inputs(dir))
@@ -343,12 +371,19 @@ impl Recorder {
         )
     }
 
+    /// Stop recording further entries once a streamed search already knows
+    /// its `Walked` record will not be taken (e.g. a resumed page or a page
+    /// that has already matched a file).
+    pub(super) fn abandon(&self) {
+        self.weight.oversize.store(true, Ordering::Relaxed);
+    }
+
     /// Record `path` when the walk admitted it, as a file it goes on to
     /// search when `file`. A directory's ignore inputs are not read here
     /// ([`Self::walked`] reads them), so the walk makes no file-system call
     /// for a record.
     fn admitted(&self, path: &Path, is_dir: bool, file: bool, allowed: bool) -> bool {
-        if allowed {
+        if allowed && !self.weight.oversize.load(Ordering::Relaxed) {
             let entry = path.to_path_buf();
             let mut seen = self.shard();
             if file {
@@ -392,6 +427,31 @@ impl TextSearchPathFilter for Recorder {
     fn skipped_symlink(&self, path: &Path) {
         self.walk.skipped_symlink(path);
     }
+
+    fn searched(&self, path: &Path, stamp: octocode_engine::stamp::SourceStamp) {
+        if !self.weight.oversize.load(Ordering::Relaxed) {
+            self.shard().stamped.push((path.to_path_buf(), stamp));
+        }
+    }
+}
+
+/// Path lookups one directory's ignore inputs take: its `.git` and each
+/// ignore file it may hold ([`octocode_tools_shared::page_memo::directory_ignore_inputs_with`]).
+const STATS_PER_DIRECTORY: usize = 1 + octocode_engine::search::walk::IGNORE_FILES.len();
+
+/// The least lookups worth a thread of their own: a scoped thread costs tens
+/// of microseconds, about what a few hundred warm stats take, the rule the
+/// engine's stamp proofs split their checks by (`octocode_engine::stamp`).
+const STATS_PER_THREAD: usize = 256;
+
+/// Threads reading the ignore inputs of `dirs` directories: this call's
+/// share of the cores, one per [`STATS_PER_THREAD`] lookups, at least one
+/// (the calling thread alone for a small walk).
+fn input_threads(dirs: usize) -> usize {
+    octocode_engine::cpu::host()
+        .share()
+        .min(dirs.saturating_mul(STATS_PER_DIRECTORY) / STATS_PER_THREAD)
+        .max(1)
 }
 
 #[cfg(test)]

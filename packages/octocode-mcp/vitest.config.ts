@@ -22,8 +22,7 @@ export default defineConfig({
       provider: 'v8',
       reporter: ['text', 'json', 'html'],
       include: ['src/**/*.ts'],
-      // The postinstall entry: its side effects run in the packaged install checks.
-      exclude: ['src/**/*.test.ts', 'src/**/*.spec.ts', 'src/install.ts'],
+      exclude: ['src/**/*.test.ts', 'src/**/*.spec.ts'],
       thresholds: {
         statements: 78,
         branches: 64,

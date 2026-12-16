@@ -1,7 +1,8 @@
 // Every graph node checked against its file on disk: the file exists, every declaration and edge line falls
 // inside it, and it has not changed since its chunk's snapshot (graphQuery `stale`). Results stream in batches.
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { isAbsolute } from 'node:path';
+import { safeContainedFile } from './contain.ts';
 import { readGraphs } from './graph-pages.ts';
 import type { GraphAnswer, GraphRun } from './graph-pages.ts';
 import { errorMessage, isInteger, nativeWorkspaceRoot, pool } from './lib.ts';
@@ -48,7 +49,7 @@ const BATCH = 100;
 // to that snapshot's directory even when the original graph input was a single file.
 export async function chunkFreshness(
   chunks: readonly Pick<Chunk, 'id' | 'path'>[],
-  datas: ReadonlyMap<string, SectionData>,
+  datas: ReadonlyMap<string, Pick<SectionData, 'snapshot' | 'frozen'>>,
   {
     jobs,
     graphBatch,
@@ -100,9 +101,11 @@ export async function chunkFreshness(
             : [];
         });
         const reason =
-          answers[i].freshness?.analysisCurrent === false
+          answers[i].analysisCurrent === false
             ? 'the graph analysis changed since the snapshot'
-            : '';
+            : !files.length && answers[i].fresh === false
+              ? 'the native snapshot is stale without a list of changed files'
+              : '';
         results.set(c.id, { files, reason });
       });
     } catch (error) {
@@ -159,7 +162,10 @@ async function checkFile(
     };
   let text;
   try {
-    text = await readFile(join(root, path), 'utf8');
+    if (path.includes('\0') || isAbsolute(path))
+      throw new Error('path must be relative to the repository root');
+    const { abs } = safeContainedFile(root, path, 'graph file');
+    text = await readFile(abs, 'utf8');
   } catch (error) {
     const code =
       error instanceof Error &&

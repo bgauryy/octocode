@@ -2,7 +2,9 @@
 
 **Overall: 8/10. Graph skill: 9/10.** These are engineering review judgments, not accuracy percentages. Updated after the continuation, ranking, documentation, grammar and stitching review. The overall judgment was reduced from 8.5 after real-source testing exposed cross-package losses and overload candidate expansion.
 
-Latest retest: [shared binding context and export memory](../local/graph-completeness/REPORT.md). Default caller coverage now reaches Go 81 and TSX 52, matching whole-scope evidence. Paired fresh builds are faster; native export batches use less memory, while full Go/TSX build memory remains higher. The assessment remains 8/10 overall and 9/10 for the skill. The comparison and timing paragraphs below describe the preceding campaign.
+The [December 2026 delivery and startup measurements](DELIVERY_AND_STARTUP.md) cover small-budget diffs, generated CLI commands and matched Graphify runs.
+
+Earlier retest: [shared binding context and export memory](../local/graph-completeness/REPORT.md). Default caller coverage now reaches Go 81 and TSX 52, matching whole-scope evidence. Paired fresh builds are faster; native export batches use less memory, while full Go/TSX build memory remains higher. The assessment remains 8/10 overall and 9/10 for the skill. The comparison and timing paragraphs below describe the preceding campaign.
 
 Scope: six standalone saved MCP tools, twelve channel tools, eighteen saved CLI commands, twenty-three saved query operations and the prior native graph-operation audit. Unrelated monorepo tools are outside this score.
 

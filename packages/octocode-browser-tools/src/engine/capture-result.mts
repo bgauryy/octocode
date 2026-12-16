@@ -4,13 +4,14 @@ import {
   existsSync,
   readFileSync,
   realpathSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
-import { createInterface } from 'node:readline';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { helpers } from './cli-catalog.mjs';
 import { flowPage, readerRoute } from './flow-page.mjs';
+import { SCRIPT_RESULT_NAME } from './script-result.mjs';
 
 // A snapshot page at most this large rides in the reply; larger pages stay behind `next`.
 export const INLINE_SNAPSHOT_BYTES = 6000;
@@ -20,6 +21,10 @@ export const INLINE_STDOUT_BYTES = 3000;
 
 // JSON reader pages fit this existing public envelope limit, including their continuations.
 export const INLINE_JSON_BYTES = 16000;
+
+// A saved script value is read in pages of this many bytes: escaping can double JSON text inside a
+// reply, so a page plus its envelope stays within INLINE_JSON_BYTES and rides inline.
+export const RESULT_PAGE_BYTES = (INLINE_JSON_BYTES - 4000) / 2;
 
 export type ExitStatus = {
   exitCode: number;
@@ -160,6 +165,29 @@ const diagnostics = (stderr: CapturedOutput) =>
 // Plan bookkeeping (plan, step stream, result) stays behind `evidence` and `flow`.
 const isBookkeeping = (row: Artifact) =>
   /(^|[\\/])browser-(result\.json|plan\.json|steps\.jsonl)$/.test(row.path);
+const UNTRUSTED_CONTENT_OPS = new Set([
+  'snapshot',
+  'extract',
+  'evaluate',
+  'webmcp',
+]);
+const UNTRUSTED_MARKER_COMMANDS = new Set(['script']);
+/** The status a host engine (open, cleanup, proxy, firefox, safari) prints with a refusal or failure. */
+export const ENGINE_REFUSAL_STATUS = 'ERROR';
+/** A host engine's JSON reply that reports a refusal or failure. */
+export const isEngineRefusal = (data: unknown) =>
+  isPlainRecord(data) && data.status === ENGINE_REFUSAL_STATUS;
+
+function flowHasUntrustedSteps(flow: unknown): boolean {
+  if (!isPlainRecord(flow) || !Array.isArray(flow.steps)) return false;
+  return flow.steps.some(
+    step =>
+      isPlainRecord(step) &&
+      typeof step.op === 'string' &&
+      UNTRUSTED_CONTENT_OPS.has(step.op)
+  );
+}
+
 /**
  * The compact success reply: `ok` and the useful content flattened (`data`, `snapshot`, `flow`,
  * `stdout` when it is the answer), then `files` (artifacts to read next), `evidence` (the saved
@@ -171,12 +199,14 @@ function successReply(
     snapshot?: string;
     summary?: { lines: string[]; truncated: boolean };
     flow?: unknown;
+    downloadedFiles?: unknown[];
     stdout?: string;
     artifacts: Artifact[];
     findings: string[];
     manifest?: string;
     stderr?: string;
     next?: Record<string, ContinuationCall | undefined>;
+    untrustedContent?: boolean;
   },
   workspace: string
 ): CaptureEnvelope {
@@ -189,6 +219,13 @@ function successReply(
   }
   const roots = [...new Set([real, workspace])];
   const reply: CaptureEnvelope = { ok: true };
+  if (
+    parts.untrustedContent ||
+    Boolean(parts.snapshot) ||
+    flowHasUntrustedSteps(parts.flow)
+  ) {
+    reply.untrustedContent = true;
+  }
   if (parts.data !== undefined) reply.data = relativeValues(parts.data, roots);
   if (parts.snapshot) reply.snapshot = parts.snapshot;
   if (parts.summary?.lines.length) {
@@ -197,6 +234,11 @@ function successReply(
   }
   if (parts.flow)
     reply.flow = relativeValues(parts.flow, roots) as Record<string, unknown>;
+  if (parts.downloadedFiles?.length)
+    reply.downloadedFiles = relativeValues(
+      parts.downloadedFiles,
+      roots
+    ) as Record<string, unknown>[];
   const next: Record<string, ContinuationCall | undefined> = { ...parts.next };
   const listed: Artifact[] = [];
   let at = 0;
@@ -286,6 +328,7 @@ export function readerReply(
       artifacts: [],
       findings: [],
       stderr,
+      untrustedContent: UNTRUSTED_CONTENT_OPS.has(command),
     },
     workspace
   );
@@ -304,22 +347,91 @@ export function replySummary(all: string[]) {
 }
 export type CaptureEnvelope = Partial<ExitStatus> & {
   ok: boolean;
+  untrustedContent?: true;
   data?: unknown;
   snapshot?: string;
   summary?: string[];
   summaryTruncated?: boolean;
   flow?: Record<string, unknown>;
+  downloadedFiles?: Record<string, unknown>[];
   files?: string[];
   evidence?: string;
   warnings?: string[];
   warningsOversized?: { encodedBytes: number; limitBytes: number };
   stdout?: string;
   stderr?: string;
+  /** `script`: run(cdp)'s JSON value when the reply stays within INLINE_JSON_BYTES. */
+  result?: unknown;
+  /** `script`: the saved value's size when it is read through `next.read` instead. */
+  resultBytes?: number;
   error?: string;
   logs?: { stdout: string; stderr?: string };
   capture?: { file: string; artifacts: number; findings: number };
   next?: Record<string, ContinuationCall | undefined>;
 };
+
+/** JSON numbers keep their source text when a JS number would change them. */
+const parseExact = (text: string) =>
+  JSON.parse(text, (_key, value, context) =>
+    typeof value === 'number' &&
+    context?.source &&
+    String(value) !== context.source
+      ? JSON.rawJSON(context.source)
+      : value
+  );
+
+/**
+ * A successful `script` reply plus run(cdp)'s value, from the file the adapter named in this
+ * capture folder: inline as `result` when the reply stays within INLINE_JSON_BYTES, else
+ * `resultBytes` and a `next.read` call whose pages rebuild the whole value. The value is page
+ * data the script read, so the reply is marked untrusted.
+ */
+function withScriptResult(
+  reply: CaptureEnvelope,
+  directory: string,
+  workspace: string
+): CaptureEnvelope {
+  const file = join(directory, SCRIPT_RESULT_NAME);
+  if (!existsSync(file)) return reply;
+  const bytes = statSync(file).size;
+  const { ok, untrustedContent: _untrusted, ...rest } = reply;
+  if (bytes <= INLINE_JSON_BYTES) {
+    const inline: CaptureEnvelope = {
+      ok,
+      untrustedContent: true,
+      result: parseExact(readFileSync(file, 'utf8')),
+      ...rest,
+    };
+    if (Buffer.byteLength(JSON.stringify(inline)) <= INLINE_JSON_BYTES)
+      return inline;
+  }
+  return {
+    ok,
+    untrustedContent: true,
+    resultBytes: bytes,
+    ...rest,
+    next: {
+      ...rest.next,
+      read: readNext(file, 'json', RESULT_PAGE_BYTES, workspace),
+    },
+  };
+}
+
+async function* readLfLines(filePath: string): AsyncGenerator<string> {
+  let remainder = '';
+  for await (const chunk of createReadStream(filePath, { encoding: 'utf8' })) {
+    const combined = remainder + chunk;
+    const parts = combined.split('\n');
+    remainder = parts.pop() ?? '';
+    for (const part of parts) {
+      yield part.endsWith('\r') ? part.slice(0, -1) : part;
+    }
+  }
+  if (remainder.length > 0) {
+    yield remainder.endsWith('\r') ? remainder.slice(0, -1) : remainder;
+  }
+}
+
 export async function captureResult(
   status: ExitStatus,
   outputs: Record<'stdout' | 'stderr', CapturedOutput>,
@@ -336,15 +448,16 @@ export async function captureResult(
   };
   const stdout = outputs.stdout,
     stderr = outputs.stderr;
+  const parseHostMarkers = !UNTRUSTED_MARKER_COMMANDS.has(command);
+  const untrustedCommand = UNTRUSTED_CONTENT_OPS.has(command);
   const artifacts: { label: string; path: string }[] = [],
     seen = new Set<string>(),
     findings: string[] = [],
     pageLines: string[] = [],
     metricLines: string[] = [];
-  for await (const line of createInterface({
-    input: createReadStream(stdout.file),
-    crlfDelay: Infinity,
-  })) {
+  for await (const line of readLfLines(stdout.file)) {
+    if (!parseHostMarkers) continue;
+    if (line.startsWith('[WARM_TAB] ')) continue;
     const match = line.match(/^\[ARTIFACT\] (.+?) ((?:\/|[A-Za-z]:[\\/]).+)$/);
     if (match) {
       const path = artifactPath(match[2]);
@@ -354,7 +467,10 @@ export async function captureResult(
         artifacts.push({ label: match[1], path });
       }
     }
-    if (/^\[(FINDING|WARNING|ERROR)\]/.test(line) || REPLY_NOTE.test(line))
+    if (
+      /^\[(FINDING|WARNING|ERROR|HEALED)\]/.test(line) ||
+      REPLY_NOTE.test(line)
+    )
       findings.push(line);
     if (line.startsWith('[METRIC]')) metricLines.push(line);
     // A plan may snapshot more than once: the last page is the one the agent acts on.
@@ -368,23 +484,23 @@ export async function captureResult(
     const text = readFileSync(stdout.file, 'utf8');
     let data;
     try {
-      data = JSON.parse(text, (_key, value, context) =>
-        typeof value === 'number' &&
-        context?.source &&
-        String(value) !== context.source
-          ? JSON.rawJSON(context.source)
-          : value
-      );
+      data = parseExact(text);
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
     }
     if (data !== undefined) {
+      // A host engine's refusal is a failure whatever its exit status; page output cannot claim one.
+      if (parseHostMarkers && !untrustedCommand && isEngineRefusal(data))
+        result.ok = false;
       const reply = result.ok
         ? readerReply(data, command, workspace, diagnostics(stderr))
         : { ...result, data: readerPage(data, command, workspace) };
       if (Buffer.byteLength(JSON.stringify(reply)) <= INLINE_JSON_BYTES) {
         // A success keeps benign diagnostics in a stderr file; a failure's stderr is its reason.
-        if (result.ok) return reply;
+        if (result.ok)
+          return command === 'script'
+            ? withScriptResult(reply, directory, workspace)
+            : reply;
         Object.assign(result, reply);
         if (!stderr.bytes) return result;
       }
@@ -425,10 +541,19 @@ export async function captureResult(
       workspace
     );
     Object.assign(result, { flow: page.flow });
+    if (
+      flowHasUntrustedSteps(page.flow) ||
+      Boolean(inlineSnapshot) ||
+      untrustedCommand
+    ) {
+      result.untrustedContent = true;
+    }
     if (result.ok)
       return successReply(
         {
           flow: page.flow,
+          downloadedFiles: (page.flow as { downloadedFiles?: unknown[] })
+            .downloadedFiles,
           snapshot: inlineSnapshot,
           summary:
             !inlineSnapshot && metricLines.length
@@ -439,6 +564,7 @@ export async function captureResult(
           manifest: file,
           stderr: diagnostics(stderr),
           next: page.next,
+          untrustedContent: result.untrustedContent,
         },
         workspace
       );
@@ -456,10 +582,11 @@ export async function captureResult(
     return result;
   }
   if (inlineSnapshot) result.snapshot = inlineSnapshot;
+  if (inlineSnapshot || untrustedCommand) result.untrustedContent = true;
   if (result.ok) {
     const small = !artifacts.length && stdout.bytes <= INLINE_STDOUT_BYTES;
     const summary = command === 'check' ? replySummary(metricLines) : undefined;
-    return successReply(
+    const reply = successReply(
       {
         snapshot: result.snapshot,
         summary,
@@ -472,9 +599,13 @@ export async function captureResult(
           (!artifacts.length && !small) || summary?.truncated
             ? { stdout: read(stdout.file) }
             : undefined,
+        untrustedContent: result.untrustedContent,
       },
       workspace
     );
+    return command === 'script'
+      ? withScriptResult(reply, directory, workspace)
+      : reply;
   }
   if (artifacts.length) {
     result.next.artifacts = {

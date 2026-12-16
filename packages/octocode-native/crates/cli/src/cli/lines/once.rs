@@ -277,6 +277,18 @@ pub(super) fn item_constants(items: &[Value], skip_first: bool) -> Map<String, V
         let Some(values) = values else { continue };
         if is_word(values[0]) && values.iter().all(|value| *value == values[0]) {
             constants.insert(key.clone(), values[0].clone());
+        } else if values[0].as_object().is_some_and(Map::is_empty)
+            && values.iter().all(|value| *value == values[0])
+        {
+            constants.insert(key.clone(), Value::Object(Map::new()));
+        } else if values[0].as_array().is_some_and(|arr| {
+            !arr.is_empty()
+                && arr
+                    .iter()
+                    .all(|v| is_word(v) && !v.as_str().is_some_and(|s| s.contains(',')))
+        }) && values.iter().all(|value| *value == values[0])
+        {
+            constants.insert(key.clone(), values[0].clone());
         } else if values.iter().all(|value| value.is_object()) {
             let nested: Vec<Value> = values.into_iter().cloned().collect();
             let inner = item_constants(&nested, false);

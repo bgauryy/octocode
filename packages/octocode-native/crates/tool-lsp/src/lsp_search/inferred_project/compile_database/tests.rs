@@ -1,6 +1,6 @@
 use super::super::tests::{refs_query, refs_row};
 use super::*;
-use octocode_engine::lsp::clangd_database::DatabaseSearch;
+use octocode_lsp::clangd_database::DatabaseSearch;
 use octocode_test_support::json_fixture;
 
 /// clangd for `language` rooted at `root`, started with `args`.

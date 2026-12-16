@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ignore::gitignore::Gitignore;
 
@@ -23,7 +24,9 @@ pub(super) struct CompiledQuery {
     pub(super) min_depth: u32,
     pub(super) show_hidden: bool,
     /// The ignore rules the walk honors; `None` with `includeIgnored`.
-    pub(super) ignore_rules: Option<IgnoreRules>,
+    /// Shared when the caller hands in rules that cover the root
+    /// ([`IgnoreRules::covers`]).
+    pub(super) ignore_rules: Option<Arc<IgnoreRules>>,
     /// The `names`, `extensions` and `regex` filters.
     pub(super) name_filter: NameFilter,
     pub(super) entry_type: Option<EntryType>,
@@ -102,17 +105,23 @@ pub(super) fn refuse_unprovable_permissions(
 }
 
 impl CompiledQuery {
-    pub(super) fn new(options: FileSystemQueryOptions) -> Result<Self, Error> {
+    /// `options` compiled; the walk honors `shared` ignore rules when they
+    /// cover its root ([`IgnoreRules::covers`]), else rules of its own.
+    pub(super) fn new(
+        options: FileSystemQueryOptions,
+        shared: Option<&Arc<IgnoreRules>>,
+    ) -> Result<Self, Error> {
         ordered(options.size_min, options.size_max, "bytes")?;
         ordered(options.modified_from, options.modified_to, "modifiedAt")?;
         ordered(options.accessed_from, options.accessed_to, "accessedAt")?;
         refuse_unprovable_permissions(&options, cfg!(unix))?;
         let shape = walk_shape(&options);
         let root = PathBuf::from(options.path);
+        let global_for_prune = options.global_ignore.clone();
         let defaults = options
             .default_exclude_dir
             .as_ref()
-            .map(|names| Prune::new(names).at_with(&root, options.global_ignore));
+            .map(|names| Prune::new(names).at_with(&root, global_for_prune));
         let name_filter = NameFilter::new(
             &root,
             options.names.as_deref().unwrap_or_default(),
@@ -158,8 +167,10 @@ impl CompiledQuery {
             stats_entries: !options.names_only || metadata_filtered,
             metadata_filtered,
             replayed: options.replayed,
-            ignore_rules: (!include_ignored)
-                .then(|| IgnoreRules::with_global(&root, options.global_ignore)),
+            ignore_rules: (!include_ignored).then(|| match shared {
+                Some(rules) if rules.covers(&root, &options.global_ignore) => Arc::clone(rules),
+                _ => Arc::new(IgnoreRules::with_global(&root, options.global_ignore)),
+            }),
             root,
             include_root: options.include_root.unwrap_or(false),
             recursive: options.recursive.unwrap_or(true),
@@ -204,9 +215,8 @@ impl CompiledQuery {
 /// which entries it lists): a [`WalkCursor`](crate::types::fs_resume::WalkCursor) continues only a walk of the
 /// same shape.
 fn walk_shape(options: &FileSystemQueryOptions) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (
+    use std::hash::BuildHasher;
+    foldhash::fast::FixedState::default().hash_one((
         &options.path,
         options.include_root,
         options.recursive,
@@ -215,9 +225,7 @@ fn walk_shape(options: &FileSystemQueryOptions) -> u64 {
         options.ignore.include_hidden,
         &options.exclude,
         &options.default_exclude_dir,
-    )
-        .hash(&mut hasher);
-    hasher.finish()
+    ))
 }
 
 impl CompiledQuery {

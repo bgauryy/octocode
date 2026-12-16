@@ -48,11 +48,13 @@ pub(super) fn continues_chars(array: &str, index: usize) -> usize {
 /// collections off the pointer's path rides the first part: its collections
 /// are delivered by the parts that page them, and repeating its context on
 /// every later part would outgrow the page. A row-level fact of `data`
-/// kept whole as required evidence (a total, an enum) stays only where the
-/// part needs it to validate ([`PageContextFields::drop_restated`]): a
-/// localSearch part that holds `files` validates without `matchCount`,
-/// which the first part states. An element the part continues keeps its
-/// members: they name it.
+/// kept as required evidence, whole (a total, an enum) or in its empty form
+/// (`answer: ""`), stays only where the part needs it to validate
+/// ([`PageContextFields::drop_restated`]): a localSearch part that holds
+/// `files` validates without `matchCount`, which the first part states. An
+/// element the part continues keeps the members it holds whole: they name it;
+/// one emptied there says nothing of the element (a pull request's `title`
+/// as `""`), so it too stays only where the part needs it.
 ///
 /// [`PageContextFields::keep_later`]: crate::contracts::output_fields::PageContextFields::keep_later
 /// [`PageContextFields::drop_restated`]: crate::contracts::output_fields::PageContextFields::drop_restated
@@ -65,7 +67,7 @@ pub(super) fn lean_later_context(
     use crate::contracts::output_fields::PageContext;
     let collections = collection_paths(skeleton, routes);
     let holds = |path: &str| collections.iter().any(|held| held == path);
-    // Required evidence kept whole beside the pointer's path, by pointer.
+    // Required evidence kept beside the pointer's path, by pointer.
     let mut restated = Vec::new();
     {
         let mut node = Some(&mut *skeleton);
@@ -82,12 +84,13 @@ pub(super) fn lean_later_context(
                         return true;
                     }
                     let kept = context.keep_later(&member, value);
-                    // A row-level fact (`data`'s own member, a total); an
-                    // element on the way keeps its members, which name it.
+                    // A row-level fact (`data`'s own member, a total), or
+                    // the empty form of text the first part states; an
+                    // element on the way keeps its other members, which
+                    // name it.
                     if kept
-                        && at == "/data"
+                        && (at == "/data" || value.as_str() == Some(""))
                         && context.at(&member) == Some(PageContext::RequiredEvidence)
-                        && !is_empty_form(value)
                     {
                         restated.push(member);
                     }
@@ -103,17 +106,6 @@ pub(super) fn lean_later_context(
         }
     }
     context.drop_restated(skeleton, &restated);
-}
-
-/// An empty string, list or record: required evidence in the empty form a
-/// later part carries only to validate.
-fn is_empty_form(value: &Value) -> bool {
-    match value {
-        Value::String(text) => text.is_empty(),
-        Value::Array(items) => items.is_empty(),
-        Value::Object(members) => members.is_empty(),
-        _ => false,
-    }
 }
 
 /// Take the walks (`next`) of the objects a split at `pointer` runs through,

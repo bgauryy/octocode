@@ -46,7 +46,16 @@ fn invalid_rows_are_explicit_failures_and_do_not_remove_other_rows() {
                     "index": 0,
                     "data": {"path": "a.txt", "content": "exact\n", "totalLines": 1}
                 },
-                {"index": 1, "data": {"path": 7}}
+                {
+                    "index": 1,
+                    "id": "bad-row",
+                    "next": {"read": {"tool": "localFetch", "args": {"queries": [{"path": "a.txt"}]}}},
+                    "related": [{"tool": "localFetch", "args": {"queries": [{"path": "a.txt"}]}}],
+                    "pagination": {"currentPage": 1, "totalPages": 2, "hasMore": true},
+                    "rowPart": {"part": 1, "totalParts": 2},
+                    "staleExtraKey": 42,
+                    "data": {"path": 7}
+                }
             ]
         }"#,
     ))
@@ -58,8 +67,27 @@ fn invalid_rows_are_explicit_failures_and_do_not_remove_other_rows() {
             .len(),
         2
     );
-    assert_eq!(outcome.structured_content["results"][1]["status"], "error");
-    let failed = &outcome.structured_content["results"][1]["data"];
+    let bad = &outcome.structured_content["results"][1];
+    assert_eq!(bad["status"], "error");
+    assert!(bad.get("id").is_none(), "undeclared id must be stripped");
+    assert!(bad.get("next").is_none(), "stale next must be stripped");
+    assert!(
+        bad.get("related").is_none(),
+        "stale related must be stripped"
+    );
+    assert!(
+        bad.get("pagination").is_none(),
+        "stale pagination must be stripped"
+    );
+    assert!(
+        bad.get("rowPart").is_none(),
+        "stale rowPart must be stripped"
+    );
+    assert!(
+        bad.get("staleExtraKey").is_none(),
+        "extra keys must be stripped"
+    );
+    let failed = &bad["data"];
     assert_eq!(failed["errorCode"], "outputContractViolation");
     assert!(
         failed["hints"][0]
@@ -154,6 +182,56 @@ fn a_warning_every_row_states_is_said_once_and_the_rest_stay_on_their_rows() {
         json_fixture(r#"["shared"]"#),
         "{single}"
     );
+}
+
+/// A value is left out only beside the field it repeats, as served: a
+/// references row's `matchCount` repeats `pagination.total` on one page of
+/// several; the one page that holds every reference has no `pagination`, and
+/// a floor states no `total`, so there the row states its count. A tool that
+/// sizes a row measures what it serves.
+#[test]
+fn a_count_is_left_out_only_beside_the_total_it_repeats() {
+    let row = |pagination: Value| {
+        json!({
+            "matchedFiles": 1,
+            "files": [{"path": "src/lib.rs", "matchCount": 8, "matchedLines": [1, 2, 3]}],
+            "matchCount": 8,
+            "pagination": pagination,
+        })
+    };
+    let served = |row: Value| {
+        let mut response = crate::test_support::staged_response(ToolId::LspSearch, vec![row]);
+        response["results"][0]["data"].take()
+    };
+    for (page, block) in [
+        (
+            "the one page",
+            json_fixture(
+                r#"{"unit": "matches", "offset": 0, "length": 8, "total": 8, "hasMore": false}"#,
+            ),
+        ),
+        (
+            "a floor",
+            json_fixture(
+                r#"{"unit": "matches", "offset": 0, "length": 3, "total": 8, "countScope": "loaded", "hasMore": true}"#,
+            ),
+        ),
+    ] {
+        let row = row(block);
+        let data = served(row.clone());
+        assert!(data.get("pagination").is_none(), "{page}: {data}");
+        assert_eq!(data["matchCount"], 8, "{page}: {data}");
+        assert_eq!(
+            crate::response::read_share::published_row_chars(ToolId::LspSearch, &row),
+            octocode_engine::json_size::utf16_units(&data).expect("size"),
+            "{page}: sized as served: {data}"
+        );
+    }
+    let data = served(row(json_fixture(
+        r#"{"unit": "matches", "offset": 0, "length": 3, "total": 8, "hasMore": true}"#,
+    )));
+    assert_eq!(data["pagination"]["total"], 8, "{data}");
+    assert!(data.get("matchCount").is_none(), "said once: {data}");
 }
 
 /// A saved page whose content no longer matches the snapshot its cursor

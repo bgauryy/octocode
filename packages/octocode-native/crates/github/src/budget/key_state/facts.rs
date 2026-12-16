@@ -169,7 +169,7 @@ impl KeyState {
         is_cancelled: &dyn Fn() -> bool,
         waits: &crate::budget::ClientWaits,
     ) -> Result<OwnedSemaphorePermit, ProviderError> {
-        use octocode_contract_base::ClientWaitKind;
+        use crate::budget::ClientWaitKind;
         let mut cooled = Duration::ZERO;
         let mut queued = Duration::ZERO;
         let ended = self.git_admission(config, deadline, is_cancelled, &mut cooled, &mut queued);

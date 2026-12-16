@@ -18,12 +18,18 @@ export function flagToken(flag: Flag): string {
   return `--${flag.name} <${flag.kind}>`;
 }
 
-export function usagePattern(bin: string, command: string, flags: readonly Flag[]): string {
+export function usagePattern(bin: string, command: string, flags: readonly Flag[], width = Infinity): string {
   const ordered = [...flags.filter(flag => flag.required), ...flags.filter(flag => !flag.required)];
-  const parts = [`${bin} ${command}`];
+  let line = `${bin} ${command}`;
+  const lines: string[] = [];
   for (const flag of ordered) {
     const token = flagToken(flag);
-    parts.push(flag.required ? token : `[${token}]`);
+    const part = flag.required ? token : `[${token}]`;
+    if (line.length + part.length + 3 > width) {
+      lines.push(line);
+      line = '   ';
+    }
+    line += ` ${part}`;
   }
-  return parts.join(' ');
+  return [...lines, line].join('\n');
 }

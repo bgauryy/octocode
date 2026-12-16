@@ -1,6 +1,7 @@
 //! Statuses, redirects, pagination links, credentials and routes.
 use super::*;
 
+mod list_total;
 mod stall;
 mod statuses;
 

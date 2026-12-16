@@ -29,8 +29,12 @@ fn idle_keys_are_dropped_past_the_cap_but_throttled_ones_stay() {
         "{} keys",
         keys.len()
     );
-    assert!(keys.contains_key(&super::LimiterKey::new("github.com", Some("hot"))));
-    assert!(keys.contains_key(&super::LimiterKey::new("github.com", Some("held"))));
+    let kept = |token: &str| super::StateKey {
+        key: super::LimiterKey::new("github.com", Some(token)),
+        dir: None,
+    };
+    assert!(keys.contains_key(&kept("hot")));
+    assert!(keys.contains_key(&kept("held")));
     drop(held);
 }
 

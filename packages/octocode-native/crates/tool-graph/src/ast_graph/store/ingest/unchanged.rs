@@ -20,7 +20,7 @@ pub(super) fn build_identity(
         options,
         cargo,
         registry_identity,
-        octocode_engine::security::patterns_identity(),
+        octocode_security::patterns_identity(),
         scip,
     )
 }
@@ -37,7 +37,7 @@ struct Versions {
 impl Versions {
     const CURRENT: Self = Self {
         format: format::FORMAT_VERSION,
-        facts: octocode_engine::signatures::GRAPH_FACTS_SCHEMA_VERSION,
+        facts: octocode_syntax::signatures::GRAPH_FACTS_SCHEMA_VERSION,
         analysis: super::super::super::ANALYSIS_VERSION,
     };
 }
@@ -102,7 +102,7 @@ pub(super) fn reuse(
     cancel: &dyn CancellationCheck,
     started: Instant,
 ) -> Reuse {
-    if options.refresh || !home.is_dir() {
+    if options.refresh || octocode_io::memo::is_cache_bypassed() || !home.is_dir() {
         return Reuse::Build { judged: None };
     }
     let Ok(root) = paths.validate(&options.path) else {
@@ -164,7 +164,7 @@ pub(super) fn published_meanwhile(
 ) -> Option<(String, GraphOutput)> {
     let root = paths.validate(&options.path).ok()?.canonical;
     let (id, _) = newest(home, &root.to_string_lossy())?;
-    if options.refresh || judged == Some(id.as_str()) {
+    if options.refresh || octocode_io::memo::is_cache_bypassed() || judged == Some(id.as_str()) {
         return None;
     }
     match current(options, home, paths, identity, cancel, started) {
@@ -197,6 +197,7 @@ fn current(
         &root,
         (&id, &manifest),
         identity,
+        options.snapshots.as_deref(),
         cancel,
         started,
     ) {
@@ -213,6 +214,7 @@ fn unchanged_receipt(
     root: &Path,
     (id, manifest): (&str, &Value),
     identity: &Identity<'_>,
+    snapshots: Option<&super::super::SnapshotReads>,
     cancel: &dyn CancellationCheck,
     started: Instant,
 ) -> Option<GraphOutput> {
@@ -226,19 +228,7 @@ fn unchanged_receipt(
         return None;
     }
     let dir = home.join(id);
-    let tables = format::SnapshotReader::open(
-        &dir.join(GRAPH_FILE),
-        manifest["graph"]["sha256"].as_str()?,
-        cancel,
-    )
-    .and_then(|mut reader| {
-        // Reuse serves the snapshot to every later answer, point answers
-        // included: its lookup must agree with its topology.
-        let tables = reader.topology_tables(cancel)?;
-        reader.check_lookup(&tables, cancel)?;
-        Ok(tables)
-    })
-    .ok()?;
+    let tables = verified_topology(&dir, manifest, snapshots, cancel)?;
     let source_root = if manifest["fileScope"].is_string() {
         root.parent()?
     } else {
@@ -252,7 +242,10 @@ fn unchanged_receipt(
     }
     // On a home that cannot be written, the marker and lease stay as they
     // are: the receipt names its snapshot by id.
-    if write_atomic(&home.join(LATEST_FILE), id.as_bytes(), true).is_err() && writable(home) {
+    if latest(home).as_deref() != Some(id)
+        && crate::ast_graph::durable::write(&home.join(LATEST_FILE), id.as_bytes()).is_err()
+        && writable(home)
+    {
         return None;
     }
     // A lease that cannot be renewed only shortens how long retention keeps
@@ -265,16 +258,141 @@ fn unchanged_receipt(
     Some(snapshot::answer(receipt))
 }
 
-/// The newest snapshot whose manifest names `root`, with that manifest.
-pub(super) fn newest(home: &Path, root: &str) -> Option<(String, Value)> {
-    list_snapshots(home).into_iter().rev().find_map(|id| {
-        let directory = home.join(&id);
-        let metadata = read_snapshot_metadata(&directory)?;
-        if metadata.root.as_deref() != Some(root) {
-            return None;
+/// The topology of the snapshot in `dir` with its lookup checked against it:
+/// reuse serves the snapshot to every later answer, point answers included.
+/// Decoded and checked once while the graph's stamp holds. With the
+/// runtime's `snapshots`, the topology is the one its queries retain and
+/// only the check's verdict is kept here; without them (a one-shot
+/// process), the checked topology itself is.
+fn verified_topology(
+    dir: &Path,
+    manifest: &Value,
+    snapshots: Option<&super::super::SnapshotReads>,
+    cancel: &dyn CancellationCheck,
+) -> Option<Topology> {
+    let sha256 = manifest["graph"]["sha256"].as_str()?;
+    let graph = dir.join(GRAPH_FILE);
+    let key = graph_key(&graph, sha256);
+    let Some(snapshots) = snapshots else {
+        return own_topology(&graph, sha256, key, cancel).map(Topology::Kept);
+    };
+    let checked = LOOKUP_CHECKED.current(&key, "").is_some();
+    if checked && let Some(tables) = snapshots.retained_topology(dir, manifest) {
+        return Some(Topology::Read(tables));
+    }
+    // Unknown or unsettled stamps never authorize a kept verdict.
+    let proof = octocode_engine::stamp::Proof::capture(
+        [graph.clone()],
+        octocode_engine::stamp::Link::Follow,
+        Some(octocode_engine::stamp::settle_clock()),
+    );
+    let mut reader = format::SnapshotReader::open(&graph, sha256, cancel).ok()?;
+    let tables = snapshots
+        .read(dir, manifest, "topology", &mut reader, cancel)
+        .ok()?;
+    if !checked {
+        reader.check_lookup(&tables, cancel).ok()?;
+        if let Some(proof) = proof.filter(octocode_engine::stamp::Proof::holds) {
+            let weight = key.len().saturating_add(proof.weight());
+            LOOKUP_CHECKED.put_proven(key, String::new(), weight, proof, std::sync::Arc::new(()));
         }
-        Some((id, read_manifest(&directory)?))
-    })
+    }
+    Some(Topology::Read(tables))
+}
+
+/// Snapshot graphs whose lookup was checked against their topology, by
+/// [`graph_key`], while their stamp holds.
+static LOOKUP_CHECKED: octocode_tools_shared::page_memo::PageMemo<
+    octocode_tools_shared::page_memo::Proven<()>,
+> = octocode_tools_shared::page_memo::PageMemo::reusable();
+
+/// Checked topologies a reuse check without the runtime's retained tables
+/// keeps, by [`graph_key`], while their stamp holds.
+static VERIFIED: octocode_tools_shared::page_memo::PageMemo<
+    octocode_tools_shared::page_memo::Proven<format::GraphTables>,
+> = octocode_tools_shared::page_memo::PageMemo::reusable();
+
+/// The key of `graph` at digest `sha256`.
+fn graph_key(graph: &Path, sha256: &str) -> String {
+    let mut hasher = octocode_engine::digest::HashWriter::default();
+    hasher.update(graph.as_os_str().as_encoded_bytes());
+    hasher.update([0]);
+    hasher.update(sha256);
+    hex::encode(hasher.finalize())
+}
+
+/// [`verified_topology`] kept in [`VERIFIED`]: a process with no retained
+/// tables decodes and checks each settled snapshot once.
+fn own_topology(
+    graph: &Path,
+    sha256: &str,
+    key: String,
+    cancel: &dyn CancellationCheck,
+) -> Option<std::sync::Arc<format::GraphTables>> {
+    if let Some(tables) = VERIFIED.current(&key, "") {
+        return Some(tables);
+    }
+    let proof = octocode_engine::stamp::Proof::capture(
+        [graph.to_path_buf()],
+        octocode_engine::stamp::Link::Follow,
+        Some(octocode_engine::stamp::settle_clock()),
+    );
+    let tables = format::SnapshotReader::open(graph, sha256, cancel)
+        .and_then(|mut reader| {
+            let tables = reader.topology_tables(cancel)?;
+            reader.check_lookup(&tables, cancel)?;
+            Ok(tables)
+        })
+        .ok()?;
+    let tables = std::sync::Arc::new(tables);
+    if let Some(proof) = proof.filter(octocode_engine::stamp::Proof::holds) {
+        let weight = tables.selective_weight().saturating_add(proof.weight());
+        VERIFIED.put_proven(
+            key,
+            String::new(),
+            weight,
+            proof,
+            std::sync::Arc::clone(&tables),
+        );
+    }
+    Some(tables)
+}
+
+/// A verified topology: the runtime's retained (or freshly read) tables,
+/// or the copy a one-shot process keeps.
+enum Topology {
+    Read(super::super::query::Tables),
+    Kept(std::sync::Arc<format::GraphTables>),
+}
+
+impl std::ops::Deref for Topology {
+    type Target = format::GraphTables;
+    fn deref(&self) -> &format::GraphTables {
+        match self {
+            Self::Read(tables) => tables,
+            Self::Kept(tables) => tables,
+        }
+    }
+}
+
+/// Whether a reuse check without retained tables keeps the topology of
+/// `graph` at `sha256`.
+#[cfg(test)]
+pub(super) fn keeps_own_topology(graph: &Path, sha256: &str) -> bool {
+    VERIFIED.current(&graph_key(graph, sha256), "").is_some()
+}
+
+/// The newest snapshot whose manifest names `root`, with that manifest.
+pub(super) fn newest(home: &Path, root: &str) -> Option<(String, std::sync::Arc<Value>)> {
+    snapshot_index(home)
+        .iter()
+        .rev()
+        .find_map(|(id, metadata)| {
+            if metadata.root.as_deref() != Some(root) {
+                return None;
+            }
+            Some((id.clone(), shared_manifest(&home.join(id))?))
+        })
 }
 
 #[cfg(test)]

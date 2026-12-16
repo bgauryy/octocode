@@ -19,15 +19,17 @@ function fixture(t: TestContext, vendor: string, paths?: { workspace?: string; d
     [command, JSON.stringify(withReasoning(command,input)), ...flags, ...(session ? ['--session', session] : [])], { encoding: 'utf8' }));
   const input = (event: string) => vendor === 'cursor'
     ? { hook_event_name: event, conversation_id: 'host-fixture', workspace_roots: [workspace] }
-    : vendor === 'grok'
-      ? { hook_event_name: event, hookEventName: event, sessionId: 'host-fixture', workspaceRoot: workspace }
-      : { hook_event_name: event, session_id: 'host-fixture', cwd: workspace };
+    : vendor === 'antigravity'
+      ? { hookEventName: event, conversationId: 'host-fixture', workspacePaths: [workspace], cwd: workspace }
+      : vendor === 'grok'
+        ? { hook_event_name: event, hookEventName: event, sessionId: 'host-fixture', workspaceRoot: workspace }
+        : { hook_event_name: event, session_id: 'host-fixture', cwd: workspace };
   const args = ['host-hook', '--vendor', vendor, ...flags];
   const hook = (event: string, override: Record<string, unknown> = {}): JsonRecord => JSON.parse(execFileSync(binary, args,
     { input: JSON.stringify({ ...input(event), ...override }), encoding: 'utf8', stdio: ['pipe','pipe','pipe'] }));
   return { workspace, database, flags, cli, input, args, hook };
 }
-for (const vendor of ['cursor', 'grok', 'claude', 'codex', 'octocode', 'independent-provider']) {
+for (const vendor of ['cursor', 'grok', 'claude', 'codex', 'octocode', 'antigravity', 'independent-provider']) {
   test(`${vendor}: identity reuse, event-specific context, one-time delivery and teardown`, t => {
     const f = fixture(t, vendor);
     const initial = f.hook('sessionStart');
@@ -37,24 +39,27 @@ for (const vendor of ['cursor', 'grok', 'claude', 'codex', 'octocode', 'independ
     assert.equal(recipient.vendor, vendor);
     f.hook('sessionStart');
     assert.equal(only<JsonRecord>(db.prepare('SELECT count(*) n FROM sessions').get()).n, 1);
+    const extractContext = (res: JsonRecord) =>
+      res.additional_context ?? res.injectSteps?.[0]?.systemMessage?.systemMessage ?? res.hookSpecificOutput?.additionalContext;
     if (vendor === 'grok') assert.deepEqual(initial, {});
-    else assert.ok((initial.additional_context ?? initial.hookSpecificOutput.additionalContext).includes(recipient.id));
+    else assert.ok(String(extractContext(initial)).includes(recipient.id));
     const sender = f.cli('join', { vendor: 'raw', name: 'sender' });
     const message = f.cli('send_message', {parts: [{ text: 'ONE DELIVERY' }],  to: recipient.id, }, sender.id);
-    const ignored = f.hook(vendor === 'cursor' ? 'beforeSubmitPrompt' : 'UserPromptSubmit');
+    const ignored = f.hook(vendor === 'cursor' ? 'beforeSubmitPrompt' : vendor === 'antigravity' ? 'PostToolUse' : 'UserPromptSubmit');
     assert.deepEqual(ignored, vendor === 'cursor' ? { continue: true } : {});
     assert.equal(only<JsonRecord>(db.prepare('SELECT count(*) n FROM dispatches').get()).n, 0);
-    const delivered = f.hook('postToolUse');
-    const content = vendor === 'cursor' ? delivered.additional_context : delivered.hookSpecificOutput.additionalContext;
+    const deliveryEvent = vendor === 'antigravity' ? 'PreInvocation' : 'postToolUse';
+    const delivered = f.hook(deliveryEvent);
+    const content = String(extractContext(delivered));
     assert.ok(content.includes('ONE DELIVERY'));
     assert.equal(content.includes('Communication identity:'), vendor === 'grok');
-    assert.deepEqual(f.hook('postToolUseFailure'), {});
+    assert.deepEqual(f.hook(vendor === 'antigravity' ? 'PostInvocation' : 'postToolUseFailure'), {});
     assert.equal(f.cli('inbox', {}, recipient.id).items[0].id, message.id);
-    assert.deepEqual(f.hook('Stop'), {}, 'Unacknowledged mail does not prevent the host from ending a turn');
+    assert.deepEqual(f.hook('Stop'), vendor === 'antigravity' ? { decision: 'allow' } : {}, 'Unacknowledged mail does not prevent the host from ending a turn');
     f.cli('complete', { message: message.id }, recipient.id);
     f.hook('sessionEnd');
     assert.ok(only<JsonRecord>(db.prepare('SELECT expiresAt FROM sessions WHERE id=?').get(recipient.id)).expiresAt <= Date.now());
-    f.hook('postToolUse');
+    f.hook(deliveryEvent);
     assert.equal(only<JsonRecord>(db.prepare('SELECT count(*) n FROM sessions WHERE vendor=?').get(vendor)).n, 1);
   });
 }
@@ -146,26 +151,33 @@ test('wrong workspace, ignored events and foreign compatibility hooks consume no
   assert.equal(existsSync(f.database), false);
 });
 test('native config previews have timeouts, supported events and no writes', t => {
-  for (const vendor of ['cursor','grok','claude','codex','octocode']) {
+  for (const vendor of ['cursor','grok','claude','codex','octocode','antigravity']) {
     const f = fixture(t,vendor);
     const result = JSON.parse(execFileSync(binary,['host-config','--vendor',vendor,...f.flags],{encoding:'utf8'}));
+    const hooksObj = vendor === 'antigravity' ? result['octocode-agents-communication'] : result.hooks;
     const event = vendor === 'cursor' ? 'postToolUse' : 'PostToolUse';
-    const handler = vendor === 'cursor' ? result.hooks[event][0] : result.hooks[event][0].hooks[0];
+    const handler = vendor === 'cursor' ? hooksObj[event][0] : hooksObj[event][0].hooks[0];
     assert.equal(handler.timeout,10);
+    if (vendor === 'antigravity') {
+      assert.deepEqual(Object.keys(hooksObj), ['SessionStart', 'PreInvocation', 'PostToolUse']);
+      assert.equal(hooksObj.SessionStart[0].timeout, 10);
+      assert.equal(hooksObj.PreInvocation[0].timeout, 10);
+      assert.equal(hooksObj.PostToolUse[0].matcher, '');
+    }
     if (vendor === 'codex') {
       assert.equal(handler.additionalContextLimit, CODEX_CONTEXT_LIMIT);
-      assert.equal(result.hooks.PostToolUseFailure, undefined);
-      assert.ok(result.hooks.SessionEnd[0].hooks[0].timeout <= 3, 'Codex caps SessionEnd at three seconds');
-      assert.equal(result.hooks.SessionEnd[0].hooks[0].additionalContextLimit, undefined, 'SessionEnd accepts no model context');
-      assert.equal(result.hooks.UserPromptSubmit[0].hooks[0].additionalContextLimit, undefined, 'Presence-only hooks need no context override');
+      assert.equal(hooksObj.PostToolUseFailure, undefined);
+      assert.ok(hooksObj.SessionEnd[0].hooks[0].timeout <= 3, 'Codex caps SessionEnd at three seconds');
+      assert.equal(hooksObj.SessionEnd[0].hooks[0].additionalContextLimit, undefined, 'SessionEnd accepts no model context');
+      assert.equal(hooksObj.UserPromptSubmit[0].hooks[0].additionalContextLimit, undefined, 'Presence-only hooks need no context override');
     }
     if (vendor === 'octocode') {
-      assert.equal(result.hooks.PostToolUseFailure, undefined, 'Octocode native hooks do not support failure events');
-      assert.deepEqual(Object.keys(result.hooks), ['SessionStart', 'PostToolUse', 'SessionEnd']);
+      assert.equal(hooksObj.PostToolUseFailure, undefined, 'Octocode native hooks do not support failure events');
+      assert.deepEqual(Object.keys(hooksObj), ['SessionStart', 'PostToolUse', 'SessionEnd']);
       assert.equal(handler.additionalContextLimit, undefined, 'Native Octocode rejects Codex-specific settings');
     }
     assert.ok(handler.command.includes('host-hook'));
-    assert.equal(result.hooks.stop,undefined);
+    assert.equal(hooksObj.stop,undefined);
     assert.equal(existsSync(f.database),false);
   }
 });

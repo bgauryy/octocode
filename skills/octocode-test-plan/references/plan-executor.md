@@ -10,7 +10,7 @@ Give the executor:
 - **Tools/constraints:** required tools and permissions. Source/tests are read-only by default; never weaken, delete or silently skip a test. Report actual failures. Destructive or external steps need explicit scope.
 - **Setup:** preparation commands, working directory, required environment variable names (never secrets) and confirmation checks. Make dependencies between steps explicit.
 - **Revision check:** confirm the executor has the source state the plan describes; resolve relevant differences before using its expected results.
-- **Starting state:** copy these commands into the plan. From the repository root, record the state before the first case and compare it after the last cleanup:
+- **Starting state:** when cases can alter source or test files, copy these commands into the plan. From the repository root, record the state before the first case and compare it after the last cleanup:
 
   ```sh
   tree_state() { git rev-parse HEAD; git status --porcelain=v1 --untracked-files=all -- . ':(exclude).octocode'; git diff HEAD --binary -- . ':(exclude).octocode' | git hash-object --stdin; git ls-files -z --others --exclude-standard -- . ':(exclude).octocode' | xargs -0 git hash-object --; }

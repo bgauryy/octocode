@@ -6,6 +6,10 @@ allow-expect-in-tests = true
 allow-panic-in-tests = true
 # Tests may print diagnostics; library code may not (`print_stdout`/`print_stderr`).
 allow-print-in-tests = true
+large-error-threshold = 128
+enum-variant-size-threshold = 128
 disallowed-methods = [
     { path = "alloc::string::String::leak", reason = "leaks per call in a long-lived server process — bind to a local instead" },
+    { path = "alloc::boxed::Box::leak", reason = "leaks heap allocations in a long-lived server process — store in MEMORY or LazyLock instead" },
+    { path = "alloc::vec::Vec::leak", reason = "leaks heap allocations in a long-lived server process — store in MEMORY or LazyLock instead" },
 ]

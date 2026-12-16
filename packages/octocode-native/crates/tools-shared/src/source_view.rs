@@ -4,6 +4,7 @@
 //! acquires remote files; both render through this engine,
 //! and `tools/local_search` sizes the reads it leads to by the same limits.
 mod block;
+pub mod default_view;
 pub mod extraction;
 pub use extraction::match_spans;
 mod key_outline;
@@ -14,6 +15,8 @@ pub(crate) mod outline;
 mod page_scan;
 pub mod pagination;
 pub mod prepare;
+mod regex_read;
+pub use regex_read::{RegexFallback, StreamReading, regex_reading};
 pub mod retained;
 pub mod sections;
 pub mod types;
@@ -27,7 +30,7 @@ pub use types::{
     PartialReason, PathAccess, PathFailure, ReadSource, ReadStatus, SourceFacts, ValidatedRead,
 };
 pub use types::{local_fetch_query, wire_count};
-pub use view::process_fetched_content;
 pub use view::{
     past_end, process_fetched_content_as, refuse_binary, refuse_binary_with_head, stale_snapshot,
 };
+pub use view::{process_fetched_content, process_fetched_content_with};

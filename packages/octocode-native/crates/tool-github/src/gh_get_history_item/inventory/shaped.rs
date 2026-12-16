@@ -2,9 +2,8 @@
 pub(in crate::gh_get_history_item) struct ShapedFiles {
     /// The page's review pick (`next.readSelectedPatches`).
     pub(in crate::gh_get_history_item) review: Vec<String>,
-    /// Paths of the patch rows the window delivers; `None` for an inventory
-    /// that lists every file of the page.
-    pub(in crate::gh_get_history_item) shown: Option<Vec<String>>,
+    /// Only files whose gap is disclosed in this window can lead to source reads.
+    pub(in crate::gh_get_history_item) recovery: Vec<serde_json::Value>,
     /// In-scope text files a `matchString` could not search because GitHub
     /// sent no patch for them, as compact `!reason path` rows.
     pub(in crate::gh_get_history_item) unsearched: Vec<String>,

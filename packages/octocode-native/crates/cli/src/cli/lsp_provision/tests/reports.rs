@@ -1,6 +1,6 @@
 use super::super::commands::{discovery, install_item, run_list, run_uninstall};
 use super::*;
-use octocode_engine::lsp::managed::platform_id;
+use octocode_lsp::managed::platform_id;
 use octocode_native::runtime::{HostOptions, ToolRuntime};
 
 /// A runtime whose home is a fresh directory. Its GitHub host is not
@@ -102,14 +102,16 @@ async fn each_subcommand_acts_on_the_cache_of_the_runtimes_home() {
         resolve_cached_server(&root, "rust-analyzer", &platform).is_some(),
         "a dry run keeps the cache"
     );
-    // The clangd indexes kept for mirrored databases go with the cache.
+    // The clangd indexes and rust-analyzer workspace targets go with the cache.
     let indexes = home.join("lsp-workspaces/clangd");
+    let rust_targets = home.join("lsp-workspaces/rust-analyzer");
     std::fs::create_dir_all(&indexes).expect("indexes");
+    std::fs::create_dir_all(&rust_targets).expect("rust_targets");
     assert_eq!(
         run(&runtime, LspServerCommand::Clean { yes: true }, false).await,
         0
     );
-    assert!(!root.exists() && !indexes.exists());
+    assert!(!root.exists() && !indexes.exists() && !rust_targets.exists());
     let status = run(
         &runtime,
         LspServerCommand::Status {

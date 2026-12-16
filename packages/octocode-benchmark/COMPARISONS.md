@@ -40,10 +40,10 @@ strip only shared benchmark environment bookkeeping from logical inputs, retaini
 
 | Octocode | Competitor | Same question? | Stored evidence | Status |
 |---|---|---|---|---|
-| [localSearch](#localsearch) | `rg` | yes | rg comparisons, 2026-10 | measured |
+| [localSearch](#localsearch) | `rg` | yes | [rg challenge, 2026-12-11](results/rounds/20.4.0-2026-12-10/LOCALSEARCH-VS-RG.md) | measured |
 | [localFetch](#localfetch) | `sed -n`, ast-grep range + `sed` | yes; derive the whole declaration's range | advanced round, 2026-11-14 | measured |
 | [structureSearch](#structuresearch) | `fd`, `find`, `stat`, `wc -l` | yes | advanced round, 2026-11-14 | measured |
-| [astSearch](#astsearch) | `ast-grep` | yes | ast-grep comparisons, 2026-10 | measured |
+| [structureSearch code shape](#structuresearch-code-shape) | `ast-grep` | yes | ast-grep comparisons, 2026-10 | measured |
 | [lspSearch](#lspsearch) | same language server over direct LSP; `rg -w` | direct LSP yes; rg only spelling | advanced round, 2026-11-14 | selected semantic sets measured |
 | [graphBuild and graphQuery](#graphbuild-and-graphquery) | source incidence and resolved import oracle | callers, imports, cycles, impact, paths | graph audit | source and focused probes; full language accuracy unmeasured |
 | [clasify](#clasify) | the main agent reading everything | yes | clasify A/B campaigns | measured; adoption is the gap |
@@ -73,11 +73,17 @@ version assertions. Check the exact executables and versions each round.
 - **Expert form:** `rg --no-config -n -w -F TERM DIR -g '*.rs'` (name order: add `--sort path`); matching-line counts
   `rg --no-config -c -F TERM DIR`; files `rg -l` and `rg --files-without-match`;
   a window in a long line `rg -o -b '.{0,60}TERM.{0,60}' FILE`.
+- **Same command:** `localSearch` takes the command itself as `rgCommand` (without `--no-config`, `-n` or `-b`), so
+  both sides read one text; only the long-line window recipe differs, because `localSearch` windows long lines itself.
 - **First page:** the default walk order stops when the page fills, so compare page 1 against `rg --sort path TERM DIR | head`, not against a whole-scope count; a content page that has more states no total, and exact totals come from a count view.
 - **Better means:** the same match set first. Then characters, a window with its column for a hit
   in a long line, a continuation that reaches every remaining hit, and the next call ready from
   the row. rg is expected to win raw process latency; say so when it does.
-- **Result (2026-10-20, raw evidence no longer stored):** both agree on all 21 lexical cases; rg is faster.
+- **Result ([2026-12-11, 14 questions on the pinned clones, the same `rgCommand` on both sides](results/rounds/20.4.0-2026-12-10/LOCALSEARCH-VS-RG.md)):**
+  the same evidence on 12; on a one-line minified file `localSearch` shows all 113 occurrences and the `rg` window
+  form 107; `rg` counts one more line, in a file `localSearch` withholds as a credential name. `rg` is faster on 13
+  (median 2.1× on page 1); `localSearch` is faster on Django's per-file count. The structured-query round the same day
+  had the same evidence and median; the 2026-10-20 round agreed on all 21 lexical cases.
 
 Use `--no-config` for reproducible comparisons. Match ignore, hidden-file, binary, case and
 word-boundary policies before timing; use `-F` for literal questions and `-P` or `-U` only when
@@ -105,9 +111,9 @@ matches. Omit `-m` and `head` when checking the complete evidence set. See the
   `find DIR -name '*.rs' -exec stat -f '%z %N' {} + | sort -rn`; `wc -l`.
 - **Better means:** the same listing; one metric per row for a sorted listing; characters.
 
-### astSearch
+### structureSearch code shape
 
-- **Question:** calls of a function, not comments, strings or definitions; calls inside one
+- **Question:** (`match`, `syntaxTree`, `symbols`) calls of a function, not comments, strings or definitions; calls inside one
   function; declarations of a file or folder.
 - **Expert form:** `ast-grep run -l rust -p 'NAME($$$A)' DIR`,
   `ast-grep run -l rust -p '$X.NAME($$$A)' DIR`, and
@@ -116,7 +122,7 @@ matches. Omit `-m` and `head` when checking the complete evidence set. See the
 - **Better means:** the same match set (agreement is the correctness gate), only the shape asked
   for, then characters and time. A better reply to an empty bare pattern also reports how many
   receiver calls exist and offers the rule; ast-grep says nothing.
-- **Result (2026-10-20, raw evidence no longer stored):** agreement on all 41 shared and 17 edge cases.
+- **Result (2026-10-20, as `astSearch`, the same engine; raw evidence no longer stored):** agreement on all 41 shared and 17 edge cases.
 
 ### lspSearch
 
@@ -255,13 +261,13 @@ See the [GitHub CLI API manual](https://cli.github.com/manual/gh_api).
   the lean shell (`rg`, `ast-grep`, `find`, `sed -n`, read-only `git`). The arm briefs are in
   [briefs/arms/](briefs/arms/).
 - **Better means:** blind-judged correctness first, then characters, calls, failed calls and
-  time per question, aggregated per [METHOD.md](METHOD.md#aggregate).
+  time per question, paired per [METHOD.md](METHOD.md#compare).
 - **Stored evidence:** the [results index](results/README.md) and the headline in the
   [README](README.md#results).
 
 ### Version against version
 
 - **Question:** is the new build at least as correct, leaner and faster than the last release?
-- **Competitor:** the previous release, through `npx -y octocode-mcp@<version>`.
+- **Competitor:** the previous release, through `npx -y @octocodeai/octocode-mcp@<version>`.
 - **Better means:** correctness, characters, and time warm (session server running) and cold
   (nothing running), on the same machine, interleaved. Time release builds only.

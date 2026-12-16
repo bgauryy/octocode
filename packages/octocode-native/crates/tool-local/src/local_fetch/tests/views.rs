@@ -27,10 +27,9 @@ fn standard_view_lines_cite_their_source_lines() {
     };
     let mut numbers = Vec::new();
     for line in content.lines() {
-        let (number, text) = line
-            .split_once('\t')
+        let row = octocode_runtime_base::response::numbered::numbered_row(line)
             .unwrap_or_else(|| panic!("every line numbered: {content:?}"));
-        let number = number.parse::<usize>().expect("number");
+        let (number, text) = (usize::try_from(row.line).expect("number"), row.text);
         let original = source.lines().nth(number - 1).expect("source line");
         assert!(
             squash(original).contains(&squash(text)),
@@ -47,9 +46,17 @@ fn standard_view_lines_cite_their_source_lines() {
             "ranges": [{"startLine": 7, "endLine": 9}]
         }"#,
     ));
-    assert!(window.starts_with("7\t"), "{window:?}");
-    assert!(
-        window.lines().last().is_some_and(|l| l.starts_with("9\t")),
+    let line_of = |row: &str| {
+        octocode_runtime_base::response::numbered::numbered_row(row).map(|row| row.line)
+    };
+    assert_eq!(
+        window.lines().next().and_then(line_of),
+        Some(7),
+        "{window:?}"
+    );
+    assert_eq!(
+        window.lines().last().and_then(line_of),
+        Some(9),
         "{window:?}"
     );
 }
@@ -68,7 +75,12 @@ fn minified_views_page_in_raw_source_lines() {
     // Every page re-minifies the whole file, so the view stays near the
     // window (a quarter over, for the bytes minifying trims from each line).
     let window = 2 * octocode_tools_shared::source_view::pagination::LINE_PAGE_BYTES;
-    let kept_line = |group: usize| format!("{}\texport const value{group} = {group};\n", group * 3);
+    let kept_line = |group: usize| {
+        octocode_runtime_base::response::numbered::fixture_rows(&format!(
+            "{}\texport const value{group} = {group};\n",
+            group * 3
+        ))
+    };
     let (mut groups, mut kept_bytes) = (0, 0);
     while kept_bytes <= window + window / 4 {
         groups += 1;
@@ -95,9 +107,8 @@ fn minified_views_page_in_raw_source_lines() {
             assert_eq!(pagination.offset, expected_offset, "{first} {pagination:?}");
             let span = pagination.offset + 1..=pagination.offset + pagination.length;
             for line in page.content.as_deref().unwrap_or_default().lines() {
-                let number: usize = line
-                    .split_once('\t')
-                    .and_then(|(number, _)| number.parse().ok())
+                let number: usize = octocode_runtime_base::response::numbered::numbered_row(line)
+                    .and_then(|row| usize::try_from(row.line).ok())
                     .unwrap_or_else(|| panic!("numbered line: {line:?}"));
                 assert!(span.contains(&number), "{first} {number} outside {span:?}");
                 shown.push(number);
@@ -160,8 +171,8 @@ fn a_standard_view_of_ranges_pages_in_the_extracted_lines() {
     let first = r
         .content
         .as_deref()
-        .and_then(|content| content.split('\t').next())
-        .and_then(|line| line.parse::<usize>().ok())
+        .and_then(octocode_runtime_base::response::numbered::numbered_row)
+        .and_then(|row| usize::try_from(row.line).ok())
         .expect("gutter");
     assert_eq!(first, 15, "{r:?}");
 }

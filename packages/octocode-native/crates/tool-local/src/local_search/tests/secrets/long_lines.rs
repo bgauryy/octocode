@@ -74,8 +74,7 @@ fn spans_on_a_long_line_hide_only_what_a_secret_holds() {
         json_fixture(
             r#"{
                 "matchString": ["needle", "ghp_aB3d"],
-                "view": "matchOnly",
-                "limit": 3
+                "view": "matchOnly"
             }"#,
         ),
     );

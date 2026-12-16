@@ -3,6 +3,7 @@ mod catalog;
 mod commands;
 mod config;
 mod config_view;
+mod lean;
 mod lines;
 mod lsp_provision;
 mod management;
@@ -24,7 +25,7 @@ use clap::Parser;
 use commands::{AuthCommand, Command, ConfigCommand};
 use management::config_management;
 use octocode_contract_types::ErrorCode;
-use octocode_native::runtime::{HostOptions, RuntimeError, ToolRuntime};
+use octocode_native::runtime::{HostLifetime, HostOptions, RuntimeError, ToolRuntime};
 use octocode_runtime_base::config::RuntimeSurface;
 use output::exit_code;
 pub(super) use output::{write_json, write_text};
@@ -44,6 +45,24 @@ fn build_version() -> String {
         env!("CARGO_PKG_VERSION"),
         fingerprint.get(..8).unwrap_or(fingerprint)
     )
+}
+
+/// The build profile: a dev-profile build (`build:dev`) runs with debug
+/// assertions and unoptimized code, so its timings are not a release build's.
+const BUILD_PROFILE: &str = if cfg!(debug_assertions) {
+    "debug"
+} else {
+    "release"
+};
+
+/// What `--version --json` prints: the command, its version
+/// ([`build_version`]) and its build profile ([`BUILD_PROFILE`]).
+fn version_json(package: ToolPackage) -> serde_json::Value {
+    serde_json::json!({
+        "name": package.cli(),
+        "version": build_version(),
+        "profile": BUILD_PROFILE,
+    })
 }
 
 #[derive(Parser)]
@@ -97,10 +116,11 @@ const ROOT_HELP_HEAD: &str = r#"Route by where the evidence is: this checkout (l
 Which tool, how little to ask for: schema --view flow.
 
 Tools: one JSON envelope: {"queries":[…]}, optionally with "responseChars" (page
-size target; the rest pages, nothing dropped), or {"cursor":"…"} alone. A clasify
-query takes mainGoal (the user's question), background optional. --input FILE|-
-reads the same JSON from a file or stdin; clasify --content - reads one row's text
-from stdin."#;
+size target; the rest pages, nothing dropped), or {"cursor":"…"} alone. One subject
+per call, stated once beside queries or the cursor: "mainGoal" (the user's
+question; clasify's judge reads it) and "reasoning" (why this call). --input
+FILE|- reads the same JSON from a file or stdin; clasify --content - reads one
+row's text from stdin."#;
 
 /// The long root help after the required fields: discovery and output rules.
 const ROOT_HELP_TAIL: &str = r#"Discovery, smallest first: schema <tool> --view variants (operations, required
@@ -108,7 +128,8 @@ fields, an example); schema <tool> (every field); schema --view full (all tools)
 All tools run here, MCP opt-ins included, for example:
   ghCloneRepo '{"queries":[{"owner":"o","repo":"r"}]}', then local tools at location.path.
 
-Output: text, on a terminal or a pipe; --json prints JSON (schema always does).
+Output: text, on a terminal or a pipe; --json prints JSON.
+For a single tool page, --lean prints compact JSON with one success under data.
 Text shows control characters as pictures (␛, ␇, ␊); --json keeps them exact.
 Text on stdout: search hits (line:text, context line-text), sites and outlines
 under their file's path once, a lone one as path:line:…; path:N is always a line,
@@ -144,38 +165,20 @@ More pages still exit 0: the reply ends with a # next: command while more remain
 /// The last lines of both root helps.
 const ROOT_HELP_AFTER: &str = "Run: octocode-mcp <tool> '<json>' or --input FILE|-\nUse --help for output rules and exit codes; <tool> --help for JSON examples.";
 
-/// How a command answers: JSON or text, and whether a pipe chose JSON.
+/// How a command answers: JSON for `--json`, else text, on a terminal and a
+/// pipe alike.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct OutputMode {
     /// The command prints JSON.
     pub(super) json: bool,
-    /// JSON because stdout is a pipe; the caller did not pass `--json`.
-    piped: bool,
-}
-
-impl OutputMode {
-    /// `--json`, or a pipe for a command that answers a pipe in JSON.
-    fn new(json_flag: bool, answers_pipe_in_json: bool) -> Self {
-        let piped = !json_flag && answers_pipe_in_json && !stdout_is_terminal();
-        Self {
-            json: json_flag || piped,
-            piped,
-        }
-    }
-
-    /// An error in this mode is also written as text on stderr: a pipe chose
-    /// JSON, and stderr is a terminal, so a person may be watching it while
-    /// the JSON goes on to the next program.
-    fn tells_stderr(self) -> bool {
-        use std::io::IsTerminal;
-        self.piped && io::stderr().is_terminal()
-    }
+    /// Project a successful single tool row at final render only.
+    pub(super) lean: bool,
 }
 
 impl From<bool> for OutputMode {
     /// A command's explicit choice: JSON for `--json`, else text.
     fn from(json: bool) -> Self {
-        Self { json, piped: false }
+        Self { json, lean: false }
     }
 }
 
@@ -198,7 +201,7 @@ pub(crate) async fn run(args: Args) -> u8 {
         json,
         package,
     } = args;
-    let mode = command.output_mode(json);
+    let mode = OutputMode::from(json);
     let json_out = mode.json;
     let command = match command {
         Command::Config {
@@ -218,16 +221,56 @@ pub(crate) async fn run(args: Args) -> u8 {
         } if !json_out && interactive_session() => {
             return config_view::run(false, commands::VIEW_IDLE_SECONDS, false).await;
         }
-        Command::Serve { socket } => return serve::run(&socket).await,
+        Command::Serve { stdio: true, .. } => return serve::run_stdio().await,
+        Command::Serve {
+            socket: Some(socket),
+            ..
+        } => return serve::run(&socket).await,
+        Command::Serve {
+            socket: None,
+            stdio: false,
+        } => return 2,
         Command::Mcp => mcp_server::run().await,
         Command::Tool(tool) => return run_tool(tool, mode).await,
+        Command::Install(args)
+            if args.list
+                || args.check
+                || args.remove
+                || args.dry_run
+                || args.rollback.is_some() =>
+        {
+            return mcp_install::run(mcp_install::InstallArgs {
+                json: mode.json,
+                github_token: true,
+                ..args
+            });
+        }
         command => command,
     };
-    let runtime = match ToolRuntime::from_host(cli_host()) {
+    // A pre-discovery hint reflects the MCP surface, which can be narrower than the CLI.
+    let routing = matches!(&command, Command::Schema { tool: None, view: Some(view), .. } if view == "routing");
+    let runtime = match ToolRuntime::from_host(HostOptions {
+        lifetime: HostLifetime::OneCall,
+        ..if routing {
+            mcp_server::mcp_host()
+        } else {
+            cli_host()
+        }
+    }) {
         Ok(runtime) => runtime,
         Err(error) => return start_failed(&error, mode),
     };
-    let result = dispatch(command, &runtime, mode, package).await;
+    keep_facts_for(&runtime);
+    let result = if routing {
+        let hint = mcp_server::routing(&runtime, package);
+        if json_out {
+            write_json(&serde_json::json!({ "routing": hint }))
+        } else {
+            write_text(&hint)
+        }
+    } else {
+        dispatch(command, &runtime, mode, package).await
+    };
     runtime.close().await;
     result
 }
@@ -240,11 +283,23 @@ fn cli_host() -> HostOptions {
     }
 }
 
+/// A runtime this process built saves local results for reuse: keep what the
+/// process learns about the machine (which binary a rustup proxy runs) under
+/// its home for the processes after this one, so the next MCP server lists
+/// its tools without starting rustup. The first such runtime names the home
+/// ([`octocode_engine::host::keep_facts_under`]).
+pub(in crate::cli) fn keep_facts_for(runtime: &ToolRuntime) {
+    let config = runtime.config();
+    if octocode_runtime_base::config::saves_cached_local_results(&config.resolved) {
+        octocode_engine::host::keep_facts_under(config.home.clone());
+    }
+}
+
 /// The exit code of a login or logout; one that succeeded stops the warm
-/// servers, which may still remember the credential it replaced.
-fn credential_changed(code: u8) -> u8 {
+/// servers and waits for them to drain so none remembers the old credential.
+async fn credential_changed(code: u8) -> u8 {
     if code == 0 {
-        serve::stop_all();
+        let _ = serve::stop_all_and_wait().await;
     }
     code
 }
@@ -253,14 +308,6 @@ fn credential_changed(code: u8) -> u8 {
 fn start_failed(error: &RuntimeError, mode: OutputMode) -> u8 {
     emit_error(error.code, &error.message, mode);
     exit_code(error.exit_class())
-}
-
-impl Command {
-    /// The output mode the command was asked for: `schema` answers a pipe in
-    /// JSON; every command answers `--json` in JSON and prints text otherwise.
-    fn output_mode(&self, json: bool) -> OutputMode {
-        OutputMode::new(json, matches!(self, Self::Schema { .. }))
-    }
 }
 
 async fn dispatch(
@@ -282,20 +329,29 @@ async fn dispatch(
             0
         }
         Command::Schema { tool, view, select } => {
-            let value = machine_catalog(runtime)
+            // An agent reads the text, each schema in it as its compact
+            // signature; `--json` is the machine form programs parse.
+            let (view, select) = (view.as_deref(), select.as_deref());
+            let printed = machine_catalog(runtime)
                 .map(|catalog| package.select(catalog))
                 .map_err(|message| schema::SchemaError { message, exit: 5 })
                 .and_then(|machine| match tool.as_deref() {
-                    None => schema::package_catalog(&machine, view.as_deref(), package),
                     Some(name) if !package.owns(name) => {
                         Err(schema::unknown_tool(&machine, package, name))
                     }
+                    None if json_out => {
+                        schema::package_catalog(&machine, view, package).map(|v| write_json(&v))
+                    }
+                    None => schema::text::catalog(&machine, view, package).map(|t| write_text(&t)),
+                    Some(name) if json_out => {
+                        schema::tool_view(&machine, name, view, select).map(|v| write_json(&v))
+                    }
                     Some(name) => {
-                        schema::tool_view(&machine, name, view.as_deref(), select.as_deref())
+                        schema::text::tool(&machine, name, view, select).map(|t| write_text(&t))
                     }
                 });
-            match value {
-                Ok(value) => write_json(&value),
+            match printed {
+                Ok(code) => code,
                 Err(error) => {
                     let code = if error.exit == 2 {
                         ErrorCode::InvalidInput
@@ -334,10 +390,13 @@ async fn dispatch(
                 hostname,
                 force,
                 refresh,
-            } => credential_changed(
-                system::login(runtime, hostname.as_deref(), force, refresh, json_out).await,
-            ),
-            AuthCommand::Logout => credential_changed(system::logout(runtime, json_out)),
+            } => {
+                credential_changed(
+                    system::login(runtime, hostname.as_deref(), force, refresh, json_out).await,
+                )
+                .await
+            }
+            AuthCommand::Logout => credential_changed(system::logout(runtime, json_out)).await,
         },
         Command::Cache {
             command: commands::CacheCommand::Clear,

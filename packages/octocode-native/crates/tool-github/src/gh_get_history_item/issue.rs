@@ -9,9 +9,9 @@ use super::{HistoryItemRequest, fetch, validation};
 use crate::gh_get_history_item::Source;
 use crate::gh_get_history_item::gh_get_history_item_query;
 use crate::gh_get_history_item::sections::Section;
+use crate::gh_shared::dates::{utc_date, utc_value};
 use octocode_github::{ProviderError, ProviderErrorKind, ProviderErrorReason, RequestContext};
 use octocode_runtime_base::response::result::ToolData;
-use octocode_tools_shared::gh_shared::dates::{utc_date, utc_value};
 use serde_json::{Map, Value, json};
 
 mod closing;
@@ -19,8 +19,8 @@ mod comments;
 
 #[cfg(test)]
 pub(super) use closing::{CLOSING_FIRST_DOCUMENT, CLOSING_REFERENCES_DOCUMENT};
-use closing::{attach_fix_leads, closing_pull_requests};
-use comments::{CommentRead, comment_batch, first_comment_batch, issue_comments};
+use closing::{ClosingReferences, attach_fix_leads, closing_pull_requests};
+use comments::{CommentPage, comment_batch, first_comment_batch, load_comments};
 
 /// A pull-request read that 404ed: when the number is an issue, say so with
 /// a typed reason (the caller offers the issue read); otherwise keep the
@@ -78,7 +78,7 @@ pub(super) async fn issue(
     // The discussion's first comment batch depends only on the page asked
     // for, so it loads beside the issue too (wasted only when the number
     // names a pull request).
-    // A `matchString` or `bots:false` scans every batch instead ([`issue_comments`]).
+    // A `matchString` or `bots:false` scans every batch instead ([`load_comments`]).
     let first_batch = query
         .sections()
         .has(Section::Comments)
@@ -117,31 +117,30 @@ pub(super) async fn issue(
     let want_body = sections.is_empty() || sections.has(Section::Body);
     let want_comments = sections.has(Section::Comments);
     // A comment-body hop (`offset` > 0 with the discussion) continues the
-    // comment bodies of its first window. The issue body is not shown again
-    // (its own body page reads it at its own offset), but its first
-    // window still counts against the page, so the hop pages exactly the
-    // comments that window showed.
+    // comment bodies of its first window: the issue body is not shown again
+    // (its own body page reads it at its own offset).
     let comment_hop = want_comments
         && gh_get_history_item_query::char_offset(query).is_some_and(|offset| offset > 0);
-    let show_body = want_body && !comment_hop;
     // A later comment page continues a read whose first page named the
-    // issue; a section read's sections carry its evidence: either restates
+    // issue; a section read's sections carry its evidence: the first page
+    // names the issue (number, title, author, state), a later page restates
     // only the number and state (the summary owns the rest).
     let later_page = gh_get_history_item_query::page(query).unwrap_or(1) > 1;
     let slim = later_page || gh_get_history_item_query::has_sections(query);
-    let header = issue_header(&raw);
-    let header_for = || {
-        let mut row = header.clone();
-        if slim && let Some(fields) = row.as_object_mut() {
-            fields.retain(|key, _| key == "number" || key == "state");
-        }
-        row
-    };
+    // A first comment page counts every comment, across all its pages.
+    let counts_comments = want_comments && !later_page && !comment_hop;
+    let mut row = issue_header(&raw);
+    if slim && let Some(fields) = row.as_object_mut() {
+        fields.retain(|key, _| {
+            key == "number"
+                || key == "state"
+                || (first_window && (key == "title" || key == "author"))
+                || (counts_comments && key == "commentsCount")
+        });
+    }
     let body_view = want_body.then(|| str_at(&raw, "/body").unwrap_or(""));
-    let mut row = header_for();
-    let mut pagination = Map::new();
-    let mut remainder = Remainder::default();
-    let mut dropped = None;
+    let mut pages = Map::new();
+    let mut warnings = Vec::new();
     // A summary previews the body, as a pull request's does; the body read
     // (`sections:["body"]`) holds it whole.
     let summary = sections.is_empty();
@@ -149,87 +148,149 @@ pub(super) async fn issue(
         // An empty body previews nothing: the null is removed with the row's.
         let preview = body_view.and_then(super::pr_finish::body_preview);
         row["bodyPreview"] = json!(preview);
-    } else if let Some(body_view) = body_view.filter(|_| show_body) {
-        let (body, page) = paginate_text(
-            body_view,
-            gh_get_history_item_query::char_offset(query),
-            None,
-        );
-        row["body"] = json!(body);
-        if gh_get_history_item_query::char_offset(query).is_some() || page["hasMore"] == true {
-            pagination.insert(Axis::Body.key().into(), page);
-        }
-    }
-    if want_comments {
-        // A comment-body hop counts the row its first window showed.
-        let used = if comment_hop {
-            let mut first = header_for();
-            if let Some(body_view) = body_view {
-                first["body"] = json!(paginate_text(body_view, None, None).0);
-            }
-            octocode_engine::json_size::utf16_units(&first).unwrap_or(0)
-        } else {
-            octocode_engine::json_size::utf16_units(&row).unwrap_or(0)
-        };
-        let at = CommentRead {
-            issue_path: &issue_path,
-            used,
-            total: raw.get("comments").and_then(Value::as_u64),
-        };
-        let mut page = issue_comments(source, query, context, &at, prefetched).await?;
-        dropped = page.dropped.take();
-        page.attach(&mut row, &mut pagination, &mut remainder);
-        // The discussion the caller asked for is always stated: an empty
-        // list says zero. A body hop lists only the bodies it continues.
-        if !comment_hop && row.get("comments").is_none() {
-            row["comments"] = json!([]);
-        }
-    }
-    if !pagination.is_empty() {
-        row["sectionPagination"] = Value::Object(pagination);
+    } else if let Some(body_view) = body_view.filter(|_| !comment_hop) {
+        warnings.extend(body_window(&mut row, &mut pages, body_view, query));
     }
     let closed = raw.get("state").and_then(Value::as_str) == Some("closed");
     let closed_by = closed_by.map(|references| references.closers(closed));
-    if let Some(references) = closed_by.as_ref() {
-        let closers = references.rows();
-        if !closers.is_empty() {
-            row["closedBy"] = Value::Array(closers);
-        }
-        if let Some(events) = references.state_events() {
-            row["stateEvents"] = events;
-        }
+    let reply = IssueReply {
+        query,
+        row,
+        pages,
+        warnings,
+        closed_by: closed_by.as_ref(),
+        closed,
+        first_window,
+    };
+    if !want_comments {
+        return Ok(ToolData::from(reply.with(None)));
     }
-    let mut out = json!({"issues":[row]});
-    // What the literal dropped is counted; the row is evidence, so it offers
-    // no read without the literal.
-    octocode_runtime_base::response::paging::push_warnings(&mut out, dropped);
-    promote_issue_continuations(&mut out, query, &remainder);
-    let bounded = closed_by.as_ref().and_then(|references| {
-        references
-            .bounded_total
-            .map(|total| (references.listed, total))
-    });
-    if let Some((listed, total)) = bounded {
-        mark_bounded_closing(&mut out, listed, total);
+    let total = raw.get("comments").and_then(Value::as_u64);
+    let discussion =
+        load_comments(source, query, context, (&issue_path, total), prefetched).await?;
+    // What the reply publishes beside the comments of a page: everything it
+    // states with `page`, whose list is still empty.
+    let beside = |page: CommentPage| {
+        let mut reply = reply.clone();
+        reply.row["comments"] = json!([]);
+        super::published_chars(query, &reply.with(Some(page)))
+    };
+    let page = discussion.page(query, beside);
+    let mut reply = reply;
+    // The discussion the caller asked for is always stated: an empty list
+    // says zero. A body hop lists only the bodies it continues.
+    if !comment_hop {
+        reply.row["comments"] = json!([]);
     }
-    if let Some(references) = closed_by.as_ref() {
-        // A closer GitHub withheld from the token: no read lifts it.
-        let withheld = references.withheld_warnings();
-        if !withheld.is_empty() {
-            octocode_runtime_base::response::paging::terminal_limit(
-                &mut out,
-                octocode_runtime_base::response::paging::PartialReason::ProviderIncompleteResults,
-                &withheld,
-            );
+    Ok(ToolData::from(reply.with(Some(page))))
+}
+
+/// An issue read's reply before its comments: the row (header and body
+/// window), and what rides the read beside it.
+#[derive(Clone)]
+struct IssueReply<'a> {
+    query: &'a HistoryItemRequest,
+    row: Value,
+    /// The row's `sectionPagination`.
+    pages: Map<String, Value>,
+    /// What a `matchString` or `bots:false` left out, counted.
+    warnings: Vec<String>,
+    /// What closed the issue; read on its first window alone.
+    closed_by: Option<&'a ClosingReferences>,
+    closed: bool,
+    first_window: bool,
+}
+
+impl IssueReply<'_> {
+    /// The whole reply with `page` of the discussion: its comments and page
+    /// blocks, what closed the issue, the continuations, the warnings and
+    /// the fix leads.
+    fn with(self, page: Option<CommentPage>) -> Value {
+        let Self {
+            query,
+            mut row,
+            mut pages,
+            mut warnings,
+            closed_by,
+            closed,
+            first_window,
+        } = self;
+        let mut remainder = Remainder::default();
+        if let Some(mut page) = page {
+            warnings.extend(page.dropped.take());
+            page.attach(&mut row, &mut pages, &mut remainder);
         }
-        if let Some(bound) = references.events_bound() {
-            octocode_runtime_base::response::paging::push_warnings(&mut out, [bound]);
+        if !pages.is_empty() {
+            row["sectionPagination"] = Value::Object(pages);
         }
+        if let Some(references) = closed_by {
+            let closers = references.rows();
+            if !closers.is_empty() {
+                row["closedBy"] = Value::Array(closers);
+            }
+            if let Some(events) = references.state_events() {
+                row["stateEvents"] = events;
+            }
+        }
+        let mut out = json!({"issues":[row]});
+        // What the literal dropped is counted; the row is evidence, so it
+        // offers no read without the literal.
+        octocode_runtime_base::response::paging::push_warnings(&mut out, warnings);
+        promote_issue_continuations(&mut out, query, &remainder);
+        if let Some(references) = closed_by {
+            if let Some(total) = references.bounded_total {
+                mark_bounded_closing(&mut out, references.listed, total);
+            }
+            // A closer GitHub withheld from the token: no read lifts it.
+            let withheld = references.withheld_warnings();
+            if !withheld.is_empty() {
+                octocode_runtime_base::response::paging::terminal_limit(
+                    &mut out,
+                    octocode_runtime_base::response::paging::PartialReason::ProviderIncompleteResults,
+                    &withheld,
+                );
+            }
+            if let Some(bound) = references.events_bound() {
+                octocode_runtime_base::response::paging::push_warnings(&mut out, [bound]);
+            }
+        }
+        if first_window {
+            attach_fix_leads(&mut out, query, closed_by, closed);
+        }
+        out
     }
-    if first_window {
-        attach_fix_leads(&mut out, query, closed_by.as_ref(), closed);
+}
+
+/// The issue body window at the call's offset on `row`, its page on `pages`
+/// when the read pages it; a `matchString` the body lacks leaves it out and returns
+/// the warning that says so.
+fn body_window(
+    row: &mut Value,
+    pages: &mut Map<String, Value>,
+    body_view: &str,
+    query: &HistoryItemRequest,
+) -> Option<String> {
+    let offset = gh_get_history_item_query::char_offset(query);
+    if let Some(needle) = query.matcher.as_deref()
+        && !needle.matches(body_view)
+    {
+        return Some(super::filter::match_dropped_warning(
+            1,
+            1,
+            "body",
+            "body line",
+        ));
     }
-    Ok(ToolData::from(out))
+    let (matched, full_chars) = super::body_match::matched_view(body_view, query);
+    let (body, page) = paginate_text(&matched, offset, None);
+    row["body"] = json!(body);
+    if let Some(full) = full_chars {
+        row["fullBodyChars"] = json!(full);
+    }
+    if offset.is_some() || page["hasMore"] == true {
+        pages.insert(Axis::Body.key().into(), page);
+    }
+    None
 }
 
 /// The issue's identity and decision facts: number, title, state, author,

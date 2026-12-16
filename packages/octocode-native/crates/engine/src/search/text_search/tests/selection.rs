@@ -146,40 +146,6 @@ fn an_unfollowed_symlink_is_reported_to_the_filter() {
     assert_eq!(seen, ["dir-link", "file-link"]);
 }
 
-/// File-level AND/NOT: a matched file is kept only when it also contains
-/// every `file_contains_all` term and none of `file_contains_none`; totals
-/// count only kept files. Each term is smart-case on its own.
-#[test]
-fn file_terms_keep_files_containing_all_and_none_of_the_excluded() {
-    let t = TmpDir::new();
-    t.write("a.rs", "alpha\nbeta\n");
-    t.write("b.rs", "alpha\nGAMMA\n");
-    t.write("c.rs", "alpha\nbeta\ngamma\n");
-    t.write("d.rs", "alpha only\n");
-    let mut o = opts(t.path(), "alpha");
-    o.file_contains_all = Some(vec!["beta".into()]);
-    o.file_contains_none = Some(vec!["gamma".into()]);
-    let r = search(o).expect("search ok");
-    let paths: Vec<_> = r
-        .files
-        .iter()
-        .map(|f| f.path.rsplit('/').next().unwrap_or_default().to_owned())
-        .collect();
-    assert_eq!(paths, ["a.rs"], "{paths:?}");
-    assert_eq!(r.stats.files_matched, Some(1));
-    // An uppercase term is case-sensitive: `GAMMA` excludes only b.rs.
-    let mut o = opts(t.path(), "alpha");
-    o.file_contains_none = Some(vec!["GAMMA".into()]);
-    let r = search(o).expect("search ok");
-    let mut paths: Vec<_> = r
-        .files
-        .iter()
-        .map(|f| f.path.rsplit('/').next().unwrap_or_default().to_owned())
-        .collect();
-    paths.sort();
-    assert_eq!(paths, ["a.rs", "c.rs", "d.rs"], "{paths:?}");
-}
-
 /// Without `includeHidden` the walk leaves dot entries out and reports each
 /// one to the path filter (a dot directory once, never its contents). An
 /// include glob or `language` type only narrows: a dot file it selects

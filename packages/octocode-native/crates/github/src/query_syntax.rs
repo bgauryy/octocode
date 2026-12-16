@@ -32,10 +32,16 @@ fn bare_term(value: &str) -> bool {
 
 /// `"..."` with no interior quote or backslash: already one closed phrase.
 fn closed_phrase(value: &str) -> bool {
-    value.len() >= 2 && value.starts_with('"') && value.ends_with('"') && {
-        let inner = &value[1..value.len() - 1];
-        !inner.contains(['"', '\\']) && !inner.trim().is_empty()
-    }
+    closed_phrase_inner(value).is_some()
+}
+
+/// The text inside the outer `"` of a [`closed_phrase`]; `None` for any
+/// other value.
+fn closed_phrase_inner(value: &str) -> Option<&str> {
+    value
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .filter(|inner| !inner.contains(['"', '\\']) && !inner.trim().is_empty())
 }
 
 /// Quote `value` as one phrase. Double quotes and backslashes inside it are
@@ -58,6 +64,13 @@ pub fn search_phrase(value: &str) -> String {
     }
     phrase.push('"');
     phrase
+}
+
+/// Plain literal text a search keyword matches inside file content or paths:
+/// trims outer whitespace and unwraps outer `"` of a [`closed_phrase`].
+pub fn unquoted_search_keyword(keyword: &str) -> &str {
+    let trimmed = keyword.trim();
+    closed_phrase_inner(trimmed).unwrap_or(trimmed)
 }
 
 /// One literal keyword term; empty when nothing searchable remains.
@@ -85,6 +98,111 @@ pub fn qualifier_value(value: &str) -> String {
     } else {
         value.to_owned()
     }
+}
+
+/// `query` with its terms in one order, so the same search written in any
+/// order is one request (and one saved answer). GitHub ANDs adjacent terms
+/// (words, phrases, `-` exclusions and qualifiers), and its ranking does
+/// not depend on their order: checked live on code, repository, issue,
+/// pull request and commit searches of two public repositories each, which
+/// answered the same rows in the same order for every permutation of
+/// keywords and qualifiers. A term is a run outside quotes with no
+/// whitespace; a quote opens a phrase that runs to its closing quote (`\`
+/// escapes inside it), part of the term it sits in (`path:"a b"`). A query
+/// with an operator (`OR`, `AND`, `NOT`, any case), a parenthesis outside a
+/// phrase, or an unclosed phrase is sent as written: order may be its
+/// meaning there.
+pub fn canonical_terms(query: &str) -> String {
+    ordered_terms(query).map_or_else(|| query.to_owned(), |terms| terms.join(" "))
+}
+
+/// `query` in the other order of its terms ([`canonical_terms`] reversed):
+/// the same search in another spelling. An exclusion (`NOT a`) moves whole: a
+/// code search holding one answers every order alike (live 2026-12-12 on
+/// BurntSushi/ripgrep and vercel/swr). `None` when its other operators or its
+/// groups fix the order, or it is one term.
+pub fn respelled_terms(query: &str) -> Option<String> {
+    let mut terms = match ordered_terms(query) {
+        Some(terms) => terms,
+        None => with_whole_exclusions(split_terms(query)?)?,
+    };
+    if terms.len() < 2 {
+        return None;
+    }
+    terms.reverse();
+    Some(terms.join(" "))
+}
+
+/// `terms` with each `NOT` and the term it excludes as one; `None` beside any
+/// other operator.
+fn with_whole_exclusions(terms: Vec<String>) -> Option<Vec<String>> {
+    let mut whole = Vec::new();
+    let mut terms = terms.into_iter();
+    while let Some(term) = terms.next() {
+        let (excludes, term) = match term.as_str() {
+            "NOT" => (true, terms.next()?),
+            _ => (false, term),
+        };
+        if reserved_operator(&term) {
+            return None;
+        }
+        whole.push(if excludes {
+            format!("NOT {term}")
+        } else {
+            term
+        });
+    }
+    Some(whole)
+}
+
+/// The terms of `query` in their one order; `None` when order may be its
+/// meaning.
+fn ordered_terms(query: &str) -> Option<Vec<String>> {
+    let mut terms = split_terms(query)?;
+    if terms.iter().any(|term| reserved_operator(term)) {
+        return None;
+    }
+    terms.sort_unstable();
+    Some(terms)
+}
+
+/// The terms of `query` as written; `None` for a group or an unclosed phrase.
+fn split_terms(query: &str) -> Option<Vec<String>> {
+    let mut terms = Vec::new();
+    let mut term = String::new();
+    let (mut quoted, mut escaped) = (false, false);
+    for c in query.chars() {
+        if quoted {
+            term.push(c);
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => quoted = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '(' | ')' => return None,
+            '"' => {
+                quoted = true;
+                term.push(c);
+            }
+            c if c.is_whitespace() => {
+                if !term.is_empty() {
+                    terms.push(std::mem::take(&mut term));
+                }
+            }
+            c => term.push(c),
+        }
+    }
+    if quoted {
+        return None;
+    }
+    if !term.is_empty() {
+        terms.push(term);
+    }
+    Some(terms)
 }
 
 /// Reject a person qualifier value (`author:`, `assignee:`…: a login,

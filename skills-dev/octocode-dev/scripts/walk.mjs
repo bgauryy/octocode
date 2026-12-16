@@ -14,6 +14,7 @@ import { ROOT } from './lib/workspaces.mjs';
 export const CLI = path.join(ROOT, 'packages', 'octocode-mcp', 'dist', 'index.js');
 
 const HELP = `Usage: node skills-dev/octocode-dev/scripts/walk.mjs <tool> '<json>' [--bin <octocode-mcp binary>] [--max-pages N] [--out <file>]
+       node skills-dev/octocode-dev/scripts/walk.mjs --self-test
 
 Runs \`node packages/octocode-mcp/dist/index.js <tool> <json> --json\` (or \`<bin> <tool> <json> --json\`, e.g. a
 \`dev pin\` path), then sends each reply's top-level next.input to next.tool until a reply has none. Row parts
@@ -21,9 +22,11 @@ Runs \`node packages/octocode-mcp/dist/index.js <tool> <json> --json\` (or \`<bi
 
 Prints {ok, tool, pages, replyChars, rows, partial, rowErrors, violations}:
   rows[]       per query index: slices (rebuilt rows; a row page after the first is a later slice), parts,
-               and collections (items per output collection path, summed over slices)
+               and collections (items per output collection path, summed over slices); openedAt {part, of} when the
+               walk began at a cursor inside the row, so the parts before it were not read
   partial[]    rows that state isPartial, partialReasons or terminalLimit (disclosed limits, not violations)
-  rowErrors[]  rows that carry an error (an isolated row failure, not a violation)
+  rowErrors[]  rows the provider or the caller failed (notFound, refused, rate limit); no violation when it is the
+               query's first answer
   violations[] {code, page, index?, message}; codes:
     notTerminated     --max-pages reached with a next still pending (the pending call is in the message)
     repeatedCursor    a continuation input was already sent
@@ -31,6 +34,9 @@ Prints {ok, tool, pages, replyChars, rows, partial, rowErrors, violations}:
     noProgress        a reply with a next carries no result row
     badPage           stdout is not one JSON reply
     pageError         a continuation page failed as a whole (errorCode in the message)
+    outputContractViolation
+                      a row our own output contract refused and withheld: its evidence, and all behind it, is lost
+    rowLost           a row that had answered failed on a later page: the rest of its evidence never came
     badContinuation   next without input, or a rowPart.text/continues pointer that names nothing
     partOrder         a row part is missing, repeated or out of order
     unfinishedRow     the walk ended inside a row's parts
@@ -42,6 +48,7 @@ Prints {ok, tool, pages, replyChars, rows, partial, rowErrors, violations}:
     missingIndex, unexpectedIndex   a query index with no row, or a row for no query
   --max-pages N  stop after N pages (default: none; repeats end the walk)
   --out <file>   also write the rebuilt reply {tool, input, results} (one entry per slice) to <file>
+  --self-test    verify the rowPart merger against test-utils/conformance/row-part-join.json
 
 Errors print {ok:false,error:{code,message}}: invalidInput (the first call is refused as correctInput, or bad
 arguments), noCli (the CLI is not built: run \`dev build:dev\`).
@@ -78,11 +85,15 @@ const isRecord = value => Boolean(value) && typeof value === 'object' && !Array.
 const escapePointer = key => String(key).replaceAll('~', '~0').replaceAll('/', '~1');
 const pointerSteps = pointer => pointer.split('/').slice(1).map(key => key.replaceAll('~1', '/').replaceAll('~0', '~'));
 
-/** `pointer → is it a collection` from collectionPaths (`*` matches one step) and collectionRefs. */
+// Whether a pattern step takes key `part`: `*` any, the folder step (`*~1` in a pointer) a folder group's key (one
+// ending in `/`), else its own.
+const stepTakes = (key, part) => key === '*' || key === part || (key === '*/' && String(part).endsWith('/'));
+
+/** `pointer → is it a collection` from collectionPaths (`*` matches one step, `*~1` a folder group's key) and collectionRefs. */
 export function collectionRoute({ collectionPaths = [], collectionRefs = [] }) {
   const paths = collectionPaths.map(pointerSteps);
   const refs = collectionRefs.map(({ path: from, target }) => ({ path: pointerSteps(from), target: pointerSteps(target) }));
-  const matches = (pattern, parts) => pattern.length <= parts.length && pattern.every((key, i) => key === '*' || key === parts[i]);
+  const matches = (pattern, parts) => pattern.length <= parts.length && pattern.every((key, i) => stepTakes(key, parts[i]));
   return pointer => {
     let parts = pointerSteps(pointer);
     for (let hops = 0; hops <= refs.length; hops += 1) {
@@ -119,8 +130,39 @@ function atPointer(joined, part, pointer) {
   return [joined, part];
 }
 
+/** A later marker of a row the walk opened inside, in the coordinates of the elements joined: markers count each
+ * array of the whole row, and the walk holds it from its opening part on. A part continues the last element joined at
+ * each array of its route, so an array first met there tells how many came before; `before` keeps that per array
+ * pointer (the CLI's --all-pages joiner reads them alike: cli/src/cli/all_pages/join.rs). */
+function openedMarker(row, marker, before) {
+  const joined = (pointer, last) => {
+    if (typeof pointer !== 'string' || !pointer.startsWith('/')) throw new Violation('badContinuation', `rowPart pointer ${JSON.stringify(pointer)} is not a JSON pointer`);
+    const element = (array, items, at) => {
+      if (!before.has(array) && items.length && at >= items.length - 1) before.set(array, at - items.length + 1);
+      const index = at - before.get(array);
+      if (!(index >= 0 && index < items.length)) throw new Violation('badContinuation', `rowPart continues a missing element of ${array}: ${at}`);
+      return index;
+    };
+    let [full, out, value] = ['', '', row];
+    for (const step of pointerSteps(pointer)) {
+      const own = Array.isArray(value) ? element(full, value, Number(step)) : step;
+      full += `/${escapePointer(step)}`;
+      out += `/${escapePointer(String(own))}`;
+      value = ownField(value, own);
+    }
+    return [out, last !== undefined && Array.isArray(value) ? element(full, value, last) : last];
+  };
+  const out = { ...marker };
+  if (marker.text !== undefined) [out.text] = joined(marker.text);
+  if (marker.continues !== undefined) {
+    const [array, index] = joined(marker.continues.array, marker.continues.index);
+    out.continues = { array, index };
+  }
+  return out;
+}
+
 /** Merges one row part into the joined row: collections append (a continued element merges), text appends at
- * rowPart.text, and anything else repeats unchanged. */
+ * rowPart.text, and anything else repeats unchanged or comes empty (`[]`, `""`: evidence the first part delivered). */
 function mergePart(previous, part, marker, at) {
   if (marker.text === at) {
     if (typeof previous !== 'string' || typeof part !== 'string') throw new Violation('badContinuation', `rowPart.text ${at} names no string to continue`);
@@ -153,6 +195,8 @@ function mergePart(previous, part, marker, at) {
     }
     return out;
   }
+  // Required evidence the first part delivered rides a later part in its empty form, so the part validates.
+  if (part === '' && typeof previous === 'string') return previous;
   if (previous !== undefined && previous !== part) {
     throw new Violation('contextDisagrees', `${at} is ${JSON.stringify(previous)} in an earlier part and ${JSON.stringify(part)} in this one`);
   }
@@ -172,6 +216,12 @@ function eachArray(value, at, visit) {
 const patternOf = pointer => pointer.replace(/\/\d+(?=\/|$)/g, '/*');
 const partialOf = data => isRecord(data) && (data.isPartial === true || data.partialReasons !== undefined || data.terminalLimit !== undefined);
 
+/** Queries a reply ran beyond those sent: localSearch runs a command of several paths once per path, and says so. */
+function addedQueries(warnings) {
+  const said = (Array.isArray(warnings) ? warnings : []).join('\n').matchAll(/a command of (\d+) paths as one query per path/g);
+  return [...said].reduce((sum, [, paths]) => sum + Number(paths) - 1, 0);
+}
+
 /**
  * Walks `input` to its end. `run(args)` runs one CLI call; `schema` is the tool's output view
  * ({collectionPaths, collectionRefs}) or a function that loads it on first need.
@@ -186,7 +236,7 @@ export function walk({ tool, input, run, schema, maxPages }) {
   };
   const slices = new Map();
   const open = new Map();
-  const queries = Array.isArray(input?.queries) ? input.queries.length : undefined;
+  let queries = Array.isArray(input?.queries) ? input.queries.length : undefined;
   const seenInputs = new Set();
   const seenPages = new Map();
   let call = { tool, input };
@@ -196,7 +246,7 @@ export function walk({ tool, input, run, schema, maxPages }) {
   function add(row, page) {
     const index = Number.isSafeInteger(row.index) ? row.index : queries === 1 || queries === undefined ? 0 : undefined;
     if (index === undefined) return flag('missingIndex', page, 'a row carries no index in a batch of several queries');
-    const marker = row.rowPart;
+    let marker = row.rowPart;
     const saved = open.get(index);
     const prior = saved && saved.part < saved.of ? saved : undefined;
     const list = slices.get(index) ?? [];
@@ -215,16 +265,21 @@ export function walk({ tool, input, run, schema, maxPages }) {
     }
     const { part, of } = marker;
     const counted = Number.isSafeInteger(part) && Number.isSafeInteger(of) && part >= 1 && part <= of;
-    const follows = prior ? part === prior.part + 1 && of === prior.of : part === 1;
+    // A walk may start at any cursor a reply handed out, so its first page may open inside a row.
+    const opensInside = !prior && page === 1 && input?.cursor !== undefined && part > 1;
+    const follows = prior ? part === prior.part + 1 && of === prior.of : part === 1 || opensInside;
     if (!counted || !follows) {
       const want = prior ? `part ${prior.part + 1} of ${prior.of}` : 'part 1';
       flag('partOrder', page, `got part ${part} of ${of}, want ${want}`, { index });
     }
     if (!prior || !counted || !follows) {
-      open.set(index, { slice: start(), part, of });
+      const slice = start();
+      if (counted && opensInside) slice.openedAt = { part, of };
+      open.set(index, { slice, part, of, before: new Map() });
       return undefined;
     }
     try {
+      if (prior.slice.openedAt) marker = openedMarker(prior.slice.row, marker, prior.before);
       if (marker.text !== undefined && !atPointer(prior.slice.row, row, marker.text).every(value => typeof value === 'string')) {
         throw new Violation('badContinuation', `rowPart.text ${marker.text} names no string to continue`);
       }
@@ -242,7 +297,7 @@ export function walk({ tool, input, run, schema, maxPages }) {
     }
     prior.slice.parts += 1;
     if (prior.slice.pages.at(-1) !== page) prior.slice.pages.push(page);
-    open.set(index, { slice: prior.slice, part, of });
+    open.set(index, { ...prior, part, of });
     return undefined;
   }
 
@@ -267,6 +322,7 @@ export function walk({ tool, input, run, schema, maxPages }) {
       flag('badPage', pages, `exit ${ran.status}: stdout is not one JSON reply: ${(ran.stdout || ran.stderr).trim().split('\n')[0] ?? ''}`);
       break;
     }
+    if (pages === 1 && queries !== undefined) queries += addedQueries(reply?.warnings);
     if (!Array.isArray(reply?.results)) {
       if (pages === 1 && reply?.errorClass === 'correctInput') throw new WalkError('invalidInput', `${tool} refused the request: ${reply.error}`, 2);
       flag('pageError', pages, `${reply?.errorCode ?? 'error'}: ${reply?.error ?? JSON.stringify(reply)}`);
@@ -311,10 +367,16 @@ export function walk({ tool, input, run, schema, maxPages }) {
       });
       const data = row.data;
       if (partialOf(data)) partial.push({ index, slice, isPartial: data.isPartial, partialReasons: data.partialReasons, terminalLimit: data.terminalLimit });
-      if (isRecord(data) && (data.error !== undefined || data.errorCode !== undefined)) rowErrors.push({ index, slice, errorCode: data.errorCode, error: data.error });
+      if (isRecord(data) && data.errorCode === 'outputContractViolation') flag('outputContractViolation', on[0], `${data.error}`, { index });
+      else if (isRecord(data) && (data.error !== undefined || data.errorCode !== undefined)) {
+        rowErrors.push({ index, slice, errorCode: data.errorCode, error: data.error });
+        // A query's first answer may be an error. One that had answered and then fails took the rest of its evidence with it.
+        if (slice > 0) flag('rowLost', on[0], `the row answered on page ${list[0].pages[0]}, then failed: ${data.errorCode ?? 'error'}: ${data.error}`, { index });
+      }
     });
     checkWindows(list, index, flag);
-    rows.push({ index, slices: list.length, parts: list.reduce((sum, item) => sum + item.parts, 0), collections });
+    const openedAt = list[0].openedAt;
+    rows.push({ index, slices: list.length, parts: list.reduce((sum, item) => sum + item.parts, 0), ...(openedAt && { openedAt }), collections });
   }
   if (queries !== undefined) {
     for (let index = 0; index < queries; index += 1) if (!slices.has(index)) flag('missingIndex', pages, `query ${index} has no row`, { index });
@@ -377,10 +439,62 @@ function parse(argv) {
   return { tool, input, maxPages, bin: options.bin && path.resolve(options.bin), out: options.out && path.resolve(options.out) };
 }
 
+/** Verifies `walk.mjs`'s `rowPart` merger against `test-utils/conformance/row-part-join.json`. */
+export function runSelfTest() {
+  const fixtureRel = path.join('test-utils', 'conformance', 'row-part-join.json');
+  const fixture = JSON.parse(fs.readFileSync(path.join(ROOT, fixtureRel), 'utf8'));
+  const contract = JSON.parse(fs.readFileSync(path.join(ROOT, 'packages', 'octocode-config', 'contract', 'tool-contract.json'), 'utf8'));
+  const schemas = new Map(contract.tools.map(entry => [entry.name, { collectionPaths: entry.collectionPaths ?? [], collectionRefs: entry.collectionRefs ?? [] }]));
+  const failures = [];
+  for (const item of fixture.cases) {
+    const schema = schemas.get(item.tool);
+    if (!schema) {
+      failures.push({ id: item.id, message: `unknown tool ${item.tool} in tool-contract.json` });
+      continue;
+    }
+    const replies = new Map();
+    let callInput = item.input;
+    for (const page of item.pages) {
+      replies.set(JSON.stringify(callInput), page);
+      callInput = page.next?.input;
+    }
+    const run = ([, rawInput]) => {
+      const reply = replies.get(rawInput);
+      return reply === undefined
+        ? { status: 2, stdout: JSON.stringify({ error: `unexpected input ${rawInput}`, errorCode: 'invalidInput' }), stderr: '' }
+        : { status: 0, stdout: JSON.stringify(reply), stderr: '' };
+    };
+    const result = walk({ tool: item.tool, input: item.input, run, schema });
+    if (item.expectedResults) {
+      if (!result.ok || result.violations.length > 0) {
+        failures.push({ id: item.id, message: `expected clean join, got violations: ${JSON.stringify(result.violations)}` });
+      } else if (!isDeepStrictEqual(result.results, item.expectedResults)) {
+        failures.push({ id: item.id, message: `joined results mismatch: got ${JSON.stringify(result.results)}, want ${JSON.stringify(item.expectedResults)}` });
+      }
+    } else if (item.expectedViolation) {
+      const { code, pointer } = item.expectedViolation;
+      const matched = !result.ok && result.violations.some(v => v.code === code && (!pointer || v.message.includes(pointer)));
+      if (!matched) {
+        failures.push({ id: item.id, message: `expected violation ${code} at ${pointer}, got ${JSON.stringify(result.violations)}` });
+      }
+    }
+  }
+  return { ok: failures.length === 0, fixture: fixtureRel, cases: fixture.cases.length, failures };
+}
+
 function main(argv) {
   if (argv.includes('--help') || argv.includes('-h')) {
     console.log(HELP);
     return 0;
+  }
+  if (argv.includes('--self-test')) {
+    if (argv.length !== 1) {
+      console.log(JSON.stringify({ ok: false, error: { code: 'invalidInput', message: '--self-test takes no other arguments' } }));
+      return 2;
+    }
+    const report = runSelfTest();
+    console.log(JSON.stringify(report, null, 2));
+    return report.ok ? 0 : 1;
   }
   try {
     const { tool, input, maxPages, bin, out } = parse(argv);

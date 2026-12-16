@@ -1,7 +1,8 @@
 use octocode_contract_types::ErrorCode;
 use octocode_contract_types::{AstMatchScope, AstMatchScopeMode, AstScopePoint};
-use octocode_engine::{structural::StructuralDetailedMatch, text::LineIndex};
+use octocode_engine::text::LineIndex;
 use octocode_runtime_base::response::result::ToolError;
+use octocode_syntax::structural::StructuralDetailedMatch;
 
 pub(super) fn select(
     scope: &AstMatchScope,
@@ -13,7 +14,7 @@ pub(super) fn select(
         let invalid = || {
             ToolError::new(
                 ErrorCode::InvalidInput,
-                "scope positions must lie in the file's shown text, after redaction, as match rows count them (1-based UTF-16 columns).",
+                "scope positions must lie in the file's text, as match rows count them (1-based UTF-16 columns).",
             )
         };
         let row = u32::try_from(point.line.get() - 1).map_err(|_| invalid())?;

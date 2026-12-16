@@ -77,7 +77,11 @@ impl<'a> Folded<'a> {
                 None => at,
             },
         );
-        let width = self.source[byte..].chars().next().map_or(0, char::len_utf8);
+        let width = self
+            .source
+            .get(byte..)
+            .and_then(|tail| tail.chars().next())
+            .map_or(0, char::len_utf8);
         byte..byte + width
     }
 

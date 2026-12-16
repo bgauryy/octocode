@@ -1,4 +1,10 @@
+import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Session } from './cdp-connection.mjs';
+
+/** Hard byte ceiling for any single source map loaded from network, data: URI, or workspace file://. */
+export const MAX_SOURCEMAP_BYTES = 32 * 1024 * 1024;
 
 /** Regular source map fields; indexed maps recursively contain complete maps. */
 type SourceMapJson = {
@@ -344,15 +350,24 @@ async function loadNetworkText(cdp: Session, url: string, frameId?: string) {
     throw new Error(`Source map load failed: ${why.join(', ') || 'no stream'}`);
   }
   const chunks: Buffer[] = [];
+  let totalBytes = 0;
   try {
     for (;;) {
       const part = await cdp.send('IO.read', {
         handle: resource.stream,
         size: MAP_BYTES_PER_READ,
       });
-      chunks.push(
-        Buffer.from(part.data ?? '', part.base64Encoded ? 'base64' : 'utf8')
+      const chunk = Buffer.from(
+        part.data ?? '',
+        part.base64Encoded ? 'base64' : 'utf8'
       );
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_SOURCEMAP_BYTES) {
+        throw new Error(
+          `Source map exceeds maximum size (${MAX_SOURCEMAP_BYTES} bytes)`
+        );
+      }
+      chunks.push(chunk);
       if (part.eof) break;
     }
   } finally {
@@ -363,6 +378,11 @@ async function loadNetworkText(cdp: Session, url: string, frameId?: string) {
 
 /** Decodes regular or embedded indexed maps; malformed and external URL sections fail explicitly. */
 export function parseSourceMap(text: string, baseUrl?: string): ParsedMap {
+  if (Buffer.byteLength(text, 'utf8') > MAX_SOURCEMAP_BYTES) {
+    throw new Error(
+      `Source map exceeds maximum size (${MAX_SOURCEMAP_BYTES} bytes)`
+    );
+  }
   let json: unknown;
   try {
     json = JSON.parse(text);
@@ -385,24 +405,103 @@ function originOf(url: string) {
 }
 
 /**
+ * Resolves a `file://` source map path and enforces canonical confinement inside `workspace`.
+ */
+export function resolveWorkspaceFileSourceMap(
+  mapFileUrl: string,
+  workspace = process.cwd()
+): string {
+  let rawPath: string;
+  try {
+    rawPath = fileURLToPath(mapFileUrl);
+  } catch {
+    throw new Error(`Refused: invalid file:// source map URL ${mapFileUrl}`);
+  }
+  let realRoot: string;
+  try {
+    realRoot = realpathSync(workspace);
+  } catch {
+    realRoot = resolve(workspace);
+  }
+  let realMap: string;
+  try {
+    realMap = realpathSync(rawPath);
+  } catch {
+    const resolvedCandidate = resolve(rawPath);
+    const relCandidate = relative(realRoot, resolvedCandidate);
+    if (
+      relCandidate === '' ||
+      relCandidate.startsWith(`..${sep}`) ||
+      relCandidate === '..' ||
+      isAbsolute(relCandidate)
+    ) {
+      throw new Error(
+        `Refused: file:// source map escapes workspace root (${mapFileUrl})`
+      );
+    }
+    throw new Error(`Source map load failed: file not found (${mapFileUrl})`);
+  }
+  const rel = relative(realRoot, realMap);
+  if (
+    rel === '' ||
+    rel.startsWith(`..${sep}`) ||
+    rel === '..' ||
+    isAbsolute(rel)
+  ) {
+    throw new Error(
+      `Refused: file:// source map escapes workspace root (${mapFileUrl})`
+    );
+  }
+  const info = statSync(realMap);
+  if (!info.isFile()) {
+    throw new Error(`Refused: file:// source map is not a regular file`);
+  }
+  if (info.size > MAX_SOURCEMAP_BYTES) {
+    throw new Error(
+      `Source map exceeds maximum size (${MAX_SOURCEMAP_BYTES} bytes)`
+    );
+  }
+  return readFileSync(realMap, 'utf8');
+}
+
+/**
  * A script's map text: a data: URI decodes locally; an http(s) map loads through the page's Chrome
- * (Network.loadNetworkResource) only when it shares the script's origin. A foreign origin, or a relative URL with no
- * script URL, is refused so the recipe never widens network access.
+ * (Network.loadNetworkResource) only when it shares the script's origin; a file: map is allowed
+ * only when the script itself is a workspace-confined file: URL and the map stays inside workspace root.
  */
 export async function readScriptMapText(
   cdp: Session,
   sourceMapURL: string,
   scriptUrl: string,
-  frameId?: string
+  frameId?: string,
+  workspace = process.cwd()
 ): Promise<string> {
   if (sourceMapURL.startsWith('data:')) {
     const text = decodeDataUri(sourceMapURL);
     if (text === null) throw new Error('Malformed source map: bad data: URI');
     return text;
   }
+  if (sourceMapURL.startsWith('file:')) {
+    if (!scriptUrl || !scriptUrl.startsWith('file:')) {
+      throw new Error(
+        `Refused: file:// source map not allowed for non-file script ${scriptUrl || '(none)'}`
+      );
+    }
+    resolveWorkspaceFileSourceMap(scriptUrl, workspace);
+    return resolveWorkspaceFileSourceMap(sourceMapURL, workspace);
+  }
   if (!scriptUrl)
     throw new Error('Refused: a relative source map needs a script URL');
   const mapUrl = new URL(sourceMapURL, scriptUrl).href;
+  if (mapUrl.startsWith('file:')) {
+    if (!scriptUrl.startsWith('file:')) {
+      throw new Error(
+        `Refused: file:// source map not allowed for non-file script ${scriptUrl}`
+      );
+    }
+    resolveWorkspaceFileSourceMap(scriptUrl, workspace);
+    return resolveWorkspaceFileSourceMap(mapUrl, workspace);
+  }
   if (!/^https?:/.test(mapUrl))
     throw new Error(`Refused: unsupported source map scheme ${mapUrl}`);
   if (originOf(mapUrl) !== originOf(scriptUrl))
@@ -415,15 +514,35 @@ export async function readScriptMapText(
 /** The text of a data: URI (base64 or percent-encoded); null when malformed. */
 function decodeDataUri(sourceMapURL: string): string | null {
   const b64start = sourceMapURL.indexOf('base64,');
-  if (b64start !== -1)
-    return Buffer.from(sourceMapURL.slice(b64start + 7), 'base64').toString(
-      'utf8'
-    );
+  if (b64start !== -1) {
+    const encoded = sourceMapURL.slice(b64start + 7);
+    if (Math.floor((encoded.length * 3) / 4) > MAX_SOURCEMAP_BYTES) {
+      throw new Error(
+        `Source map exceeds maximum size (${MAX_SOURCEMAP_BYTES} bytes)`
+      );
+    }
+    const buf = Buffer.from(encoded, 'base64');
+    if (buf.length > MAX_SOURCEMAP_BYTES) {
+      throw new Error(
+        `Source map exceeds maximum size (${MAX_SOURCEMAP_BYTES} bytes)`
+      );
+    }
+    return buf.toString('utf8');
+  }
   const comma = sourceMapURL.indexOf(',');
   if (comma === -1) return null;
   try {
-    return decodeURIComponent(sourceMapURL.slice(comma + 1));
-  } catch {
+    const decoded = decodeURIComponent(sourceMapURL.slice(comma + 1));
+    if (Buffer.byteLength(decoded, 'utf8') > MAX_SOURCEMAP_BYTES) {
+      throw new Error(
+        `Source map exceeds maximum size (${MAX_SOURCEMAP_BYTES} bytes)`
+      );
+    }
+    return decoded;
+  } catch (err) {
+    if (err instanceof Error && /exceeds maximum size/.test(err.message)) {
+      throw err;
+    }
     return null;
   }
 }
@@ -568,12 +687,44 @@ export async function resolveAndParseSourceMap(
   };
 }
 
-export async function createSourceMapResolver(cdp: Session) {
+/**
+ * Resolves generated positions through each parsed script's source map. `deadline` (epoch ms)
+ * bounds the Debugger setup calls: none waits for its answer past it. With `setup` (a capture's
+ * setup, which shares its bound), the Debugger calls go through it instead: one unanswered there is
+ * named by that setup, and the resolver still returns, without maps for scripts it never saw.
+ * On a reused tab Debugger.enable replays the scripts of the document already loaded: once the
+ * caller marks where its document begins (`documentStarts`, before it navigates), `loads`,
+ * `settle` and `loading` cover only the scripts parsed after that mark.
+ */
+export async function createSourceMapResolver(
+  cdp: Session,
+  {
+    deadline,
+    setup,
+  }: {
+    deadline?: number;
+    setup?: { send(method: string, params?: object): Promise<unknown> };
+  } = {}
+) {
   const parsedMaps = new Map<string, PositionMap | null>();
 
   const stats = { withMap: 0, withoutMap: 0, loaded: 0, failed: 0 };
 
-  const loadPromises: Promise<void>[] = [];
+  /** Each map load, by the order its script was parsed in. */
+  const loadPromises: { order: number; load: Promise<void> }[] = [];
+  /** Script URL and parse order of each source map still loading, by script id. */
+  const loading = new Map<string, { url: string; order: number }>();
+  let scriptsParsed = 0;
+  /** Scripts parsed from this order on belong to the checked document. */
+  let documentFrom = 0;
+  const current = () =>
+    loadPromises
+      .filter(entry => entry.order >= documentFrom)
+      .map(entry => entry.load);
+  const bound = () =>
+    deadline === undefined
+      ? undefined
+      : { timeoutMs: Math.max(1, deadline - Date.now()) };
 
   const scriptParsed = (event: ScriptParsed) => {
     const { scriptId, url, sourceMapURL } = event;
@@ -583,6 +734,8 @@ export async function createSourceMapResolver(cdp: Session) {
     }
 
     stats.withMap++;
+    const order = scriptsParsed++;
+    loading.set(scriptId, { url: url || `script ${scriptId}`, order });
 
     const loadMap = async () => {
       try {
@@ -602,27 +755,60 @@ export async function createSourceMapResolver(cdp: Session) {
       } catch {
         stats.failed++;
         parsedMaps.set(scriptId, null);
+      } finally {
+        loading.delete(scriptId);
       }
     };
 
-    loadPromises.push(loadMap());
+    loadPromises.push({ order, load: loadMap() });
   };
   // Enabling Debugger replays scripts that already exist in this target.
   cdp.on('Debugger.scriptParsed', scriptParsed);
   try {
-    await cdp.send('Debugger.enable', {});
-    await cdp.send('Debugger.setSkipAllPauses', { skip: true });
+    if (setup) {
+      await setup.send('Debugger.enable');
+      await setup.send('Debugger.setSkipAllPauses', { skip: true });
+    } else {
+      await cdp.send('Debugger.enable', {}, undefined, bound());
+      await cdp.send(
+        'Debugger.setSkipAllPauses',
+        { skip: true },
+        undefined,
+        bound()
+      );
+    }
   } catch (error) {
     cdp.off('Debugger.scriptParsed', scriptParsed);
     throw error;
   }
 
   return {
-    async settle(timeoutMs = 8000) {
+    /**
+     * Marks where the checked document begins (call it before navigating): scripts parsed so far
+     * (Debugger.enable's replay of the document already in the tab) are no longer waited for or
+     * listed; their maps still resolve stacks logged before the check.
+     */
+    documentStarts() {
+      documentFrom = scriptsParsed;
+    },
+
+    /** Settles once every source map of the checked document seen so far loaded or failed. */
+    loads: () => Promise.allSettled(current()),
+
+    /**
+     * Waits until every source map of the checked document seen so far loaded or failed, or
+     * `timeoutMs` passed; without `timeoutMs`, until each answered. `loading()` names what is
+     * still loading after it.
+     */
+    async settle(timeoutMs?: number) {
+      if (timeoutMs === undefined) {
+        await Promise.allSettled(current());
+        return;
+      }
       let timer: NodeJS.Timeout | undefined;
       try {
         await Promise.race([
-          Promise.allSettled(loadPromises),
+          Promise.allSettled(current()),
           new Promise(r => {
             timer = setTimeout(r, timeoutMs);
           }),
@@ -630,6 +816,21 @@ export async function createSourceMapResolver(cdp: Session) {
       } finally {
         if (timer) clearTimeout(timer);
       }
+    },
+
+    /**
+     * Script URLs of the checked document whose source map is still loading, each once: their
+     * positions stay generated. A reused tab parses the same script again under a new id when it
+     * loads the page again.
+     */
+    loading() {
+      return [
+        ...new Set(
+          [...loading.values()]
+            .filter(entry => entry.order >= documentFrom)
+            .map(entry => entry.url)
+        ),
+      ];
     },
 
     resolve(scriptId: string, line: number, col: number) {

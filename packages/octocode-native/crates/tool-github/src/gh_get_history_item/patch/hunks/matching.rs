@@ -130,9 +130,9 @@ fn end_line(out: &mut String) {
 }
 
 /// One diff line with [`super::number_patch`]'s gutter: a removed line
-/// opens with its old-file number, a `\ No newline` marker with a bare
-/// separator, every other line (added, kept, or head text) with its
-/// new-file number.
+/// opens with its old-file number, every other line (added, kept, or head
+/// text) with its new-file number; a `\ No newline` marker has none and
+/// stays verbatim.
 fn push_numbered(out: &mut String, line: &DiffLine<'_>) {
     let number = match line.text.as_bytes().first() {
         Some(b'-') => line.old,
@@ -141,8 +141,8 @@ fn push_numbered(out: &mut String, line: &DiffLine<'_>) {
     };
     if let Some(number) = number {
         out.push_str(&number.to_string());
+        out.push(super::PATCH_GUTTER);
     }
-    out.push(octocode_runtime_base::response::numbered::SEPARATOR);
     out.push_str(&line.text);
 }
 

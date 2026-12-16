@@ -36,15 +36,26 @@ pub(in super::super) fn render_listing_roles(contract: &Value) -> Result<String,
             .get("querySchema")
             .ok_or_else(|| invalid(format!("{name} has no querySchema")))?;
         let defs = &contract["$defs"];
-        // Every field with its role (`None`: none).
+        // Every listing field with its role (`None`: none). A listing form
+        // is a variant that declares a role; a tool's other forms (a
+        // structureSearch match or symbols row) walk no listing, and their
+        // fields of the same name (symbols' `maxDepth`: outline depth) take
+        // no role.
         let mut declared: BTreeMap<&str, Option<&str>> = BTreeMap::new();
         for variant in query_variants(schema, defs) {
+            let mut fields = Vec::new();
             for (field, field_schema) in variant.fields {
                 let role = reference_chain(field_schema, defs)
                     .into_iter()
                     .find_map(|part| part.get("x-listing"))
                     .map(|role| string(role, &format!("{name}.{field}.x-listing")))
                     .transpose()?;
+                fields.push((field, role));
+            }
+            if fields.iter().all(|(_, role)| role.is_none()) {
+                continue;
+            }
+            for (field, role) in fields {
                 match declared.get(field.as_str()) {
                     Some(known) if *known != role => {
                         return Err(invalid(format!(

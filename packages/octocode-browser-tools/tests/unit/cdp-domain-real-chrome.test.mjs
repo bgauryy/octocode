@@ -85,6 +85,8 @@ describe('cdp-domain recipe', { skip, timeout: 240000 }, () => {
       }
     ).catch(error => error);
     const stdout = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+    if (env.CDPDOM_URL)
+      assert.doesNotMatch(stdout, /CDP_DOMAIN_(ENABLE|NAVIGATION)_FAILED/);
     const read = name => JSON.parse(readFileSync(join(out, name), 'utf8'));
     const name = env.CDPDOM_DOMAIN;
     const index = () => read(`domain-${name}-index.json`);
@@ -413,7 +415,11 @@ test(
         for (const command of domain.commands ?? [])
           live.add(`${domain.domain}.${command.name}`);
       // Removed from Chrome, kept classified for older builds.
-      const removed = new Set(['Network.setRequestInterception']);
+      const removed = new Set([
+        'Network.setRequestInterception',
+        'Network.continueInterceptedRequest',
+        'Network.getResponseBodyForInterception',
+      ]);
       for (const { method } of CDP_POLICY_TABLE)
         assert.ok(
           live.has(method) || removed.has(method),

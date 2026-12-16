@@ -2,8 +2,8 @@
 //! whoever asks first, the others wait for it, and threads asking about
 //! different keys rarely meet on a lock.
 use super::lock;
-use std::collections::HashMap;
-use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+use foldhash::HashMap;
+use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -39,8 +39,8 @@ impl<V: Clone> OnceEach<V> {
     }
 
     fn cell(&self, key: &Path) -> Arc<OnceLock<V>> {
-        let hash = BuildHasherDefault::<DefaultHasher>::default()
-            .hash_one(key.as_os_str().as_encoded_bytes());
+        let hash =
+            foldhash::fast::FixedState::default().hash_one(key.as_os_str().as_encoded_bytes());
         let shard = &self.shards[usize::from(hash.to_le_bytes()[0]) % SHARDS];
         let mut cells = lock(shard);
         match cells.get(key) {

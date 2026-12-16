@@ -38,7 +38,7 @@ fn renaming_imports_come_from_the_declarations_parse() {
         let document = octocode_tools_shared::declarations::file_document(source, file)
             .expect("declarations parse");
         let full =
-            octocode_engine::signatures::extract_graph_facts(source, file).expect("graph facts");
+            octocode_syntax::signatures::extract_graph_facts(source, file).expect("graph facts");
         assert_eq!(
             aliasing_imports(&document, "foo", &sites),
             expected,

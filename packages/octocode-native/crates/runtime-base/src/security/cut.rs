@@ -5,7 +5,7 @@
 //! one-character cut of a secret is part of it even when that character also
 //! occurs elsewhere.
 
-use octocode_engine::security::Edits;
+use octocode_security::Edits;
 use std::ops::Range;
 
 /// A shown line without the clip markers at its ends: a leading `…`, a
@@ -126,7 +126,7 @@ pub fn rendered<'a, 'b>(
 /// by. [`REDACTED`] when it holds none.
 fn stated(replacement: &str, out: &mut String) {
     let mut kinds: Vec<&str> = Vec::new();
-    for found in octocode_engine::security::placeholder_regex().find_iter(replacement) {
+    for found in octocode_security::placeholder_regex().find_iter(replacement) {
         if !kinds.contains(&found.as_str()) {
             kinds.push(found.as_str());
             out.push_str(found.as_str());

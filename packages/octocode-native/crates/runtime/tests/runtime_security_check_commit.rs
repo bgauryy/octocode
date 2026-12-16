@@ -104,7 +104,7 @@ async fn osv() -> MockServer {
 /// One `securityCheck` commit row with `repo: o/r`, as the row's data.
 async fn read(github: &MockServer) -> Value {
     let osv = osv().await;
-    let osv_api: &'static str = Box::leak(format!("{}/v1", osv.uri()).into_boxed_str());
+    let osv_api: &'static str = octocode_test_support::kept::<str>(format!("{}/v1", osv.uri()));
     let workspace = Workspace::new();
     let runtime = workspace.runtime_with(
         &[
@@ -325,6 +325,7 @@ async fn each_read_that_failed_keeps_its_own_reason() {
 async fn egress_preview_names_the_hash_and_origins_without_asking_either_provider() {
     let github = MockServer::start().await;
     let osv = MockServer::start().await;
+    let deps_dev = MockServer::start().await;
     let workspace = Workspace::new();
     let runtime = workspace.runtime_with(
         &[
@@ -332,7 +333,8 @@ async fn egress_preview_names_the_hash_and_origins_without_asking_either_provide
             ("OCTOCODE_ENABLE_SECURITY", "true".into()),
         ],
         RuntimeLimits {
-            osv_api: Box::leak(format!("{}/v1", osv.uri()).into_boxed_str()),
+            osv_api: octocode_test_support::kept::<str>(format!("{}/v1", osv.uri())),
+            deps_dev_api: octocode_test_support::kept::<str>(format!("{}/v3", deps_dev.uri())),
             ..FIXTURE_LIMITS
         },
     );
@@ -359,6 +361,8 @@ async fn egress_preview_names_the_hash_and_origins_without_asking_either_provide
         json!({"operation":"url","url":"https://github.com/internal-owner/private-source","preview":true}),
         json!({"operation":"advisory","id":"GHSA-29mw-wpgm-hmr9","owner":"internal-owner","repo":"private-source","preview":true}),
     ] {
+        // An advisory names no repository to score.
+        let scored = query["operation"] != "advisory";
         let outcome = call(&runtime, "securityCheck", query).await.unwrap();
         let destinations = row_data(&outcome)["preview"]["destinations"]
             .as_array()
@@ -376,13 +380,30 @@ async fn egress_preview_names_the_hash_and_origins_without_asking_either_provide
         assert!(github_fields.contains("internal-owner/private-source"));
         assert!(!osv_fields.contains("internal-owner"));
         assert!(!osv_fields.contains("private-source"));
+        // deps.dev hears the repository only once GitHub calls it public: the
+        // preview names it with that condition.
+        if scored {
+            let deps_dev_plan = destinations
+                .iter()
+                .find(|d| d["origin"] == deps_dev.uri())
+                .expect("deps.dev named");
+            assert!(deps_dev_plan["when"].is_string(), "{deps_dev_plan}");
+            assert!(
+                deps_dev_plan["sends"]
+                    .to_string()
+                    .contains("internal-owner/private-source"),
+                "{deps_dev_plan}"
+            );
+        }
     }
     let package=call(&runtime,"securityCheck",json!({"operation":"package","ecosystem":"npm","packageName":"@internal/package","version":"1.2.3","preview":true})).await.unwrap();
     let plan = row_data(&package)["preview"].to_string();
     assert!(plan.contains("registry.npmjs.org"));
     assert!(plan.contains("@internal/package"));
     assert!(!plan.contains("api.npmjs.org"));
+    assert!(plan.contains(&deps_dev.uri()), "{plan}");
     assert!(github.received_requests().await.unwrap().is_empty());
     assert!(osv.received_requests().await.unwrap().is_empty());
+    assert!(deps_dev.received_requests().await.unwrap().is_empty());
     runtime.close().await;
 }

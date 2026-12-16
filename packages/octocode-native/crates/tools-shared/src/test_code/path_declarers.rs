@@ -38,7 +38,8 @@ impl TestCodeIndex {
             // The crate's walk honors what every local walk honors: ignore
             // rules, the dot rule and the default prune.
             let global = self.paths.global_ignore();
-            let rules = octocode_engine::search::walk::IgnoreRules::with_global(&top, global);
+            let rules =
+                octocode_engine::search::walk::IgnoreRules::with_global(&top, global.clone());
             let prune = octocode_runtime_base::policy::prune::rooted_under(&top, true, &[], global);
             let walked = Walk {
                 rules: &rules,

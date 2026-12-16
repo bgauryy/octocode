@@ -1,11 +1,11 @@
 //! `octocode-mcp lsp-server status`: check the language-server configuration, every
 //! route with its effective arguments, and with `--live` the servers themselves.
-use octocode_engine::lsp::config::{
+use octocode_lsp::config::{
     LspDiscoveryOptions, ROUTED_EXTENSIONS, default_server_for_file, detect_language_id,
     is_command_available, server_command_resolves, user_config_reports,
 };
-use octocode_engine::lsp::managed::{manifest, resolve_cached_server};
-use octocode_engine::lsp::types::{LspLanguageServerConfig, ServerSource};
+use octocode_lsp::managed::{manifest, resolve_cached_server};
+use octocode_lsp::types::{LspLanguageServerConfig, ServerSource};
 use std::path::Path;
 
 /// Resolve how `file_path`'s language server would launch, through the same
@@ -24,8 +24,8 @@ pub(super) fn run_status(
     let absolute = absolute_path(path);
     let path = absolute.as_str();
 
-    let workspace = octocode_engine::lsp::config::workspace_root_for_file(path, discovery)
-        .unwrap_or_else(|_| {
+    let workspace =
+        octocode_lsp::config::workspace_root_for_file(path, discovery).unwrap_or_else(|_| {
             std::env::current_dir()
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|_| ".".to_owned())
@@ -33,14 +33,14 @@ pub(super) fn run_status(
     let language_id = detect_language_id(path);
     let config = default_server_for_file(path, &workspace, discovery);
     let problems =
-        octocode_engine::lsp::config::route_problems(path, config.as_ref(), &workspace, discovery);
+        octocode_lsp::config::route_problems(path, config.as_ref(), &workspace, discovery);
     let effective = config.as_ref().map(effective_invocation);
     let (server_available, probe_error) = match config
         .as_ref()
         .map(|c| is_command_available(&c.command, &c.env.clone().unwrap_or_default()))
     {
         Some(Ok(available)) => (available, None),
-        Some(Err(error)) => (false, Some(error)),
+        Some(Err(error)) => (false, Some(error.to_string())),
         None => (false, None),
     };
     let server_command: Option<String> = config.map(|c| c.command);
@@ -50,8 +50,8 @@ pub(super) fn run_status(
     // anything else is probably a server name passed by mistake.
     let looks_like_path = named.contains('/') || named.contains('\\') || {
         named
-            .rfind('.')
-            .is_some_and(|i| i + 1 < named.len() && !named[i + 1..].contains('/'))
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| !ext.is_empty() && !ext.contains('/'))
     };
     let unresolved = !server_available
         && language_id
@@ -96,7 +96,7 @@ pub(super) fn run_status(
             );
             if let Some(hint) = server_command
                 .as_deref()
-                .and_then(octocode_engine::lsp::config::install_hint)
+                .and_then(octocode_lsp::config::install_hint)
             {
                 println!("  {hint}");
             }
@@ -241,7 +241,7 @@ fn run_overview(discovery: &LspDiscoveryOptions, root: &Path, platform: &str, js
     let mut problems = problems;
     for (extension, config) in &routes {
         let file = Path::new(&workspace).join(format!("workspace{extension}"));
-        for problem in octocode_engine::lsp::config::route_problems(
+        for problem in octocode_lsp::config::route_problems(
             &file.to_string_lossy(),
             config.as_ref(),
             &workspace,

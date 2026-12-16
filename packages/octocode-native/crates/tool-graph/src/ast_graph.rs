@@ -1,11 +1,13 @@
-//! The code graph: [`graph`] links one scan's syntax facts into a
-//! [`types::BuiltGraph`]; [`store`] projects it into a persisted snapshot
+//! The code graph: `graph` links one scan's syntax facts into a
+//! `types::BuiltGraph`; [`store`] projects it into a persisted snapshot
 //! (`graphBuild`) and answers questions from it (`graphQuery`).
 mod algorithms;
 mod build_scope;
 mod cargo;
 mod classify;
+mod durable;
 mod edges;
+mod file_table;
 mod freshness;
 mod graph;
 mod hashing;

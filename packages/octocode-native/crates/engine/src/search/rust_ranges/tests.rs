@@ -54,7 +54,7 @@ fn the_verdict_never_depends_on_the_text_size() {
 
 #[test]
 fn backreferences_and_lookaround_are_invalid_for_this_engine() {
-    // Same verdict and reason `localSearch` gives (`regex:"pcre2"` owns both).
+    // Same verdict and reason `localSearch` gives (`regexEngine:"pcre2"` owns both).
     assert_eq!(
         rust_find_ranges(r"(\w)\1", false, "aa", 10),
         Err(RustRangesError::InvalidPattern(

@@ -27,7 +27,7 @@ async fn an_exact_lookup_of_a_renamed_repository_warns() {
         json_fixture(r#"{"owner": "o", "repo": "old", "operation": "get"}"#),
     )
     .await;
-    assert_eq!(out.data["repositories"][0]["repo"], "new", "{}", out.data);
+    assert_eq!(listed(&out.data)[0]["repo"], "new", "{}", out.data);
     // The row and the warning name the repository as it is now; no lead.
     assert!(out.data.get("related").is_none(), "{}", out.data);
     assert_eq!(
@@ -113,10 +113,10 @@ async fn a_filtered_search_of_a_renamed_repository_reruns_under_its_new_name() {
         ),
     )
     .await;
-    assert_eq!(out.data["repositories"][0]["repo"], "new", "{}", out.data);
+    assert_eq!(listed(&out.data)[0]["repo"], "new", "{}", out.data);
     assert_eq!(
         out.data["warnings"][0],
-        octocode_tools_shared::gh_shared::renamed_warning("o", "old", &("o".into(), "new".into())),
+        crate::gh_shared::renamed_warning("o", "old", &("o".into(), "new".into())),
         "{}",
         out.data
     );
@@ -157,7 +157,7 @@ async fn rows_carry_creation_date_as_a_detail_and_counts_as_stats() {
     )
     .await;
     assert_eq!(
-        lean.data["repositories"][0],
+        listed(&lean.data)[0],
         json_fixture(r#"{"owner": "o", "repo": "r", "stars": 5}"#),
         "{}",
         lean.data
@@ -181,9 +181,11 @@ async fn rows_carry_creation_date_as_a_detail_and_counts_as_stats() {
         ),
     )
     .await;
-    let row = &out.data["repositories"][0];
-    assert_eq!(row["createdAt"], "2019-05-06", "{row}");
-    // Push and update times are whole UTC timestamps; creation is a day.
+    let row_listed = listed(&out.data);
+    let row = &row_listed[0];
+    // Every date is one form, a whole UTC timestamp: a creation time copied
+    // into `filters.createdAt` bounds a search at that second.
+    assert_eq!(row["createdAt"], "2019-05-06T00:00:00Z", "{row}");
     assert_eq!(row["pushedAt"], "2026-01-02T00:00:00Z", "{row}");
     assert_eq!(row["updatedAt"], "2026-01-03T08:20:30Z", "{row}");
     assert_eq!(row["openIssuesCount"], 3, "{row}");
@@ -202,7 +204,7 @@ async fn rows_carry_creation_date_as_a_detail_and_counts_as_stats() {
     )
     .await;
     assert!(
-        homepage.data["repositories"][0].get("homepage").is_none(),
+        listed(&homepage.data)[0].get("homepage").is_none(),
         "{}",
         homepage.data
     );
@@ -215,7 +217,8 @@ async fn rows_carry_creation_date_as_a_detail_and_counts_as_stats() {
 }
 
 /// owner+repo reads that one repository from the repository endpoint: one
-/// row with its language and default branch, no search request, no page.
+/// row with its language and default branch, no search request, no page, as
+/// `get` and as a search that only names it.
 #[tokio::test]
 async fn owner_and_repo_return_that_repository_without_searching() {
     let server = MockServer::builder().start().await;
@@ -238,34 +241,36 @@ async fn owner_and_repo_return_that_repository_without_searching() {
         ),
     )
     .await;
-    let out = run(
-        &server,
-        json_fixture(r#"{"owner": "sindresorhus", "repo": "is", "operation": "get"}"#),
-    )
-    .await;
-    assert_eq!(
-        out.data["repositories"],
-        json_fixture(
-            r#"[
-                {
-                    "owner": "sindresorhus",
-                    "repo": "is",
-                    "stars": 1700,
-                    "language": "TypeScript",
-                    "pushedAt": "2026-09-01T00:00:00Z",
-                    "description": "Type check values",
-                    "defaultBranch": "main"
-                }
-            ]"#
-        ),
-        "{}",
-        out.data
-    );
-    assert!(out.data.get("pagination").is_none(), "{}", out.data);
-    // No page and no lead: the row is the answer (an evidence row serves no
-    // optional call), and the description routes to ghStructure.
-    assert!(out.data.get("related").is_none(), "{}", out.data);
-    assert!(out.data.get("next").is_none(), "{}", out.data);
+    for operation in ["get", "search"] {
+        let out = run(
+            &server,
+            json!({"owner": "sindresorhus", "repo": "is", "operation": operation}),
+        )
+        .await;
+        assert_eq!(
+            listed(&out.data),
+            json_fixture(
+                r#"[
+                    {
+                        "owner": "sindresorhus",
+                        "repo": "is",
+                        "stars": 1700,
+                        "language": "TypeScript",
+                        "pushedAt": "2026-09-01T00:00:00Z",
+                        "description": "Type check values",
+                        "defaultBranch": "main"
+                    }
+                ]"#
+            ),
+            "{}",
+            out.data
+        );
+        assert!(out.data.get("pagination").is_none(), "{}", out.data);
+        // No page and no lead: the row is the answer (an evidence row serves no
+        // optional call), and the description routes to ghStructure.
+        assert!(out.data.get("related").is_none(), "{}", out.data);
+        assert!(out.data.get("next").is_none(), "{}", out.data);
+    }
 }
 
 /// Anchors: a search row carries exactly the next hop's coordinates
@@ -286,14 +291,99 @@ async fn a_search_row_carries_owner_and_repo() {
         json_fixture(r#"{"keywords": ["x"], "operation": "search"}"#),
     )
     .await;
-    let row = &out.data["repositories"][0];
+    let row_listed = listed(&out.data);
+    let row = &row_listed[0];
     assert_eq!(
         row,
-        &json_fixture(r#"{"owner": "o", "repo": "r", "stars": 0}"#),
+        &json_fixture(r#"{"owner": "o", "repo": "r"}"#),
         "{}",
         out.data
     );
-    for echo in ["keywords", "page", "sort"] {
+    for echo in ["keywords", "rowOffset", "sort"] {
         assert!(out.data.get(echo).is_none(), "{echo}: {}", out.data);
+    }
+}
+
+#[tokio::test]
+async fn sparse_repository_metadata_survives_get_list_and_search() {
+    let absent = json!({"full_name":"o/a","name":"a","html_url":"h","default_branch":"main"});
+    let stated = json!({"full_name":"o/b","name":"b","html_url":"h","default_branch":"main",
+        "stargazers_count":0,"forks_count":0,"fork":false,"archived":false,"topics":[],
+        "description":null,"language":null,"license":null});
+    let fields = json!([
+        "stars",
+        "forks",
+        "fork",
+        "archived",
+        "topics",
+        "description",
+        "language",
+        "license"
+    ]);
+    let server = MockServer::builder().start().await;
+    mount_json(&server, "/api/v3/repos/o/a", 200, absent.clone()).await;
+    mount_json(&server, "/api/v3/repos/o/b", 200, stated.clone()).await;
+    mount_json(
+        &server,
+        "/api/v3/orgs/o/repos",
+        200,
+        json!([absent, stated]),
+    )
+    .await;
+    mount_json(
+        &server,
+        "/api/v3/search/repositories",
+        200,
+        page(vec![absent, stated]),
+    )
+    .await;
+    let missing = json!({"owner":"o","repo":"a"});
+    let known = json!({"owner":"o","repo":"b","stars":0,"forks":0,"fork":false,"archived":false,
+        "topics":[],"description":null,"language":null,"license":null});
+    for (query, expected) in [
+        (
+            json!({"operation":"get","owner":"o","repo":"a"}),
+            json!([missing]),
+        ),
+        (
+            json!({"operation":"get","owner":"o","repo":"b"}),
+            json!([known]),
+        ),
+        (
+            json!({"operation":"list","owner":"o","filters":{"archive":"include"}}),
+            json!([missing, known]),
+        ),
+        (
+            json!({"operation":"search","keywords":["x"]}),
+            json!([missing, known]),
+        ),
+    ] {
+        let mut query = query;
+        query["fields"] = fields.clone();
+        let out = run(&server, query.clone()).await;
+        assert_eq!(listed(&out.data), expected, "{query}");
+        assert_eq!(
+            out.data.get("warnings").is_some(),
+            query["repo"] == "a",
+            "{query}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn sparse_repository_archive_filter_requires_a_known_status() {
+    let server = MockServer::builder().start().await;
+    let sparse = json!({"full_name":"o/a","name":"a","html_url":"h","default_branch":"main"});
+    mount_json(&server, "/api/v3/orgs/o/repos", 200, json!([sparse])).await;
+    for archive in ["exclude", "only"] {
+        let provider = one_shot_provider(&server);
+        let query = serde_json::from_value(json!({
+            "operation":"list","owner":"o","filters":{"archive":archive}
+        }))
+        .expect("query");
+        let result = execute(&provider, &query, &default_context(), None).await;
+        assert!(
+            matches!(result, Err(error) if error.kind == octocode_github::ProviderErrorKind::Decode)
+        );
     }
 }

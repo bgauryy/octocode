@@ -127,7 +127,7 @@ const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/"'`\\]+):[^\s@/"'`\\]+@/gi
 /**
  * Public, but not stored as written: a person's address goes, and a password in a
  * URL's user information goes (an advisory's own example of one), so the store never
- * holds what the engine's secret detector redacts. The shape stays.
+ * holds what the secret detector (`octocode-security`) redacts. The shape stays.
  */
 const scrubbed = text => text.replace(EMAIL, 'person@example.test').replace(URL_PASSWORD, '$1@');
 

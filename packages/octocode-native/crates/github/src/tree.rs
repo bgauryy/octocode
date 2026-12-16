@@ -40,36 +40,32 @@ pub struct ContentsListing {
 
 /// A contents response: an array listing, or one entry for a file path.
 pub(super) fn parse_contents_listing(body: &[u8]) -> Result<ContentsListing, ProviderError> {
-    let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| {
+    // Decode only listing fields. Building a Value first would also own
+    // every URL and, on a file response, its entire base64 payload.
+    let response_error = || {
         ProviderError::new(
             ProviderErrorKind::Decode,
             "invalid GitHub repository contents response",
         )
-    })?;
-    let raw_entry_count = value.as_array().map_or(1, Vec::len);
-    let raw_entries = match value {
-        serde_json::Value::Array(entries) => entries,
-        entry @ serde_json::Value::Object(_) => vec![entry],
-        _ => {
-            return Err(ProviderError::new(
-                ProviderErrorKind::Decode,
-                "invalid GitHub repository contents response",
-            ));
-        }
     };
-    let entries = raw_entries
-        .into_iter()
-        .map(serde_json::from_value)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| {
+    let decode_error = |error: serde_json::Error| {
+        if error.is_data() {
             ProviderError::new(
                 ProviderErrorKind::Decode,
                 "invalid GitHub repository contents entry",
             )
-        })?;
+        } else {
+            response_error()
+        }
+    };
+    let entries: Vec<ContentsEntry> = match body.trim_ascii_start().first() {
+        Some(b'[') => serde_json::from_slice(body).map_err(decode_error)?,
+        Some(b'{') => vec![serde_json::from_slice(body).map_err(decode_error)?],
+        _ => return Err(response_error()),
+    };
     Ok(ContentsListing {
+        raw_entry_count: entries.len(),
         entries,
-        raw_entry_count,
     })
 }
 

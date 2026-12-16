@@ -23,6 +23,13 @@ impl Operation<'_, '_> {
             (self.path, self.line, self.character),
         )
         .await?;
+        self.scope.cite_withheld(withheld.uris());
+        // Calls through `dyn Trait` or a generic bound reach an impl method
+        // through the trait member it implements: the server lists them as
+        // the member's references, so they are asked there (each marked
+        // `through` once the page is cut).
+        let (dispatched, undispatched) = self.trait_dispatch_references(&found).await?;
+        found.extend(dispatched);
         let recovered = recover_aliases(
             self.client,
             self.sources,
@@ -54,7 +61,7 @@ impl Operation<'_, '_> {
             && importers::SiteProof::of(self.language_id) == importers::SiteProof::DefinitionChain
             && self.client.documents_sent() != sent_before
         {
-            let (again, _, _) = octocode_engine::lsp::client::asked_again(get_spelled_locations(
+            let (again, _, _) = octocode_lsp::client::asked_again(get_spelled_locations(
                 self.client,
                 self.snippet_policy,
                 self.cancel,
@@ -84,7 +91,7 @@ impl Operation<'_, '_> {
             None
         } else {
             let declared = self.declarations().await?;
-            let undeclared = |snippet: &octocode_engine::lsp::types::LspCodeSnippet| {
+            let undeclared = |snippet: &octocode_lsp::types::LspCodeSnippet| {
                 !declared.contains(&site_start(snippet))
             };
             found.retain(undeclared);
@@ -161,6 +168,12 @@ impl Operation<'_, '_> {
             .collect::<Vec<_>>();
         super::super::roles::assign_roles(&mut found, self.sources, self.cancel, Some(self.client))
             .await?;
+        // A files view lists no site to mark.
+        let dispatch = if lsp_search_query::view(query) == "files" {
+            None
+        } else {
+            self.dispatch().await?
+        };
         let mut row = salted_locations(
             self.query,
             self.sources,
@@ -170,11 +183,14 @@ impl Operation<'_, '_> {
             importers.as_ref().and_then(Importers::digest),
             self.budget,
             self.security,
+            dispatch.as_ref(),
+            self.cancel,
         )
         .await;
         if !later_window {
             disclose_withheld(&mut row, &withheld, self.sources.policy());
         }
+        super::super::through::disclose_undispatched(&mut row, query, &undispatched);
         self.check_code_uses().await?;
         if let Some(importers) = &importers {
             importers.annotate(&mut row, query, self.scope);
@@ -211,7 +227,7 @@ impl Operation<'_, '_> {
         declared: Option<&HashSet<(String, u32, u32)>>,
         seen: &mut HashSet<String>,
         failures: &mut RequestFailures,
-    ) -> Result<Vec<octocode_engine::lsp::types::LspCodeSnippet>, LspFailure> {
+    ) -> Result<Vec<octocode_lsp::types::LspCodeSnippet>, LspFailure> {
         let request = |anchor: &importers::Anchor| {
             let (path, line, character) = (anchor.path.clone(), anchor.line, anchor.character);
             async move {
@@ -321,7 +337,7 @@ impl Operation<'_, '_> {
                 known_files,
                 window: WindowRequest::of(self.query),
                 proof: importers::SiteProof::of(self.language_id),
-                reads_imports: octocode_engine::lsp::family::is_typescript_family(self.language_id),
+                reads_imports: octocode_lsp::family::is_typescript_family(self.language_id),
             },
         )
         .await
@@ -335,7 +351,7 @@ impl Operation<'_, '_> {
 /// far, so each page keeps the files of its own window, and the anchor's on the
 /// first page: every file is listed once.
 fn keep_this_pages_answer(
-    found: &mut Vec<octocode_engine::lsp::types::LspCodeSnippet>,
+    found: &mut Vec<octocode_lsp::types::LspCodeSnippet>,
     index_backed: Option<&Importers>,
     anchor_file: &str,
     later_window: bool,
@@ -374,4 +390,130 @@ fn disclose_withheld(
             withheld.listed(paths)
         )],
     );
+}
+
+impl<'a> Operation<'a, '_> {
+    /// The references of the trait members the anchor implements that the
+    /// server's answer (`found`) does not list, its declarations left out;
+    /// and the members whose references the server did not give.
+    async fn trait_dispatch_references(
+        &mut self,
+        found: &[octocode_lsp::types::LspCodeSnippet],
+    ) -> Result<
+        (
+            Vec<octocode_lsp::types::LspCodeSnippet>,
+            Vec<super::super::through::Site>,
+        ),
+        LspFailure,
+    > {
+        use super::super::through::{Site, declares, implemented_members};
+        let anchor = Site {
+            path: super::super::scope::canonical(self.path),
+            line: self.line,
+            character: self.character,
+        };
+        let members = implemented_members(
+            (self.client, self.snippet_policy, self.cancel),
+            self.sources,
+            &anchor,
+        )
+        .await?;
+        let mut seen = found.iter().map(snippet_identity).collect::<HashSet<_>>();
+        let (mut listed, mut failed) = (Vec::new(), Vec::new());
+        for member in members {
+            let sites = match self
+                .member_locations(
+                    &member,
+                    LocationRequest::References {
+                        include_declaration: false,
+                    },
+                )
+                .await
+            {
+                Ok(sites) => sites,
+                Err(failure) if failure.is_cancelled() => return Err(failure),
+                Err(_) => {
+                    failed.push(member);
+                    continue;
+                }
+            };
+            for site in sites {
+                let at = Site {
+                    path: super::super::scope::canonical(&uri_to_path(&site.uri)),
+                    line: site.range.start.line,
+                    character: site.range.start.character,
+                };
+                if !declares(self.sources, self.cancel, &at).await?
+                    && seen.insert(snippet_identity(&site))
+                {
+                    listed.push(site);
+                }
+            }
+        }
+        Ok((listed, failed))
+    }
+
+    /// `request` at `member`, its document opened first.
+    async fn member_locations(
+        &mut self,
+        member: &super::super::through::Site,
+        request: LocationRequest,
+    ) -> Result<Vec<octocode_lsp::types::LspCodeSnippet>, LspFailure> {
+        let Some(source) = self.sources.get(&member.path).await else {
+            return Err(LspFailure::invalid_query(
+                "the trait member's file cannot be read",
+            ));
+        };
+        let opened = super::super::cancellable(
+            self.cancel,
+            self.client
+                .open_document(member.path.clone(), &source.content),
+        )
+        .await?;
+        if opened.is_err() {
+            return Err(LspFailure::invalid_query(
+                "the server did not open the trait member's file",
+            ));
+        }
+        get_locations(
+            self.client,
+            self.snippet_policy,
+            self.cancel,
+            request,
+            &member.path,
+            member.line,
+            member.character,
+        )
+        .await
+    }
+
+    /// What tells a reference that reaches the anchor through an interface
+    /// or abstract method it implements ([`super::super::through`]): the
+    /// anchor's declaration, read from its file when the anchor is one, else
+    /// the server's definition at the anchor. `None` when the anchor is no
+    /// such method (an import binding never is), or its definition fails.
+    async fn dispatch(
+        &mut self,
+    ) -> Result<Option<super::super::through::Dispatch<'a>>, LspFailure> {
+        use super::super::through::{AnchorBinding, Place, anchor_binding};
+        let anchor = (self.path, self.line, self.character);
+        let anchors = match anchor_binding(self.sources, self.cancel, anchor).await? {
+            AnchorBinding::Declared(place) => vec![place],
+            AnchorBinding::Import => return Ok(None),
+            AnchorBinding::Use => match self.location_request(LocationRequest::Definition).await {
+                Ok(found) => found
+                    .iter()
+                    .map(|target| Place::of_uri(&target.uri, target.range.start.line))
+                    .collect::<Vec<_>>(),
+                Err(failure) if failure.is_cancelled() => return Err(failure),
+                Err(_) => return Ok(None),
+            },
+        };
+        let parts: (
+            &'a NativeLspClient,
+            &'a octocode_lsp::client::SnippetReadPolicy,
+            &'a dyn CancellationCheck,
+        ) = (self.client, self.snippet_policy, self.cancel);
+        super::super::through::Dispatch::for_anchor(parts, self.sources, anchors).await
+    }
 }

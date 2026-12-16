@@ -1,6 +1,6 @@
 use super::*;
-use octocode_engine::signatures::languages::{FactProvider, RegistryView};
 use octocode_engine::text::analysis::AnalysisOperation;
+use octocode_syntax::signatures::languages::{FactProvider, RegistryView};
 #[test]
 fn a_known_provider_without_the_requested_operation_is_distinct_from_an_unknown_language() {
     let providers = [FactProvider {

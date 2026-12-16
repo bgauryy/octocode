@@ -10,15 +10,15 @@ metadata:
 
 # Zod in Octocode
 
-Every workspace resolves one Zod 4 (`rg -n '^"zod@' -A1 yarn.lock`; 4.6.7 when written). Settle an API question in `node_modules/zod/v4/classic/schemas.d.ts` (it marks deprecations) or a short `node` probe, not from memory.
+For review trace the schema to its source and report any stale outputs. Regenerate only for a requested change or check in an isolated copy. Check the resolved Zod version from the repository root with `rg -n '^"zod@' -A2 yarn.lock`. Settle an API question in `node_modules/zod/v4/classic/schemas.d.ts` (it marks deprecations) or a short `node` probe, not from memory.
 
 ## Sources and outputs
 
-Edit the Zod source and run its generator (`$DEV` as [AGENTS.md](../../AGENTS.md#work-locally) defines it); never edit the output.
+Edit the Zod source and run its generator (`dev` as [AGENTS.md](../../AGENTS.md#work-locally) defines it); never edit the output.
 
 | Zod source | Output | Regenerate |
 |---|---|---|
-| Tool schemas in core (`../octocode-mcp-host/packages/octocode-core`) | `packages/octocode-config/contract/` | `$DEV contracts:regen` ([pipeline](../octocode-dev/docs/DEVELOPMENT.md#contract-pipeline)) |
+| Tool schemas in core (`../octocode-mcp-host/packages/octocode-core`) | `packages/octocode-config/contract/` | `dev contracts:regen` ([pipeline](../octocode-dev/docs/DEVELOPMENT.md#contract-pipeline)) |
 | `packages/octocode-config/scripts/config-contract/` (`schema.ts` validates `declaration/`) | `config-contract.json` and `.schema.json`, `src/config/contract.generated.ts` (package root), `<repo>/docs/CONFIGURATION.md` | `yarn workspace @octocodeai/config generate:config-contract` ([adding config](../octocode-dev/docs/ADDING_CONFIG.md)) |
 | `packages/octocode-agents-communication/src/catalog/` | `<pkg>/assets/catalog.json`, `src/runtime/catalog-types.generated.ts` | `yarn workspace @octocodeai/octocode-agents-communication types` |
 | `packages/octocode-browser-tools/src/contract/` | `<pkg>/dist/contract.js`, `<pkg>/dist/engine/chrome-contract.mjs`, `<pkg>/dist/runtime.js` | `yarn workspace @octocodeai/octocode-browser-tools build` |

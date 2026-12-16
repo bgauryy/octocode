@@ -93,7 +93,7 @@ pub(super) fn resolve_link_target(link: &str, target: &str) -> Option<String> {
 /// A directory read, typed so ghGetFileContent's failure row keys its
 /// tree-listing recovery on the reason ([`crate::ProviderErrorReason::PathIsDirectory`])
 /// rather than the message.
-fn is_a_directory(path: &str) -> ProviderError {
+pub(super) fn is_a_directory(path: &str) -> ProviderError {
     not_a_file(format!("Path \"{path}\" is a directory, not a file"))
         .with_reason(crate::ProviderErrorReason::PathIsDirectory)
 }
@@ -139,11 +139,13 @@ pub fn decode_content(
         ProviderError::new(ProviderErrorKind::Decode, "GitHub file content is missing")
     })?;
     let bytes = match encoding {
-        Some("base64") => STANDARD
-            .decode(content.replace(['\r', '\n'], ""))
-            .map_err(|_| {
+        Some("base64") => {
+            let mut encoded = content.into_bytes();
+            encoded.retain(|b| !matches!(*b, b'\r' | b'\n'));
+            STANDARD.decode(encoded).map_err(|_| {
                 ProviderError::new(ProviderErrorKind::Decode, "invalid base64 file content")
-            })?,
+            })?
+        }
         Some("utf-8") => content.into_bytes(),
         _ => {
             return Err(ProviderError::new(

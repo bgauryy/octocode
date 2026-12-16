@@ -2,16 +2,14 @@
 use super::{HistorySearch, gh_search_history_query};
 
 /// What a history row leaves to a `fields` pick. A default row names the
-/// item (number or SHA), dates it and states its title or headline (a pull
-/// request or issue also its `state`, a commit its `merge` mark and its
-/// author, which the listing already carries): enough to choose the one to
-/// read. A pull request's or issue's author, its labels, its comment counts,
-/// its last update and a search row's target branch, and a commit's
-/// committer, are read by `fields`, or by ghGetHistoryItem; a listed pull
-/// request states a target branch other than the default
-/// ([`super::rows::drop_default_base`]).
+/// item (number or SHA), dates it, names its author as a filter takes it
+/// back and states its title or headline (a pull request or issue also its
+/// `state`, a commit its `merge` mark): enough to choose the one to read. A
+/// pull request's or issue's labels, its comment counts, its last update and
+/// a search row's target branch, and a commit's committer, are read by
+/// `fields`, or by ghGetHistoryItem; a listed pull request states a target
+/// branch other than the default ([`super::rows::drop_default_base`]).
 pub(super) const PULL_REQUEST_DETAIL: &[&str] = &[
-    "author",
     "labels",
     "commentsCount",
     "totalCommentsCount",
@@ -19,13 +17,7 @@ pub(super) const PULL_REQUEST_DETAIL: &[&str] = &[
     "updatedAt",
     "baseRef",
 ];
-pub(super) const ISSUE_DETAIL: &[&str] = &[
-    "author",
-    "labels",
-    "commentsCount",
-    "reactionCount",
-    "updatedAt",
-];
+pub(super) const ISSUE_DETAIL: &[&str] = &["labels", "commentsCount", "reactionCount", "updatedAt"];
 pub(super) const COMMIT_DETAIL: &[&str] = &["committer"];
 
 /// `detail` less the fields the rows are sorted or selected by: a page

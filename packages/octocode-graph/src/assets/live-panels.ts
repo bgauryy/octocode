@@ -507,11 +507,12 @@ function astTree(file: string, list: AstItem[], depth: number): string {
   return list
     .map(s => {
       if (typeof s === 'string') {
-        const tab = s.indexOf('\t');
-        const line = tab > 0 ? Number(s.slice(0, tab)) : NaN;
-        if (!Number.isSafeInteger(line) || line < 1)
+        // An outline row `N:text` (the first `:` after the line number ends it).
+        const row = /^(\d+):/.exec(s);
+        const line = row ? Number(row[1]) : NaN;
+        if (!row || !Number.isSafeInteger(line) || line < 1)
           return `<pre>${esc(s)}</pre>`;
-        return `<div>${at(file, line)} <code style="white-space:pre-wrap">${esc(s.slice(tab + 1))}</code></div>`;
+        return `<div>${at(file, line)} <code style="white-space:pre-wrap">${esc(s.slice(row[0].length))}</code></div>`;
       }
       return `<div style="padding-left:${depth * 14}px">${at(file, s.line)} <b>${esc(s.symbolName)}</b> <span class="badge">${esc(s.kind)}</span>${s.endLine ? `<span class="note">–${s.endLine}</span>` : ''}</div>${astTree(file, s.members ?? [], depth + 1)}`;
     })
@@ -607,7 +608,7 @@ function nodeTab() {
     ${edgeSection('Imports', by('imports', 'source'), 'target')}${edgeSection('Imported by', by('imports', 'target'), 'source')}
     ${edgeSection('Calls into other files', by('calls', 'source'), 'target')}${edgeSection('Called from', by('calls', 'target'), 'source')}
     <h2>Declarations <span>${syms.length}</span></h2><table>${visibleSymbols.map(s => symbolRow(id, s, counts.get(s.id) ?? { out: 0, inn: 0 })).join('')}</table>${more('functions', syms.length)}
-    <h2>AST outline <span>astSearch symbols</span></h2>${astBlock(id)}`;
+    <h2>AST outline <span>structureSearch symbols</span></h2>${astBlock(id)}`;
 }
 
 const TABS: Record<TabName, () => string> = {

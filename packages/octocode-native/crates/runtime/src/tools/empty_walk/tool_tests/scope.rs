@@ -3,8 +3,8 @@ use octocode_runtime_base::execution::cancel::NeverCancel;
 use serde_json::json;
 
 use super::*;
-use octocode_contract_types::AstSearchQuery;
 use octocode_test_support::json_fixture;
+use octocode_tools_shared::structure_rows::CodeShape;
 
 /// An `include` glob that names a default-excluded directory (`build/*.ts`)
 /// asks for its files: every tool with `include` walks into it, with no
@@ -18,7 +18,7 @@ fn an_include_naming_a_default_excluded_directory_reaches_it_in_every_tool() {
     std::fs::write(root.0.join("build/needle.ts"), "function needle() {}\n").expect("needle");
     for tool in tools()
         .into_iter()
-        .filter(|tool| tool.name != "astSearch symbols")
+        .filter(|tool| tool.name != "structureSearch symbols")
     {
         let label = describe(&tool, scenario);
         let mut query = (tool.query)(&root.0);
@@ -73,12 +73,8 @@ fn a_generated_file_is_default_excluded_by_every_searching_tool() {
             tool.name
         );
         let lead = skipped_query(&out).unwrap_or_else(|| panic!("{}: no lead: {out}", tool.name));
-        assert_eq!(
-            lead["defaultExcludes"],
-            json!(false),
-            "{}: {lead}",
-            tool.name
-        );
+        let (field, value) = Cause::DefaultExcluded.flag(tool.id);
+        assert_eq!(lead[field], value, "{}: {lead}", tool.name);
         assert!(
             prose(&out).contains("*.min.js")
                 || out["skippedPaths"].to_string().contains("*.min.js"),
@@ -110,7 +106,7 @@ fn an_include_naming_a_generated_file_exactly_reads_it() {
     std::fs::write(root.0.join("app.min.js"), "function needle() {}\n").expect("generated");
     for tool in [local_search(), ast_match()] {
         let mut query = (tool.query)(&root.0);
-        if tool.name == "astSearch match" {
+        if tool.name == "structureSearch match" {
             query["parser"] = json!("javascript");
         }
         query["include"] = json_fixture(r#"["app.min.js"]"#);
@@ -131,7 +127,7 @@ fn an_include_naming_a_generated_file_exactly_reads_it() {
 }
 
 /// The file-type table is built only for a page that passed a file over: an
-/// astSearch match over files every grammar reads builds nothing, one beside
+/// structureSearch match over files every grammar reads builds nothing, one beside
 /// a `.toml` builds it once.
 #[test]
 fn an_ast_match_builds_the_file_type_table_only_for_a_passed_over_file() {
@@ -171,7 +167,7 @@ fn a_parent_glob_is_warned_of_in_every_tool() {
     .expect("warning");
     for tool in tools() {
         let mut query = (tool.query)(&root.0);
-        let field = if tool.name == "astSearch symbols" {
+        let field = if tool.name == "structureSearch symbols" {
             "exclude"
         } else {
             "include"
@@ -191,7 +187,7 @@ fn a_parent_glob_is_warned_of_in_every_tool() {
     }
 }
 
-/// astSearch admits a source by the one text rule in both modes: a file
+/// structureSearch admits a source by the one text rule in both modes: a file
 /// named as `path` parses exactly as the directory scan parses it. A
 /// BOM-marked UTF-16 file decodes (as localFetch reads it) and matches; a
 /// Latin-1 file matches with the decode warning; a file with a NUL is binary
@@ -227,7 +223,7 @@ fn ast_search_admits_a_source_the_same_as_a_file_and_in_a_directory() {
         1,
         "UTF-16 in the directory scan, the NUL file refused"
     );
-    let query: AstSearchQuery = serde_json::from_value(row(
+    let query: CodeShape = serde_json::from_value(row(
         &root.0.join("blob.js"),
         json_fixture(
             r#"{
@@ -238,12 +234,11 @@ fn ast_search_admits_a_source_the_same_as_a_file_and_in_a_directory() {
         ),
     ))
     .expect("query");
-    let (paths, security) = simple_policy(&root.0);
+    let (paths, _) = simple_policy(&root.0);
     let error = octocode_tool_ast::ast_search::execute_ast(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         &query,
         &paths,
-        &security,
         &NeverCancel,
         None,
     )
@@ -304,7 +299,8 @@ fn every_tool_discloses_skipped_scope_and_offers_an_executable_related_search() 
         );
         assert!(prose(&out).contains("were not searched"), "{label}: {out}");
         let lead = skipped_query(&out).unwrap_or_else(|| panic!("{label}: {out}"));
-        assert_eq!(lead["defaultExcludes"], json!(false), "{label}: {lead}");
+        let (field, value) = Cause::DefaultExcluded.flag(tool.id);
+        assert_eq!(lead[field], value, "{label}: {lead}");
     }
 }
 

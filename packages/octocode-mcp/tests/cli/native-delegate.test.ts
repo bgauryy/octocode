@@ -49,6 +49,15 @@ describe('resolveNativeBin', () => {
     }
   });
 
+  it('rejects OCTOCODE_NATIVE_BIN when it points at a directory', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'native-bin-dir-'));
+    tempDirs.push(dir);
+    const resolved = await resolveNativeBin({ OCTOCODE_NATIVE_BIN: dir });
+    expect(resolved).toEqual({
+      error: expect.stringContaining('does not point at a regular file'),
+    });
+  });
+
   it('returns the explicit path when it exists', async () => {
     const bin = makeFakeBin('process.exit(0)');
     await expect(
@@ -131,5 +140,15 @@ describe('delegateToNative', () => {
         OCTOCODE_TEST_EXPECTED: JSON.stringify({ args, cwd: process.cwd() }),
       })
     ).resolves.toBe(0);
+  });
+});
+
+describe('@octocodeai/octocode-mcp/native re-exports', () => {
+  it('re-exports resolveNativeBin, resolveInstalledNativeBin, and delegateToNative', async () => {
+    const nativeEntry = await import('../../src/native.js');
+    expect(nativeEntry.resolveNativeBin).toBe(resolveNativeBin);
+    expect(nativeEntry.delegateToNative).toBe(delegateToNative);
+    const installed = nativeEntry.resolveInstalledNativeBin();
+    expect(installed === undefined || typeof installed === 'string').toBe(true);
   });
 });

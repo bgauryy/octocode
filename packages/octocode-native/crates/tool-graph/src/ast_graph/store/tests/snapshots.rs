@@ -102,7 +102,7 @@ fn older_fact_schema_is_stale_and_rebuilt() {
     let graph_dir = PathBuf::from(first.value["dir"].as_str().expect("dir"));
     let mut manifest = read_manifest(&graph_dir).expect("manifest");
     manifest["factsSchemaVersion"] =
-        json!(octocode_engine::signatures::GRAPH_FACTS_SCHEMA_VERSION - 1);
+        json!(octocode_syntax::signatures::GRAPH_FACTS_SCHEMA_VERSION - 1);
     std::fs::write(
         graph_dir.join(MANIFEST_FILE),
         serde_json::to_vec(&manifest).expect("json"),
@@ -743,7 +743,6 @@ fn an_unreadable_directory_leaves_the_snapshot_partial() {
         "the receipt names the directory it could not read: {}",
         built.value
     );
-    assert_eq!(stats.value["graph"]["isPartial"], true, "{}", stats.value);
     assert!(
         stats.value["graph"]["partialReasons"]
             .as_array()

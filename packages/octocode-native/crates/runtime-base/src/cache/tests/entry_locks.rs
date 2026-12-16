@@ -135,9 +135,10 @@ fn a_write_a_call_depends_on_waits_out_a_scan_that_holds_the_store() {
     });
 }
 
-/// Two writes of one process (the rows of one call) take turns at the store:
-/// one waits as long as the other holds it, past a reuse write's wait, and is
-/// kept, so a call never reports its own store busy.
+/// Two writes of one process (the rows of one call) take turns at the store
+/// within `REUSE_LOCK_WAIT` without reporting the store busy, while a reuse
+/// write behind an in-process holder past `REUSE_LOCK_WAIT` times out cleanly
+/// instead of blocking indefinitely.
 #[test]
 fn writes_of_one_process_take_turns_and_never_find_the_store_busy() {
     let dir = tempfile::tempdir().unwrap();
@@ -151,13 +152,26 @@ fn writes_of_one_process_take_turns_and_never_find_the_store_busy() {
             drop(in_call);
             (kept, store_notices(&call, dir.path()))
         });
-        std::thread::sleep(crate::cache::disk::REUSE_LOCK_WAIT + Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(200));
         drop(held);
         let (kept, notices) = write.join().expect("write");
         assert!(kept, "the second write was kept");
         assert_eq!(notices, Vec::<String>::new(), "no busy notice");
     });
     assert!(store.get(&key("turn", "x")).is_some());
+
+    // A Wait::Reuse write behind a holder that exceeds REUSE_LOCK_WAIT must
+    // time out cleanly as Unlocked(None) instead of hanging behind the turn.
+    let stuck = store.disk.as_ref().unwrap().hold();
+    let (_, result) = store.put_checked(
+        std::time::Instant::now() + Duration::from_millis(120),
+        key("turn-busy", "x"),
+        2,
+        8,
+        volatile(600),
+    );
+    drop(stuck);
+    assert_eq!(result, Err(crate::cache::NotStored::Unlocked(None)));
 }
 
 /// Past the request's deadline the write is refused, and the call learns it.

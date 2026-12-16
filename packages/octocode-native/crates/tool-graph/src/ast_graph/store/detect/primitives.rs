@@ -129,7 +129,7 @@ pub(super) fn feedback_arcs(members: &[u32], adj: &dyn Fn(u32) -> Vec<u32>) -> V
 }
 
 /// Shortest directed cycle through `start` inside `members`.
-pub(super) fn witness_cycle(
+pub(crate) fn witness_cycle(
     start: u32,
     members: &BTreeSet<u32>,
     adj: &dyn Fn(u32) -> Vec<u32>,

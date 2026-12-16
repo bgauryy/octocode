@@ -205,6 +205,35 @@ fn a_match_walk_scans_its_source_once() {
     assert_eq!(matched, (7..=10_000).step_by(7).collect::<Vec<_>>());
 }
 
+/// A warning about the whole read (a range past the file end) is stated
+/// once, on the read's first page: a later page repeats no read-wide fact.
+#[test]
+fn a_read_wide_warning_is_stated_on_the_first_page_only() {
+    let fixture = Fixture::new();
+    let source: String = (1..=2_000)
+        .map(|n| format!("line {n} {}\n", "x".repeat(50)))
+        .collect();
+    let file = fixture.write("long.txt", &source);
+    let file = named(&file);
+    let paths = Paths(fixture.0.clone());
+    let query = qj(
+        file,
+        serde_json::json!({"ranges":[{"startLine":1,"endLine":2_000},{"startLine":5_000}]}),
+    );
+    let scan = Counting::of(&source);
+    let pages = walk(&query, &paths, &scan, 1_500);
+    assert!(pages.len() > 2, "{} pages", pages.len());
+    let past_end = |page: &LocalFetchResult| {
+        page.warnings
+            .iter()
+            .any(|warning| warning.contains("starts past the file end"))
+    };
+    assert!(past_end(&pages[0]), "{:?}", pages[0].warnings);
+    for (at, page) in pages.iter().enumerate().skip(1) {
+        assert!(!past_end(page), "page {}: {:?}", at + 1, page.warnings);
+    }
+}
+
 /// The key-block pass runs over the whole source before any window is cut,
 /// so a block that spans page windows is redacted on every page a
 /// continuation replays.

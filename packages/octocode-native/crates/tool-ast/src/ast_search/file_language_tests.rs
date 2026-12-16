@@ -1,6 +1,6 @@
 //! A single file's grammar: its extension, or an explicit `language` when
 //! the extension selects no grammar (an extensionless script, a `.txt`).
-use super::{AstSearchQuery, execute_ast};
+use super::{CodeShape, execute_ast};
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::execution::cancel::NeverCancel;
 use octocode_runtime_base::response::output::ToolOutput as _;
@@ -10,13 +10,12 @@ use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
 
 fn run(root: &std::path::Path, query: Value) -> Result<Value, ToolError> {
-    let (paths, security) = simple_policy(root);
-    let query: AstSearchQuery = serde_json::from_value(query).expect("typed astSearch row");
+    let (paths, _) = simple_policy(root);
+    let query: CodeShape = serde_json::from_value(query).expect("typed structureSearch row");
     execute_ast(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         &query,
         &paths,
-        &security,
         &NeverCancel,
         None,
     )
@@ -52,7 +51,7 @@ fn an_explicit_language_parses_a_file_whose_extension_selects_no_grammar() {
         )
         .expect("tree");
         assert_eq!(tree["isPartial"], false, "{tree}");
-        assert_eq!(tree["nodes"][1], "1 export_statement 1:1-1:46 ^0", "{tree}");
+        assert_eq!(tree["nodes"][1], "1 export_statement 1:1-46 ^0", "{tree}");
     }
 }
 
@@ -78,8 +77,11 @@ fn a_file_of_another_grammar_is_a_mismatch_that_names_its_extension() {
     );
 }
 
-/// Without `language`, a file with no extension is unsupported, and the
-/// diagnostic says it has no extension (never a `.txt` it does not have).
+/// Without `language`, a file with no extension is a scan of one file no
+/// grammar reads: an empty match row, valid in the contract, that names the
+/// file as skipped for want of a grammar as a directory scan names it (an
+/// `unparsed` path, never a `.txt` it does not have), with the hint to set
+/// `parser`.
 #[test]
 fn an_extensionless_file_without_language_names_no_extension() {
     let root = Fixture::new();
@@ -90,12 +92,165 @@ fn an_extensionless_file_without_language_names_no_extension() {
         json!({"operation":"match","path":file,"rule":{"pattern":"foo($A)"}}),
     )
     .expect("row");
-    let message = out["diagnostics"][0]["message"]
-        .as_str()
-        .expect("diagnostic");
-    assert!(message.contains("no extension"), "{out}");
-    assert!(!message.contains(".txt"), "{out}");
+    assert_published_row(&out);
+    assert_eq!(out["status"], "empty", "{out}");
+    assert_eq!(out["files"], json!([]), "{out}");
+    let skipped = skipped_entries(&out);
+    assert_eq!(skipped.len(), 1, "{out}");
+    assert_eq!(skipped[0]["cause"], "unparsed", "{out}");
+    assert!(
+        skipped[0]["path"]
+            .as_str()
+            .is_some_and(|path| path.ends_with("noext")),
+        "{out}"
+    );
+    assert!(!out.to_string().contains(".txt"), "{out}");
+    assert!(sets_parser(&out), "{out}");
+}
+
+/// `out` holds to the structureSearch output contract as a published row:
+/// its status beside its data.
+fn assert_published_row(out: &Value) {
+    let mut data = out.clone();
+    let status = data
+        .as_object_mut()
+        .and_then(|fields| fields.shift_remove("status"));
+    let mut row = json!({"index": 0, "data": data});
+    if let Some(status) = status {
+        row["status"] = status;
+    }
+    octocode_runtime_base::test_support::checks::assert_output_contract(
+        "structureSearch",
+        &json!({"results": [row]}),
+    );
+}
+
+/// The `skippedPaths` entries of a row.
+fn skipped_entries(out: &Value) -> Vec<Value> {
+    out["skippedPaths"]["entries"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Whether a row leads to `parser` (never to `parserGlobs`, which a single
+/// file refuses): in its hints, its warnings or a diagnostic's recovery.
+fn sets_parser(out: &Value) -> bool {
+    let said = |field: &str| {
+        out[field]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let recoveries = out["diagnostics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|diagnostic| diagnostic["recovery"].as_str())
+        .map(str::to_owned);
+    let lines = said("hints")
+        .into_iter()
+        .chain(said("warnings"))
+        .chain(recoveries)
+        .collect::<Vec<_>>();
+    !lines.iter().any(|line| line.contains("parserGlobs"))
+        && lines.iter().any(|line| line.contains("parser"))
+}
+
+/// A single file is a scan of one file: one whose name no grammar reads,
+/// sent without `parser`, is an empty match row that names it as skipped
+/// exactly as a directory scan holding it names it (its format counted in
+/// `skippedFormats`, or its path an `unparsed` entry), with the hint to set
+/// `parser`; never an unanswerable row.
+#[test]
+fn a_single_file_no_grammar_reads_is_named_as_a_directory_scan_names_it() {
+    let root = Fixture::new();
+    let dir = root.0.join("mixed");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let names = ["run.sh", "notes.txt", "noext"];
+    for name in names {
+        std::fs::write(dir.join(name), "API_KEY=\"x\"\n").expect("source");
+    }
+    std::fs::write(dir.join("a.rs"), "fn a() {}\n").expect("source");
+    let rule = json!({"kind": "struct_item"});
+    let scanned =
+        run(&root.0, json!({"operation":"match","path":dir,"rule":rule})).expect("directory");
+    assert_eq!(scanned["status"], "empty", "{scanned}");
+    let formats = scanned["skippedFormats"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let listed = skipped_entries(&scanned);
+    for name in names {
+        let out = run(
+            &root.0,
+            json!({"operation":"match","path":dir.join(name),"rule":rule}),
+        )
+        .expect("file");
+        assert_published_row(&out);
+        assert_eq!(out["status"], "empty", "{name}: {out}");
+        assert_eq!(out["files"], json!([]), "{name}: {out}");
+        assert!(sets_parser(&out), "{name}: {out}");
+        // No grammar reads it, so no syntax tree of it is a lead.
+        assert!(!out.to_string().contains("syntaxTree"), "{name}: {out}");
+        let entries = skipped_entries(&out);
+        let named = |entries: &[Value]| {
+            entries
+                .iter()
+                .find(|entry| {
+                    entry["path"]
+                        .as_str()
+                        .is_some_and(|path| path.ends_with(name))
+                })
+                .cloned()
+        };
+        // Named by its path where the directory names it, else counted by
+        // its format, one file.
+        match named(&listed) {
+            Some(entry) => assert_eq!(named(&entries), Some(entry), "{name}: {out}"),
+            None => {
+                assert!(entries.is_empty(), "{name}: {out}");
+                let counted = out["skippedFormats"].as_object().expect("skippedFormats");
+                assert_eq!(counted.len(), 1, "{name}: {out}");
+                let (format, count) = counted.iter().next().expect("one format");
+                assert_eq!(count, &json!(1), "{name}: {out}");
+                assert!(formats.contains_key(format), "{name} {format}: {scanned}");
+            }
+        }
+    }
+}
+
+/// A scan that read none of its files (each one unreadable) has no match
+/// and nothing left to read: an empty row whose coverage is cut, never an
+/// unanswerable one.
+#[cfg(unix)]
+#[test]
+fn a_scan_that_read_no_file_is_an_empty_partial_row() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = Fixture::new();
+    let dir = root.0.join("locked");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let file = dir.join("a.rs");
+    std::fs::write(&file, "fn a() {}\n").expect("source");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    let unreadable = std::fs::read(&file).is_err();
+    let out = run(
+        &root.0,
+        json!({"operation":"match","path":dir,"rule":{"kind":"struct_item"}}),
+    );
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("restore");
+    if !unreadable {
+        return;
+    }
+    let out = out.expect("row");
+    assert_published_row(&out);
+    assert_eq!(out["status"], "empty", "{out}");
+    assert_eq!(out["files"], json!([]), "{out}");
     assert_eq!(out["isPartial"], true, "{out}");
+    assert!(out.get("matchCount").is_none(), "{out}");
 }
 
 /// One file per way a name can select a grammar: an own extension, none, a
@@ -314,27 +469,48 @@ fn symbols_start_at_the_template_or_decorator_header() {
     }
 }
 
-/// Symbols of a file no extractor reads is `symbolsUnsupported` whether it
-/// has an unknown extension or none, never an empty outline; the hint leads
-/// to `language` / `languageGlobs`.
+/// A file whose name selects no grammar (an unknown extension, or none),
+/// sent without `parser`, is the caller's to correct, in every operation that
+/// parses one file: `parser` reads it (see
+/// `an_explicit_language_parses_a_file_whose_extension_selects_no_grammar`).
+/// symbols and syntaxTree refuse it as `correctInput` with the recovery that
+/// sets `parser` (match answers it as an empty row with that recovery), never
+/// as an empty outline and never as `unservable`, which stays for files no
+/// parser reads.
 #[test]
-fn symbols_of_a_file_without_a_grammar_are_unsupported_not_empty() {
+fn a_file_whose_name_selects_no_grammar_asks_for_parser_in_every_operation() {
     let root = Fixture::new();
-    for name in ["noext", "x.txt"] {
+    for name in ["noext", "x.txt", "page.tmpl"] {
         let file = root.0.join(name);
         std::fs::write(&file, SCRIPT).expect("source");
-        let out = run(&root.0, json!({"operation":"symbols","path":file})).expect("row");
-        assert_eq!(out["status"], "error", "{out}");
-        assert_eq!(out["errorCode"], "symbolsUnsupported", "{out}");
+        for operation in ["symbols", "syntaxTree"] {
+            let error = run(&root.0, json!({"operation":operation,"path":file}))
+                .expect_err("the caller's to correct");
+            let code = serde_json::to_value(error.code).expect("a code");
+            assert_eq!(
+                octocode_runtime_base::id::error_class(code.as_str().unwrap_or_default()),
+                octocode_runtime_base::id::error_codes::ErrorClass::CorrectInput,
+                "{operation} {name}: {error:?}"
+            );
+            assert!(
+                error.message.contains("parser"),
+                "{operation} {name}: {error:?}"
+            );
+            assert!(
+                error.message.contains(name),
+                "{operation} {name}: {error:?}"
+            );
+            assert!(!error.message.contains("localSearch"), "{error:?}");
+            // Its text stays one read away.
+            let read = &error.calls.as_deref().expect("a read")["read"];
+            assert_eq!(read["tool"], "localFetch", "{operation} {name}: {error:?}");
+            assert_eq!(
+                read["input"]["queries"][0]["path"],
+                file.to_string_lossy().as_ref(),
+                "{operation} {name}: {error:?}"
+            );
+        }
     }
-    let hint = crate::ast_search::Output
-        .error_hint(ErrorCode::SymbolsUnsupported, &serde_json::Value::Null)
-        .expect("hint");
-    assert!(
-        hint.contains("parser") && hint.contains("parserGlobs"),
-        "{hint}"
-    );
-    assert!(!hint.contains("Broaden"), "{hint}");
 }
 
 /// Symbols of a file whose grammar is known but has no declaration
@@ -355,15 +531,14 @@ fn symbols_of_a_grammar_without_an_extractor_lead_to_the_fetch_outline() {
     assert_eq!(out["errorCode"], "symbolsUnsupported", "{out}");
     let text = out.to_string();
     assert!(!text.contains("Set parser"), "{out}");
-    assert_eq!(
-        out["hints"],
-        json_fixture(
-            r#"[
-                "symbols does not outline .json files; the related[] localFetch request outlines this one, or search it with localSearch."
-            ]"#
-        ),
+    // A host can hide the reader. Keep recovery in the executable lead alone.
+    assert!(
+        out["error"]
+            .as_str()
+            .is_some_and(|message| message.contains(".json")),
         "{out}"
     );
+    assert!(out.get("hints").is_none(), "{out}");
     let read =
         octocode_runtime_base::test_support::checks::related_call(&out, "localFetch", |_| true);
     assert_eq!(read["tool"], "localFetch", "{out}");
@@ -432,9 +607,12 @@ fn an_overridden_outline_uses_the_requested_parser() {
     for parser in ["typescript", "javascript"] {
         let extension =
             octocode_tools_shared::ast_rule::primary_extension(parser).expect("extension");
-        let actual =
-            octocode_tools_shared::declarations::document(SCRIPT, &canonical, Some(&extension));
-        let expected = octocode_engine::signatures::extract_declarations_document_with_extension(
+        let actual = octocode_tools_shared::declarations::document(
+            &octocode_engine::text::analysis::AdmittedSource::from_text(SCRIPT),
+            &canonical,
+            Some(&extension),
+        );
+        let expected = octocode_syntax::signatures::extract_declarations_document_with_extension(
             SCRIPT, &canonical, &extension,
         );
         assert_eq!(actual.as_deref(), expected.as_ref(), "{parser}");
@@ -461,8 +639,8 @@ fn a_directory_outline_accepts_parser_and_reads_each_file_by_its_extension() {
 #[test]
 fn directory_symbols_skip_a_source_too_dense_to_parse_within_the_budget() {
     let root = Fixture::new();
-    let budget = octocode_engine::structural::parse_budget();
-    let calls = budget / octocode_engine::structural::BYTES_PER_TOKEN / 5 + 1000;
+    let budget = octocode_syntax::structural::parse_budget();
+    let calls = budget / octocode_syntax::structural::BYTES_PER_TOKEN / 5 + 1000;
     std::fs::write(
         root.0.join("dense.js"),
         format!("var a=[{}];\n", "f(1),".repeat(calls)),

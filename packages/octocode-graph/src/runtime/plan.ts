@@ -8,14 +8,14 @@ import type { Chunk } from './types.ts';
 export type ChunkPlan = Omit<Chunk, 'id'> & { id?: string };
 
 const MANIFESTS = new Set(['package.json', 'Cargo.toml']);
+export const graphSource = (path: string, extensions: ReadonlySet<string>) =>
+  extensions.has(posix.extname(path).slice(1).toLowerCase());
+
 export function tree(files: string[], extensions?: ReadonlySet<string>) {
   const manifests = files.filter(
     p => MANIFESTS.has(basename(p)) && p.includes('/')
   );
-  if (extensions)
-    files = files.filter(p =>
-      extensions.has(posix.extname(p).slice(1).toLowerCase())
-    );
+  if (extensions) files = files.filter(p => graphSource(p, extensions));
   const size = new Map<string, number>();
   const kids = new Map<string, Set<string>>();
   for (const p of files) {

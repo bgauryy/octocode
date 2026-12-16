@@ -250,15 +250,15 @@ pub(crate) struct FileBindings<'a> {
 impl<'a> FileBindings<'a> {
     pub(crate) fn new(facts: &'a FileFacts, language: &str) -> Self {
         let mut bindings = Self {
-            named: HashMap::new(),
-            modules: HashMap::new(),
+            named: HashMap::default(),
+            modules: HashMap::default(),
             wildcards: Vec::new(),
             unknown_wildcard: false,
-            unknown: HashSet::new(),
+            unknown: HashSet::default(),
             star_public_only: language == "python",
-            strict_names: HashSet::new(),
-            commonjs_locals: HashSet::new(),
-            commonjs_modules: HashMap::new(),
+            strict_names: HashSet::default(),
+            commonjs_locals: HashSet::default(),
+            commonjs_modules: HashMap::default(),
             scoped_requires: Vec::new(),
             written_imports: if matches!(language, "scala" | "java" | "csharp") {
                 facts

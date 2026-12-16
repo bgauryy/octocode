@@ -24,7 +24,7 @@ Hand a runner one `Qn.md` with the shared runner and arm briefs, and nothing els
 
 There are 13 exact controls, 16 broader investigations, seven call/binding tasks, three structural tasks, and one explicit uncertainty task. A category is an evaluator slice, not a solver hint. A broad task can still be answered most cheaply by literal search. Exact controls, no-benefit outcomes, Unknown answers, unsupported operations, and worse outcomes all remain in the report.
 
-Every question is read-only. Relevant tool opportunities include localSearch, localFetch, structureSearch, astSearch, and lspSearch; correctness never requires a particular tool sequence when another route supplies sufficient evidence. Reordering a full response does not count as an avoided read. A syntax match is not a semantic identity proof, and an import graph is not safe-deletion proof.
+Every question is read-only. Relevant tool opportunities include localSearch, localFetch, structureSearch, and lspSearch; correctness never requires a particular tool sequence when another route supplies sufficient evidence. Reordering a full response does not count as an avoided read. A syntax match is not a semantic identity proof, and an import graph is not safe-deletion proof.
 
 ## Language support to expect
 

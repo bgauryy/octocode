@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cdpHttp, packageTmpDir } from './engine-io.mjs';
+import { readSessionMeta } from './session-meta.mjs';
 import {
   classify,
   navigationParamRefusal,
@@ -99,8 +100,20 @@ export const sanitizeVersion = (version: string) =>
 
 export const protocolCacheDir = () => join(packageTmpDir(), 'protocol-cache');
 
-const isSchema = (value: unknown): value is Schema =>
-  isRecord(value) && Array.isArray(value.domains);
+export const isValidProtocolSchema = (value: unknown): value is Schema =>
+  isRecord(value) &&
+  Array.isArray(value.domains) &&
+  value.domains.every(
+    d =>
+      isRecord(d) &&
+      typeof d.domain === 'string' &&
+      d.domain.length > 0 &&
+      (d.commands === undefined || Array.isArray(d.commands)) &&
+      (d.events === undefined || Array.isArray(d.events)) &&
+      (d.types === undefined || Array.isArray(d.types))
+  );
+
+const isSchema = isValidProtocolSchema;
 
 const memo = new Map<string, Schema>();
 
@@ -108,6 +121,8 @@ export type LoadOptions = {
   cacheDir?: string;
   /** Reads a DevTools HTTP path as JSON; default is the loopback port. */
   fetchJson?: (path: string) => Promise<unknown>;
+  /** Session allowOrigins override; defaults to `readSessionMeta(port).allowOrigins`. */
+  allowOrigins?: readonly string[];
 };
 
 /**
@@ -767,10 +782,26 @@ export async function gateCdpCall(
   const { schema, note } = await trySchema(port, options);
   // A deprecated twin inherits the policy of the method that replaced it, so the live schema is read first.
   const twins = schema ? twinEntries(schema) : undefined;
+  const allowOrigins =
+    options.allowOrigins ??
+    (port !== undefined && port !== ''
+      ? readSessionMeta(port).allowOrigins
+      : undefined);
   const policy =
     policyRefusal(call.method, call.acknowledge, twins) ??
-    navigationParamRefusal(call.method, call.params, call.acknowledge) ??
-    wrappedCallRefusal(call.method, call.params, call.acknowledge, twins);
+    navigationParamRefusal(
+      call.method,
+      call.params,
+      call.acknowledge,
+      allowOrigins
+    ) ??
+    wrappedCallRefusal(
+      call.method,
+      call.params,
+      call.acknowledge,
+      twins,
+      allowOrigins
+    );
   if (policy) return policy;
   if (!schema) {
     if (note) warn(`[NOTE] ${note}`);

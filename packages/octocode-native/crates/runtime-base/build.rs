@@ -136,8 +136,8 @@ fn rust_enum_variant(value: &str) -> Result<String, Box<dyn Error>> {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    config_gen::generate_config_contract()?;
-    embed::embed_tool_contract()?;
+    let tool_names = embed::embed_tool_contract()?;
+    config_gen::generate_config_contract(&tool_names)?;
 
     Ok(())
 }

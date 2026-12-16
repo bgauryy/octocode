@@ -64,7 +64,7 @@ fn a_file_that_moved_after_opening_has_no_digest() {
 #[test]
 fn a_binary_cut_file_digest_covers_the_whole_file() {
     let t = TmpDir::new();
-    let mut bytes = b"needle before the cut\n".repeat(50);
+    let mut bytes = b"needle before the cut\n".repeat(500);
     bytes.push(0);
     bytes.extend(b"after the cut needle\n".repeat(10_000));
     let path = t.0.join("mixed.log");
@@ -73,7 +73,7 @@ fn a_binary_cut_file_digest_covers_the_whole_file() {
     options.values = SourceValues::Hashed;
     let result = search(options).expect("search");
     assert_eq!(result.files.len(), 1);
-    assert_eq!(result.files[0].matches.len(), 50);
+    assert_eq!(result.files[0].matches.len(), 500);
     let source = result.files[0].source.expect("digest");
     assert_eq!(source.digest, file_digest(&path));
     assert_eq!(source.size, bytes.len() as u64);
@@ -156,7 +156,7 @@ fn a_file_kept_by_a_stopped_walk_carries_its_digest() {
     options.values = SourceValues::Deferred;
     // The walk is stopped as the file's hit is recorded, before its search ends.
     options.inspect_deferred = Some(crate::types::DeferredInspector(Arc::new(
-        |_: &Path, hit: &mut crate::types::TextSearchMatch| {
+        |_: &Path, _: &str, hit: &mut crate::types::TextSearchMatch| {
             STOP.store(true, Ordering::Relaxed);
             hit.value = String::new();
             hit.deferred = Some(0);

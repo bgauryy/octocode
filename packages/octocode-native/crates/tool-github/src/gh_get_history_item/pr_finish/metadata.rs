@@ -1,21 +1,43 @@
 //! The pull-request metadata row of a summary read, and the slim header of a
 //! section read.
 use crate::gh_get_history_item::HistoryItemRequest;
+use crate::gh_get_history_item::sections::Section;
 use crate::gh_get_history_item::util::{clean_char_cut, nonzero, str_at, string};
+use crate::gh_shared::dates::{utc_date, utc_value};
 use octocode_runtime_base::response::result::remove_nulls;
-use octocode_tools_shared::gh_shared::dates::{utc_date, utc_value};
 use serde_json::{Value, json};
 
 /// What a section read's row keeps of the header: the pull request's
-/// identity and state, and the commits its files, patches and parents are
-/// read at.
+/// identity (`number`, and on its first page `title` and `author`, which
+/// the read's own request carries) and state, and the commits its files,
+/// patches and parents are read at.
 const SECTION_HEADER: &[&str] = &[
     "number",
+    "title",
+    "author",
     "state",
     "headCommitSha",
     "baseCommitSha",
     "mergeCommitSha",
     "mergedAt",
+];
+
+/// What a summary row keeps by default: the PR's identity, state, branches,
+/// merge facts and size in files (`createdAt` is a required field of the
+/// summary row). Everything else (labels, commit SHAs, other dates, counts, bot stats, the body's opening) is `sections:["stats"]`.
+pub(super) const SUMMARY_FIELDS: &[&str] = &[
+    "number",
+    "title",
+    "state",
+    "draft",
+    "author",
+    "createdAt",
+    "baseRef",
+    "headRef",
+    "closedAt",
+    "mergedAt",
+    "mergeCommitSha",
+    "changedFileCount",
 ];
 
 /// The raw pull request's key for GitHub's whole comment count, set when a
@@ -30,19 +52,12 @@ pub(in crate::gh_get_history_item) const BOT_ENTRIES_KEY: &str = "bot_entries";
 /// Characters a summary's `bodyPreview` shows.
 const BODY_PREVIEW_CHARS: usize = 300;
 
-/// The opening of a pull request's or an issue's body as GitHub shows it:
-/// its HTML comments (`<!-- … -->`, a template's hidden prompts) left out
-/// and whitespace runs collapsed; a cut preview ends with `…`
-/// (`sections:["body"]` reads it whole, comments included). A body of only
-/// comments previews them, so `None` is an empty body alone.
+/// The opening of a pull request's or an issue's body (already as GitHub
+/// shows it: [`crate::gh_get_history_item::text::shown`]) with whitespace
+/// runs collapsed; a cut preview ends with `…` (`sections:["body"]` reads it
+/// whole). `None`: the body shows nothing.
 pub(in crate::gh_get_history_item) fn body_preview(body: &str) -> Option<String> {
-    let flatten = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let shown = flatten(&without_html_comments(body));
-    let flat = if shown.is_empty() {
-        flatten(body)
-    } else {
-        shown
-    };
+    let flat = body.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.is_empty() {
         return None;
     }
@@ -54,27 +69,6 @@ pub(in crate::gh_get_history_item) fn body_preview(body: &str) -> Option<String>
     let mut preview = flat.chars().take(end).collect::<String>();
     preview.push('…');
     Some(preview)
-}
-
-/// `text` less each closed HTML comment (`<!--` through the next `-->`); an
-/// unclosed `<!--` and what follows it stay.
-fn without_html_comments(text: &str) -> std::borrow::Cow<'_, str> {
-    if !text.contains("<!--") {
-        return std::borrow::Cow::Borrowed(text);
-    }
-    let mut kept = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some((before, after_open)) = rest.split_once("<!--") {
-        let Some((_, after_close)) = after_open.split_once("-->") else {
-            break;
-        };
-        kept.push_str(before);
-        // A space keeps the words on each side of the comment apart.
-        kept.push(' ');
-        rest = after_close;
-    }
-    kept.push_str(rest);
-    std::borrow::Cow::Owned(kept)
 }
 
 pub(in crate::gh_get_history_item) fn pr_metadata(
@@ -152,8 +146,8 @@ pub(in crate::gh_get_history_item) fn pr_metadata(
         "additions": nonzero(raw.get("additions")),
         "deletions": nonzero(raw.get("deletions")),
     });
-    // A summary previews what the PR says; `sections:["body"]` holds the whole body.
-    if query.sections().is_empty()
+    // `stats` previews what the PR says; `sections:["body"]` holds the whole body.
+    if query.sections().has(Section::Stats)
         && let Some(preview) = str_at(raw, "/body").and_then(body_preview)
     {
         row["bodyPreview"] = json!(preview);
@@ -169,13 +163,23 @@ pub(in crate::gh_get_history_item) fn pr_metadata(
     if let Some(fields) = row.as_object_mut() {
         if later {
             fields.retain(|key, _| matches!(key.as_str(), "number" | "state" | "headCommitSha"));
-        } else if !query.sections().is_empty() {
-            // A file list states how many files the pull request changes:
-            // a filter or a page shows fewer.
-            let lists_files = query.sections().lists_files();
-            fields.retain(|key, _| {
-                SECTION_HEADER.contains(&key.as_str()) || (lists_files && key == "changedFileCount")
-            });
+        } else if query.sections().is_summary() {
+            if !query.sections().has(Section::Stats) {
+                fields.retain(|key, _| SUMMARY_FIELDS.contains(&key.as_str()));
+            }
+        } else if !query.sections().has(Section::Stats) {
+            // Each list the read asked for states how many entries the pull
+            // request holds on its first page: a filter or a page shows fewer,
+            // and the walk's later pages restate none.
+            let read = query.sections();
+            let counted = |key: &str| match key {
+                "changedFileCount" => read.lists_files(),
+                "commentsCount" => read.has(Section::Comments),
+                "reviewCommentsCount" => read.has(Section::ReviewComments),
+                "commitCount" => read.lists_commits(),
+                _ => false,
+            };
+            fields.retain(|key, _| SECTION_HEADER.contains(&key.as_str()) || counted(key));
         }
     }
     row

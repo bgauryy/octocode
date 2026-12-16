@@ -25,6 +25,8 @@ export async function startThrowawayChrome() {
       `--remote-debugging-port=${port}`,
       `--user-data-dir=${profile}`,
       '--no-first-run',
+      // A disposable macOS HOME has no login keychain to unlock for network requests.
+      ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
       '--no-sandbox',
       'about:blank',
     ],

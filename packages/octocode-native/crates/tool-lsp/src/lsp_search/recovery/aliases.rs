@@ -15,7 +15,7 @@
 //!   importer recovery verifies candidates.
 use super::*;
 use crate::lsp_search::importers::{self, Binding};
-use octocode_engine::lsp::types::{LspExactPosition, LspRange};
+use octocode_lsp::types::{LspExactPosition, LspRange};
 use std::collections::BTreeMap;
 
 /// The references request [`recover_aliases`] extends: the anchor's
@@ -201,7 +201,7 @@ async fn verified_uses(
     let Some(source) = sources.get(&alias.file).await else {
         return Ok(Vec::new());
     };
-    let Ok(uri) = octocode_engine::lsp::uri::path_to_uri(&alias.file) else {
+    let Ok(uri) = octocode_lsp::uri::path_to_uri(&alias.file) else {
         return Ok(Vec::new());
     };
     let missing = super::super::import_stop::proven_missing(sources.policy());
@@ -259,14 +259,14 @@ pub(in super::super) fn may_rename(source: &str, symbol: &str) -> bool {
         return false;
     }
     let mut from = 0;
-    while let Some(offset) = source[from..].find(symbol) {
+    while let Some(offset) = source.get(from..).and_then(|tail| tail.find(symbol)) {
         let start = from + offset;
         let end = start + symbol.len();
         from = end;
         if !octocode_engine::text::is_whole_word(source.as_bytes(), start, end) {
             continue;
         }
-        let rest = source[end..].trim_start();
+        let rest = source.get(end..).unwrap_or_default().trim_start();
         let renamed = rest
             .strip_prefix("as")
             .is_some_and(|after| after.starts_with(char::is_whitespace))

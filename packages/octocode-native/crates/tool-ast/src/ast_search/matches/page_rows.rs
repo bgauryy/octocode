@@ -3,8 +3,7 @@
 //! what the key names: the snapshot digests the rule, the scope and every
 //! scanned byte, and the scan key the row shape. They are served only to a page
 //! whose stored scan just proved every source unchanged, and live in memory
-//! only, unredacted as a stored scan's matches are: each page copies its rows
-//! out and passes them through the same key-block check and output gate.
+//! only, as a stored scan's matches do: each page copies its rows out.
 use super::rows::MatchRow;
 use octocode_tools_shared::page_memo::PageMemo;
 use std::sync::Arc;
@@ -35,9 +34,9 @@ impl PageRows<'_> {
     }
 
     /// Keep `rows`, rebuilt for a page of the file with row path `path`.
-    pub(super) fn keep(&self, path: &str, rows: Vec<MatchRow>) {
+    pub(super) fn keep(&self, path: &str, rows: Arc<Vec<MatchRow>>) {
         let bytes = weight(&rows);
-        ROWS.put(self.id(path), self.key.to_owned(), bytes, Arc::new(rows));
+        ROWS.put(self.id(path), self.key.to_owned(), bytes, rows);
     }
 }
 

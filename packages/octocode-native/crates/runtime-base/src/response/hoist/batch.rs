@@ -2,9 +2,10 @@
 //! stated once in the envelope; each row keeps what is its own.
 //! - Warnings every row states word for word go to the envelope's
 //!   `warnings` ([`warnings`]).
-//! - Keyed facts: a later result whose `by` (a snapshot id) an earlier one
-//!   shares omits each fact equal to the one last stated for that `by`
-//!   ([`keyed`]); `by` stays on every result, so each names what it read.
+//! - Keyed facts: a later result whose `by` (a snapshot id, an item's
+//!   number in its repository) an earlier one shares omits each fact equal
+//!   to the one last stated for that `by` ([`keyed`]); `by` stays on every
+//!   result, so each names what it read.
 //! - Row fields the plan lists (identity scalars, disclosure objects) that
 //!   every row states alike go to the envelope's `shared.data`, at their row
 //!   path ([`shared`]); a verdict or evidence is never listed.
@@ -159,33 +160,64 @@ fn shared(structured: &mut Value, batch: &Batch) {
     }
 }
 
-/// Keyed facts ([`Keyed`]) over `results` in batch order.
+/// Keyed facts ([`Keyed`]) over `results` in batch order. A `*` in `by`
+/// names each item of that list (a pull request read's one row): each item
+/// is its own reading, its facts the fields at the same item. A reading is
+/// one repository's: `by` is keyed with the `owner` and `repo` the item
+/// states, else its row, so the same number in two repositories is two
+/// readings and no item takes another's fact (a `mergedAt` it lacks).
 pub(crate) fn keyed(results: &mut [Value], groups: &[Keyed]) {
     for group in groups {
-        // Per `by` value and field, the value last stated.
+        // Per reading (repository and `by` value) and field, the value last
+        // stated.
         let mut stated: Vec<(Value, &str, Value)> = Vec::new();
+        let list = group.by.split_once("/*/").map(|(list, _)| list);
         for result in results.iter_mut() {
             if result["status"] == "error" {
                 continue;
             }
-            let Some(by) = result
-                .pointer(&group.by)
-                .filter(|by| !by.is_null())
-                .cloned()
-            else {
-                continue;
+            let items = match list {
+                Some(list) => {
+                    let count = result
+                        .pointer(list)
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    (0..count).map(|at| format!("{list}/{at}")).collect()
+                }
+                None => vec![String::new()],
             };
-            for field in &group.fields {
-                let Some(value) = result.pointer(field).cloned() else {
+            for item in items {
+                let at = |pointer: &str| match list {
+                    Some(list) => pointer.replacen(&format!("{list}/*"), &item, 1),
+                    None => pointer.to_owned(),
+                };
+                let Some(read) = result
+                    .pointer(&at(&group.by))
+                    .filter(|by| !by.is_null())
+                    .cloned()
+                else {
                     continue;
                 };
-                match stated
-                    .iter_mut()
-                    .find(|(read, name, _)| *read == by && *name == field.as_str())
-                {
-                    Some((_, _, last)) if *last == value => remove_pointer(result, field),
-                    Some((_, _, last)) => *last = value,
-                    None => stated.push((by.clone(), field, value)),
+                let held = |key: &str| {
+                    result
+                        .pointer(&format!("{item}/{key}"))
+                        .or_else(|| result.pointer(&format!("/data/{key}")))
+                        .cloned()
+                };
+                let by = json!([held("owner"), held("repo"), read]);
+                for pattern in &group.fields {
+                    let field = at(pattern);
+                    let Some(value) = result.pointer(&field).cloned() else {
+                        continue;
+                    };
+                    match stated
+                        .iter_mut()
+                        .find(|(read, name, _)| *read == by && *name == pattern.as_str())
+                    {
+                        Some((_, _, last)) if *last == value => remove_pointer(result, &field),
+                        Some((_, _, last)) => *last = value,
+                        None => stated.push((by.clone(), pattern, value)),
+                    }
                 }
             }
         }

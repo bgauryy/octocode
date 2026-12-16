@@ -50,7 +50,8 @@ fn paths_preserves_names_and_kinds_without_reading_file_content() {
     #[cfg(unix)]
     std::os::unix::fs::symlink(root.0.join("naïve file.rs"), root.0.join("source link"))
         .expect("symlink");
-    let mut expected = vec!["empty dir/", "naïve file.rs", "report (2026)"];
+    // A folder at the depth limit states how many entries it holds.
+    let mut expected = vec!["empty dir/ (0)", "naïve file.rs", "report (2026)"];
     #[cfg(unix)]
     expected.push("source link (symlink)");
     expected.sort_unstable();
@@ -70,7 +71,8 @@ fn paths_preserves_names_and_kinds_without_reading_file_content() {
 
 /// The names-only view under a size, line or time rank states the one value
 /// it ranks by on each row, in the details view's own spelling, and nothing
-/// else; a name or path rank, whose key is the name itself, states names only.
+/// else; a name or path rank, whose key is the name itself, states names only
+/// (a folder at the depth limit of a listing grouped by directory, its count).
 #[test]
 fn paths_under_a_metric_sort_state_that_one_metric() {
     let root = Fixture::new();
@@ -88,7 +90,10 @@ fn paths_under_a_metric_sort_state_that_one_metric() {
     let out = ranked("totalLines", "desc");
     // The ranking reads each file once; emitting the rows reads none.
     assert_eq!(super::super::rows::line_count_reads(&root.0) - before, 2);
-    assert_eq!(entries(&out), ["z-long.rs (3)", "a-short.rs (1)", "dir/"]);
+    assert_eq!(
+        entries(&out),
+        ["z-long.rs (3 lines)", "a-short.rs (1 line)", "dir/"]
+    );
     // A directory has no content size: it ranks last and states none.
     assert_eq!(
         entries(&ranked("bytes", "asc")),
@@ -122,13 +127,17 @@ fn paths_under_a_metric_sort_state_that_one_metric() {
             .map(str::to_owned)
             .collect::<Vec<_>>();
         names.sort_unstable();
-        assert_eq!(names, ["a-short.rs", "dir/", "z-long.rs"], "{by} {order}");
+        // A listing grouped by directory (walk order, the path rank) states
+        // how many entries a folder at its depth limit holds; a flat rank
+        // states each entry's one value, here none.
+        let dir = if by == "name" { "dir/" } else { "dir/ (0)" };
+        assert_eq!(names, ["a-short.rs", dir, "z-long.rs"], "{by} {order}");
     }
     // The details view is unchanged by the sort: all of its fields.
     let mut details = json!({"operation": "files", "path": root.0, "view": "details", "entryType": "file", "sort": {"by": "bytes", "order": "desc"}});
     let detailed = run(&root.0, details.take()).expect("details");
     assert!(
-        entries(&detailed)[0].starts_with("z-long.rs (14, 3, 20"),
+        entries(&detailed)[0].starts_with("z-long.rs (14, 3 lines"),
         "{detailed}"
     );
 }
@@ -177,15 +186,18 @@ fn paths_pages_preserve_every_detailed_path_once_and_keep_the_view() {
 #[test]
 fn paths_page_costs_exclude_detail_fields() {
     let root = Fixture::new();
-    for index in 0..12 {
+    for index in 0..40 {
         root.write(&format!("f{index:02}.rs"), "one\ntwo\n");
     }
     for operation in ["tree", "files"] {
         let mut query = json!({"operation":operation,"view":"details", "path": root.0});
-        let detailed = run_budget(&root.0, query.clone(), 250).expect("details");
+        let detailed = run_budget(&root.0, query.clone(), 400).expect("details");
         query["view"] = json!("paths");
-        let compact = run_budget(&root.0, query, 250).expect("paths");
-        assert!(entries(&compact).len() > entries(&detailed).len());
+        let compact = run_budget(&root.0, query, 400).expect("paths");
+        assert!(
+            entries(&compact).len() > entries(&detailed).len(),
+            "{compact} {detailed}"
+        );
     }
 }
 
@@ -235,7 +247,7 @@ fn details_fields_sit_beside_a_redacted_name() {
         panic!("one entry: {out}");
     };
     let (_, fields) = entry.rsplit_once(" (").expect("fields");
-    assert!(fields.starts_with("8, 2, 20"), "{entry}");
+    assert!(fields.starts_with("8, 2 lines, 20"), "{entry}");
 }
 
 /// TC6, a context detector: a name that holds a labelled secret
@@ -266,5 +278,5 @@ fn details_fields_join_a_name_already_redacted_by_its_context() {
         panic!("one entry: {out}");
     };
     let (_, fields) = entry.rsplit_once(" (").expect("fields");
-    assert!(fields.starts_with("8, 2, 20"), "{entry}");
+    assert!(fields.starts_with("8, 2 lines, 20"), "{entry}");
 }

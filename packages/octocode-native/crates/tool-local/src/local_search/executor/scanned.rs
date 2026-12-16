@@ -18,7 +18,6 @@ use octocode_engine::search::text_search::{Pause, SearchWindow, Windowed, search
 use octocode_engine::types::TextSearchOptions;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
-use octocode_runtime_base::policy::prune::DefaultsFlag;
 use octocode_runtime_base::response::result::ToolError;
 use std::sync::Arc;
 
@@ -51,6 +50,9 @@ pub(crate) struct Scanned {
     /// `parsed` holds the files a traversal stream read for this page, not
     /// the scope ([`streamed`]); it stores nothing.
     pub(crate) stream: Option<streamed::StreamFacts>,
+    /// Where the page's outlines outlive the process, when local results
+    /// are saved.
+    pub(crate) outlines: Option<Arc<super::super::SavedOutlines>>,
 }
 
 /// [`scan_resumed`] of a query that resumes no paused search.
@@ -68,6 +70,8 @@ pub(crate) fn scan_query(
         cancel,
         (response_window, terms),
         None,
+        None,
+        None,
     )
 }
 
@@ -83,6 +87,8 @@ pub(crate) fn scan_resumed(
     cancel: &impl CancellationCheck,
     (response_window, terms): (Option<usize>, Option<Vec<String>>),
     resumed: Option<super::super::window::Resumed>,
+    index_store: Option<Arc<dyn octocode_engine::search::trigram_index::IndexPersistence>>,
+    outlines: Option<Arc<super::super::SavedOutlines>>,
 ) -> Result<Scanned, ToolError> {
     if let Some(error) = malformed_snapshot(query) {
         return Err(error);
@@ -92,6 +98,7 @@ pub(crate) fn scan_resumed(
     let mut base = search_options(query, &validated.canonical);
     // The walk applies the call's own global ignore rules.
     base.global_ignore = paths.global_ignore();
+    base.index_store = index_store;
     let verdicts =
         keep.map(|_| Arc::new(octocode_tools_shared::test_code::TestCodeIndex::new(paths)));
     let options = TextSearchOptions {
@@ -106,12 +113,15 @@ pub(crate) fn scan_resumed(
     check_pattern(query)?;
     check_file_type(query)?;
     let policy_key = paths.identity();
-    // Pages are cut from serialized sizes so a default-layout page, with
-    // the row around it, fits one response window. The budget charges the
-    // root's spelling a fixed size (`page_windows`), so a continuation that
-    // names the same root relative to the workspace cuts the same pages.
-    let page_budget = octocode_runtime_base::response::page_windows::page_budget(response_window);
-    let query_key = query_key(query, &validated.canonical, page_budget);
+    // Pages are cut from serialized sizes so a page, with the row around
+    // it, fits one response window. A traversal stream reads up to the
+    // window less the row's fixed part; the page is then cut at the window
+    // less the row as its scan measured it ([`entry_budget`]).
+    let page_budget = octocode_runtime_base::response::page_windows::page_chars(
+        response_window,
+        ROW_BESIDE_LISTS_CHARS,
+    );
+    let query_key = query_key(query, &validated.canonical);
     if streamed::streams(query) {
         let output_root = if validated.canonical.is_file() {
             validated.canonical.parent().unwrap_or(&validated.canonical)
@@ -132,6 +142,7 @@ pub(crate) fn scan_resumed(
             cancel,
             (&query_key, output_root, page_budget),
             limits,
+            outlines.as_ref(),
         )?;
         if let Some(verdicts) = verdicts.as_ref() {
             disclose_unread(&mut parsed.stats, &verdicts.unread());
@@ -143,6 +154,13 @@ pub(crate) fn scan_resumed(
             return Err(unreadable_scope(&parsed.stats));
         }
         let identity = fingerprint(build, &query_key, &parsed.files, &parsed.stats);
+        let page_budget = entry_budget(
+            response_window,
+            query,
+            (&validated, paths),
+            &parsed.stats,
+            &skipped,
+        )?;
         return Ok(Scanned {
             validated,
             parsed,
@@ -158,6 +176,7 @@ pub(crate) fn scan_resumed(
             paused: None,
             seek: None,
             stream,
+            outlines,
         });
     }
     let window = super::super::window::window(query, resumed, (&query_key, &policy_key), cancel);
@@ -178,6 +197,7 @@ pub(crate) fn scan_resumed(
         let stamped = walked
             .entries
             .iter()
+            .chain(walked.taken.iter().map(|(path, _)| path))
             .collect::<std::collections::HashSet<_>>();
         let watched = verdicts
             .watched()
@@ -212,6 +232,13 @@ pub(crate) fn scan_resumed(
     if local_search_query::snapshot(query).is_some_and(|expected| expected != identity) {
         return Err(stale_snapshot(query));
     }
+    let page_budget = entry_budget(
+        response_window,
+        query,
+        (&validated, paths),
+        &parsed.stats,
+        &skipped,
+    )?;
     Ok(Scanned {
         validated,
         parsed,
@@ -227,7 +254,59 @@ pub(crate) fn scan_resumed(
         paused,
         seek,
         stream: None,
+        outlines,
     })
+}
+
+/// Chars a localSearch row takes besides its file entries and the lists its
+/// scan decides: stats, repository, pagination, continuation, related call,
+/// hints and short warnings. Rows of hits measured 281 to 561 such chars;
+/// this bounds them with room to spare.
+const ROW_BESIDE_LISTS_CHARS: usize = 1_000;
+
+/// [`entry_budget`] of a scope whose walk skipped nothing and whose
+/// warnings name no file: the budget a test fixture's pages fill.
+#[cfg(test)]
+pub(crate) fn plain_entry_budget(window: usize) -> usize {
+    octocode_runtime_base::response::page_windows::page_chars(Some(window), ROW_BESIDE_LISTS_CHARS)
+}
+
+/// Chars a page's file entries may take: the response window less the row
+/// around them, its fixed part bounded ([`ROW_BESIDE_LISTS_CHARS`]) and the
+/// lists its scan decided measured: the `skippedPaths` a first page
+/// discloses and the warnings that name files.
+fn entry_budget(
+    response_window: Option<usize>,
+    query: &LocalSearchQuery,
+    (validated, paths): (
+        &octocode_runtime_base::policy::path::ValidatedPath,
+        &PathPolicy,
+    ),
+    scanned: &octocode_engine::types::TextSearchStats,
+    skipped: &octocode_runtime_base::policy::discovery::WalkSkips,
+) -> Result<usize, ToolError> {
+    let root = &validated.canonical;
+    let output_root = if root.is_file() {
+        root.parent().unwrap_or(root)
+    } else {
+        root.as_path()
+    };
+    let skipped_chars = super::super::leads::Found {
+        query,
+        root,
+        scanned,
+        skipped,
+        walk_complete: true,
+        empty: false,
+    }
+    .skipped_paths_chars(paths)?;
+    let reserve = ROW_BESIDE_LISTS_CHARS
+        + skipped_chars
+        + super::super::coverage::listed_warning_chars(scanned, output_root);
+    Ok(octocode_runtime_base::response::page_windows::page_chars(
+        response_window,
+        reserve,
+    ))
 }
 
 /// Counts as failed paths the Rust files a `testCode` verdict could not read.
@@ -254,7 +333,7 @@ pub(crate) fn search_root(
         .validate(local_search_query::path(query))
         .map_err(|error| {
             let requested = local_search_query::path(query);
-            octocode_tools_shared::gh_git::sparse_miss::outside_checkout(
+            octocode_tools_shared::clone_scope::sparse_miss::outside_checkout(
                 ToolError::root_policy(error, requested, paths),
                 requested,
                 paths,
@@ -355,21 +434,45 @@ pub(crate) fn scan_in(
             None,
         )
     } else {
+        let mut options = options;
         let root = std::path::PathBuf::from(&options.path);
+        let defaults = local_search_query::default_excludes(query);
+        let ignore_rules = local_search_query::include_ignored(query) != Some(true);
+        let mut replayed_snapshot = None;
+        if options.walk_snapshot.is_none()
+            && options.syntax != octocode_engine::types::PatternSyntax::Pcre2
+            && root.is_dir()
+            && let Ok(obtained) = octocode_tools_shared::workspace_walk::obtain_snapshot(
+                &root,
+                paths,
+                options.ignore,
+                defaults,
+                options.include.as_deref().unwrap_or_default(),
+                &|| cancel.check().is_err(),
+            )
+        {
+            if let octocode_tools_shared::workspace_walk::ObtainedSnapshot::Replayed(ref snapshot) =
+                obtained
+            {
+                replayed_snapshot = Some(Arc::clone(snapshot));
+            }
+            options.walk_snapshot = Some(obtained.into_arc());
+        }
         let walk = Arc::new(
             octocode_runtime_base::policy::discovery::WalkAdmission::search(
                 paths.clone(),
                 root.clone(),
-                local_search_query::default_excludes(query).defaults(),
+                defaults,
                 options.include.as_deref().unwrap_or_default(),
             ),
         );
+        let max_recorder_weight = octocode_engine::memory::MEMORY.limit();
         let recorder = Arc::new(super::super::walked::Recorder::new(
             Arc::clone(&walk),
             paths.clone(),
             std::path::PathBuf::from(&options.path),
-            local_search_query::include_ignored(query) != Some(true),
-            octocode_engine::memory::MEMORY.limit(),
+            ignore_rules && replayed_snapshot.is_none(),
+            max_recorder_weight,
         ));
         let windowed = search_window(
             options,
@@ -380,7 +483,18 @@ pub(crate) fn scan_in(
         .map_err(|error| engine_error(query, &error, root.is_file()))?;
         let skipped = Arc::new(walk.skipped());
         match windowed {
-            Windowed::Whole(parsed) => (parsed, None, skipped, None, Some(recorder.walked()), None),
+            Windowed::Whole(parsed) => {
+                let mut walked = recorder.walked();
+                if ignore_rules && let Some(snapshot) = replayed_snapshot.as_deref() {
+                    populate_replayed_ignore_inputs(
+                        &mut walked,
+                        snapshot,
+                        paths,
+                        max_recorder_weight,
+                    );
+                }
+                (parsed, None, skipped, None, Some(walked), None)
+            }
             Windowed::Paused(pause) => (
                 octocode_engine::types::TextSearchResult {
                     files: Vec::new(),
@@ -484,21 +598,19 @@ fn held_past_budget(
 }
 
 /// The refusal hint for a one-file scope, whose only lead is its read.
-const ONE_FILE_HINT: &str = "Nothing was shown: run the related[] localFetch call (it pages the file whole) or narrow the pattern.";
+const ONE_FILE_HINT: &str = "Nothing was shown: read the file in pages or narrow the pattern.";
 
 /// The refusal hint for a directory scope, naming only the leads offered: a
-/// per-file count (`counted`) and a listing of the scope (`listed`), each by
-/// the tool its related[] call runs (call keys never reach the output).
+/// per-file count (`counted`) and a listing of the scope (`listed`), without assuming
+/// a listing tool is enabled in this session.
 fn directory_hint(counted: bool, listed: bool) -> String {
     let leads = match (counted, listed) {
-        (true, true) => {
-            "run the related[] localSearch call for per-file counts or the structureSearch listing to split the scope, or "
-        }
-        (true, false) => "run the related[] localSearch call for per-file counts, or ",
-        (false, true) => "run the related[] structureSearch listing to split the scope, or ",
+        (true, true) => "use per-file counts, split the scope by directory, or ",
+        (true, false) => "use per-file counts or ",
+        (false, true) => "split the scope by directory or ",
         (false, false) => "",
     };
-    format!("Nothing was shown: {leads}narrow path, include or the pattern.")
+    format!("Nothing was shown: {leads}narrow path, -g or the pattern.")
 }
 
 /// Every candidate failed before it could be searched: there is no evidence,
@@ -507,15 +619,20 @@ pub(crate) fn unreadable_scope(stats: &octocode_engine::types::TextSearchStats) 
     let count = stats.error_count.unwrap_or(0);
     let first = stats.first_error.as_deref().unwrap_or("unknown error");
     // Every file was readable; the regex failed in each (a backtracking or
-    // JIT-stack limit): the pattern, not the scope, needs the change. It
-    // compiled, so it is an execution failure, not `invalidPattern`.
+    // JIT-stack limit): the pattern, not the scope, needs the change.
     if stats.pattern_error_count == Some(count) {
-        return ToolError::new(
-            ErrorCode::ExecutionFailed,
-            format!(
-                "The regex hit the engine's matching limit in every file ({count}; first: {first}). Simplify nested repetition, or use regex:\"rust\" (no backtracking)."
-            ),
-        );
+        return ToolError {
+            hints: vec![
+                "The pattern needs the change: drop -P (the default engine does not backtrack), or simplify nested repetition."
+                    .to_owned(),
+            ],
+            ..ToolError::new(
+                ErrorCode::InvalidPattern,
+                format!(
+                    "The regex hit the engine's matching limit in every file ({count}; first: {first})."
+                ),
+            )
+        };
     }
     // Every file kept changing while it was read (rewritten, or written
     // without a pause a read of it fits in): no access or input is wrong.
@@ -546,5 +663,118 @@ pub(crate) fn unreadable_scope(stats: &octocode_engine::types::TextSearchStats) 
     }
 }
 
+/// Reconstructs the ignore-file, nested-repository, and repository-marker
+/// watch dependencies of `walked` directly from a proven [`octocode_engine::types::WalkSnapshot`]
+/// without re-statting every directory for absent ignore files.
+fn populate_replayed_ignore_inputs(
+    walked: &mut super::super::walked::Walked,
+    snapshot: &octocode_engine::types::WalkSnapshot,
+    paths: &PathPolicy,
+    max_weight: usize,
+) {
+    walked.markers = octocode_tools_shared::page_memo::repository_markers(&walked.root);
+    let mut rules: std::collections::BTreeSet<std::path::PathBuf> =
+        octocode_engine::search::walk::external_ignore_inputs_with(
+            &walked.root,
+            paths.global_ignore(),
+        )
+        .into_iter()
+        .collect();
+    rules.extend(walked.rules.drain(..));
+
+    let entered_dirs: std::collections::HashSet<&std::path::Path> = snapshot
+        .dirs()
+        .iter()
+        .map(std::path::PathBuf::as_path)
+        .collect();
+    let admitted_dirs: std::collections::HashSet<std::path::PathBuf> = if walked.oversize {
+        std::iter::once(walked.root.clone()).collect()
+    } else {
+        walked
+            .entries
+            .iter()
+            .filter(|path| entered_dirs.contains(path.as_path()))
+            .cloned()
+            .chain(std::iter::once(walked.root.clone()))
+            .collect()
+    };
+
+    let mut weight: usize = walked
+        .entries
+        .iter()
+        .map(|path| std::mem::size_of::<std::path::PathBuf>() + path.as_os_str().len())
+        .sum();
+    let mut ignore_entries = Vec::new();
+
+    for step in snapshot.steps() {
+        let (rel_path, file_type) = match step {
+            octocode_engine::types::SnapshotStep::Entry {
+                rel_path,
+                file_type,
+                ..
+            }
+            | octocode_engine::types::SnapshotStep::LeftOut {
+                rel_path,
+                file_type,
+                ..
+            } => (rel_path.as_ref(), *file_type),
+            octocode_engine::types::SnapshotStep::Error { .. } => continue,
+        };
+        if rel_path.is_empty() {
+            continue;
+        }
+        let rel = std::path::Path::new(rel_path);
+        let Some(name) = rel.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let is_ignore = octocode_engine::search::walk::IGNORE_FILES.contains(&name);
+        let is_git = name == ".git";
+        if !is_ignore && !is_git {
+            continue;
+        }
+        let parent = match rel.parent() {
+            Some(p) if !p.as_os_str().is_empty() => snapshot.root().join(p),
+            _ => walked.root.clone(),
+        };
+        if !admitted_dirs.contains(&parent) {
+            continue;
+        }
+        if is_git {
+            if parent != walked.root && parent.join(".git").exists() {
+                rules.extend(octocode_engine::search::walk::external_ignore_inputs_with(
+                    &parent,
+                    paths.global_ignore(),
+                ));
+            }
+            continue;
+        }
+        let ignore_path = snapshot.resolve(rel_path);
+        if file_type.is_some_and(|ft| ft.is_file()) && paths.validate_read(&ignore_path).is_ok() {
+            if !walked.oversize {
+                let added =
+                    std::mem::size_of::<std::path::PathBuf>() + ignore_path.as_os_str().len();
+                weight = weight.saturating_add(added);
+                if weight <= max_weight {
+                    ignore_entries.push(ignore_path);
+                } else {
+                    walked.oversize = true;
+                }
+            }
+        } else {
+            walked.untracked = true;
+        }
+    }
+
+    if walked.oversize {
+        walked.entries.clear();
+        walked.rules = rules.into_iter().collect();
+    } else {
+        walked.entries.extend(ignore_entries);
+        walked.rules = rules.into_iter().collect();
+    }
+}
+
 #[cfg(test)]
 mod hint_tests;
+#[cfg(test)]
+mod tests;

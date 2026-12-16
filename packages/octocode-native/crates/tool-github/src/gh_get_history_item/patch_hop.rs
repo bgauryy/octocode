@@ -103,12 +103,35 @@ pub(super) fn commit_query(q: &HistoryItemRequest, reference: &str) -> Value {
     row["operation"] = serde_json::json!("commit");
     row["ref"] = serde_json::json!(reference);
     // A diff read continues as a patches read; any other read keeps the
-    // sections it named, so a `files` walk stays a `files` read. A summary
-    // names none: its `next.files` opens the list ([`files_only`]).
+    // lists it named, so a `files` walk stays a `files` read: `stats` is
+    // stated by the first page alone. A summary names none: its
+    // `next.files` opens the list ([`files_only`]).
     if q.include_diff() {
         row["sections"] = serde_json::json!(["patches"]);
+    } else {
+        file_sections(&mut row);
     }
     row
+}
+
+/// Keep the changed-file sections of `query` (`files`, `hunks`, `patches`)
+/// and drop the rest (`stats`, a comparison's `commits`), with the key when
+/// none is left.
+fn file_sections(query: &mut Value) {
+    let Some(fields) = query.as_object_mut() else {
+        return;
+    };
+    let Some(sections) = fields.get_mut("sections").and_then(Value::as_array_mut) else {
+        return;
+    };
+    sections.retain(|section| {
+        section
+            .as_str()
+            .is_some_and(|name| matches!(name, "files" | "hunks" | "patches"))
+    });
+    if sections.is_empty() {
+        fields.remove("sections");
+    }
 }
 
 /// Required pages from computed cursors of a commit or comparison read.
@@ -188,44 +211,22 @@ pub(super) fn attach_diff_continuations(
     }
 }
 
-/// A comparison file or patch continuation reads files alone: the commit
-/// list was delivered with the page it continues.
+/// A commit or comparison file or patch continuation reads files alone: the
+/// page it continues stated `stats` and listed a comparison's commits. A
+/// read that named no file section (a summary, `stats` alone, a filtered
+/// file answer) continues as a `files` read (a `matchString` reads
+/// patches), so the list opens instead of the summary answering again.
 pub(super) fn files_only(query: &mut Value, operation: ItemOperation) {
-    // A commit read that named no section is its summary or a filtered file
-    // answer: the page that lists its files is a `files` read (a
-    // `matchString` reads patches), so the list opens instead of the
-    // summary answering again.
-    if matches!(operation, ItemOperation::Commit) && query.get("sections").is_none() {
+    if !matches!(operation, ItemOperation::Commit | ItemOperation::Compare) {
+        return;
+    }
+    file_sections(query);
+    if query.get("sections").is_none() {
         let section = if query.get("matchString").is_some() {
             "patches"
         } else {
             "files"
         };
         query["sections"] = json!([section]);
-        return;
     }
-    if !matches!(operation, ItemOperation::Compare) {
-        return;
-    }
-    let sections = query
-        .get("sections")
-        .and_then(Value::as_array)
-        .map(|sections| {
-            sections
-                .iter()
-                .filter(|section| section.as_str() != Some("commits"))
-                .cloned()
-                .collect::<Vec<_>>()
-        })
-        .filter(|sections| !sections.is_empty())
-        // A `matchString` with no section named reads patches.
-        .unwrap_or_else(|| {
-            let section = if query.get("matchString").is_some() {
-                "patches"
-            } else {
-                "files"
-            };
-            vec![json!(section)]
-        });
-    query["sections"] = Value::Array(sections);
 }

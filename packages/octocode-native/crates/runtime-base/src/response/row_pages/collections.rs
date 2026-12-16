@@ -76,7 +76,11 @@ fn found_collections<'a>(
                         .children
                         .get("*")
                         .filter(|state| Some(*state) != named);
-                    for state in named.into_iter().chain(wildcard) {
+                    let folder = route
+                        .children
+                        .get(crate::json_pointer::FOLDER_STEP)
+                        .filter(|state| key.ends_with('/') && Some(*state) != named);
+                    for state in named.into_iter().chain(wildcard).chain(folder) {
                         push(key, child, *state, ordinal);
                     }
                 }
@@ -85,9 +89,11 @@ fn found_collections<'a>(
                 // Other consumers need no positions: keep direct named
                 // lookups and inspect other members only for a wildcard.
                 for (key, state) in &route.children {
-                    if key == "*" {
-                        for (key, child) in map {
-                            push(key, child, *state, 0);
+                    if crate::json_pointer::is_wildcard(key) {
+                        for (member, child) in map {
+                            if crate::json_pointer::step_takes(key, member) {
+                                push(member, child, *state, 0);
+                            }
                         }
                     } else if let Some(child) = map.get(key) {
                         push(key, child, *state, 0);
@@ -296,6 +302,18 @@ fn siblings_listed_after(row: &Value, pointer: &str, routes: &CollectionRoutes) 
         .collect()
 }
 
+/// A row split in two by [`trailing_siblings_split`].
+pub(super) struct TrailingSplit {
+    /// The row without its large trailing siblings: planned first.
+    pub(super) head: Value,
+    /// The large siblings whole, in the elements that hold them.
+    pub(super) tail: Value,
+    /// The innermost array element every large sibling lies in, as (array
+    /// pointer, index): the head delivered it, so each part of the tail
+    /// continues it (`rowPart.continues`).
+    pub(super) continues: Option<(String, usize)>,
+}
+
 /// A row whose declared sibling the row lists after its split collection,
 /// and which outgrows the budget alone, splits in two: the row without that
 /// sibling (the split collection's parts, first) and the sibling with the
@@ -307,7 +325,7 @@ pub(super) fn trailing_siblings_split(
     pointer: &str,
     routes: &CollectionRoutes,
     price: &dyn Fn(&Value) -> Result<usize, DependencyError>,
-) -> Result<Option<(Value, Value)>, DependencyError> {
+) -> Result<Option<TrailingSplit>, DependencyError> {
     let mut large = Vec::new();
     for path in siblings_listed_after(row, pointer, routes) {
         if let Some(value) = row.pointer(&path)
@@ -328,13 +346,61 @@ pub(super) fn trailing_siblings_split(
     for path in &large {
         clear(&mut head, path);
     }
+    // The tail holds the large siblings whole and, of each collection they
+    // lie in, only the members on their way (another record of a records
+    // collection went with the head); every other collection is emptied.
     let mut tail = row.clone();
     for (path, _) in collections(row, routes, false) {
-        if !large.contains(&path) {
+        let within = |outer: &str, inner: &str| {
+            inner == outer
+                || inner
+                    .strip_prefix(outer)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        };
+        if large.iter().any(|large| within(large, &path)) {
+            continue;
+        }
+        let ways = large
+            .iter()
+            .filter_map(|large| large.strip_prefix(path.as_str())?.strip_prefix('/'))
+            .map(|rest| crate::json_pointer::unescape(rest.split('/').next().unwrap_or(rest)))
+            .collect::<BTreeSet<_>>();
+        if ways.is_empty() {
             clear(&mut tail, &path);
+        } else if let Some(Value::Object(members)) = tail.pointer_mut(&path) {
+            members.retain(|name, _| ways.contains(name));
         }
     }
-    Ok(Some((head, tail)))
+    Ok(Some(TrailingSplit {
+        continues: shared_element(row, &large),
+        head,
+        tail,
+    }))
+}
+
+/// The innermost array element of `row` that every pointer of `paths` lies
+/// in, as (array pointer, index).
+fn shared_element(row: &Value, paths: &[String]) -> Option<(String, usize)> {
+    let mut shared: Option<Vec<&str>> = None;
+    for path in paths {
+        let holder = path.rsplit_once('/').map_or("", |(holder, _)| holder);
+        let segments = holder.split('/').skip(1).collect::<Vec<_>>();
+        shared = Some(match shared {
+            None => segments,
+            Some(shared) => shared
+                .into_iter()
+                .zip(segments)
+                .take_while(|(left, right)| left == right)
+                .map(|(segment, _)| segment)
+                .collect(),
+        });
+    }
+    let holder = shared?.iter().fold(String::new(), |mut pointer, segment| {
+        pointer.push('/');
+        pointer.push_str(segment);
+        pointer
+    });
+    super::skeleton::enclosing_element(row, &format!("{holder}/-"))
 }
 
 /// Put back into `lean`, a row's context thinned for a later part, each
@@ -411,13 +477,18 @@ pub(super) fn filled_collections(row: &Value, routes: &CollectionRoutes) -> BTre
 /// row's indexes: a part that continues element `index` of `array` holds it
 /// at index 0), wherever the schema lets a part omit it (`requires`): an
 /// empty list beside items delivered on another part would read as an empty
-/// section. A collection the row held empty stays `[]`.
+/// section. A collection the row held empty stays `[]`. Returns the emptied
+/// placeholders kept because some output variant requires them, for
+/// [`PageContextFields::drop_restated`] to drop where this part validates
+/// without them.
+///
+/// [`PageContextFields::drop_restated`]: crate::contracts::output_fields::PageContextFields::drop_restated
 pub(super) fn drop_filled_elsewhere(
     part: &mut Value,
     filled: &BTreeSet<String>,
     routes: &CollectionRoutes,
     requires: &dyn Fn(&str) -> bool,
-) {
+) -> Vec<String> {
     let continued = part.pointer("/rowPart/continues").and_then(|marker| {
         Some((
             marker.get("array")?.as_str()?.to_owned(),
@@ -435,14 +506,13 @@ pub(super) fn drop_filled_elsewhere(
             })
             .unwrap_or_else(|| path.to_owned())
     };
-    let elsewhere = collections(part, routes, false)
+    let (required, elsewhere): (Vec<_>, Vec<_>) = collections(part, routes, false)
         .into_iter()
-        .filter(|(path, value)| {
-            emptied(Some(value)) && !requires(path) && filled.contains(&joined(path))
-        })
+        .filter(|(path, value)| emptied(Some(value)) && filled.contains(&joined(path)))
         .map(|(path, _)| path)
-        .collect::<Vec<_>>();
+        .partition(|path| requires(path));
     for path in elsewhere {
         remove_slot(part, &path);
     }
+    required
 }

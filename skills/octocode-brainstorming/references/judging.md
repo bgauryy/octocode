@@ -20,7 +20,7 @@ Load when judging verified evidence, weighing sources by independence and stake,
 
 ## Checks for critics and the judge
 
-Source-level checks (opened, quote, date, owner, primary, independence) are the [validated-source checks](verification.md#validated-sources). Claim-level checks:
+Source-level checks (opened, quote, date, owner, primary, independence) are the [validated-source checks](source-verification.md#validated-sources). Claim-level checks:
 
 | Check | Ask |
 |---|---|

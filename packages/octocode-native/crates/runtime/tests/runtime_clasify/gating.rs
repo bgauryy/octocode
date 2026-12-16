@@ -91,18 +91,22 @@ async fn a_disabled_reader_is_rejected_at_validation_before_any_work() {
     let runtime =
         octocode_native::runtime::ToolRuntime::with_limits(input, crate::support::FIXTURE_LIMITS)
             .expect("MCP runtime");
+    let input = json!({"queries":[{"operation":"evaluate","source":{"tool":"localFetch","query":{"path":"a.rs","ranges":[{"startLine":1,"endLine":2}]}},
+                "questions":{"q":noul("Anything?")}}]});
+    let refused = runtime
+        .run_mcp("reader-repair".into(), "clasify".into(), input.clone())
+        .await
+        .expect("MCP refusal");
+    let repair = crate::support::mcp_payload(&refused).to_string();
+    assert!(repair.contains("Supply the data as content"), "{repair}");
+    assert!(!repair.contains("Example:"), "{repair}");
     let error = runtime
-        .run(
-            "disabled-reader".into(),
-            "clasify".into(),
-            json!({"queries":[{"operation":"evaluate","source":{"tool":"localFetch","query":{"path":"a.rs","ranges":[{"startLine":1,"endLine":2}]}},
-                "questions":{"q":noul("Anything?")}}]}),
-        )
+        .run("disabled-reader".into(), "clasify".into(), input)
         .await
         .expect_err("rejected at validation");
     assert_eq!(error.code, ErrorCode::InvalidInput, "{error:?}");
     let issues = error.validation_issues.expect("field issues");
-    assert_eq!(issues[0].rule_id, "clasify.source-reader-available");
+    assert_eq!(issues[0].rule_id, "availability.clasify-source-reader");
     assert_eq!(issues[0].path, ["queries", "0", "source"]);
     assert!(
         issues[0].message.contains("localFetch"),
@@ -254,4 +258,45 @@ async fn one_call_with_several_sections_rows_keeps_to_its_share_of_the_gate() {
     assert!(peak >= 2, "the rows ran concurrently at all: {peak}");
     assert!(peak <= 3, "one call held {peak} of 4 permits: {out}");
     runtime.close().await;
+}
+
+/// A field a source's reader takes to narrow its read, which the source
+/// does not, is refused, and the refusal says what dropping it costs (D5):
+/// the whole file judged and billed, and how to keep the read's scope (its
+/// lines as ranges). Nothing is fetched or sent.
+#[tokio::test]
+async fn a_reader_scope_field_refusal_says_dropping_it_judges_the_whole_file() {
+    let server = wiremock::MockServer::start().await;
+    let workspace = Workspace::new();
+    let runtime = crate::support::clasify_runtime(&workspace, &server, &[]);
+    let error = runtime
+        .run(
+            "scope".into(),
+            "clasify".into(),
+            json!({"queries":[{"operation":"evaluate",
+                "source":{"tool":"ghGetFileContent","query":{"owner":"a","repo":"b",
+                    "path":"agent/context_compressor.py","matchString":["compress"],
+                    "contextLines":{"before":0,"after":2}}},
+                "questions":{"q":noul("This part decides how far history is compressed.")}}]}),
+        )
+        .await
+        .expect_err("refused at validation");
+    runtime.close().await;
+    assert_eq!(error.code, octocode_contract_types::ErrorCode::InvalidInput);
+    let shown = format!("{} {:?}", error.message, error.payload);
+    for said in [
+        "'matchString'",
+        "'contextLines'",
+        "whole file",
+        "source.query.ranges",
+    ] {
+        assert!(shown.contains(said), "{said}: {shown}");
+    }
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty()
+    );
 }

@@ -1,4 +1,4 @@
-export { commandToken, defineCli, defineCommand, parseCommandInput } from './spec.js';
+export { commandToken, defineCli, defineCommand, defineLocalCommand, parseCommandInput } from './spec.js';
 export type { CliCommand, CliSpec, JsonSchema } from './spec.js';
 // commandHelp: agents-communication's interface test asserts its CLI's rendered help.
 export { commandHelp } from './help.js';

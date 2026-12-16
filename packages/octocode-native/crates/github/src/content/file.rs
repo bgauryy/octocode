@@ -2,10 +2,12 @@
 use bytes::Bytes;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, ETAG, HeaderValue};
 
-use super::links::{Checked, Unlisted};
+use super::links::{Checked, Unlisted, split_parent};
 use super::payload::{ContentPayload, DirectoryEntry, decode_content, parse_content_payload};
 use super::{ContentRequest, ContentResponse, GitHubProvider, is_full_sha};
-use crate::{ProviderError, ProviderErrorKind, RequestContext, RequestSpec, ResponsePage};
+use crate::{
+    ProviderError, ProviderErrorKind, RequestContext, RequestSpec, ResponsePage, TreeRequest,
+};
 
 /// GitHub's raw media type: a file's own bytes instead of a JSON payload.
 pub(super) const RAW_MEDIA_TYPE: &str = "application/vnd.github.raw";
@@ -84,7 +86,7 @@ impl GitHubProvider {
         let resolved_ref = self.resolve_commit(request, context).await?;
         // A batch reading its rows' files ahead keeps what this read finds.
         if let Some(memo) = context.ref_memo() {
-            memo.files_warmed().await;
+            memo.files_warmed().await?;
         }
         let (at, target, unlisted) = match self
             .resolve_links(request, &resolved_ref, context, links)
@@ -113,6 +115,18 @@ impl GitHubProvider {
                 Err(error) if error.status.is_none() => return Err(error),
                 Err(_) => {}
             }
+        }
+        // The parent folder's own whole tree lists no such name: GitHub's
+        // not-found is known, so it is not asked for. A path a link led to
+        // still is.
+        if unlisted == Some(Unlisted::Absent)
+            && target.is_none()
+            && self.parent_lists_no(request, &resolved_ref, context).await
+        {
+            return Err(ProviderError {
+                status: Some(404),
+                ..ProviderError::new(ProviderErrorKind::NotFound, "Not Found")
+            });
         }
         // A path no tree lists may only be answered by GitHub's not-found: a
         // body is bytes no link check covered, so none is kept or served.
@@ -157,6 +171,54 @@ impl GitHubProvider {
         )))
     }
 
+    /// Whether the git tree of `request.path`'s own parent folder, which the
+    /// link check just read at this commit, is whole and lists no entry of
+    /// that name: the path is then missing there. Only a tree held as an
+    /// answer counts, so nothing is sent; a tree GitHub cut or refused, or a
+    /// parent that is no folder (a link, a file, a submodule, itself
+    /// missing), proves nothing.
+    async fn parent_lists_no(
+        &self,
+        request: &ContentRequest,
+        resolved_ref: &str,
+        context: &RequestContext,
+    ) -> bool {
+        let (folder, name) = split_parent(&request.path);
+        let reference = if folder.is_empty() {
+            resolved_ref.to_owned()
+        } else {
+            format!("{resolved_ref}:{folder}")
+        };
+        let held = self
+            .transport
+            .endpoint()
+            .rest(&[
+                "repos",
+                &request.owner,
+                &request.repo,
+                "git",
+                "trees",
+                &reference,
+            ])
+            .is_ok_and(|url| {
+                self.transport
+                    .answers_unasked(&RequestSpec::get(url), context)
+            });
+        if !held {
+            return false;
+        }
+        let tree = TreeRequest {
+            owner: request.owner.clone(),
+            repo: request.repo.clone(),
+            reference,
+            recursive: false,
+        };
+        self.transport
+            .get_tree(&tree, context)
+            .await
+            .is_ok_and(|tree| !tree.truncated && tree.tree.iter().all(|entry| entry.path != name))
+    }
+
     /// The contents request for `request` at `resolved_ref`, in the raw
     /// media type: a file (up to 100 MB) comes back as its own bytes, with
     /// no base64 body and no second blob read; a directory, symlink entry,
@@ -166,13 +228,22 @@ impl GitHubProvider {
         request: &ContentRequest,
         resolved_ref: &str,
     ) -> Result<RequestSpec, ProviderError> {
-        let mut url = self.transport.endpoint().rest(&[
-            "repos",
-            &request.owner,
-            &request.repo,
-            "contents",
-            &request.path,
-        ])?;
+        self.contents_spec_for(&request.owner, &request.repo, &request.path, resolved_ref)
+    }
+
+    /// A batch already borrows all four fields. Build the same key without
+    /// allocating an owned ContentRequest for each cache probe and write.
+    pub(super) fn contents_spec_for(
+        &self,
+        owner: &str,
+        repo: &str,
+        path: &str,
+        resolved_ref: &str,
+    ) -> Result<RequestSpec, ProviderError> {
+        let mut url = self
+            .transport
+            .endpoint()
+            .rest(&["repos", owner, repo, "contents", path])?;
         url.query_pairs_mut().append_pair("ref", resolved_ref);
         let mut spec = RequestSpec::get(url);
         spec.headers

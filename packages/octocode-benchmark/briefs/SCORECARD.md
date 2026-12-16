@@ -45,7 +45,6 @@ needs an observed cost, limitation or defect; a good tool may receive a good sco
 | localSearch | … | … | … | … | … | … | … | … | … | … |
 | localFetch | … | … | … | … | … | … | … | … | … | … |
 | structureSearch | … | … | … | … | … | … | … | … | … | … |
-| astSearch | … | … | … | … | … | … | … | … | … | … |
 | lspSearch | … | … | … | … | … | … | … | … | … | … |
 | graphBuild | … | … | … | … | … | … | … | … | … | … |
 | graphQuery | … | … | … | … | … | … | … | … | … | … |
@@ -108,11 +107,10 @@ Ratings 1–5 ([checks](../CHECKS.md#skills)). Activation: own requests hit / to
 
 ## Benchmark
 
-Against the previous version and the stored baselines, per [METHOD.md](../METHOD.md#compare-a-new-version).
-Ratios are this version ÷ the other, per question, geometric mean with 95% interval; below 1× means this version
-used less.
+Against the previous version and the stored baselines, per [METHOD.md](../METHOD.md#compare).
+Ratios are this version ÷ the other; below 1× means this version used less. Drop a column the round did not need.
 
-| Comparison | Question set (IDs) | Correctness this / other | More correct by > 1 point: this / other / tied | Characters ratio (95% CI) | Leaner on | Time ratio | Verdict |
+| Comparison | Question set (IDs) | Correctness this / other | More correct by > 1 point: this / other / tied | Characters ratio | Leaner on | Time ratio | Verdict |
 |---|---|---|---|---|---|---|---|
 | vs previous version | … | … | … | … | … | … | Accept / Reject / Regression / Inconclusive / Invalid |
 | vs gh-lean (stored answers, blind) | … | … | … | … | … | not measured | … |

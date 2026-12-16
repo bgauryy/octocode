@@ -2,7 +2,7 @@ use super::*;
 use crate::test_support::ls_query;
 use crate::test_support::policy_for;
 use crate::test_support::search_in;
-use octocode_contract_types::{LocalSearchQuery, StructureSearchQuery};
+use octocode_contract_types::LocalSearchQuery;
 
 use octocode_runtime_base::{
     execution::cancel::NeverCancel, policy::path::PathPolicy, security::ContentSecurity,
@@ -29,6 +29,66 @@ fn rewrite_keeping_stamp(path: &std::path::Path, content: &str) {
     );
 }
 
+/// Each `field:"value"` that `text` (a message, warning or hint) tells the
+/// caller to send, checked against `tool`'s contract: a field its query
+/// declares, with a value the query takes. `text` names one at least.
+fn assert_names_declared_query_fields(tool: octocode_runtime_base::id::ToolId, text: &str) {
+    let named = text
+        .match_indices(":\"")
+        .filter_map(|(at, _)| {
+            let start = text[..at]
+                .char_indices()
+                .rev()
+                .take_while(|(_, c)| c.is_ascii_alphanumeric())
+                .last()
+                .map_or(at, |(start, _)| start);
+            let rest = &text[at + 2..];
+            let value = &rest[..rest.find('"')?];
+            (start < at).then_some((&text[start..at], value))
+        })
+        .collect::<Vec<_>>();
+    assert!(!named.is_empty(), "names no field to send: {text}");
+    for (field, value) in named {
+        assert!(
+            octocode_runtime_base::contracts::query_declares(tool, field),
+            "{field} is no {} query field: {text}",
+            tool.as_str()
+        );
+        let mut query = serde_json::json!({"path": ".", "matchString": ["x"]});
+        query[field] = serde_json::json!(value);
+        if let Err(error) = octocode_runtime_base::contracts::validate_query(tool.as_str(), query) {
+            panic!(
+                "{field}:{value:?} is no {} query value ({error:?}): {text}",
+                tool.as_str()
+            );
+        }
+    }
+}
+
+/// `text` names the engine by the command's `-P` flag: localSearch takes one
+/// command, so a `field:"value"` it named would be refused.
+fn assert_names_the_command_flag(text: &str) {
+    assert!(text.contains("-P"), "names no flag: {text}");
+    assert!(!text.contains("regexEngine"), "names a field: {text}");
+}
+
+/// Every regex engine a message names is sent as the field and value
+/// localFetch queries declare for it.
+#[test]
+fn every_engine_a_message_names_is_a_declared_query_value() {
+    use octocode_engine::types::PatternSyntax;
+    for syntax in [
+        PatternSyntax::Literal,
+        PatternSyntax::Regex,
+        PatternSyntax::Pcre2,
+    ] {
+        assert_names_declared_query_fields(
+            octocode_runtime_base::id::ToolId::LocalFetch,
+            syntax.as_query(),
+        );
+    }
+}
+
 /// Settle the fixture writes so far (on this thread's settle clock): a scan is
 /// stored for its later pages only when nothing its walk searched was
 /// written within it (see `manifest`).
@@ -37,6 +97,25 @@ fn settle() {
 }
 
 /// A continuation of `request` cut from the stored scan it took before
+/// Every page's query of `request`'s walk under `window`, page 1 first:
+/// each later one the `next.nextPage` of the page before.
+fn page_queries(
+    request: &LocalSearchQuery,
+    policy: &PathPolicy,
+    security: &ContentSecurity,
+    window: Option<usize>,
+) -> Vec<LocalSearchQuery> {
+    let mut queries = vec![request.clone()];
+    loop {
+        let last = queries.last().expect("page 1");
+        let page = search_in(last, policy, security, window).expect("a page of the walk");
+        match crate::test_support::next_page(&page) {
+            Some(next) => queries.push(next),
+            None => return queries,
+        }
+    }
+}
+
 /// `between` ran. The stored walk's proof held when the page took the scan,
 /// so `between` changes the tree in the window no stamp closes: after the
 /// proof, before the page reads or shows a file. What the page checks then
@@ -57,12 +136,28 @@ fn stored_page_after(
     super::executor::page_of(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         request,
-        policy,
-        security,
+        (policy, security),
         &NeverCancel,
         scan,
         &alternates,
     )
+}
+
+/// The smallest response window, in steps of 25 chars, whose page 1 of
+/// `request` passes `page_one`: pages are cut by size alone, so a test that
+/// needs a page to end at a given row finds the window that ends it there.
+fn window_where(
+    request: &LocalSearchQuery,
+    (policy, security): (&PathPolicy, &ContentSecurity),
+    page_one: impl Fn(&serde_json::Value) -> bool,
+) -> usize {
+    (1..=2_000)
+        .map(|step| step * 25)
+        .find(|window| {
+            let page = search_in(request, policy, security, Some(*window)).expect("page 1");
+            page_one(&page.to_row().expect("row"))
+        })
+        .unwrap_or_else(|| panic!("no window up to 50 000 chars ends page 1 as asked"))
 }
 
 fn values(result: &LocalSearchResult) -> String {
@@ -133,7 +228,8 @@ fn list_structure(
     policy: &PathPolicy,
     security: &ContentSecurity,
 ) -> String {
-    let query: StructureSearchQuery = serde_json::from_value(query).expect("structureSearch query");
+    let query: octocode_tools_shared::structure_rows::ListingRow =
+        serde_json::from_value(query).expect("structureSearch query");
     crate::structure_search::execute_structure(&query, policy, security, &NeverCancel, None)
         .expect("listing runs")
         .to_string()
@@ -186,7 +282,8 @@ fn walk_search(
 /// rows.
 fn row_ids(body: &serde_json::Value) -> Vec<String> {
     let mut ids = Vec::new();
-    for file in body["files"].as_array().into_iter().flatten() {
+    let body = crate::test_support::hit_objects(body);
+    for file in crate::test_support::flat_files(&body["files"]) {
         let path = file["path"].as_str().expect("path");
         match file["matches"].as_array() {
             Some(rows) => ids.extend(
@@ -212,11 +309,15 @@ fn related_calls(
 }
 
 /// Guidance by row type: a row that returns evidence states no hint and
-/// offers no related call; what to read next is written from its rows.
+/// offers no related call; what to read next is written from its rows. A
+/// walk's page that does not hold its totals offers one: the count of the
+/// whole scope.
 fn assert_evidence_row_guides_nothing(row: &serde_json::Value) {
     assert!(row.get("hints").is_none(), "an evidence row hints: {row}");
     assert!(
-        related_calls(row).is_empty(),
+        related_calls(row).iter().all(|lead| {
+            lead.query["queries"][0]["view"] == "countMatches" && row.get("matchCount").is_none()
+        }),
         "an evidence row offers a related call: {row}"
     );
 }
@@ -235,16 +336,18 @@ fn one_recovery(row: &serde_json::Value) -> Option<serde_json::Value> {
     calls.pop().map(|call| call.query["queries"][0].clone())
 }
 
+pub(super) mod agent_words;
 mod binaries;
 mod build_identity;
 mod changed;
 mod churned_pages;
 mod empty_pages;
+mod fill;
 mod guidance_by_row_type;
 mod large_sources;
-mod limit;
 mod long_line_rows;
 mod match_list;
+mod one_line_windows;
 mod output_fields;
 mod pages;
 mod recovery;
@@ -253,13 +356,11 @@ mod row_facts;
 mod scope;
 mod secrets;
 mod seek;
-mod sort_match_count;
 mod sort_times;
 #[cfg(unix)]
 mod special_files;
 mod stored;
 mod streamed;
-mod tally;
 mod test_code;
 mod windows;
 

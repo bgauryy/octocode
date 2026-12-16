@@ -8,10 +8,6 @@ use std::{
 pub(super) struct EmbeddedFile {
     pub path: &'static str,
     pub bytes: &'static [u8],
-    #[cfg_attr(
-        not(unix),
-        expect(dead_code, reason = "only Unix applies executable permission bits")
-    )]
     pub executable: bool,
 }
 
@@ -106,7 +102,13 @@ impl EmbeddedSkill {
             return Ok(false);
         }
         for file in self.files {
-            if fs::read(destination.join(file.path))? != file.bytes {
+            if octocode_io::read::read_file_limited(
+                destination.join(file.path),
+                file.bytes.len() as u64,
+            )?
+            .as_deref()
+                != Some(file.bytes)
+            {
                 return Ok(false);
             }
         }
@@ -120,7 +122,12 @@ impl EmbeddedSkill {
                 path.parent()
                     .ok_or_else(|| io::Error::other("file has no parent"))?,
             )?;
-            fs::write(&path, file.bytes)?;
+            octocode_io::atomic::write_atomic_mode(
+                &path,
+                file.bytes,
+                if file.executable { 0o700 } else { 0o600 },
+                false,
+            )?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;

@@ -1,33 +1,30 @@
-//! The last step of every row before validation: the shared public shape of
-//! paging. Tools build page facts as they cut pages and read them back while
+//! The shared public shape of paging, which every row takes before what it
+//! repeats is stated once ([`crate::response::hoist`]) and it is validated. Tools build page facts as they cut pages and read them back while
 //! shaping; a caller sees one `pagination` object with one meaning per field,
 //! and none at all when one page holds the complete result.
 use crate::{id::ToolId, response::hoist::CALL_CHANNELS};
 use serde_json::{Map, Value};
+use std::collections::BTreeSet;
 
 /// Keys a list or window block states about a complete page and nothing else.
 const COMPLETE_KEYS: [&str; 6] = ["unit", "offset", "length", "total", "countScope", "hasMore"];
 /// Units a page counts in text, not in rows: the reader cannot derive their
 /// `length` from the rows listed, so such a block keeps `unit` and `length`.
 const TEXT_UNITS: [&str; 4] = ["bytes", "chars", "characters", "lines"];
-/// A block on a row or nested row: `pagination`, or one file's patch window.
-const BLOCKS: [&str; 2] = ["pagination", "patchPagination"];
+/// A block on a row or nested row: `pagination`, one file's patch window, or
+/// one comment's or review's body window. With [`BLOCK_MAP`], every field the
+/// contract types as a page block.
+const BLOCKS: [&str; 3] = ["pagination", "patchPagination", "bodyPagination"];
 /// A map of named blocks: one collection's page each.
 const BLOCK_MAP: &str = "sectionPagination";
-/// What shaping stages read back from a block; `next.*` carries the cursor.
-const SHAPING_ONLY: [&str; 1] = ["nextOffset"];
+/// The cursors shaping stages read back from a block; `next.*` carries them.
+const SHAPING_ONLY: [&str; 2] = ["nextOffset", "nextPage"];
 /// The `next` calls that reach more of the list a holder's `pagination`
 /// counts: its next page, the rest of a walk that stopped early, the rest
 /// of a scan. Any other `next` call reads something else.
 pub(crate) const LISTING_WALKS: [&str; 3] = ["nextPage", "continueWalk", "expandScan"];
 
 pub(crate) fn publish_rows(structured: &mut Value) {
-    // Reasons every row shares were stated once, in `shared.data`, which
-    // each row reads as its own.
-    let shared_reasons = structured
-        .pointer("/shared/data")
-        .and_then(Value::as_object)
-        .is_some_and(states_reasons);
     let Some(rows) = structured.get_mut("results").and_then(Value::as_array_mut) else {
         return;
     };
@@ -37,7 +34,7 @@ pub(crate) fn publish_rows(structured: &mut Value) {
         };
         publish(data, false);
         if let Some(data) = data.as_object_mut() {
-            drop_zero_disclosures(data, shared_reasons);
+            drop_zero_disclosures(data);
         }
         serve_blocks(data);
     }
@@ -245,9 +242,8 @@ fn states_reasons(data: &Map<String, Value>) -> bool {
 }
 
 /// A fact that says nothing happened is absent; the row states it when it did.
-/// `shared_reasons`: the envelope states the row's partial reasons.
-fn drop_zero_disclosures(data: &mut Map<String, Value>, shared_reasons: bool) {
-    state_partial_once(data, shared_reasons);
+fn drop_zero_disclosures(data: &mut Map<String, Value>) {
+    state_partial_once(data);
     data.retain(|key, value| match key.as_str() {
         "isPartial" => value != &Value::Bool(false),
         "filesSkipped" => value != 0,
@@ -263,11 +259,11 @@ fn drop_zero_disclosures(data: &mut Map<String, Value>, shared_reasons: bool) {
 /// answer: then `isPartial` is absent. A count the provider capped or could
 /// only partly read keeps `isPartial`, since the served block states no
 /// scope; `coverage.state:"partial"` never stands beside another statement.
-fn state_partial_once(data: &mut Map<String, Value>, shared_reasons: bool) {
+fn state_partial_once(data: &mut Map<String, Value>) {
     if data.get("isPartial") != Some(&Value::Bool(true)) {
         return;
     }
-    let reasons = shared_reasons || states_reasons(data);
+    let reasons = states_reasons(data);
     // More pages are the reply's `next` to say, not a partial answer.
     let loading = data
         .get("pagination")
@@ -292,72 +288,328 @@ fn state_partial_once(data: &mut Map<String, Value>, shared_reasons: bool) {
 /// request applies it; a page read through a cursor keeps them, because its
 /// request names none of them. A value the tool resolved or changed differs
 /// and stays. A file read can echo a commit-pinned ref as `commitSha`.
-/// A repository search keeps its owner's identity with the published page.
+/// A member the form the row takes requires (a run read's `runId`) is never
+/// an echo, so the published reply validates against its own schema
+/// ([`needed_echoes`]).
 pub fn drop_echoes(tool: ToolId, structured: &mut Value, queries: &[Value], row_indices: &[usize]) {
-    let echoed = |key: &str, value: &Value, query: &Map<String, Value>| {
-        tool.echo_query_field(key)
-            .and_then(|field| query.get(field))
-            == Some(value)
-    };
-    let query_of = |row: &Value| {
-        let index = row["index"]
-            .as_u64()
-            .map(octocode_engine::num::saturating_usize)?;
-        row_indices
-            .iter()
-            .position(|original| *original == index)
-            .and_then(|position| queries.get(position))
-            .and_then(Value::as_object)
-    };
-    // What the response states once for every row (`shared.data`) echoes
-    // the request when every row's query states it: each row reads it from
-    // its query, the reading rule's last step.
-    let asked = structured["results"]
-        .as_array()
-        .map(|rows| rows.iter().map(query_of).collect::<Option<Vec<_>>>())
-        .unwrap_or_default()
-        .filter(|asked| !asked.is_empty());
-    if let Some(asked) = asked
-        && let Some(shared) = structured
-            .pointer_mut("/shared/data")
-            .and_then(Value::as_object_mut)
-    {
-        shared.retain(|key, value| !asked.iter().all(|query| echoed(key, value, query)));
-        if shared.is_empty()
-            && let Some(envelope) = structured.as_object_mut()
-        {
+    let echoes = Echoes::of(tool, structured, queries, row_indices);
+    if echoes.shared_whole {
+        if let Some(envelope) = structured.as_object_mut() {
             envelope.shift_remove("shared");
+        }
+    } else if let Some(shared) = structured
+        .pointer_mut("/shared/data")
+        .and_then(Value::as_object_mut)
+    {
+        for key in &echoes.shared {
+            shared.shift_remove(key);
         }
     }
     let Some(rows) = structured.get_mut("results").and_then(Value::as_array_mut) else {
         return;
     };
-    for row in rows {
-        let Some(query) = query_of(&*row) else {
-            continue;
-        };
-        if let Some(data) = row.get_mut("data").and_then(Value::as_object_mut) {
-            data.retain(|key, value| !echoed(key, value, query));
-            drop_resource_echoes(data, query);
+    for row in &echoes.rows {
+        if let Some(data) = rows
+            .get_mut(row.position)
+            .and_then(|row| row.get_mut("data"))
+            .and_then(Value::as_object_mut)
+        {
+            row.apply(data);
         }
     }
 }
 
-/// A resource's `source` repeats the row's `resources.<key>` when unchanged.
-fn drop_resource_echoes(
-    data: &mut serde_json::Map<String, Value>,
-    query: &serde_json::Map<String, Value>,
-) {
-    let Some(resources) = data.get_mut("resources").and_then(Value::as_object_mut) else {
-        return;
-    };
-    for (key, resource) in resources {
-        if let Some(resource) = resource.as_object_mut()
-            && query.get("resources").and_then(|asked| asked.get(key)) == resource.get("source")
+/// The UTF-16 units [`drop_echoes`] removes from `structured`'s compact
+/// rendering: `structured` published measures its own size less these,
+/// with no copy of it made to drop them.
+#[must_use]
+pub fn echo_units(
+    tool: ToolId,
+    structured: &Value,
+    queries: &[Value],
+    row_indices: &[usize],
+) -> usize {
+    let echoes = Echoes::of(tool, structured, queries, row_indices);
+    let mut units = 0;
+    if echoes.shared_whole {
+        if let Some(envelope) = structured.as_object() {
+            units += members_units(envelope, ["shared"].into_iter());
+        }
+    } else if let Some(shared) = structured
+        .pointer("/shared/data")
+        .and_then(Value::as_object)
+    {
+        units += members_units(shared, echoes.shared.iter().map(String::as_str));
+    }
+    let rows = structured.get("results").and_then(Value::as_array);
+    for row in &echoes.rows {
+        if let Some(data) = rows
+            .and_then(|rows| rows.get(row.position))
+            .and_then(|row| row.get("data"))
+            .and_then(Value::as_object)
         {
-            resource.remove("source");
+            units += row.units(data);
         }
     }
+    units
+}
+
+/// What [`drop_echoes`] removes, decided once for both applying and
+/// measuring it.
+#[derive(Default)]
+struct Echoes {
+    /// The `shared.data` members every row's query repeats.
+    shared: Vec<String>,
+    /// Every `shared.data` member goes, and `shared` with it.
+    shared_whole: bool,
+    rows: Vec<RowEchoes>,
+}
+
+impl Echoes {
+    fn of(tool: ToolId, structured: &Value, queries: &[Value], row_indices: &[usize]) -> Self {
+        let query_of = |row: &Value| {
+            let index = row["index"]
+                .as_u64()
+                .map(octocode_engine::num::saturating_usize)?;
+            row_indices
+                .iter()
+                .position(|original| *original == index)
+                .and_then(|position| queries.get(position))
+                .and_then(Value::as_object)
+        };
+        let mut echoes = Self::default();
+        let shared = structured
+            .pointer("/shared/data")
+            .and_then(Value::as_object);
+        let rows = structured["results"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        // What the response states once for every row (`shared.data`) echoes
+        // the request when every row's query states it: each row reads it from
+        // its query, the reading rule's last step.
+        let asked = rows
+            .iter()
+            .map(query_of)
+            .collect::<Option<Vec<_>>>()
+            .filter(|asked| !asked.is_empty());
+        let shared_echoes: BTreeSet<&str> = match (&asked, shared) {
+            (Some(asked), Some(shared)) => shared
+                .iter()
+                .filter(|(key, value)| asked.iter().all(|query| echoed(tool, key, value, query)))
+                .map(|(key, _)| key.as_str())
+                .collect(),
+            _ => BTreeSet::new(),
+        };
+        // What a row needs of them stays, stated once for every row.
+        let mut kept = BTreeSet::new();
+        for (position, row) in rows.iter().enumerate() {
+            let Some(query) = query_of(row) else {
+                continue;
+            };
+            if let Some(data) = row.get("data").and_then(Value::as_object) {
+                let (row, needs) =
+                    RowEchoes::of(tool, position, data, query, (shared, &shared_echoes));
+                kept.extend(needs);
+                if !row.fields.is_empty() || !row.sources.is_empty() {
+                    echoes.rows.push(row);
+                }
+            }
+        }
+        if let Some(shared) = shared.filter(|_| asked.is_some()) {
+            echoes.shared = shared_echoes
+                .difference(&kept)
+                .map(|key| (*key).to_owned())
+                .collect();
+            echoes.shared_whole = echoes.shared.len() == shared.len();
+        }
+        echoes
+    }
+}
+
+/// What one row's `data` repeats of its query: whole members, and the
+/// `source` of each resource its query names unchanged.
+struct RowEchoes {
+    position: usize,
+    fields: Vec<String>,
+    sources: Vec<String>,
+}
+
+impl RowEchoes {
+    fn of(
+        tool: ToolId,
+        position: usize,
+        data: &Map<String, Value>,
+        query: &Map<String, Value>,
+        (shared, shared_echoes): (Option<&Map<String, Value>>, &BTreeSet<&str>),
+    ) -> (Self, BTreeSet<&'static str>) {
+        let mut echoes: BTreeSet<&str> = shared_echoes
+            .iter()
+            .copied()
+            .filter(|key| !data.contains_key(*key))
+            .collect();
+        echoes.extend(
+            data.iter()
+                .filter(|(key, value)| echoed(tool, key, value, query))
+                .map(|(key, _)| key.as_str()),
+        );
+        let kept = needed_echoes(tool, data, shared, &echoes);
+        let fields: Vec<String> = data
+            .keys()
+            .filter(|key| echoes.contains(key.as_str()) && !kept.contains(key.as_str()))
+            .cloned()
+            .collect();
+        // A resource's `source` repeats the row's `resources.<key>` when
+        // unchanged; resources that go whole leave none to drop.
+        let sources = data
+            .get("resources")
+            .and_then(Value::as_object)
+            .filter(|_| !fields.iter().any(|field| field == "resources"))
+            .map(|resources| {
+                resources
+                    .iter()
+                    .filter(|(key, resource)| {
+                        resource.as_object().is_some_and(|resource| {
+                            resource.contains_key("source")
+                                && query.get("resources").and_then(|asked| asked.get(*key))
+                                    == resource.get("source")
+                        })
+                    })
+                    .map(|(key, _)| key.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let row = Self {
+            position,
+            fields,
+            sources,
+        };
+        (row, kept)
+    }
+
+    fn apply(&self, data: &mut Map<String, Value>) {
+        for field in &self.fields {
+            data.shift_remove(field);
+        }
+        if let Some(resources) = data.get_mut("resources").and_then(Value::as_object_mut) {
+            for key in &self.sources {
+                if let Some(resource) = resources.get_mut(key).and_then(Value::as_object_mut) {
+                    resource.remove("source");
+                }
+            }
+        }
+    }
+
+    fn units(&self, data: &Map<String, Value>) -> usize {
+        let mut units = members_units(data, self.fields.iter().map(String::as_str));
+        if let Some(resources) = data.get("resources").and_then(Value::as_object) {
+            for key in &self.sources {
+                if let Some(resource) = resources.get(key).and_then(Value::as_object) {
+                    units += members_units(resource, ["source"].into_iter());
+                }
+            }
+        }
+        units
+    }
+}
+
+/// Which of a row's `echoes` (members of its `data`, or of `shared`, what the
+/// response states once for every row) stay: the ones the form it takes
+/// requires, and of the forms that accept the row without its other echoes
+/// the one needing the fewest. Holding a form's required members is not yet
+/// taking it (a run names its `pullRequests` by number, another form lists
+/// them as records), so where forms need different echoes the contract
+/// decides.
+fn needed_echoes(
+    tool: ToolId,
+    data: &Map<String, Value>,
+    shared: Option<&Map<String, Value>>,
+    echoes: &BTreeSet<&str>,
+) -> BTreeSet<&'static str> {
+    if echoes.is_empty() {
+        return BTreeSet::new();
+    }
+    let held =
+        |name: &str| data.contains_key(name) || shared.is_some_and(|all| all.contains_key(name));
+    let mut needs: Vec<BTreeSet<&'static str>> =
+        crate::contracts::output_fields::data_required_sets(tool)
+            .iter()
+            .filter(|set| set.iter().all(|name| held(name)))
+            .map(|set| {
+                set.iter()
+                    .map(String::as_str)
+                    .filter(|name| echoes.contains(name))
+                    .collect()
+            })
+            .collect();
+    needs.sort_by(|one, other| (one.len(), one).cmp(&(other.len(), other)));
+    needs.dedup();
+    if needs.len() < 2 {
+        return needs.pop().unwrap_or_default();
+    }
+    let accepted = |need: &BTreeSet<&'static str>| {
+        let row: Map<String, Value> = shared
+            .into_iter()
+            .flatten()
+            .chain(data)
+            .filter(|(name, _)| !echoes.contains(name.as_str()) || need.contains(name.as_str()))
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        let reply = serde_json::json!({"results": [{"index": 0, "data": row}]});
+        crate::contracts::validate_output(tool.as_str(), &reply).is_ok()
+    };
+    match needs.iter().position(accepted) {
+        Some(least) => needs.swap_remove(least),
+        None => needs.into_iter().flatten().collect(),
+    }
+}
+
+/// Whether `data`'s member `key` repeats `query` unchanged.
+fn echoed(tool: ToolId, key: &str, value: &Value, query: &Map<String, Value>) -> bool {
+    tool.echo_query_field(key, query.get("operation").and_then(Value::as_str))
+        .and_then(|field| query.get(field))
+        == Some(value)
+}
+
+/// The units removing the members `keys` names takes from `map`'s compact
+/// rendering: each `"key":value`, and a comma each, less one when none is
+/// left.
+fn members_units<'a>(map: &Map<String, Value>, keys: impl Iterator<Item = &'a str>) -> usize {
+    let (mut units, mut removed) = (0, 0);
+    for key in keys {
+        if let Some(value) = map.get(key) {
+            units += octocode_engine::json_size::utf16_units(key).unwrap_or(0)
+                + 1
+                + octocode_engine::json_size::utf16_units(value).unwrap_or(0);
+            removed += 1;
+        }
+    }
+    let commas = if removed == map.len() {
+        removed.saturating_sub(1)
+    } else {
+        removed
+    };
+    units + commas
+}
+
+/// Removes from one row's `data` the members that repeat its `query`
+/// unchanged ([`drop_echoes`]).
+fn drop_row_echoes(tool: ToolId, data: &mut Map<String, Value>, query: &Map<String, Value>) {
+    let (echoes, _) = RowEchoes::of(tool, 0, data, query, (None, &BTreeSet::new()));
+    echoes.apply(data);
+}
+
+/// A row's `data` without the members that repeat its `query`, as a fresh
+/// request's first page publishes it ([`drop_echoes`]); `None` when no
+/// member repeats it.
+#[must_use]
+pub fn without_echoes(tool: ToolId, data: &Value, query: &Value) -> Option<Value> {
+    let (Some(fields), Some(query)) = (data.as_object(), query.as_object()) else {
+        return None;
+    };
+    let mut kept = fields.clone();
+    drop_row_echoes(tool, &mut kept, query);
+    let kept = Value::Object(kept);
+    (kept != *data).then_some(kept)
 }
 
 #[cfg(test)]

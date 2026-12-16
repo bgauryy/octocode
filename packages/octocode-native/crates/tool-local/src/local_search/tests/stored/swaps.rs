@@ -25,12 +25,8 @@ fn a_swapped_matched_file_drops_the_stored_scan_and_restarts_its_page() {
         .expect("page 1")
         .source_snapshot
         .expect("snapshot");
-    let page = |page: u32| {
-        ls_query(
-            serde_json::json!({"snapshot": snapshot, "page": page}),
-            Some(&request),
-        )
-    };
+    let pages = page_queries(&request, &policy, &security, Some(6_000));
+    let page = |page: usize| pages[page - 1].clone();
     assert!(manifest::get(&snapshot, &policy.identity()).is_some());
     let on_three = page_paths(&page(3), &policy, &security);
     swap_for_outside_copy(&root.path().join(&on_three[0]), outside.path());
@@ -70,12 +66,8 @@ fn a_stored_page_checks_the_read_policy_of_the_files_it_shows() {
             .source_snapshot
             .expect("snapshot");
         assert!(manifest::get(&snapshot, &policy.identity()).is_some());
-        let page = move |page: u32| {
-            ls_query(
-                serde_json::json!({"snapshot": snapshot, "page": page}),
-                Some(&request),
-            )
-        };
+        let pages = page_queries(&request, &policy, &security, Some(6_000));
+        let page = move |page: u32| pages[page as usize - 1].clone();
         (policy, security, page)
     };
     let swapped_page = |root: &std::path::Path, file: &str, shown: u32| {
@@ -124,26 +116,17 @@ fn a_key_file_rewritten_under_its_stamp_restarts_the_page_that_shows_it() {
             serde_json::json!({"path": root.to_string_lossy().into_owned(), "matchString": ["needle"],"sort":{"by":"path","order":"asc"}}),
             None,
         );
-        let snapshot = search_in(&request, &policy, &security, Some(6_000))
-            .expect("page 1")
-            .source_snapshot
-            .expect("snapshot");
-        let page = |n: u32| {
-            ls_query(
-                serde_json::json!({"snapshot": snapshot, "page": n}),
-                Some(&request),
-            )
-        };
-        let shows_key = (2..)
-            .map(page)
-            .take_while(|page| !page_paths(page, &policy, &security).is_empty())
+        let pages = page_queries(&request, &policy, &security, Some(6_000));
+        let shows_key = pages[1..]
+            .iter()
             .find(|page| {
                 page_paths(page, &policy, &security)
                     .iter()
                     .any(|path| path == "zkey.ts")
             })
-            .expect("a later page shows the key file");
-        (policy, security, page(2), shows_key)
+            .expect("a later page shows the key file")
+            .clone();
+        (policy, security, pages[1].clone(), shows_key)
     };
     let rewrite = |root: &std::path::Path| {
         let key = root.join("zkey.ts");
@@ -201,14 +184,9 @@ fn a_key_file_rewritten_before_a_continuation_restarts_it() {
         None,
     );
     let run = |query: &LocalSearchQuery| search_in(query, &policy, &security, Some(6_000));
-    let snapshot = run(&request)
-        .expect("page 1")
-        .source_snapshot
-        .expect("snapshot");
-    let page_two = ls_query(
-        serde_json::json!({"snapshot": snapshot, "page": 2}),
-        Some(&request),
-    );
+    let first = run(&request).expect("page 1");
+    let page_two = crate::test_support::next_page(&first).expect("page 2");
+    let snapshot = first.source_snapshot.expect("snapshot");
     assert!(manifest::get(&snapshot, &policy.identity()).is_some());
     let key = root.path().join("zkey.ts");
     let text = fs::read_to_string(&key).expect("key fixture");

@@ -1,0 +1,449 @@
+{
+  "schemaVersion": 1,
+  "description": "Shared multi-part rowPart join conformance cases verified by Rust cli/all_pages/join.rs and JS skills-dev/octocode-dev/scripts/walk.mjs.",
+  "cases": [
+    {
+      "id": "array-continuation",
+      "tool": "securityCheck",
+      "input": {
+        "queries": [
+          {
+            "operation": "package",
+            "ecosystem": "npm",
+            "packageName": "demo"
+          }
+        ]
+      },
+      "pages": [
+        {
+          "results": [
+            {
+              "index": 0,
+              "rowPart": {
+                "part": 1,
+                "of": 2
+              },
+              "data": {
+                "commitSha": "a1b2c3d",
+                "advisories": [
+                  {
+                    "id": "GHSA-0001",
+                    "summary": "first"
+                  }
+                ]
+              }
+            }
+          ],
+          "next": {
+            "tool": "securityCheck",
+            "input": {
+              "cursor": "c2"
+            }
+          }
+        },
+        {
+          "results": [
+            {
+              "index": 0,
+              "rowPart": {
+                "part": 2,
+                "of": 2
+              },
+              "data": {
+                "commitSha": "a1b2c3d",
+                "advisories": [
+                  {
+                    "id": "GHSA-0002",
+                    "summary": "second"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "expectedResults": [
+        {
+          "index": 0,
+          "data": {
+            "commitSha": "a1b2c3d",
+            "advisories": [
+              {
+                "id": "GHSA-0001",
+                "summary": "first"
+              },
+              {
+                "id": "GHSA-0002",
+                "summary": "second"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "nested-pointer-and-collection-ref-continuation",
+      "tool": "structureSearch",
+      "input": {
+        "queries": [
+          {
+            "operation": "symbols",
+            "path": "src"
+          }
+        ]
+      },
+      "pages": [
+        {
+          "results": [
+            {
+              "index": 0,
+              "rowPart": {
+                "part": 1,
+                "of": 3
+              },
+              "data": {
+                "symbols": [
+                  {
+                    "name": "Outer",
+                    "kind": "class",
+                    "members": [
+                      {
+                        "name": "Inner",
+                        "kind": "class",
+                        "members": [
+                          {
+                            "name": "m1",
+                            "kind": "method"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "next": {
+            "tool": "structureSearch",
+            "input": {
+              "cursor": "c2"
+            }
+          }
+        },
+        {
+          "results": [
+            {
+              "index": 0,
+              "rowPart": {
+                "part": 2,
+                "of": 3,
+                "continues": {
+                  "array": "/data/symbols/0/members/0/members",
+                  "index": 0
+                }
+              },
+              "data": {
+                "symbols": [
+                  {
+                    "name": "",
+                    "kind": "",
+                    "members": [
+                      {
+                        "name": "",
+                        "kind": "",
+                        "members": [
+                          {
+                            "name": "",
+                            "kind": "",
+                            "modifiers": [
+                              "pub"
+                            ]
+                          },
+                          {
+                            "name": "m2",
+                            "kind": "method"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "next": {
+            "tool": "structureSearch",
+            "input": {
+              "cursor": "c3"
+            }
+          }
+        },
+        {
+          "results": [
+            {
+              "index": 0,
+              "rowPart": {
+                "part": 3,
+                "of": 3,
+                "continues": {
+                  "array": "/data/symbols/0/members",
+                  "index": 0
+                }
+              },
+              "data": {
+                "symbols": [
+                  {
+                    "name": "",
+                    "kind": "",
+                    "members": [
+                      {
+                        "name": "",
+                        "kind": ""
+                      },
+                      {
+                        "name": "Sibling",
+                        "kind": "method"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "expectedResults": [
+        {
+          "index": 0,
+          "data": {
+            "symbols": [
+              {
+                "name": "Outer",
+                "kind": "class",
+                "members": [
+                  {
+                    "name": "Inner",
+                    "kind": "class",
+                    "members": [
+                      {
+                        "name": "m1",
+                        "kind": "method",
+                        "modifiers": [
+                          "pub"
+                        ]
+                      },
+                      {
+                        "name": "m2",
+                        "kind": "method"
+                      }
+                    ]
+                  },
+                  {
+                    "name": "Sibling",
+                    "kind": "method"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "empty-string-and-text-continuation",
+      "tool": "localFetch",
+      "input": {
+        "queries": [
+          {
+            "path": "src/lib.rs"
+          }
+        ]
+      },
+      "pages": [
+        {
+          "shared": {
+            "data": {
+              "commitSha": "abc1234"
+            }
+          },
+          "results": [
+            {
+              "index": 0,
+              "rowPart": {
+                "part": 1,
+                "of": 2
+              },
+              "data": {
+                "path": "src/lib.rs",
+                "meta": {
+                  "label": "header",
+                  "tags": [
+                    "core"
+                  ]
+                },
+                "content": "pub mod a;\n"
+              }
+            }
+          ],
+          "next": {
+            "tool": "localFetch",
+            "input": {
+              "cursor": "c2"
+            }
+          }
+        },
+        {
+          "results": [
+            {
+              "index": 0,
+              "rowPart": {
+                "part": 2,
+                "of": 2,
+                "text": "/data/content"
+              },
+              "data": {
+                "commitSha": "",
+                "path": "",
+                "meta": {
+                  "label": "",
+                  "tags": []
+                },
+                "content": "pub mod b;\n"
+              }
+            }
+          ]
+        }
+      ],
+      "expectedResults": [
+        {
+          "index": 0,
+          "data": {
+            "commitSha": "abc1234",
+            "path": "src/lib.rs",
+            "meta": {
+              "label": "header",
+              "tags": [
+                "core"
+              ]
+            },
+            "content": "pub mod a;\npub mod b;\n"
+          }
+        }
+      ]
+    },
+    {
+      "id": "conflicting-scalar-context-disagrees",
+      "tool": "localFetch",
+      "input": {
+        "queries": [
+          {
+            "path": "src/a.rs"
+          }
+        ]
+      },
+      "pages": [
+        {
+          "results": [
+            {
+              "index": 0,
+              "rowPart": {
+                "part": 1,
+                "of": 2
+              },
+              "data": {
+                "path": "src/a.rs",
+                "content": "ab"
+              }
+            }
+          ],
+          "next": {
+            "tool": "localFetch",
+            "input": {
+              "cursor": "c2"
+            }
+          }
+        },
+        {
+          "results": [
+            {
+              "index": 0,
+              "rowPart": {
+                "part": 2,
+                "of": 2,
+                "text": "/data/content"
+              },
+              "data": {
+                "path": "src/b.rs",
+                "content": "cd"
+              }
+            }
+          ]
+        }
+      ],
+      "expectedViolation": {
+        "code": "contextDisagrees",
+        "pointer": "/data/path"
+      }
+    },
+    {
+      "id": "conflicting-non-collection-array-context-disagrees",
+      "tool": "localFetch",
+      "input": {
+        "queries": [
+          {
+            "path": "src/a.rs"
+          }
+        ]
+      },
+      "pages": [
+        {
+          "results": [
+            {
+              "index": 0,
+              "rowPart": {
+                "part": 1,
+                "of": 2
+              },
+              "data": {
+                "path": "src/a.rs",
+                "tags": [
+                  "alpha"
+                ],
+                "content": "ab"
+              }
+            }
+          ],
+          "next": {
+            "tool": "localFetch",
+            "input": {
+              "cursor": "c2"
+            }
+          }
+        },
+        {
+          "results": [
+            {
+              "index": 0,
+              "rowPart": {
+                "part": 2,
+                "of": 2,
+                "text": "/data/content"
+              },
+              "data": {
+                "path": "",
+                "tags": [
+                  "beta"
+                ],
+                "content": "cd"
+              }
+            }
+          ]
+        }
+      ],
+      "expectedViolation": {
+        "code": "contextDisagrees",
+        "pointer": "/data/tags"
+      }
+    }
+  ]
+}

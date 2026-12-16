@@ -24,11 +24,11 @@ need_stdout = false
 [jobs.test]
 command = [
     "cargo", "nextest", "run", "--hide-progress-bar", "--failure-output", "final",
-    "--locked", "-p", "octocode-native", "-p", "octocode-runtime-base",
+    "--locked", "-p", "octocode-native", "-p", "octocode-runtime-base", "-p", "octocode-providers",
     "-p", "octocode-tools-shared", "-p", "octocode-tool-graph", "-p", "octocode-tool-lsp",
     "-p", "octocode-tool-github", "-p", "octocode-tool-local", "-p", "octocode-tool-ast",
     "-p", "octocode-tool-packages", "-p", "octocode-tool-clasify", "-p", "octocode-github",
-    "-p", "octocode-io", "-p", "octocode-cli", "-p", "octocode-engine",
+    "-p", "octocode-io", "-p", "octocode-cli", "-p", "octocode-engine", "-p", "octocode-syntax", "-p", "octocode-security", "-p", "octocode-lsp",
     "-p", "octocode-contract-types", "-p", "octocode-test-support", "--features",
     "octocode-native/dev-unify",
 ]

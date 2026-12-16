@@ -48,11 +48,11 @@ export const systemCommands: readonly CommandDefinition[] = [
   },
   {
     name: "mcp",
-    description: "Provider-neutral stdio messaging tools by default. Unbound connections expose init; --managed owns presence/cleanup and --session borrows the host identity. --tools opts into additional capabilities.",
+    description: "Provider-neutral stdio messaging tools by default. Unbound connections expose init; --managed owns presence/cleanup, --session borrows the host identity, and --auto-session (or COMMUNICATION_AUTO_SESSION=1) bootstraps a deterministic (workspace, ppid) session exposing the selected tools immediately for static MCP hosts. --tools opts into additional capabilities.",
     input: z.strictObject({}),
-    usage: "mcp --workspace <path> [--database <file>] [--tools <names>] [--managed --vendor <host>] [--name <name> | --session <id>]",
-    cliFlags: ["workspace","database","session","managed","vendor","name","tools"],
-    cliSchema: {"oneOf":[{"properties":{"managed":{"const":false}},"not":{"anyOf":[{"required":["name"]},{"required":["vendor"]}]}},{"properties":{"managed":{"const":true}},"required":["managed","vendor"],"oneOf":[{"required":["name"],"not":{"required":["session"]}},{"required":["session"],"not":{"required":["name"]}}]}]},
+    usage: "mcp --workspace <path> [--database <file>] [--tools <names>] [--auto-session | --managed --vendor <host>] [--name <name> | --session <id>]",
+    cliFlags: ["workspace","database","session","managed","auto-session","vendor","name","tools"],
+    cliSchema: {"oneOf":[{"properties":{"managed":{"const":false},"autoSession":{"const":false}},"not":{"anyOf":[{"required":["name"]},{"required":["vendor"]}]}},{"properties":{"managed":{"const":true},"autoSession":{"const":false}},"required":["managed","vendor"],"oneOf":[{"required":["name"],"not":{"required":["session"]}},{"required":["session"],"not":{"required":["name"]}}]},{"properties":{"managed":{"const":false},"autoSession":{"const":true}},"required":["autoSession"],"not":{"required":["session"]}}]},
     result: z.union([z.strictObject({
         jsonrpc: z.literal("2.0"),
         id: z.union([z.string(), z.int(), z.null()]),

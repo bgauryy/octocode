@@ -1,5 +1,5 @@
 //! Empty-search diagnosis and executable recovery routes.
-use super::search_page::FileRead;
+use super::search_page::{FileRead, Unmet};
 use super::{code_output, leads};
 use octocode_contract_types::GhSearchCodeQuery;
 use octocode_github::{GitHubProvider, ProviderError, RepositoryMetadata, RequestContext};
@@ -15,7 +15,6 @@ pub(super) async fn page(
     checked: Option<RepositoryMetadata>,
     output: &mut ToolData,
 ) -> Result<(), ProviderError> {
-    let broader = leads::broaden_search(query, provider.transport.code_search_room(context));
     let value = &mut output.data;
     let scope = code_output::empty_scope(
         value,
@@ -30,35 +29,55 @@ pub(super) async fn page(
     // listing as recovery: no search-side lead or hint applies to it.
     let unindexed = scope.archived;
     let default_branch = scope.default_branch.as_deref();
+    // Any other empty index answer proves no absence either, in whatever
+    // form it was asked and at whichever ref: the coverage says so once, and
+    // the scope's listing checks it.
+    if !unindexed {
+        value["coverage"] =
+            super::page_facts::index_returned_nothing(provider.transport.endpoint());
+    }
     if !unindexed && code_output::path_mode_given_code(query) {
         // Path matching never sees file contents: search them instead.
         let mut content = fresh_query_row(ToolId::GhSearchCode, &query_row(query, &[]));
         content["matchIn"] = json!(["content"]);
         value["calls"]["findCode"] = Continuation::related(ToolId::GhSearchCode, content).build();
     }
-    let hints = code_output::empty_hints(query, default_branch);
-    if !unindexed && !hints.is_empty() {
-        octocode_runtime_base::response::result::add_hints(value, hints);
-        if value["calls"].get("read").is_none()
-            && code_output::unsearched_ref(query, default_branch).is_some()
-            && let Some(read) = leads::unsearched_ref_read(query)
-        {
-            value["calls"]["read"] = read;
+    // Two spellings can exhaust the index without checking the requested
+    // revision: the hint names it, beside the pinned leads.
+    let off_index = code_output::unsearched_ref(query, default_branch).is_some();
+    if !unindexed && off_index {
+        octocode_runtime_base::response::result::add_hints(
+            value,
+            code_output::empty_hints(query, default_branch),
+        );
+        if query.path.is_some() {
+            crate::gh_shared::ensure_calls(value);
+            if value["calls"].get("read").is_none()
+                && let Some(read) = leads::unsearched_ref_read(query)
+            {
+                value["calls"]["read"] = read;
+            }
+            if value["calls"].get("cloneRef").is_none()
+                && let Some(clone) = leads::unsearched_ref_clone(query, None)
+            {
+                value["calls"]["cloneRef"] = clone;
+            }
         }
     }
-    let keywords: Vec<&str> = query
-        .keywords
-        .iter()
-        .map(|keyword| keyword.as_str())
-        .collect();
     octocode_runtime_base::response::result::add_hints(
         value,
-        code_output::qualifier_keyword_hints(&keywords),
+        code_output::qualifier_keyword_hints(&super::query::wanted(query)),
     );
-    if let Some(broader) = broader {
-        octocode_tools_shared::leads::broaden::set_broadened(
+    // A broader index search strips ref. Never offer that scope change as
+    // recovery for a missing revision or an unindexed repository.
+    if !unindexed
+        && !off_index
+        && let Some(broader) =
+            leads::broaden_search(query, provider.transport.code_search_room(context))
+    {
+        octocode_runtime_base::response::broaden::set_broadened(
             value,
-            &query_row(query, &[]),
+            &leads::narrowed_row(query),
             broader,
         );
     }
@@ -68,19 +87,24 @@ pub(super) async fn page(
 
 /// The empty page of a row answered from the file its `path` names: the
 /// file was read whole at its commit, so the answer is complete over it, not
-/// over an index; keywords spelled as OR keep their repair. A path the
+/// over an index, and says which of the row's tests the file fails, with the
+/// read of the terms it does hold; keywords spelled as OR keep their repair. A path the
 /// default branch's head does not hold in any case of its parts is complete
 /// over that commit too: the listing of the deepest folder on its path the
 /// commit holds, at that commit, is the one route on, and no lead reads or
 /// searches the missing path again.
 pub(super) fn read_file(query: &GhSearchCodeQuery, read: &FileRead, output: &mut ToolData) {
     let (path, commit) = (read.path.as_str(), read.commit.as_str());
+    if let Some(unscanned) = read.unscanned {
+        unscanned_file(query, read, unscanned, output);
+        return;
+    }
     if !read.found {
         output.data["coverage"] = json!({
             "state": "complete",
             "reason": format!("{path} is not at {commit}"),
         });
-        let folder = octocode_tools_shared::gh_shared::RepoPath {
+        let folder = crate::gh_shared::RepoPath {
             owner: query.owner.as_str(),
             repo: query.repo.as_deref().map_or("", String::as_str),
             path: &read.directory,
@@ -89,20 +113,87 @@ pub(super) fn read_file(query: &GhSearchCodeQuery, read: &FileRead, output: &mut
         output.data["calls"]["viewTree"] = folder.lead(ToolId::GhStructure).build();
         return;
     }
+    let unmet = &read.unmet;
     output.data["coverage"] = json!({
         "state": "complete",
-        "reason": format!("{path} was read whole at {commit}: it does not hold every keyword"),
+        "reason": format!("{path} was read whole at {commit}: {}", unmet_tests(unmet)),
     });
-    let keywords: Vec<&str> = query
-        .keywords
-        .iter()
-        .map(|keyword| keyword.as_str())
-        .collect();
+    if let Some(held) = leads::held_terms_read(query, path, commit, &unmet.held) {
+        crate::gh_shared::ensure_calls(&mut output.data);
+        output.data["calls"]["read"] = held;
+    }
     octocode_runtime_base::response::result::add_hints(
         &mut output.data,
-        code_output::qualifier_keyword_hints(&keywords),
+        code_output::qualifier_keyword_hints(&super::query::wanted(query)),
     );
     or_repair(query, &mut output.data);
+}
+
+/// The tests the file fails, each in the row's own field and terms.
+fn unmet_tests(unmet: &Unmet) -> String {
+    let listed = |terms: &[String]| {
+        let quoted: Vec<_> = terms.iter().map(|term| format!("`{term}`")).collect();
+        quoted.join(", ")
+    };
+    let mut failed = Vec::new();
+    if !unmet.name.is_empty() {
+        failed.push(format!("its name fails {}", unmet.name.join(" and ")));
+    }
+    if !unmet.keywords.is_empty() {
+        failed.push(format!(
+            "it lacks {} (a hit holds every keyword)",
+            listed(&unmet.keywords)
+        ));
+    }
+    if !unmet.excluded.is_empty() {
+        failed.push(format!(
+            "it holds {}, which NOT excludes",
+            listed(&unmet.excluded)
+        ));
+    }
+    if !unmet.alternatives.is_empty() {
+        failed.push(format!(
+            "it holds no matchString, read as literal text: {}",
+            listed(&unmet.alternatives)
+        ));
+    }
+    failed.join("; ")
+}
+
+/// A file over the read bound: none of it was scanned, so the page is
+/// partial (`fileTooLarge`), its coverage states the file's size, the bound
+/// and the range scanned (none), and a ghGetFileContent `matchString` read at
+/// the commit, which reads bodies up to the provider's own limit, checks it.
+fn unscanned_file(
+    query: &GhSearchCodeQuery,
+    read: &FileRead,
+    unscanned: super::search_page::Unscanned,
+    output: &mut ToolData,
+) {
+    let (path, commit) = (read.path.as_str(), read.commit.as_str());
+    let size = unscanned
+        .size
+        .map_or_else(|| " is".to_owned(), |size| format!(" is {size} bytes,"));
+    output.data["coverage"] = json!({
+        "state": "partial",
+        "reason": format!(
+            "{path} at {commit}{size} over the {}-byte read bound: none of it was scanned",
+            unscanned.bound
+        ),
+    });
+    octocode_runtime_base::response::paging::mark_partial(
+        &mut output.data,
+        octocode_runtime_base::response::paging::PartialReason::FileTooLarge,
+        &[],
+    );
+    if let Some(read) = leads::file_check_read(query, path, commit) {
+        crate::gh_shared::ensure_calls(&mut output.data);
+        // The one call that checks the file, as every read of hit lines the
+        // page does not list: its `readHits`.
+        output.data["calls"]["readHits"] =
+            Continuation::continued_input(ToolId::GhGetFileContent, json!({"queries": [read]}))
+                .build();
+    }
 }
 
 /// Keywords spelled as OR, which code search does not support: the split

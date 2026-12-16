@@ -6,7 +6,7 @@ Take every number before the change and again after it, on the same tasks and a 
 
 ## Pin the binary
 
-`$DEV pin` prints the frozen copy's `path` and `sha256`, or answers `noBinary` when nothing is built: run `$DEV build:dev` first. Every measured call carries the environment in SKILL.md step 1; the launcher reports an ignored override only on stderr.
+`dev pin` prints the frozen copy's `path` and `sha256`, or answers `noBinary` when nothing is built: run `dev build:dev` first. Every measured call carries the environment in SKILL.md step 1; the launcher reports an ignored override only on stderr.
 
 ## Fixed cost per session
 
@@ -36,4 +36,4 @@ Research this repo only through local Octocode MCP/CLI and graph; log each waste
 
 ## Engine time
 
-`$DEV profile <tool> '<query json>'` (`--help` lists phases and options).
+`dev profile <tool> '<query json>'` (`--help` lists phases and options).

@@ -6,7 +6,7 @@ Each kept setting in `Cargo.toml` and `.cargo/config.toml` carries its measureme
 
 - Compare CPU time or recompiled-unit counts (`node skills-dev/octocode-dev/scripts/rust-quality.mjs units [-- <cargo build args>]` prints `rebuilt` and each rebuilt unit; `--file <cargo.jsonl>` reads a saved `--message-format json` log), never wall time: builds share the machine, and one crate's 80 CPU s took 365 s wall at load 59–172. Alternate A/B/A/B and change one factor.
 - `cargo build --timings` (`cargo test --no-run --timings`) shows the critical path and frontend against codegen time per unit. A frontend-bound unit needs less code (below) or a [split](crate-structure.md), not profile flags.
-- `$DEV llvm-lines <package>` counts IR per generic instantiation. Nightly `-Ztime-passes`, `-Zprint-type-sizes` and `--unit-graph` are fine for a one-off diagnosis; the pin stays stable, so nightly-only levers (`-Zthreads`, `-Zshare-generics`, Cranelift) are not options.
+- `dev llvm-lines <package>` counts IR per generic instantiation. Nightly `-Ztime-passes`, `-Zprint-type-sizes` and `--unit-graph` are fine for a one-off diagnosis; the pin stays stable, so nightly-only levers (`-Zthreads`, `-Zshare-generics`, Cranelift) are not options.
 - A second build with no edit must recompile 0 units: `rust-quality.mjs units` reports `rebuilt: 0`.
 
 ## Rebuild causes found here

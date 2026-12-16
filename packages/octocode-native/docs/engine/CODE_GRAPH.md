@@ -9,7 +9,7 @@ One graph is queried and stored; the build has one intermediate:
 - `BuiltGraph` (`tool-graph/src/ast_graph/types.rs`): the linker's output for one scan, per-file facts plus the file graph (target file and edge kinds with their first line). Ingest projects it and drops it; nothing stores or queries it.
 - `GraphTables` (`ast_graph/store/format.rs`): file, symbol and package nodes joined by compact relationship edges, with separate occurrence witnesses, unresolved sites, declaration evidence, diagnostics, file digests, components and entries. It is the snapshot `graph.bin` holds and the one model every graphQuery operation, `drift` included, reads. Current extraction emits `contains`, `imports`, `uses`, `calls`, `inherits` and `passes`. A `passes` relation observes a named value supplied as an argument; propagation and invocation remain unsupported.
 
-The graph-facts scan (`engine/src/fact_scan/`) crosses the Rust package boundary as `GraphFactsMappedScan<T>`: `scan_walked_graph_facts` takes a `walk_graph_fact_files` walk, hands each parsed file to the caller's map as a borrowed `GraphFactsView`, and keeps only what the map returns. `FactsSource` picks full graph facts (`Graph`), validated reusable graph facts (`CachedGraph`), or the caller's cached declarations (`Declarations`).
+The graph-facts scan (`syntax/src/fact_scan/`) crosses the Rust package boundary as `GraphFactsMappedScan<T>`: `scan_walked_graph_facts` takes a `walk_graph_fact_files` walk, hands each parsed file to the caller's map as a borrowed `GraphFactsView`, and keeps only what the map returns. `FactsSource` picks full graph facts (`Graph`), validated reusable graph facts (`CachedGraph`), or the caller's cached declarations (`Declarations`).
 
 ## Ingestion flow
 
@@ -17,7 +17,7 @@ The graph-facts scan (`engine/src/fact_scan/`) crosses the Rust package boundary
 2. `build_graph` (`ast_graph/graph.rs`) scans a `GraphScan` (root, exclude globs, file bound, language globs, Cargo linking) under the one default prune every local tool walks by (`policy/prune.rs`), records each directory that prune left out as a `default-excluded` diagnostic, and links each file's imports, re-exports, calls and paths into a `BuiltGraph`.
 3. `tables::project` turns it into `GraphTables`, preserving occurrence witnesses before topology deduplication. After encoding, ingest checks recorded source identities and resolution inputs again before atomic publication. These checks detect observed mutations; they do not make a mutable working tree an atomic repository revision.
 
-The graph is syntax evidence: `astSearch`, `graphBuild` and `graphQuery` start no language server, and run no repository code unless the user opted in to the SCIP tier below. Callers confirm identity with explicit `lspSearch` calls, which keeps syntax candidates distinct from semantic claims.
+The graph is syntax evidence: `structureSearch`, `graphBuild` and `graphQuery` start no language server, and run no repository code unless the user opted in to the SCIP tier below. Callers confirm identity with explicit `lspSearch` calls, which keeps syntax candidates distinct from semantic claims.
 
 ### Opt-in SCIP tier (Rust)
 
@@ -71,9 +71,15 @@ cross-file callers and imports. Evidence paths still identify the original sourc
 CLI, `graphQuery` runs on the warm `octocode-mcp serve` server like every read-only tool.
 Each query authorizes and opens its selected snapshot. A runtime-owned cache shares
 immutable topology and occurrence tables across export pages, keyed by canonical
-snapshot directory, full manifest identity, read capability and runtime policy. A
-settled file-identity proof must still hold; changed or corrupt files reload through
-authenticated decoding. Point lookups remain selective. Readers, source blocks,
+snapshot directory, graph digest, build identity, read capability and runtime policy. A
+settled file-identity proof of `graph.bin` and the manifest must still hold; changed or
+corrupt files reload through authenticated decoding. Retained tables also keep each
+edge's witness counts (`sites`) once a query counted them, charged to the same budget.
+Point lookups stay selective unless the snapshot's topology is already retained, which
+then answers them. The parsed manifest, the home's snapshot index and each snapshot's
+verified section layout are kept per process under the same stamp proofs, shared
+without copies; a query with no explicit snapshot checks only the one `latest` names.
+Readers, source blocks,
 page/projection budgets and initial-walk freshness checks stay query-local. Retained
 tables use the shared memory budget and remain charged while readers hold them after
 eviction. This bounds retention, not transient decode or process RSS. Separate CLI
@@ -90,8 +96,14 @@ By default a build scans within the workspace and writes to `.octocode/graph`. S
 its newest snapshot instead of rebuilding (`store/ingest/unchanged.rs`): the snapshot
 must carry the same build identity (format, fact schema and analysis versions, package
 version, parser registry, `exclude`, the walk flags, language globs and Cargo setting), and the
-freshness check queries report as `fresh` must find no change. The reuse points
-`latest` at that snapshot and renews its read lease; any doubt rebuilds, and `refresh`
+freshness check queries report as `fresh` must find no change. The check decodes the
+snapshot's topology and checks its lookup once while `graph.bin` keeps its stamp; a
+later check of the same snapshot reuses that verdict. The freshness check resolves each
+directory once, takes one `lstat` per source (a settled stamp proves it unread), and
+checks sources on the engine CPU pool in index-ordered claims, so its first difference
+is the one a sequential pass finds. The reuse points
+`latest` at that snapshot unless it already names it (a reuse writes nothing it
+must sync) and renews its read lease; any doubt rebuilds, and `refresh`
 always rebuilds. A query that names no snapshot in another workspace's home is told
 the home it searched and every allowed `.octocode/graph` above the scope holding a
 snapshot of it, because the home follows the workspace the runtime starts in.
@@ -151,7 +163,7 @@ snapshot ID; a pruned snapshot fails explicitly instead of switching to `latest`
 question. Traversal defaults
 to high-confidence calls. Graph absence is not proof of unused code: verify symbol
 identity and consequential callers with `lspSearch` and source reads. `graphQuery`
-exposes 20 operations; `issues` ranks heuristic findings. No language server or LLM
+exposes 22 operations; `issues` ranks heuristic findings and `map` ranks files. No language server or LLM
 is required for snapshot creation.
 
 ### Choosing a query
@@ -169,6 +181,7 @@ is required for snapshot creation.
 | `path` | Required `target` and `to`; optional edge filters, `direction`, `kind` | Shortest candidate path; calls between two symbols, otherwise imports; no depth option. Condition compatibility is not assessed and execution is not observed. |
 | `cycles` | Optional edge filters | Production cycles; imports by default |
 | `hubs` | Optional edge filters, `kind`, `direction: in/out` | Production nodes ranked by incoming edge count by default |
+| `map` | Optional `target` (files, symbols or directories; one or a list) | Every file, most central first; see [`map`](#map-where-to-start) |
 | `cochange` | Required file `target` | Files under the scope that non-merge Git commits changed together with `target` (`commits`, `share` of the target's commits, `linked` when an edge of the snapshot joins the two either way), most commits first; `summary.targetCommits`. Read from Git at query time, not stored; renames are not followed, files outside the scope are left out, and nothing is capped: rows page. In a shallow clone the boundary commits (Git's `shallow` file) have no parents, so Git lists their whole tree: they count toward nothing, and `warnings` says the history is shallow |
 | `diagnostics` | Optional `target` code or file prefix | Matching scan/link diagnostics. An `outside-root` or `unresolved-internal` row of an import adds `importKind`, the edge kind that import would link as, spelled as a linked import's `detail` (`static-import`, `type-import`, `dynamic-import`, `type-named-reexport`, `rust-use`, `python-lazy-import`, ...), and `load`, when it takes effect; one statement whose bindings differ (`import { type T, v }`) is one row with its strongest kind. Rows about no import have none |
 | `witnesses` | Optional source `target` (one or a list), destination `to`, edge filters | Occurrences supporting linked relations; a file target includes its symbols. An import of a package (`to: pkg:<name>`) keeps how the package is declared in `detail` (`external`, `external-dev`, `external-unknown`, ...) and the import's own kind in `importKind`, spelled as for a file import. Every form that loads a package is one: an import, a dynamic `import()`, a `require` or `createRequire` call, and a re-export (`export … from`, `export * from`, their `type` forms); the edge stays one per file, package and declaration status, its witnesses one per site. Every `imports` witness states `load` (`eager`, `deferred`, `type`, `compile`, `data`, `unknown`), read from the one kind table in `ast_graph/edges.rs` |
@@ -179,10 +192,18 @@ is required for snapshot creation.
 | `drift` | Required `baseline` snapshot ID | Structural changes from baseline to selected snapshot; use matching scopes |
 
 Edge filters are `edges` and `confidence`; confidence defaults to `high` and
-affects only call edges, including in `witnesses`.
-Unambiguous re-export bindings retain high confidence;
-medium includes scoped or ambiguous candidates, and low includes global name
-matches. Name matches without an import (same package, import scope, type
+is the floor of every name-bound edge (`calls`, `uses`, `inherits`, `passes`),
+including in `witnesses`, whose `filteredByConfidence` counts what it left out.
+Each row of those kinds states its `confidence`, and `via` names the binding
+strategy; a row states its connection's strongest binding when several edges
+join the same two nodes. Imports resolve a module path and `contains` a
+declaration: they carry no confidence and pass every floor.
+Bindings through an import, the caller's own file, a known receiver or
+qualifier type, or a SCIP index are high; unambiguous re-export bindings
+retain high confidence;
+medium includes scoped or ambiguous candidates (`via` `same-package` or
+`import-scope` for a name the caller's package or imported files hold, or one
+of several targets), and low includes global name matches (`unique-name`). Name matches without an import (same package, import scope, type
 qualifier, receiver type, unique name) stay inside one language family:
 JavaScript/TypeScript, C/C++/CUDA and Java/Scala each form one family, and
 every other language is its own. Unique-name matches also need a name of at
@@ -208,6 +229,21 @@ it for the automatic window. `responseChars` can end a page sooner. `stats`,
 `node` and `path` do not accept `limit`. Where supported, `depth`
 has a minimum of 1 and no contract maximum. `impact` uses its own impact analysis
 and does not accept edge or direction overrides.
+
+Two grammar cases use the ordinary receiver and import binders after recovering
+syntax facts (graph facts schema 47).
+
+- Rust can infer the item bound by `Some(item)` in a `match`, `if let` or
+  `while let` over a supported zero-argument collection selector. This requires
+  a typed `Vec`, `VecDeque` or `LinkedList`, including a field on a known guard
+  target. An untyped guard can use a lock on a typed `self` field, including
+  the default closure of `unwrap_or_else`. Shadowing and unknown containers
+  block that inference. Arbitrary iterators and indexed slices remain outside it.
+- Java can recover a final vararg such as `Object @Nullable ... args` when
+  the parser reports it as an error. One retry masks the marker annotation
+  without moving source offsets or extending the parse deadline. Normal
+  static import precedence and arity filtering still apply. This recovery
+  does not handle annotation arguments or choose between equal-arity overloads.
 
 An ambiguous reference returns a candidate preview and its complete total. Its
 continuation resumes after the preview, preserving the failed reference, kind,
@@ -295,7 +331,7 @@ query fields to a cursor request. If a cursor expires, rerun the original query
 with its returned graph ID to preserve snapshot identity. For a new investigation, reuse a suitable
 snapshot and check freshness before rebuilding. Choose a scope that contains
 both ends of the relationships being investigated. Use `localSearch` or
-`astSearch` for one-off lookups; a snapshot pays off across repeated questions.
+`structureSearch` `match` for one-off lookups; a snapshot pays off across repeated questions.
 Future parsers belong to the Rust [grammar registry](SUPPORTED_LANGUAGES_AND_FEATURES.md#language-matrix)
 and core parser contract, so Octocode Code needs no grammar-specific change.
 
@@ -362,8 +398,12 @@ at its `exportLine`, a critical file by `dependents` to its `farthestDepth`.
 - Rows are dependents, not breakage: `direct` means "depends on the change
   directly, inspect first". Only tests or execution prove a break.
 - `depth` defaults to 3. Rows carry `depth`, `risk` (`direct` at depth 1,
-  `likely` at 2, `transitive` at 3+), `packageDistance`, `confidence` and
-  `typesOnly`.
+  `likely` at 2, `transitive` at 3+), `packageDistance`, `confidence` (the
+  weakest binding along the path) and `typesOnly`.
+- `confidence` is optional: omitted, every binding carries the change;
+  `high` follows only bound edges, so the rows, `testsToRun` and
+  `affectedEntrypoints` are the proven blast radius (the tests that reach the
+  change by bound edges).
 - The summary (first page only) counts rows `byDepth`, lists `components`,
   and counts `affectedEntrypoints`, `testsToRun` and `testFunctions`
   (including Rust `mod tests` and pytest `test_*` functions); each counted
@@ -373,6 +413,29 @@ at its `exportLine`, a critical file by `dependents` to its `farthestDepth`.
 - A change to a config linking reads (manifest, workspace list,
   tsconfig/pyproject/go.mod) affects everything
   below its directory; `allAffected` marks a root-level change.
+
+### `map`: where to start
+
+- Every file of the snapshot is a row, ranked by PageRank (importer →
+  imported, damping 0.85) over the production edges between files: imports,
+  and the calls, uses and inherits of their symbols lifted to their files,
+  each weighted by its sites, at the `high` binding floor. Plain PageRank
+  lets an import cycle pass rank around itself, so two files that import only
+  each other would outrank a file the rest of the scope depends on; the map
+  ranks each strongly connected group as one node and splits its rank among
+  its files by their PageRank over the whole file graph (`query/map.rs`).
+  Ranks sum to 1; equal ranks list in key order.
+- A row states `rank`, `fanIn` and `fanOut` (distinct files it is reached
+  from and reaches) and `declarations`: every symbol another file reaches by
+  a binding (`refs`: how many files), then each exported top-level
+  declaration nothing references, most referenced first; each gives `name`,
+  `kind`, `line` and the `params`/`returns` written, never a body.
+- `target` personalizes the ranking: rank starts at the files it names (a
+  symbol's file, every file under a directory), so they and what they use
+  rank first and a file they never reach ranks 0; the first page states them
+  as `around`.
+- Pages end at `limit` rows or `responseChars`, whichever comes first;
+  `next` continues, and walking it lists every file once.
 
 ### Weights and the co-change overlay
 
@@ -384,11 +447,14 @@ runtime frequency.
 | Binding confidence | `confidence` (`high`, `medium`, `low`) | The resolution strategy; categorical by design |
 | Connection strength | `sites` | Distinct witness occurrences behind an edge; `hubs` sums the counted edges |
 | Structural importance | `pageRank` (`hubs` `rankBy: "pageRank"`) | PageRank over the admitted edges, each weighted by `sites`; `direction: "out"` reverses them. `path` stays unweighted: shortest-path algorithms read a weight as cost, PageRank as strength |
+| File centrality | `rank` (`map`) | PageRank over the file graph with each import cycle as one node, split by its files' PageRank; see [`map`](#map-where-to-start) |
 | Change coupling | `cochange`: `commits`, `share`, `linked`, summary `targetCommits` | `git log --no-merges --full-diff` of the target at query time; not stored in the snapshot. Renames are not followed |
 | Runtime frequency | — | Not modeled: it needs observed profiles |
 
 `issues` keeps unit-weight PageRank over runtime imports for its `impact`
-term, so issue scores do not move with call counts.
+term, so issue scores do not move with call counts. PageRank sums each member's
+out-weight once, iterates over two swapped buffers, and polls cancellation every
+`POLL_STEPS` (256) edges (`ast_graph/limits.rs`).
 
 ### Recipes
 
@@ -505,7 +571,9 @@ The job records scan settings, source inventory, linking configuration and
 parser/registry versions. Each artifact binds its source digest and complete
 captured correspondence to the job. Artifacts are replaced atomically but not
 synced: a torn or lost artifact fails its header digest or identity check and is
-extracted again. Only the job record is synced, at each stage transition.
+extracted again. The job record is replaced atomically at each stage transition;
+only the settled record is synced, as an ordering barrier (`durable::GRAPH`). A
+lost earlier record leaves a job that resumes or is pruned, never wrong facts.
 Extraction uses bounded input batches. Linking reads facts kept decoded in memory
 up to 128 MiB of encoded artifacts, then restores one spilled file at a time. Secret-bearing artifacts stay in memory and must be
 parsed again after interruption. `checkpointedFiles`, `spilledBytes` and
@@ -517,10 +585,10 @@ complete, and the graphBuild receipt warns how many files an interrupted build
 would parse again. Atomic replacement can temporarily add one
 artifact of at most 64 MiB; retry removes leftover temporary job files before
 writing more. One unfinished job is retained per canonical scope root. Publication
-removes that build's extraction artifacts; a generation identity and the job lock
-prevent an older publication from removing another build's work. A durable
-completion marker makes artifacts ineligible for reuse if deletion is interrupted.
-Removed source artifacts are pruned on retry; `refresh` or a changed extraction
+settles that build's job as the scope's fact cache (`checkpoint::settle`): the next
+build of the scope reuses every artifact whose source bytes did not change. A
+generation identity and the job lock keep an older publication from settling
+another build's job. Removed source artifacts are pruned on retry; `refresh` or a changed extraction
 policy resets the job. This is not a global disk budget across scopes and does not
 bound linking or projection memory. A failed build leaves previously published
 snapshots available.
@@ -533,7 +601,7 @@ extraction job. Plain engine graph scans extract their selected sources afresh;
 there is no process-wide parsed-facts cache.
 Tests compare resumed extraction with a fresh binding and projection rebuild
 after source, file-inventory and resolution-configuration changes, and verify that
-completed artifacts cannot supply facts to the next build.
+a settled job supplies only unchanged files' facts to the next build.
 
 ## Persisted graphs
 
@@ -570,7 +638,8 @@ the snapshot's whole build scope through `build_scope::BuildScope`: walk flags,
 root. A snapshot truncated at its file limit is never
 reported fresh.
 
-`graph.bin` (format v19) is a sectioned, varint-coded file:
+`graph.bin` (format version `FORMAT_VERSION`, `store/format.rs`) is a sectioned,
+varint-coded file:
 
 - **Header:** magic `OCGRAPH\0`, format version, section count, and the
   SHA-256 of the section directory. This root is also recorded in the manifest.
@@ -626,7 +695,12 @@ decode counts exist only as test evidence (`validation`, `#[cfg(test)]`), and th
 read bytes exclude source-freshness reads. Agents judge coverage from `stats` and
 `coverage`, and currency from `freshness` and the `stale` operation.
 Publication writes encoded sections to a staged file, avoiding an additional
-whole-snapshot output buffer, and syncs the snapshot before publishing `latest`.
+whole-snapshot output buffer, and syncs each commit point once before publishing
+`latest`: the staged file, the manifest, the rename into the home, then `latest`.
+A snapshot is rebuilt when lost and hash-checked when read, so each sync is an
+ordering barrier (`durable::GRAPH`: `F_BARRIERFSYNC` on Apple, measured at about
+0.6 ms against 4.7 ms for a full `F_FULLFSYNC` flush; `fsync` elsewhere), never a
+flush of the device's whole cache.
 An unknown major version asks the user to re-ingest, and readers ignore unknown
 section tags.
 
@@ -846,8 +920,9 @@ nested function, class or import), module-level variables, and JS/TS files
 read by the tree-sitter fallback lane keep the name-based link.
 
 oxc owns JS/TS. A file it cannot parse keeps its facts through the tree-sitter
-lane (partial facts beat none), and says so: `scan.parserFallback` lists each
-`file` with its `producer`, and a `parser-fallback` diagnostic gives oxc's error.
+lane (partial facts beat none), and says so: `scan.parserFallback` counts the
+files per `producer`; a `parser-fallback` diagnostic per file names it and gives
+oxc's error.
 That lane reads what the tree settles: a `type` token (`type-import`,
 `type-named-reexport`), re-exports, a written `export`, and module-level `const`,
 `let`, `var` and arrow functions. It makes no load claim otherwise: value imports
@@ -1071,6 +1146,27 @@ budget; decoded tables, witnesses and algorithm state also consume memory.
 
 ## Evaluation
 
+The 13 December 2026 grammar check compared graph facts 46 and 47 on
+15 language cases. Caller-file recall and precision against lexical probes
+were unchanged in every case. Each unchanged build reused its snapshot.
+Only Guava and Tokio changed their linked syntax site counts.
+
+| Input | Before | After | What changed |
+|---|---:|---:|---|
+| Guava `guava/src` | 16,074 / 28,992 | 16,177 / 28,992 | Annotated varargs, including `Strings.lenientFormat`, regained normal binding. |
+| Tokio | 10,758 / 38,686 | 10,761 / 38,686 | Three fewer calls had unknown receivers, including `waiter.assign_permits`. |
+
+These are counts of bindings. The [saved graph comparison](../../../octocode-graph/docs/benchmarks.md)
+separately checks chosen links against declaration and call-site lines.
+
+The 15 rows used local clone inventory revisions, with clean source archives
+for the three clones that had tracked edits. The lodash checkout matched four
+of six caller files (0.67 recall) on both pins. The two misses still refer to
+an installed package and a runtime-computed path. The older archive below
+has a different denominator. Go retained 119 ambiguous sites across two
+test files and Scala retained two unknown receivers. The extra mixed C and
+assembly result is a real call in `fuzz/decompress_libjpeg.cc:154`.
+
 Correctness gates cover typed-fact fidelity, occurrence preservation and paging,
 unresolved-site retention, malformed evidence rejection, clean/reused equivalence
 after dependency and configuration changes, mixed-language capability reporting,
@@ -1079,7 +1175,7 @@ identity, reverse-graph invariants, SCC partitioning, and native response parity
 
 ```bash
 node packages/octocode-native/scripts/build-slot.cjs -- cargo test --manifest-path packages/octocode-native/Cargo.toml -p octocode-engine --no-default-features graph::
-node packages/octocode-native/scripts/build-slot.cjs -- cargo test --manifest-path packages/octocode-native/Cargo.toml -p octocode-engine --no-default-features --test graph_benchmark frozen_graph_correctness_receipt_is_stable -- --exact
+node packages/octocode-native/scripts/build-slot.cjs -- cargo test --manifest-path packages/octocode-native/Cargo.toml -p octocode-engine --no-default-features --test integration graph_benchmark::frozen_graph_correctness_receipt_is_stable -- --exact
 node packages/octocode-native/scripts/build-slot.cjs -- cargo test --manifest-path packages/octocode-native/Cargo.toml -p octocode-tool-graph ast_graph
 ```
 
@@ -1091,7 +1187,7 @@ returns for a probe function with the files ripgrep finds calling it
 comparing it). Since 2026-11-01 the oracle drops the probe's own declaration
 sites, each case's `exclude` globs (vendored copies, amalgamations) and hits
 inside strings and comments, and names the graph's `unresolved` reason for
-every site in a missed file (`missedSites`). Latest retest: 2026-11-29,
+every site in a missed file (`missedSites`). The following table records the 2026-11-29 retest with
 frozen profiling binaries on identical verified source archives. All fifteen
 workflows and caller-page walks completed. Selected caller recall and precision
 were unchanged between these two pins; Java rejected incompatible-arity

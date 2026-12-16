@@ -589,12 +589,9 @@ fn symbol_rows_state_their_written_signature() {
     let root = ingested(&temp);
     let symbols = ask(root, "symbols", Some("src/run.ts"));
     let row = |name: &str| {
-        symbols["rows"]
-            .as_array()
+        stated_rows(&symbols)
             .into_iter()
-            .flatten()
             .find(|row| row["symbolName"] == name)
-            .cloned()
             .unwrap_or_else(|| panic!("{name}: {symbols}"))
     };
     let run = row("runQuery");

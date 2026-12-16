@@ -102,6 +102,17 @@ impl ReadDigest {
         self.eof = true;
     }
 
+    /// Whole, non-UTF16 bytes buffered in memory when the read reached EOF
+    /// within [`HELD_BYTES`].
+    pub(in super::super) fn unhashed_whole(&self, expected_len: u64) -> Option<&[u8]> {
+        (self.eof
+            && !self.utf16
+            && self.hasher.is_none()
+            && self.len == expected_len
+            && self.held.len() as u64 == expected_len)
+            .then_some(self.held.as_slice())
+    }
+
     /// The digest of the read's bytes, and of the file's bytes after them
     /// when the read stopped before its end (read on from where it stopped,
     /// so the digest covers the whole file as this read took it). `None`
@@ -113,7 +124,9 @@ impl ReadDigest {
         cancelled: Option<&(dyn Fn() -> bool + Sync)>,
     ) -> Option<ReadBytes> {
         use std::io::{Read, Seek, SeekFrom};
-        if !std::mem::take(&mut self.started) {
+        let started = std::mem::take(&mut self.started);
+        if !started || !self.wanted {
+            self.held.clear();
             return None;
         }
         let mut hasher = self.hasher.take().unwrap_or_default();

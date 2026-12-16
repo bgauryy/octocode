@@ -1,6 +1,6 @@
-//! A tool command takes one canonical JSON envelope, so its only flag is
-//! how to supply that JSON (`--input`), beside the global `--json` that
-//! prints the answer: no flag spells a schema key, so no field has a second CLI
+//! A tool command takes one canonical JSON envelope. Its flags choose
+//! how to supply that JSON (`--input`), page it or select `--lean` or `--json` to
+//! print the answer: no flag spells a schema key, so no field has a second CLI
 //! name, and every schema key is reached the one way, inside the JSON. The one
 //! exception is where a value comes from, not a name: `clasify --content -`
 //! reads its row's `content` from stdin and takes no other value. Its
@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 
 /// The flags a tool command owns, apart from help.
 // `--all-pages` follows a reply's `next` pages; it names no schema field.
-const ENVELOPE_FLAGS: [&str; 2] = ["input", "all-pages"];
+const ENVELOPE_FLAGS: [&str; 4] = ["input", "all-pages", "lean", "stats"];
 
 /// The flags of a tool whose row field can come from stdin: the field, read
 /// with `-` and nothing else.

@@ -153,6 +153,40 @@ fn filed_call(
     Some(((key, path), call))
 }
 
+/// The node of each call edge on `row`'s page (`matches`: `from`, `to` and
+/// the `via` parent) whose hierarchy item spans only its name line (clangd's
+/// index and gopls name a caller by its name range) given the end line of
+/// the declaration its file declares by that name on that line
+/// ([`state_end_lines`](crate::lsp_search::locations::state_end_lines)),
+/// before the page is compacted to call rows.
+pub(in crate::lsp_search) async fn state_call_end_lines(
+    row: &mut Value,
+    sources: &mut crate::lsp_search::source::SourceCache<'_>,
+    cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
+) {
+    let Some(items) = row.get_mut("matches").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let mut nodes = Vec::new();
+    for (at, item) in items.iter().enumerate() {
+        for key in ["from", "to", "via"] {
+            if let Some(node) = item.get(key).filter(|node| node.get("endLine").is_none()) {
+                nodes.push(((at, key), node.clone()));
+            }
+        }
+    }
+    if nodes.is_empty() {
+        return;
+    }
+    let (places, mut rows): (Vec<_>, Vec<_>) = nodes.into_iter().unzip();
+    crate::lsp_search::locations::state_end_lines(&mut rows, sources, cancel).await;
+    for ((at, key), node) in places.into_iter().zip(rows) {
+        if let Some(end) = node.get("endLine") {
+            items[at][key]["endLine"] = end.clone();
+        }
+    }
+}
+
 /// One page of hierarchy `items` (see [`salted_items_payload`]), call
 /// edges compacted to per-file call rows (see [`compact_calls`]). A page is
 /// cut on what its rows print as, so it fills `budget`.
@@ -163,19 +197,31 @@ pub(in crate::lsp_search) fn call_items_payload(
     budget: usize,
     paths: &PathPolicy,
 ) -> Value {
+    let mut row = call_items_page(query, items, salt, budget, paths);
+    compact_calls(&mut row, items, paths);
+    row
+}
+
+/// The page [`call_items_payload`] compacts: its edges under `matches`, cut
+/// on what their compact rows print as.
+pub(in crate::lsp_search) fn call_items_page(
+    query: &LspSearchQuery,
+    items: &[Value],
+    salt: Option<&str>,
+    budget: usize,
+    paths: &PathPolicy,
+) -> Value {
     let (sizes, reserve) = compact_call_sizes(items, paths);
     // A page that opens inside a file's run of calls repeats its file entry,
     // which the sizes charge only to the run's first call.
-    let mut row = salted_items_payload(
+    salted_items_payload(
         query,
         lsp_search_query::operation(query),
         json!(items),
         salt,
         budget.saturating_sub(reserve).max(1),
         |_| sizes,
-    );
-    compact_calls(&mut row, items, paths);
-    row
+    )
 }
 
 /// Characters each call edge costs a page as the compact row it prints as:
@@ -202,7 +248,10 @@ fn compact_call_sizes(items: &[Value], paths: &PathPolicy) -> (Vec<usize>, usize
             largest = largest.max(entry);
             let opens = previous.as_ref() != Some(&group);
             previous = Some(group);
-            octocode_engine::json_size::utf16_units(&call).unwrap_or(0)
+            let shown = octocode_runtime_base::response::symbol_outline::hit_text(&call)
+                .map(Value::String)
+                .unwrap_or(call);
+            octocode_engine::json_size::utf16_units(&shown).unwrap_or(0)
                 + 1
                 + if opens { entry } else { 0 }
         })
@@ -240,8 +289,12 @@ fn declaring_files<'a>(
     declared
 }
 
-/// One-based `(line, column)` call sites of an item.
-fn call_sites(item: &Value) -> Vec<(u64, Option<u64>)> {
+/// One call site of an item: its one-based `line` and `column`, and the
+/// declaration it reaches the anchor through ([`crate::lsp_search::through`]).
+type CallSite<'a> = (u64, Option<u64>, Option<&'a Value>);
+
+/// The call sites of an item.
+fn call_sites(item: &Value) -> Vec<CallSite<'_>> {
     item.get("fromRanges")
         .and_then(Value::as_array)
         .map(Vec::as_slice)
@@ -250,7 +303,7 @@ fn call_sites(item: &Value) -> Vec<(u64, Option<u64>)> {
         .filter_map(|range| {
             let line = range.get("line")?.as_u64()?;
             let column = range.get("column").and_then(Value::as_u64);
-            Some((line, column))
+            Some((line, column, range.get("through")))
         })
         .collect()
 }
@@ -259,7 +312,7 @@ fn call_sites(item: &Value) -> Vec<(u64, Option<u64>)> {
 fn call_row(
     node: &Value,
     item: &Value,
-    sites: &[(u64, Option<u64>)],
+    sites: &[CallSite<'_>],
     (path, declared_in): (&str, &str),
     declared: &HashMap<(String, u64), HashSet<String>>,
     paths: &PathPolicy,
@@ -276,15 +329,13 @@ fn call_row(
         row.insert("symbolName".into(), json!(name));
     }
     row.insert("kind".into(), json!(kind));
+    // Every call row states its declaration's span, one line included: the
+    // span is what names it a declaration row and not a hit, and its
+    // `endLine` is the end of the read that shows it.
     if let Some(start) = node.get("line").and_then(Value::as_u64) {
         row.insert("line".into(), json!(start));
-        if let Some(end) = node
-            .get("endLine")
-            .and_then(Value::as_u64)
-            .filter(|end| *end != start)
-        {
-            row.insert("endLine".into(), json!(end));
-        }
+        let end = node.get("endLine").and_then(Value::as_u64).unwrap_or(start);
+        row.insert("endLine".into(), json!(end.max(start)));
     }
     // A callee declared in another file names it, so its range is a
     // `line` there.
@@ -296,9 +347,15 @@ fn call_row(
         Value::Array(
             sites
                 .iter()
-                .map(|(line, column)| match column {
-                    Some(column) => json!({"line": line, "column": column}),
-                    None => json!({"line": line}),
+                .map(|(line, column, through)| {
+                    let mut site = json!({"line": line});
+                    if let Some(column) = column {
+                        site["column"] = json!(column);
+                    }
+                    if let Some(through) = through {
+                        site["through"] = (*through).clone();
+                    }
+                    site
                 })
                 .collect(),
         ),

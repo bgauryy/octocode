@@ -356,3 +356,17 @@ describe('authored input JSON Schema', () => {
     expect(parseCommandInput(transformed, { length: 'three' })).toEqual({ length: 5 });
   });
 });
+
+it('local commands share flag coercion, defaults and host validation without a runtime schema compiler', async () => {
+  const { defineLocalCommand } = await import('../src/index.js');
+  const command = defineLocalCommand({
+    name: 'local', description: 'Local',
+    inputSchema: {type:'object', properties: {count:{type:'integer',default:3}}},
+    validate(input) {
+      if (typeof input.count !== 'number' || input.count <= 0) throw new Error('positive count required');
+    },
+    run: input => input,
+  });
+  expect(parseCommandInput(command, {})).toEqual({count:3});
+  expect(() => parseCommandInput(command, {count:0})).toThrow('positive count required');
+});

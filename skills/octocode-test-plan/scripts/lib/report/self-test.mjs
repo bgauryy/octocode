@@ -183,7 +183,7 @@ function scratchChecks(dir, today, check) {
     const apDir = path.join(dir, '.octocode', 'octocode-agentic');
     fs.mkdirSync(apDir, { recursive: true });
     const mk = (name, sec) => { fs.writeFileSync(path.join(apDir, `${today}-${name}.md`), `---\nstatus: Ready\nquestion: Q?\n---\n# T\n\nLead.\n\n${sec}\n`); return buildReport(path.join(apDir, `${today}-${name}.md`)).warnings.join('\n'); };
-    check('either-or sections accept a review or a change report', mk('review', '## Findings') === '' && mk('change', '## Changes') === '');
+    check('either-or sections accept a review or a change report', mk('review', '## Findings\n\nNo issues found.') === '' && mk('change', '## Changes\n\nUpdated the title.') === '');
     check('either-or sections flag a report with neither', /## Findings or ## Changes/.test(mk('neither', '## Notes')));
   }
 }

@@ -2,11 +2,11 @@
 //! locally, and sends nothing.
 use super::retry::Judging;
 use super::*;
-use octocode_tools_shared::selection::transient_fake::Transient;
+use crate::selection::transient_fake::Transient;
 use std::time::{Duration, Instant};
 
 fn row(query: &Value) -> super::super::super::Row {
-    super::super::super::rows::parse_rows(std::slice::from_ref(query))
+    super::super::super::rows::parse_rows(std::slice::from_ref(query), None)
         .pop()
         .expect("one row")
 }
@@ -42,6 +42,12 @@ fn a_content_preview_states_its_plan_and_sends_nothing() {
             "questions": {"keep": {"type": "noul", "instructions": "Is the entry fine?"}}
         });
         let preview = previewed(&reader, &query);
+        let notice = preview["redaction"].as_str().unwrap();
+        assert!(notice.contains("secret"));
+        assert!(
+            !notice.contains("unresolved") && !notice.contains("pixels"),
+            "{notice}"
+        );
         let planned = preview["requestsPlanned"].as_u64().expect("planned");
         let ceiling = preview["requestsCeiling"].as_u64().expect("ceiling");
         let tokens = preview["inputTokensAtMost"].as_u64().expect("tokens");
@@ -49,6 +55,30 @@ fn a_content_preview_states_its_plan_and_sends_nothing() {
         assert!(tokens > 0, "{preview:#}");
     }
     assert!(provider.bodies().is_empty(), "a preview sends no request");
+}
+
+#[test]
+fn a_loose_request_cap_does_not_inflate_a_bounded_preview() {
+    let provider = Transient::start();
+    let reader = Judging {
+        evaluator: provider.evaluator(1),
+        handle: provider.executor.handle().clone(),
+    };
+    let mut query = json!({
+        "operation": "evaluate",
+        "content": "one short entry",
+        "questions": {"keep": {"type": "noul", "instructions": "Is it short?"}}
+    });
+    let plan = previewed(&reader, &query);
+    let ceiling = plan["requestsCeiling"].as_u64().expect("bounded plan");
+    assert!((1..40).contains(&ceiling));
+    query["maxRequests"] = json!(40);
+    let loose = previewed(&reader, &query);
+    assert_eq!(loose["requestsCeiling"], ceiling, "{loose:#}");
+    query["maxRequests"] = json!(1);
+    let tight = previewed(&reader, &query);
+    assert_eq!(tight["requestsCeiling"], 1, "{tight:#}");
+    assert!(provider.bodies().is_empty(), "previews send no requests");
 }
 
 #[test]
@@ -68,4 +98,121 @@ fn a_preview_without_captured_text_states_no_plan() {
     assert!(preview.get("requestsPlanned").is_none(), "{preview:#}");
     assert!(preview.get("inputTokensAtMost").is_none(), "{preview:#}");
     assert_eq!(preview["requestsCeiling"], 4, "{preview:#}");
+    let notice = preview["redaction"].as_str().unwrap();
+    assert!(
+        notice.contains("unresolved") && notice.contains("pixels"),
+        "{notice}"
+    );
+}
+
+/// A source that is fetched only when the call runs has no price to preview:
+/// the preview says so and names `maxRequests`, the input that bounds it; a
+/// priced preview carries no such note.
+#[test]
+fn an_unpriced_remote_source_preview_names_what_bounds_its_cost() {
+    let provider = Transient::start();
+    let reader = Judging {
+        evaluator: provider.evaluator(1),
+        handle: provider.executor.handle().clone(),
+    };
+    let preview_of = |source: Value, max: Option<u64>| {
+        let mut query = json!({
+            "operation": "evaluate",
+            "source": source,
+            "questions": {"k": {"type": "noul", "instructions": "Is it fine?"}}
+        });
+        if let Some(max) = max {
+            query["maxRequests"] = json!(max);
+        }
+        match super::super::super::preview::row(
+            &reader.evaluator,
+            &row(&query),
+            &reader,
+            &context(),
+        ) {
+            RowOutcome::Preview(out) => {
+                // The note is a warning of the row; `redaction` says only how
+                // selected text is handled.
+                let redaction = out["preview"]["redaction"].as_str().unwrap();
+                assert!(!redaction.contains("No price"), "{redaction}");
+                let warnings = out["warnings"].as_array().expect("a price warning");
+                assert_eq!(warnings.len(), 1, "{out:#}");
+                warnings[0].as_str().unwrap().to_owned()
+            }
+            _ => panic!("a preview"),
+        }
+    };
+    for source in [
+        json!({"url": "https://example.com/page"}),
+        json!({"tool": "ghSearchCode", "query": {"keywords": ["x"], "owner": "o", "repo": "r"}}),
+    ] {
+        let note = preview_of(source.clone(), None);
+        assert!(
+            note.contains("No price") && note.contains("maxRequests"),
+            "{note}"
+        );
+        let note = preview_of(source, Some(3));
+        assert!(note.contains("at most 3 requests"), "{note}");
+    }
+    let content = json!({
+        "operation": "evaluate", "content": "text",
+        "questions": {"k": {"type": "noul", "instructions": "Is it fine?"}}
+    });
+    let RowOutcome::Preview(priced) =
+        super::super::super::preview::row(&reader.evaluator, &row(&content), &reader, &context())
+    else {
+        panic!("a preview");
+    };
+    assert!(priced.get("warnings").is_none(), "{priced}");
+    assert!(
+        !priced["preview"]["redaction"]
+            .as_str()
+            .unwrap()
+            .contains("No price"),
+        "{priced}"
+    );
+}
+
+/// A preview priced from a tool's first page says, when the tool has rows
+/// past it, that the price is that page's alone, what remains (a count only
+/// from an exact total) and what bounds the whole walk; a last page says
+/// nothing, its price being the whole row's.
+#[test]
+fn a_first_page_price_says_it_is_the_first_page_only() {
+    use super::super::super::preview::first_page_notice;
+    let tool = ToolId::LocalSearch;
+    let walked = json!({"next": {"nextPage": {"tool": "localSearch", "input": {"queries": [{}]}}}});
+    let note = first_page_notice(tool, &walked, 27, None).expect("a first-page note");
+    assert!(note.starts_with("First page only"), "{note}");
+    assert!(
+        note.contains("27 units") && note.contains("more of localSearch's rows remain"),
+        "{note}"
+    );
+    assert!(note.contains("set maxRequests"), "{note}");
+    let counted = json!({"pagination": {"hasMore": true, "total": 57, "offset": 0, "length": 27}});
+    let note = first_page_notice(tool, &counted, 27, Some(5)).expect("a first-page note");
+    assert!(
+        note.contains(&format!("{} of localSearch's rows remain", 57 - 27)),
+        "{note}"
+    );
+    assert!(note.contains("at most 5 requests"), "{note}");
+    for last in [json!({}), json!({"pagination": {"hasMore": false}})] {
+        assert!(first_page_notice(tool, &last, 27, None).is_none(), "{last}");
+    }
+}
+
+/// Each hit's window rides inside every question that asks of it: a
+/// preview of several questions over hits says the windows bill once per
+/// question; one question needs no such note.
+#[test]
+fn a_hits_preview_of_several_questions_says_windows_bill_per_question() {
+    use super::super::super::preview::hit_windows_notice;
+    assert!(hit_windows_notice(1).is_none());
+    for questions in [2_usize, 6] {
+        let note = hit_windows_notice(questions).expect("a note");
+        assert!(
+            note.contains(&format!("each window {questions} times")),
+            "{note}"
+        );
+    }
 }

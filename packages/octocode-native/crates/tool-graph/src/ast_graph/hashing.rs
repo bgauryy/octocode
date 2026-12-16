@@ -53,6 +53,8 @@ impl Hasher for Identity {
 
 pub(super) type FastState = BuildHasherDefault<FastHasher>;
 pub(super) type IdentityState = BuildHasherDefault<Identity>;
+pub(crate) type FastMap<K, V> = std::collections::HashMap<K, V, foldhash::fast::FixedState>;
+pub(crate) type FastSet<T> = std::collections::HashSet<T, foldhash::fast::FixedState>;
 
 #[cfg(test)]
 mod tests;

@@ -7,7 +7,7 @@ pub(super) fn anchors_type_declaration(content: &str, file: &str, line: u32, nam
     let Some(document) = octocode_tools_shared::declarations::file_document(content, file) else {
         return false;
     };
-    let language = octocode_engine::lsp::config::detect_language_id(file);
+    let language = octocode_lsp::config::detect_language_id(file);
     let name = canonical_symbol_name(language.as_deref(), name);
     document.declarations.iter().any(|declaration| {
         canonical_symbol_name(language.as_deref(), &declaration.name) == name
@@ -23,7 +23,7 @@ pub(super) fn declares(content: &str, file: &str, line: u32, name: &str) -> bool
     let Some(document) = octocode_tools_shared::declarations::file_document(content, file) else {
         return false;
     };
-    let language = octocode_engine::lsp::config::detect_language_id(file);
+    let language = octocode_lsp::config::detect_language_id(file);
     let name = canonical_symbol_name(language.as_deref(), name);
     document.declarations.iter().any(|declaration| {
         canonical_symbol_name(language.as_deref(), &declaration.name) == name
@@ -37,7 +37,7 @@ pub(super) fn member_owner(content: &str, file: &str, line: u32, name: &str) -> 
     let document = octocode_tools_shared::declarations::file_document(content, file)?;
     let holds_bodies =
         |kind: &str| TYPE_DECLARATION_KINDS.contains(&kind) || kind == "impl" || kind == "module";
-    let language = octocode_engine::lsp::config::detect_language_id(file);
+    let language = octocode_lsp::config::detect_language_id(file);
     let name = canonical_symbol_name(language.as_deref(), name);
     let member = document.declarations.iter().find(|declaration| {
         canonical_symbol_name(language.as_deref(), &declaration.name) == name
@@ -145,17 +145,17 @@ pub(in super::super) fn subtype_snippets(
     file: &str,
     base: &str,
 ) -> Vec<LspCodeSnippet> {
-    if !octocode_engine::signatures::may_name_supertypes(content, file) {
+    if !octocode_syntax::signatures::may_name_supertypes(content, file) {
         return Vec::new();
     }
-    let language = octocode_engine::lsp::config::detect_language_id(file);
+    let language = octocode_lsp::config::detect_language_id(file);
     let base = canonical_symbol_name(language.as_deref(), base);
     let Some(document) = octocode_tools_shared::declarations::named_heritage(content, file, base)
         .or_else(|| octocode_tools_shared::declarations::graph_facts(content, file))
     else {
         return Vec::new();
     };
-    let Ok(uri) = octocode_engine::lsp::uri::path_to_uri(file) else {
+    let Ok(uri) = octocode_lsp::uri::path_to_uri(file) else {
         return Vec::new();
     };
     let mut found = Vec::new();
@@ -221,16 +221,16 @@ pub(in super::super) fn member_snippets(
     base: &str,
     member: &str,
 ) -> Vec<LspCodeSnippet> {
-    if !octocode_engine::signatures::may_name_supertypes(content, file) {
+    if !octocode_syntax::signatures::may_name_supertypes(content, file) {
         return Vec::new();
     }
     let Some(document) = octocode_tools_shared::declarations::graph_facts(content, file) else {
         return Vec::new();
     };
-    let Ok(uri) = octocode_engine::lsp::uri::path_to_uri(file) else {
+    let Ok(uri) = octocode_lsp::uri::path_to_uri(file) else {
         return Vec::new();
     };
-    let language = octocode_engine::lsp::config::detect_language_id(file);
+    let language = octocode_lsp::config::detect_language_id(file);
     let base = canonical_symbol_name(language.as_deref(), base);
     let member = canonical_symbol_name(language.as_deref(), member);
     let subtypes = document

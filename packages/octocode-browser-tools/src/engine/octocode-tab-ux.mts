@@ -168,14 +168,6 @@ export function resolveVisualGroupForTab(
   return null;
 }
 
-export function isTabInOctocodeGroup(
-  port: string | number,
-  targetId: string | undefined,
-  workspace = process.cwd()
-): boolean {
-  return resolveVisualGroupForTab(port, targetId, workspace) !== null;
-}
-
 type CdpSender = {
   send(method: string, params?: Record<string, unknown>): Promise<unknown>;
 };

@@ -42,7 +42,11 @@ fn files_holding(root: &Path, text: &str) -> BTreeSet<u64> {
             let meta = std::fs::symlink_metadata(&file).expect("meta");
             if meta.is_dir() {
                 dirs.push(file);
-            } else if String::from_utf8_lossy(&std::fs::read(&file).expect("file")).contains(text) {
+            } else if String::from_utf8_lossy(&octocode_runtime_base::test_support::stored_bytes(
+                std::fs::read(&file).expect("file"),
+            ))
+            .contains(text)
+            {
                 found.insert(meta.ino());
             }
         }
@@ -57,6 +61,19 @@ fn query() -> Value {
             "responseChars": 50000
         }"#,
     )
+}
+
+/// Repository searches `server` answered: the route that carries the
+/// pages' evidence. A first page's split counts go out beside its search
+/// (GraphQL) and are no page read.
+async fn searches(server: &MockServer) -> usize {
+    server
+        .received_requests()
+        .await
+        .expect("recorded")
+        .iter()
+        .filter(|request| request.url.path() == "/api/v3/search/repositories")
+        .count()
 }
 
 fn next_call(page: &Value) -> Option<Value> {
@@ -100,6 +117,7 @@ async fn a_body_is_stored_once_and_a_continuation_outlives_its_saved_answer() {
         .expect("first page")
         .structured_content;
     let baseline_first_next = next_call(&page).expect("first continuation");
+    let first_searches = searches(&server).await;
     loop {
         baseline_pages.push(page_evidence(&page));
         let Some(next) = next_call(&page) else { break };
@@ -111,7 +129,7 @@ async fn a_body_is_stored_once_and_a_continuation_outlives_its_saved_answer() {
     }
     runtime.close().await;
     assert!(baseline_pages.len() > 1, "the search pages");
-    let requests = server.received_requests().await.expect("recorded").len();
+    let later_searches = searches(&server).await - first_searches;
 
     let evicted = Workspace::new();
     let runtime = evicted.runtime(&settings);
@@ -122,7 +140,7 @@ async fn a_body_is_stored_once_and_a_continuation_outlives_its_saved_answer() {
         .structured_content;
     let first_next = next_call(&first).expect("first continuation");
     assert_ne!(first_next, baseline_first_next, "workspace-bound handles");
-    let sent_before = server.received_requests().await.expect("recorded").len();
+    let sent_before = searches(&server).await;
     let before_eviction = runtime
         .run("before-eviction".into(), "ghSearchRepo".into(), query())
         .await
@@ -131,7 +149,7 @@ async fn a_body_is_stored_once_and_a_continuation_outlives_its_saved_answer() {
     assert_eq!(rows(&before_eviction), rows(&first));
     assert_eq!(next_call(&before_eviction), Some(first_next));
     assert_eq!(
-        server.received_requests().await.expect("recorded").len(),
+        searches(&server).await,
         sent_before,
         "reissuing the query reuses the saved provider answer"
     );
@@ -142,7 +160,7 @@ async fn a_body_is_stored_once_and_a_continuation_outlives_its_saved_answer() {
         "the saved answer and the continuation's evidence share one file"
     );
     std::fs::remove_dir_all(evicted.home.join("cache")).expect("saved answers");
-    let sent = server.received_requests().await.expect("recorded").len();
+    let sent = searches(&server).await;
     let runtime = evicted.runtime(&settings);
     let mut pages = vec![page_evidence(&first)];
     let mut next = next_call(&first);
@@ -158,8 +176,8 @@ async fn a_body_is_stored_once_and_a_continuation_outlives_its_saved_answer() {
     runtime.close().await;
     assert_eq!(pages, baseline_pages);
     assert_eq!(
-        server.received_requests().await.expect("recorded").len() - sent,
-        requests - 1,
-        "later pages ask what they asked before, nothing more"
+        searches(&server).await - sent,
+        later_searches,
+        "later pages ask the searches they asked before, nothing more"
     );
 }

@@ -65,10 +65,9 @@ pub(super) fn json_entries(content: &str) -> Vec<Entry> {
                 continue;
             }
             b'/' if bytes.get(at + 1) == Some(&b'*') => {
-                let end = content[at + 2..]
-                    .find("*/")
+                let end = memchr::memmem::find(&bytes[at + 2..], b"*/")
                     .map_or(bytes.len(), |end| at + 2 + end + 2);
-                line += content[at..end].matches('\n').count();
+                line += memchr::memchr_iter(b'\n', &bytes[at..end]).count();
                 at = end;
                 continue;
             }
@@ -81,9 +80,9 @@ pub(super) fn json_entries(content: &str) -> Vec<Entry> {
                 } else {
                     end
                 };
-                let token = &content[at + 1..close];
+                let token = content.get(at + 1..close).unwrap_or("");
                 let token_line = line;
-                line += content[at..end].matches('\n').count();
+                line += memchr::memchr_iter(b'\n', &bytes[at..end]).count();
                 if let Some(frame) = stack.last_mut()
                     && frame.object
                 {

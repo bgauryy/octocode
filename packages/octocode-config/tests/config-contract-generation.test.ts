@@ -115,7 +115,7 @@ describe('generated config contract', () => {
     const row = renderConfigurationPage(contract, markers)
       .split('\n')
       .find(line => line.includes('OCTOCODE_EXAMPLE'));
-    // The last column, after "Workspace may set".
+    // The last column, after "Workspace can set".
     const text = row?.split(' | yes | ')[1]?.slice(0, -' |'.length);
     // A GFM table drops the backslash of each `\|`, then reads backslash escapes as the character escaped.
     const read = text?.replace(/\\\|/g, '|').replace(/\\([!-/:-@[-`{-~])/g, '$1');

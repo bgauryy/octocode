@@ -707,3 +707,101 @@ fn a_one_line_declaration_does_not_swallow_the_next_brace_block() {
     let php = "class A\n{\n    function a() { return 1; }\n    function b() {\n        return 2;\n    }\n}\n";
     assert_eq!(indented_block_end(php, "src/A.php", 3), 3);
 }
+
+/// A range sent without `endLine` with `block:true` reads the declaration or
+/// section enclosing its first line, not the file's rest (a Markdown read
+/// at line 163 returned 120 lines to the end instead of its 14-line
+/// section); one no declaration encloses reads on to the file's end, as
+/// asked. No reply names the internal end of an open range.
+#[test]
+fn an_open_range_block_reads_its_declaration_not_the_file() {
+    let read = |path: &str, content: &str, start: usize| {
+        let query: octocode_contract_types::LocalFetchQuery =
+            serde_json::from_value(serde_json::json!({
+                "path": path, "ranges": [{"startLine": start}], "block": true
+            }))
+            .expect("query");
+        let ext = crate::source_view::extraction::extract(&query, content, &[]).expect("read");
+        let open = local_fetch_query::OPEN_END.to_string();
+        assert!(
+            ext.warnings
+                .iter()
+                .chain(&ext.clips)
+                .all(|warning| !warning.contains(&open)),
+            "{:?} {:?}",
+            ext.warnings,
+            ext.clips
+        );
+        (ext.start, ext.end)
+    };
+    assert_eq!(read("m.py", PY, 4), (Some(3), Some(5)));
+    assert_eq!(read("m.py", PY, 1), (Some(1), Some(PY.lines().count())));
+    let md = "Title\n=====\n\nIntro.\n\nSection A\n---------\n\nText a.\n\n# Next\n\nbody\n";
+    assert_eq!(read("README.md", md, 7), (Some(6), Some(10)));
+    let rb = "class App\n  def route(verb)\n    verb\n  end\nend\n";
+    assert_eq!(read("lib/app.rb", rb, 2), (Some(2), Some(4)));
+}
+
+/// A match on a declaration's doc comment with `block:true` reads the
+/// declaration below it, docs included, as a `ranges` block read of that
+/// line does; it is the declaration's head, so it widens beside other heads.
+#[test]
+fn a_doc_comment_hit_reads_the_declaration_below() {
+    let ts = "export class K {\n  /**\n   * Adds.\n   */\n  add(a: number) {\n    return a;\n  }\n\n  other() {\n    return 0;\n  }\n}\n";
+    for hits in [vec![3], vec![3, 9]] {
+        let windows = hits
+            .iter()
+            .map(|&hit| LineRange {
+                start: hit,
+                end: hit,
+            })
+            .collect();
+        let mut blocks = vec![];
+        let mut warnings = vec![];
+        let widened = widen_matches(
+            ts,
+            "k.ts",
+            &hits,
+            windows,
+            &mut warnings,
+            &mut blocks,
+            &mut NextCalls::default(),
+        );
+        assert_eq!(widened[0], LineRange { start: 2, end: 7 }, "{hits:?}");
+        assert_eq!(blocks[0].symbol_name, "add", "{hits:?}");
+        assert_eq!(blocks[0].doc_start_line, Some(2), "{hits:?}");
+        assert!(warnings.is_empty(), "{hits:?}: {warnings:?}");
+    }
+}
+
+/// A statement-level call whose last argument is a function (a test, a
+/// route, a registered accessor) is a declaration: a block read inside it
+/// reads the call, named by its first string argument.
+#[test]
+fn a_callback_call_is_a_block() {
+    let js = "describe('suite', () => {\n  it('adds', () => {\n    expect(1).toBe(1);\n  });\n});\n\ndefineGetter(req, 'protocol', function protocol() {\n  var proto = this.connection.encrypted;\n  return proto;\n});\n";
+    let mut blocks = vec![];
+    let widened = widen_ranges(
+        js,
+        "test/a.test.js",
+        vec![
+            LineRange { start: 3, end: 3 },
+            LineRange { start: 8, end: 8 },
+        ],
+        &mut vec![],
+        &mut blocks,
+        &mut NextCalls::default(),
+    );
+    assert_eq!(
+        widened,
+        [
+            LineRange { start: 2, end: 4 },
+            LineRange { start: 7, end: 10 }
+        ]
+    );
+    let names: Vec<&str> = blocks
+        .iter()
+        .map(|block| block.symbol_name.as_str())
+        .collect();
+    assert_eq!(names, ["adds", "protocol"]);
+}

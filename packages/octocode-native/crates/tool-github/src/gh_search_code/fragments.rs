@@ -4,7 +4,8 @@
 //! here. Rows list sealed blob lines instead.
 use super::ranking::Term;
 use octocode_github::{ProviderError, TextMatch};
-use octocode_runtime_base::security::scan::{ContentScan, sanitize_provider_text};
+use octocode_providers::scan::sanitize_provider_text;
+use octocode_runtime_base::security::scan::ContentScan;
 use std::path::Path;
 
 /// The score of one fragment of `path`: its sanitized text against `terms`;

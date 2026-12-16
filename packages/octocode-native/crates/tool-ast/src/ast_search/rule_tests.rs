@@ -1,4 +1,4 @@
-//! astSearch patterns and rules: compile errors, exact patterns, rule
+//! structureSearch patterns and rules: compile errors, exact patterns, rule
 //! spellings, and syntax-tree error rows.
 use super::test_rows::*;
 use octocode_contract_types::ErrorCode;

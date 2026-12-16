@@ -15,10 +15,10 @@ async fn mount_no_history(server: &MockServer) {
         .await;
 }
 
-/// A matchString with no hit in an existing file is `matchNotFound` with
-/// an empty `content` (the contract requires it, as in localFetch) and
-/// its leads; it carries no zero counters, no echo of the request and no
-/// hint restating the absence `status` and `matchNotFound` state.
+/// A matchString with no hit in an existing file is an `empty` row with the
+/// file's size and its leads: no `content`, no `matchNotFound` restating the
+/// status, no zero counters, no echo of the request and no hint restating
+/// the absence the status states.
 #[tokio::test]
 async fn no_match_read_keeps_its_leads_without_empty_echo() {
     let server = MockServer::builder().start().await;
@@ -34,8 +34,9 @@ async fn no_match_read_keeps_its_leads_without_empty_echo() {
     .expect("read");
     let data = &read.data;
     assert_eq!(read.status, Some("empty"), "{data}");
-    assert_eq!(data["matchNotFound"], true, "{data}");
-    assert_eq!(data["content"], "", "{data}");
+    assert!(data.get("matchNotFound").is_none(), "{data}");
+    assert!(data.get("content").is_none(), "{data}");
+    assert!(data["totalLines"].is_u64(), "{data}");
     assert_eq!(
         data["commitSha"], sha,
         "a pinned read retains its source: {data}"
@@ -88,7 +89,7 @@ async fn a_miss_leads_only_to_reads_that_select_visible_lines() {
             .await
             .expect("read");
         let data = &read.data;
-        assert_eq!(data["matchNotFound"], true, "{fields}: {data}");
+        assert_eq!(read.status, Some("empty"), "{fields}: {data}");
         assert!(data["next"].get("ignoreCase").is_none(), "{fields}: {data}");
         // The hit hidden behind a redaction bounds the absence: the one
         // warning says the masked value was never searched.
@@ -110,7 +111,7 @@ async fn a_miss_leads_only_to_reads_that_select_visible_lines() {
     .await
     .expect("read");
     let data = &ranged.data;
-    assert_eq!(data["matchNotFound"], true, "{data}");
+    assert_eq!(ranged.status, Some("empty"), "{data}");
     // The miss the file itself answers states its one hint, a counted fact.
     assert!(data.get("warnings").is_none(), "{data}");
     let hints = data["hints"]
@@ -184,7 +185,7 @@ async fn a_miss_over_masked_values_warns_they_were_never_searched() {
     .await
     .expect("read");
     let data = &read.data;
-    assert_eq!(data["matchNotFound"], true, "{data}");
+    assert_eq!(read.status, Some("empty"), "{data}");
     assert!(data.get("hints").is_none(), "{data}");
     let masked = data["maskedSpans"]
         .as_u64()
@@ -297,4 +298,48 @@ async fn a_pinned_miss_in_an_outlined_file_leads_to_its_outline() {
     );
     // The leads' order is `related[]`'s own: no hint restates it.
     assert!(data.get("hints").is_none(), "{data}");
+}
+
+/// An entry no line holds as text, that holds regex syntax, reads as the
+/// regex it holds, and the row says so once; `regexEngine` sent as text is
+/// obeyed. The pages of the read carry the regex, not the entry's text.
+#[tokio::test]
+async fn an_entry_no_line_holds_as_text_reads_as_a_regex_and_says_so() {
+    let server = MockServer::builder().start().await;
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    mount_json(&server, "/api/v3/repos/a/b/contents/Cargo.toml", 200, serde_json::json!({"type":"file","encoding":"base64","content":STANDARD.encode("[package]\nname = \"x\"\nversion = \"1\"\nedition = \"2024\"\n")}),).await;
+    mount_no_history(&server).await;
+    let provider = mock_provider(&server, RetryPolicy::default());
+    let row = serde_json::json!({"owner":"a","repo":"b","path":"Cargo.toml","ref":sha,"matchString":["^version|^name", "nothing.*here"]});
+    let read = run_default(&provider, row.clone()).await.expect("read");
+    let data = &read.data;
+    assert_eq!(read.status, None, "{data}");
+    let content = data["content"].as_str().unwrap_or_default();
+    assert!(
+        content.contains("name = ") && content.contains("version = "),
+        "{data}"
+    );
+    let warnings = data["warnings"].to_string();
+    assert!(warnings.contains("^version|^name"), "{data}");
+    assert!(!warnings.contains("nothing.*here\" as text"), "{data}");
+    assert_eq!(
+        data["matchNotFound"],
+        serde_json::json!(["nothing.*here"]),
+        "{data}"
+    );
+
+    let query: GhGetFileContentQuery = serde_json::from_value(row).expect("query");
+    let sent = run_with(
+        &provider,
+        &query,
+        Ok(&default_context()),
+        None,
+        shaping(),
+        &|_| false,
+        &RegexFallback::Off,
+    )
+    .await
+    .expect("read")
+    .expect("no target is withheld");
+    assert_eq!(sent.status, Some("empty"), "{}", sent.data);
 }

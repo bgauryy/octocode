@@ -12,7 +12,6 @@ fn scan() -> (Vec<TextSearchFile>, TextSearchStats) {
         match_len: 1,
         value: value.into(),
         value_digest: [line as u8; 32],
-        count: None,
         rank: Some(1),
         window_start: None,
     };
@@ -85,7 +84,7 @@ fn the_snapshot_binds_every_row_field_and_no_stamp() {
     assert!(malformed_snapshot(&query).is_none());
 
     type Edit = fn(&mut Vec<TextSearchFile>, &mut TextSearchStats);
-    let bound: [(&str, Edit); 17] = [
+    let bound: [(&str, Edit); 16] = [
         ("path", |f, _| f[0].path.push('x')),
         ("matchCount", |f, _| f[0].match_count += 1),
         ("line", |f, _| f[0].matches[0].line += 1),
@@ -95,7 +94,6 @@ fn the_snapshot_binds_every_row_field_and_no_stamp() {
         ("value", |f, _| f[0].matches[0].value.push('x')),
         ("valueDigest", |f, _| f[0].matches[0].value_digest[0] ^= 1),
         ("rank", |f, _| f[0].matches[0].rank = Some(3)),
-        ("count", |f, _| f[0].matches[0].count = Some(1)),
         ("sourceDigest", |f, _| {
             if let Some(source) = &mut f[0].source {
                 source.digest[0] ^= 1;

@@ -1,9 +1,29 @@
 {
   "name": "@octocodeai/octocode-graph",
   "version": "0.1.0",
-  "type": "module",
+  "author": "Guy Bary <bgauryy@octocodeai.com>",
   "license": "MIT",
   "description": "Build, query and serve repository graphs using Octocode.",
+  "homepage": "https://octocode.ai",
+  "bugs": "https://github.com/bgauryy/octocode/issues",
+  "mcpName": "io.github.bgauryy/octocode-graph",
+  "keywords": [
+    "ai-tools",
+    "call-graph",
+    "claude",
+    "claude-code",
+    "cli",
+    "code-graph",
+    "codex",
+    "cursor",
+    "dependency-graph",
+    "impact-analysis",
+    "mcp",
+    "model-context-protocol",
+    "octocode",
+    "static-analysis"
+  ],
+  "type": "module",
   "engines": {
     "node": ">=24.15.0"
   },
@@ -39,6 +59,8 @@
     "bin",
     "skills",
     "README.md",
+    "docs/benchmarks.md",
+    "docs/graphify-comparison.svg",
     "ARCHITECTURE.md",
     "LICENSE"
   ],
@@ -51,7 +73,7 @@
     "lint:oxlint": "yarn run -T oxlint -c ../../.oxlintrc.json .",
     "lint": "yarn lint:own && yarn lint:oxlint",
     "typecheck": "yarn run -T tsgo -p tsconfig.json && yarn run -T tsgo -p tsconfig.browser.json",
-    "test:run": "node --test tests/*.test.mjs",
+    "test:run": "node ../../scripts/test-tmp.mjs node --test tests/*.test.mjs",
     "test": "yarn build && yarn test:run",
     "verify:own": "yarn build && yarn lint:own && yarn typecheck && yarn test:run",
     "verify": "yarn verify:own && yarn lint:oxlint",
@@ -59,7 +81,7 @@
     "docs:check": "node scripts/check-doc-examples.mjs"
   },
   "dependencies": {
-    "octocode-mcp": "20.0.0"
+    "@octocodeai/octocode-mcp": "^20.4.0"
   },
   "publishConfig": {
     "access": "public"
@@ -72,6 +94,7 @@
   "devDependencies": {
     "3d-force-graph": "1.80.1",
     "@octocodeai/config": "workspace:*",
+    "@octocodeai/mcp-to-cli": "workspace:*",
     "@types/d3": "^7.4.3",
     "@types/node": "^24.19.2",
     "@typescript/native-preview": "7.0.0-dev.20260707.2",

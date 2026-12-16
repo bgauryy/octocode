@@ -99,33 +99,72 @@ fn first_page(
 fn page_one_reads_only_what_its_page_needs() {
     let root = fixture(400);
     for view in ["content", "matchOnly", "files"] {
+        let before = crate::local_search::executor::streamed::searched_on_this_thread();
         let page = first_page(root.path(), serde_json::json!({"view": view}), Some(2500));
-        let searched = page["filesScanned"].as_u64().expect("filesScanned");
+        let searched = crate::local_search::executor::streamed::searched_on_this_thread() - before;
         assert!(searched >= 1, "{view}: {page}");
-        // 401 files hold hits; a page of this budget needs a small part.
-        assert!(searched < 100, "{view}: page one read {searched} files");
+        // 401 files hold hits; page one reads the files it lists and the
+        // one that ends it.
+        let listed = crate::test_support::flat_files(&page["files"]).len();
+        assert!(
+            searched <= listed as u64 + 1,
+            "{view}: page one read {searched} files to list {listed}"
+        );
         assert_eq!(page["pagination"]["hasMore"], true, "{view}: {page}");
+    }
+}
+
+/// Page 1 of a walk that goes on states what it read, not the scope's
+/// totals: the walk reads only what its page needs, and the count of the
+/// whole scope is the call it offers.
+#[test]
+fn page_one_of_a_walk_offers_the_scopes_count() {
+    let root = fixture(400);
+    let count = first_page(
+        root.path(),
+        serde_json::json!({"view": "countMatches"}),
+        Some(2500),
+    );
+    for view in ["content", "matchOnly", "files"] {
+        let page = first_page(root.path(), serde_json::json!({"view": view}), Some(2500));
+        assert_eq!(page["pagination"]["hasMore"], true, "{view}: {page}");
+        // Page 1 states what it read, never a count of the files it did
+        // not reach; the whole-scope count is the call it offers.
+        for total in ["matchCount", "matchedLineCount", "matchedFiles"] {
+            assert!(page.get(total).is_none(), "{view} {total}: {page}");
+        }
+        let offered = page["related"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(
+                page["next"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|calls| calls.values()),
+            )
+            .map(|call| call["input"]["queries"][0].clone())
+            .find(|query| query["view"] == "countMatches")
+            .expect("the whole-scope count");
+        assert!(offered.get("snapshot").is_none(), "{view}: {offered}");
+        assert!(count["matchCount"].as_u64().is_some(), "{count}");
     }
 }
 
 #[test]
 fn walking_every_traversal_page_equals_the_whole_scan_exactly_once() {
-    let root = fixture(120);
+    let root = fixture(240);
     for view in ["content", "matchOnly", "files", "filesWithout"] {
-        for (budget, limit) in [(2500, None), (9000, None), (200_000, None), (9000, Some(7))] {
-            let mut query = start(root.path(), view);
-            if let Some(limit) = limit {
-                query["limit"] = serde_json::json!(limit);
-            }
-            let (walk, pages) = walk_search(root.path(), query, Some(budget));
+        for budget in [2500, 9000, 200_000] {
+            let (walk, pages) = walk_search(root.path(), start(root.path(), view), Some(budget));
             assert_eq!(
                 walk.rows,
                 expected_rows(root.path(), view),
-                "{view} budget {budget} limit {limit:?}"
+                "{view} budget {budget}"
             );
             // The fixture's paths, as a list page shows them (from the
-            // workspace), fill only the narrowest budget, or a `limit`.
-            let pages_by_budget = view != "files" || budget == 2500 || limit.is_some();
+            // workspace), fill only the narrowest budget.
+            let pages_by_budget = view != "files" || budget == 2500;
             if budget < 200_000 && view != "filesWithout" && pages_by_budget {
                 assert!(pages.len() > 1, "{view} budget {budget}: one page");
             }
@@ -133,6 +172,9 @@ fn walking_every_traversal_page_equals_the_whole_scan_exactly_once() {
     }
 }
 
+/// A walk's pages count rows as floors until the last; page 1 and the last
+/// page state the scope's totals (page 1 from one count of the scope), and
+/// the pages between state none.
 #[test]
 fn totals_are_floors_until_the_last_page() {
     let root = fixture(120);
@@ -215,7 +257,7 @@ fn a_file_changed_before_the_cut_restarts_and_one_after_it_shows_new_text() {
 #[test]
 fn a_page_that_splits_a_file_resumes_inside_it() {
     let root = tempfile::tempdir().expect("fixture");
-    let hits = 500;
+    let hits = 1_000;
     fs::write(root.path().join("many.txt"), "n\n".repeat(hits)).expect("file");
     fs::write(root.path().join("zlast.txt"), "n\n").expect("file");
     let mut query = start(root.path(), "content");
@@ -447,15 +489,8 @@ fn a_walk_that_fills_its_last_page_exactly_offers_no_page_after_it() {
     .expect("policy");
     let (inside, security) = policy_for(&workspace_root);
     // The rows of each page of a walk, its first `pages` pages when given.
-    let rows_of = |dir: &std::path::Path,
-                   policy: &PathPolicy,
-                   window,
-                   limit: Option<usize>,
-                   pages: Option<usize>| {
+    let rows_of = |dir: &std::path::Path, policy: &PathPolicy, window, pages: Option<usize>| {
         let mut query = start(dir, "content");
-        if let Some(limit) = limit {
-            query["limit"] = serde_json::json!(limit);
-        }
         let mut rows = Vec::new();
         loop {
             let page = search_in(&ls_query(query, None), policy, &security, window)
@@ -479,37 +514,38 @@ fn a_walk_that_fills_its_last_page_exactly_offers_no_page_after_it() {
         }
     };
     for (base, policy) in [(&workspace_root, &inside), (&outside_root, &elsewhere)] {
-        for window in [Some(20_000), Some(2_500)] {
-            for limit in [None, Some(60)] {
-                let dir = base.join(format!("w{}_{}", window.unwrap_or(0), limit.unwrap_or(0)));
-                fs::create_dir_all(&dir).expect("dir");
-                // One hit in every tenth file.
-                let files = 8_000usize;
-                for file in 0..files {
-                    let text = if file % 10 == 0 {
-                        format!("needle line {file}\n")
-                    } else {
-                        format!("other line {file}\n")
-                    };
-                    fs::write(dir.join(format!("f{file:05}.txt")), text).expect("file");
-                }
-                // Three pages say there are more than two, and how many hits
-                // the first two hold.
-                let first = rows_of(&dir, policy, window, limit, Some(3));
-                assert!(first.len() > 2, "{dir:?}: {first:?}");
-                // Keep the hits of the first two pages, each followed by its
-                // nine files without one.
-                let kept = first[0] + first[1];
-                for file in kept * 10..files {
-                    fs::remove_file(dir.join(format!("f{file:05}.txt"))).expect("remove");
-                }
-                let again = rows_of(&dir, policy, window, limit, None);
-                assert_eq!(
-                    again,
-                    first[..2],
-                    "{dir:?} window {window:?} limit {limit:?}: no page after the last hits"
-                );
+        for size in [20_000usize, 2_500] {
+            let window = Some(size);
+            let dir = base.join(format!("w{size}"));
+            fs::create_dir_all(&dir).expect("dir");
+            // One hit in every tenth file, its line long enough for a few
+            // files to fill three pages.
+            let files = size / 8;
+            let long = "x".repeat(200);
+            for file in 0..files {
+                let text = if file % 10 == 0 {
+                    format!("needle line {file} {long}\n")
+                } else {
+                    format!("other line {file}\n")
+                };
+                fs::write(dir.join(format!("f{file:05}.txt")), text).expect("file");
             }
+            // Three pages say there are more than two, and how many hits
+            // the first two hold.
+            let first = rows_of(&dir, policy, window, Some(3));
+            assert!(first.len() > 2, "{dir:?}: {first:?}");
+            // Keep the hits of the first two pages, each followed by its
+            // nine files without one.
+            let kept = first[0] + first[1];
+            for file in kept * 10..files {
+                fs::remove_file(dir.join(format!("f{file:05}.txt"))).expect("remove");
+            }
+            let again = rows_of(&dir, policy, window, None);
+            assert_eq!(
+                again,
+                first[..2],
+                "{dir:?} window {window:?}: no page after the last hits"
+            );
         }
     }
 }
@@ -539,7 +575,7 @@ fn the_last_page_counts_each_searched_file_once() {
         };
         fs::write(dir.join(format!("f{file:04}.ts")), text).expect("file");
     }
-    for window in [None, Some(4_000), Some(9_000)] {
+    for window in [Some(2_500), Some(4_000), Some(9_000)] {
         for view in ["content", "matchOnly", "files", "filesWithout"] {
             let (_, pages) = walk_search(root.path(), start(root.path(), view), window);
             if matches!(view, "content" | "matchOnly") {
@@ -585,7 +621,7 @@ fn a_walk_searches_again_only_the_file_each_cut_stands_in() {
         };
         fs::write(dir.join(format!("f{file:04}.ts")), text).expect("file");
     }
-    for window in [None, Some(4_000), Some(9_000)] {
+    for window in [Some(2_500), Some(4_000), Some(9_000)] {
         for view in ["content", "matchOnly", "files", "filesWithout"] {
             let before = crate::local_search::executor::streamed::searched_on_this_thread();
             let (_, pages) = walk_search(root.path(), start(root.path(), view), window);

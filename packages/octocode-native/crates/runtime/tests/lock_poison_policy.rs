@@ -9,24 +9,40 @@ include!("../../runtime-base/src/test_support/production_source.rs");
 
 /// Production files allowed a non-recovering lock, each with its reason.
 const ALLOWED: &[&str] = &[
-    // `lsp_search/scope.rs` and its split children, allowed as one file before
-    // the split. The walk marks itself abandoned and quits: an explicit
-    // failure, not a skip.
-    "tool-lsp/src/lsp_search/scope.rs",
+    // The scope fingerprint walk marks itself abandoned and quits: an explicit
+    // failure, not a silent skip.
     "tool-lsp/src/lsp_search/scope/fingerprint.rs",
-    "tool-lsp/src/lsp_search/scope/text.rs",
 ];
 
 /// A guard taken from `lock()`, `read()` or `write()` whose `Err` (a
-/// poisoned lock) is dropped: `.ok()`, `.map(`, `let Ok(..) = .. else` or
+/// poisoned lock) is dropped: `.ok()`, `.map(`, `.map_or(`, `.map_or_else(`,
+/// `.unwrap_or(`, `.unwrap_or_default(`, `let Ok(..) = .. else` or
 /// `if let`/`while let Ok(..) = ..`.
 fn skip_pattern() -> regex::Regex {
     regex::Regex::new(concat!(
-        r"\.(lock|read|write)\(\)\s*\.(ok|map)\(",
+        r"\.(lock|read|write)\(\)\s*\.(ok|map|map_or|map_or_else|unwrap_or|unwrap_or_default)\s*\(",
         r"|let\s+Ok\([^)]*\)\s*=\s*[^;{]*\.(lock|read|write)\(\)\s*else",
         r"|(if|while)\s+let\s+Ok\([^)]*\)\s*=\s*[^;{]*\.(lock|read|write)\(\)\s*\{",
     ))
     .expect("static pattern")
+}
+
+fn workspace_crate_sources(crates: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let entries = std::fs::read_dir(crates).expect("crates directory");
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        if name == "test-support" || !path.join("Cargo.toml").is_file() {
+            continue;
+        }
+        let src = path.join("src");
+        if src.is_dir() {
+            dirs.push(src);
+        }
+    }
+    dirs.sort();
+    dirs
 }
 
 fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -57,6 +73,10 @@ fn the_skip_pattern_recognizes_every_skip_shape() {
         "let cached = cache.read().ok()?;",
         "if let Ok(mut map) = CACHE.write() {",
         "let Ok(map) = CACHE.read() else {",
+        "m.lock().map_or(0, |g| g.len())",
+        "m.read().map_or_else(|_| 0, |g| g.len())",
+        "m.write().unwrap_or(fallback)",
+        "m.lock().unwrap_or_default()",
     ] {
         assert!(pattern.is_match(bad), "{bad}");
     }
@@ -76,10 +96,8 @@ fn no_production_lock_is_skipped_when_poisoned() {
         .expect("the crates directory");
     let pattern = skip_pattern();
     let mut offenders = Vec::new();
-    let sources = ["engine", "github", "io", "cli"]
-        .map(|krate| crates.join(krate).join("src"))
-        .into_iter()
-        .chain(octocode_runtime_base::test_support::runtime_crate_sources());
+    let sources = workspace_crate_sources(crates);
+    assert!(!sources.is_empty(), "workspace crates discovered");
     for source in sources {
         let mut files = Vec::new();
         rust_sources(&source, &mut files);
@@ -107,4 +125,30 @@ fn no_production_lock_is_skipped_when_poisoned() {
         }
     }
     assert!(offenders.is_empty(), "skip-on-poison locks: {offenders:#?}");
+}
+
+#[test]
+fn every_allowlisted_lock_file_still_matches() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the crates directory");
+    let pattern = skip_pattern();
+    let mut stale = Vec::new();
+    for &relative in ALLOWED {
+        let file = crates.join(relative);
+        if !file.is_file() {
+            stale.push(format!("{relative} (missing file)"));
+            continue;
+        }
+        let production = code_only(&production_text(
+            &std::fs::read_to_string(&file).expect("allowlisted source"),
+        ));
+        if !pattern.is_match(&production) {
+            stale.push(format!("{relative} (no longer matches skip_pattern)"));
+        }
+    }
+    assert!(
+        stale.is_empty(),
+        "remove stale entries from ALLOWED: {stale:#?}"
+    );
 }

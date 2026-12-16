@@ -197,11 +197,25 @@ async fn compare_match_string_lists_patchless_files_as_unsearched() {
 }
 
 /// A comparison whose range spans more commits than one commit page,
-/// with 100 commits on its first page.
+/// with 100 commits on its first page; each commit read lists the
+/// comparison's first changed file.
 async fn mount_long_compare(server: &MockServer, files: Value) {
     let commits = (0..100)
         .map(|n| commit_raw(&format!("{n:040x}"), &format!("commit {n}")))
         .collect::<Vec<_>>();
+    let first = files[0].clone();
+    Mock::given(method("GET"))
+        .and(wiremock::matchers::path_regex(
+            r"^/api/v3/repos/o/r/commits/[0-9a-f]{40}$",
+        ))
+        .respond_with(move |request: &wiremock::Request| {
+            let sha = request.url.path().rsplit('/').next().unwrap_or_default();
+            let mut raw = commit_raw(sha, "commit");
+            raw["files"] = json!([first.clone()]);
+            ResponseTemplate::new(200).set_body_json(raw)
+        })
+        .mount(server)
+        .await;
     mount_json(
         server,
         format!("/api/v3/repos/o/r/compare/{BASE}...{HEAD}"),
@@ -214,11 +228,12 @@ async fn mount_long_compare(server: &MockServer, files: Value) {
 }
 
 /// `include` or `matchString` asks about files: the comparison answers with
-/// its file page, and the range's commits (not scoped by either filter)
-/// are not listed by default. Their section states the count, `unshown`
-/// with no page number, and `sectionPagination.commits.next.nextPage` lists them from the
-/// first page, losslessly. The commits section lists the first commit page,
-/// and its continuation names the second.
+/// its file page, and the range's commits are not listed by default. Their
+/// section states the count, `unshown` with no page number, and
+/// `next.commits` lists them from the first page: scoped by `include`
+/// (which keeps the commits touching a match), never by the literal. The
+/// commits section lists the first commit page, and its continuation names
+/// the second.
 #[tokio::test]
 async fn compare_file_filters_page_the_commits_apart() {
     let server = MockServer::builder().start().await;
@@ -263,6 +278,7 @@ async fn compare_file_filters_page_the_commits_apart() {
         );
         assert!(page.get("page").is_none(), "{filter}: {out}");
         assert!(page.get("matchString").is_none(), "{filter}: {out}");
+        assert_eq!(page.get("include"), filter.get("include"), "{out}");
         assert_eq!(
             (&page["baseRef"], &page["headRef"]),
             (&json!(BASE), &json!(HEAD))
@@ -271,6 +287,9 @@ async fn compare_file_filters_page_the_commits_apart() {
             !out["files"].to_string().contains("docs/b.md"),
             "{filter}: {out}"
         );
+        if filter.get("include").is_some() {
+            continue;
+        }
         // The page it names lists the first commits.
         let listed = read(&server, page.clone()).await;
         assert_eq!(listed["commits"].as_array().map(Vec::len), Some(100));
@@ -287,7 +306,7 @@ async fn compare_file_filters_page_the_commits_apart() {
         Some(100),
         "{plain}"
     );
-    assert_eq!(plain["next"]["commits"]["input"]["queries"][0]["page"], 2);
+    assert_eq!(plain["next"]["nextPage"]["input"]["queries"][0]["page"], 2);
 }
 
 /// A comparison read with no `sections` (and no file filter or literal) is
@@ -344,6 +363,57 @@ async fn compare_without_sections_is_the_summary_row() {
     );
 }
 
+/// `stats` names the comparison's facts (SHAs, `aheadBy`, `behindBy`,
+/// `changedFileCount`). Alone it is the summary row. Beside one list, the
+/// first page states the other list's count and opens it from its first
+/// item, as the summary does: a commits read gains the file count and
+/// `next.files`, a files read `next.commits` (`aheadBy` counts them).
+#[tokio::test]
+async fn compare_stats_state_the_summary_counts_beside_a_list() {
+    let server = MockServer::builder().start().await;
+    let files = json!([changed_file("src/a.rs"), changed_file("docs/b.md")]);
+    let changed = files.as_array().map_or(0, Vec::len);
+    mount_long_compare(&server, files).await;
+    let asked = json!({"operation":"compare","owner":"o","repo":"r","baseRef":BASE,"headRef":HEAD});
+    let with = |sections: Value| {
+        let mut row = asked.clone();
+        row["sections"] = sections;
+        row
+    };
+    let summary = read(&server, asked.clone()).await;
+    assert_eq!(
+        read_with_stats(&server, with(json!(["stats"]))).await,
+        summary
+    );
+    let commits = read(&server, with(json!(["commits"]))).await;
+    assert!(commits.get("changedFileCount").is_none(), "{commits}");
+    let stated = read_with_stats(&server, with(json!(["stats", "commits"]))).await;
+    assert_eq!(stated["changedFileCount"], changed, "{stated}");
+    assert_eq!(stated["commits"], commits["commits"], "{stated}");
+    assert_eq!(stated["aheadBy"], 337, "{stated}");
+    let open = &stated["next"]["files"]["input"]["queries"][0];
+    assert_eq!(open["sections"], json!(["files"]), "{stated}");
+    let listed = read(&server, open.clone()).await;
+    assert_eq!(
+        listed["files"].as_array().map(Vec::len),
+        Some(changed),
+        "{listed}"
+    );
+    let file_read = read_with_stats(&server, with(json!(["stats", "files"]))).await;
+    assert_eq!(file_read["changedFileCount"], changed, "{file_read}");
+    let open = &file_read["next"]["commits"]["input"]["queries"][0];
+    assert_eq!(open["sections"], json!(["commits"]), "{file_read}");
+    assert!(open.get("page").is_none(), "{file_read}");
+    // A later commit page states the list it continues, nothing else.
+    let later = read(
+        &server,
+        stated["next"]["nextPage"]["input"]["queries"][0].clone(),
+    )
+    .await;
+    assert!(later.get("changedFileCount").is_none(), "{later}");
+    assert!(later["next"].get("files").is_none(), "{later}");
+}
+
 /// At GitHub's file cap the summary's file count is a floor: the files
 /// section says so and the row claims no `changedFileCount`.
 #[tokio::test]
@@ -397,17 +467,28 @@ async fn compare_unpatched_file_read_survives_the_comparison_pages() {
         assert_eq!(
             *search,
             json!({"owner":"o","repo":"r","path":"crates/flags/defs.rs","ref":HEAD,
-                "matchString":["smart_case"]}),
-            "{sections:?}: {out}"
+                "matchString":["smart_case"],"regexEngine":"literal"}),
+            "{sections:?}: the engine the row named: {out}"
         );
         assert_eq!(
             octocode_tools_shared::test_support::read_view(
                 octocode_runtime_base::id::ToolId::GhGetFileContent,
                 search
             ),
-            octocode_contract_types::ReadView::Content
+            octocode_tools_shared::test_support::default_read_view()
         );
-        assert!(out["next"]["commits"].is_object(), "{sections:?}: {out}");
+        // Asked for, the commit list continues on the one walk; else it
+        // stays a branch.
+        let walk = if sections.is_some() {
+            "nextPage"
+        } else {
+            "commits"
+        };
+        assert_eq!(
+            out["next"][walk]["input"]["queries"][0]["sections"],
+            json!(["commits"]),
+            "{sections:?}: {out}"
+        );
     }
 }
 
@@ -571,4 +652,157 @@ async fn a_compare_listing_every_file_states_its_count() {
     )
     .await;
     assert_eq!(listed["changedFileCount"], 3, "{listed}");
+}
+
+/// A file filter that keeps part of the changed files says so, whichever
+/// filter it is: `changedFileCount` counts them all, the list shows fewer.
+#[tokio::test]
+async fn every_file_filter_that_keeps_part_of_the_files_says_how_many() {
+    let server = MockServer::builder().start().await;
+    let removed = json!({"filename":"src/gone.rs","status":"removed","additions":0,"deletions":4});
+    mount_long_compare(
+        &server,
+        json!([changed_file("src/a.rs"), removed, changed_file("docs/c.md")]),
+    )
+    .await;
+    for (filter, said) in [
+        (
+            json!({"fileStatus":["removed"]}),
+            "fileStatus kept 1 of 3 changed files.",
+        ),
+        (
+            json!({"include":["src/*.rs"]}),
+            "include kept 2 of 3 changed files.",
+        ),
+        (
+            json!({"include":["src/*.rs"],"fileStatus":["modified"]}),
+            "include and fileStatus kept 1 of 3 changed files.",
+        ),
+    ] {
+        let mut row = json!({"operation":"compare","owner":"o","repo":"r","baseRef":BASE,
+            "headRef":HEAD,"sections":["files"]});
+        for (key, value) in filter.as_object().expect("filter") {
+            row[key] = value.clone();
+        }
+        let out = read(&server, row).await;
+        assert!(
+            out["warnings"].to_string().contains(said),
+            "{filter}: {out}"
+        );
+    }
+}
+
+/// `include` on a comparison's commits keeps the ones that change a
+/// matching path (agents read a 61-commit list to find the one touching
+/// `lib/`). Each commit is decided by its own changed files, so the kept set
+/// is exactly what reading each commit with the same `include` shows; the
+/// row says how many it left out and its related call lists them all.
+#[tokio::test]
+async fn compare_include_keeps_only_the_commits_touching_a_match() {
+    let server = MockServer::builder().start().await;
+    let touched: [(&str, &[&str]); 5] = [
+        ("a1", &["lib/core.js"]),
+        ("b2", &["test/core.test.js"]),
+        ("c3", &["docs/guide.md", "lib/sub/util.js"]),
+        ("d4", &["README.md"]),
+        ("e5", &["library.js"]),
+    ];
+    let sha = |id: &str| format!("{id:0<40}");
+    let commits = touched
+        .iter()
+        .map(|(id, _)| commit_raw(&sha(id), &format!("change {id}")))
+        .collect::<Vec<_>>();
+    mount_json(
+        &server,
+        format!("/api/v3/repos/o/r/compare/{BASE}...{HEAD}"),
+        200,
+        json!({"ahead_by":5,"behind_by":0,"total_commits":5,
+            "base_commit":{"sha":BASE},"merge_base_commit":{"sha":MERGE_BASE},
+            "commits":commits,"files":[changed_file("lib/core.js")]}),
+    )
+    .await;
+    for (id, files) in touched {
+        let mut raw = commit_raw(&sha(id), &format!("change {id}"));
+        raw["parents"] = json!([{"sha": BASE}]);
+        raw["files"] = json!(
+            files
+                .iter()
+                .map(|name| changed_file(name))
+                .collect::<Vec<_>>()
+        );
+        mount_json(
+            &server,
+            format!("/api/v3/repos/o/r/commits/{}", sha(id)),
+            200,
+            raw,
+        )
+        .await;
+    }
+    let include = json!(["lib/**"]);
+    let out = read(
+        &server,
+        json!({"operation":"compare","owner":"o","repo":"r","baseRef":BASE,"headRef":HEAD,
+            "sections":["commits"],"include":include}),
+    )
+    .await;
+    let listed = |out: &Value| {
+        out["commits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row.as_str().or_else(|| row["commitSha"].as_str()))
+            .filter_map(|row| row.split_whitespace().next().map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    let kept = listed(&out);
+    // The set commit-by-commit reads give, with the same scope.
+    let mut by_commit = Vec::new();
+    for (id, _) in touched {
+        let one = read(
+            &server,
+            json!({"operation":"commit","owner":"o","repo":"r","ref":sha(id),
+                "sections":["files"],"include":include}),
+        )
+        .await;
+        if one["status"] != "empty" {
+            by_commit.push(sha(id));
+        }
+    }
+    assert_eq!(kept, by_commit, "{out}");
+    assert_eq!(kept, vec![sha("a1"), sha("c3")], "{out}");
+    assert!(
+        out["warnings"]
+            .to_string()
+            .contains("include kept 2 of 5 commits"),
+        "{out}"
+    );
+    // The left-out commits stay reachable: the same pinned read without
+    // `include` lists the whole page.
+    let all = &octocode_runtime_base::test_support::checks::related_call(
+        &out,
+        "ghGetHistoryItem",
+        |input| input["queries"][0].get("include").is_none(),
+    )["input"]["queries"][0];
+    assert_eq!(all["sections"], json!(["commits"]), "{all}");
+    let whole = read(&server, all.clone()).await;
+    assert_eq!(listed(&whole).len(), 5, "{whole}");
+    assert_history_page_contract(&out);
+    // The warning points at that call, so the served row keeps it: the
+    // shared guidance pass drops an advisory related call beside evidence.
+    let mut served = json!({"results": [{"index": 0, "data": out.clone()}]});
+    octocode_runtime_base::response::workflow_lead::retain_guidance(
+        ToolId::GhGetHistoryItem,
+        &mut served,
+        &json!({"queries": [{"operation":"compare","owner":"o","repo":"r","baseRef":BASE,
+            "headRef":HEAD,"sections":["commits"],"include":include}]}),
+    );
+    assert!(
+        octocode_runtime_base::test_support::checks::find_related_call(
+            &served["results"][0]["data"],
+            "ghGetHistoryItem",
+            |input| input["queries"][0].get("include").is_none()
+        )
+        .is_some(),
+        "{served}"
+    );
 }

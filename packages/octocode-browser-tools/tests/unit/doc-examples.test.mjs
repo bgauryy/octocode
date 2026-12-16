@@ -61,6 +61,22 @@ test('example extraction preserves locations, quotes and complete adjacent JSON 
   );
 });
 
+test('native examples keep cursor requests separate from fresh queries and page sizes', async () => {
+  const check = input =>
+    validateExample({
+      language: 'json',
+      tags: ['native=localSearch'],
+      body: JSON.stringify(input),
+    });
+  const page = { cursor: 'returned-cursor' };
+  const search = { queries: [{ rgCommand: 'rg error src' }] };
+  assert.equal((await check(page)).checked, 1);
+  assert.equal((await check(search)).checked, 1);
+  await assert.rejects(check({ ...page, ...search }));
+  await assert.rejects(check({ ...page, responseChars: 100 }));
+  await assert.rejects(check({}));
+});
+
 test('changes to real examples fail for stale fields and invalid plan operations', async () => {
   const examples = readExamples();
   const native = examples.find(row =>
@@ -70,7 +86,8 @@ test('changes to real examples fail for stale fields and invalid plan operations
   await assert.rejects(
     validateExample({
       ...native,
-      body: native.body.replaceAll('matchString', 'pattern'),
+      // The field localSearch took before its one command: refused.
+      body: native.body.replaceAll('rgCommand', 'matchString'),
     })
   );
   const run = examples.find(

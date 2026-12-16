@@ -62,7 +62,8 @@ fn builds_pages_and_freshness_are_workspace_scoped() {
             .is_dir(),
         "{built}"
     );
-    assert_eq!(built["root"], "app", "{built}");
+    // The scope is the request's own path: the receipt does not restate it.
+    assert!(built.get("root").is_none(), "{built}");
     // A build of unchanged sources answers with the current snapshot; a
     // refresh publishes a new one with the same graph content. Neither
     // receipt carries a reuse flag.
@@ -79,7 +80,7 @@ fn builds_pages_and_freshness_are_workspace_scoped() {
     );
     assert_ne!(built["graph"], rebuilt["graph"], "{rebuilt}");
     assert!(rebuilt.get("reused").is_none(), "{rebuilt}");
-    for key in ["root", "counts", "linkage", "scan"] {
+    for key in ["counts", "linkage", "scan"] {
         assert!(!built[key].is_null(), "{key} missing: {built}");
         assert_eq!(built[key], rebuilt[key], "{key} differs between builds");
     }
@@ -330,7 +331,7 @@ fn a_build_of_only_skipped_files_says_why_it_is_empty() {
 }
 
 /// A build names the files of its scope that no graph grammar parses, as
-/// astSearch names the ones no AST grammar does: every one of them when the
+/// structureSearch names the ones no AST grammar does: every one of them when the
 /// build holds no file, and beside parsed files the ones of no known type by
 /// name and the rest as a count per type. Script-bearing markup is read by
 /// the build, so it is not among them.

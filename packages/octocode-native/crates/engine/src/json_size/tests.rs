@@ -298,3 +298,34 @@ fn every_edge_scalar_at_every_alignment_sizes_as_rendered() {
         }
     }
 }
+
+#[test]
+fn serialized_chars_at_most_matches_char_count_and_aborts_early() {
+    for value in [
+        serde_json::json!({}),
+        serde_json::json!("quote \" tab \t control \u{1} é 中文 🦀"),
+        serde_json::json!({"items": [1, true, "🦀🦀", "\n\t"]}),
+    ] {
+        let exact = serde_json::to_string(&value).unwrap().chars().count();
+        assert_eq!(serialized_chars_at_most(&value, exact), Some(exact));
+        assert_eq!(serialized_chars_at_most(&value, exact + 1), Some(exact));
+        assert_eq!(serialized_chars_at_most(&value, exact - 1), None);
+    }
+
+    struct ExplodingTail;
+    impl serde::Serialize for ExplodingTail {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeSeq as _;
+            let mut seq = serializer.serialize_seq(None)?;
+            for _ in 0..8 {
+                seq.serialize_element("0123456789abcdef")?;
+            }
+            panic!("serialized_chars_at_most must stop once limit is exceeded");
+        }
+    }
+    assert_eq!(serialized_chars_at_most(&ExplodingTail, 32), None);
+
+    for n in [0, 1, 9, 10, 99, 100, 999, 1_000, usize::MAX] {
+        assert_eq!(decimal_digits(n), n.to_string().len(), "{n}");
+    }
+}

@@ -36,6 +36,8 @@ Load when choosing a specialized diagram. Author a `mermaid` fence; the shared v
 
 ## Author and verify
 
+- Use descriptive node IDs such as `snapshot` instead of keywords such as `graph`. In sequence messages use commas or an escaped semicolon to avoid starting another statement.
+
 - Get only the selected syntax from the [versioned source documentation](https://github.com/mermaid-js/mermaid/tree/mermaid%4012.1.0/packages/mermaid/src/docs/syntax); beta and experimental families can change. Do not load this entire upstream catalog into context.
 - Use meaningful labels, a nearby takeaway and source links; use `accTitle`/`accDescr` where the selected family supports them. Do not rely on color alone or add decorative animation.
 - Split large diagrams by question or abstraction. Expand/zoom helps inspection but does not rescue an unreadable overview. Test long labels and narrow screens.

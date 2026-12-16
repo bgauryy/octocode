@@ -8,11 +8,11 @@ Find every whole-word literal `beacon` occurrence in `FIXTURE/data/hits.txt`, re
 
 ## LS-02
 
-For `FIXTURE/data`, list files containing `beacon`, files without it, and matching-line counts sorted by count. Select ordinary `.txt` files, including empty files. Compare each view to the corresponding lean rg form; do not confuse a line count with individual matches.
+For `FIXTURE/data`, list files containing `beacon`, files without it, and matching-line counts per file. Select ordinary `.txt` files, including empty files. Compare each view to the corresponding lean rg form; do not confuse a line count with individual matches.
 
 ## LS-03
 
-Recover every selected hit and its context for whole-word `beacon` in `FIXTURE/data/hits.txt` using a small row limit and `responseChars:1200`. Reconstruct ordered source identities exactly once, including the Unicode text and final selected hit. Compare to the complete policy-matched rg answer. Also assign a valid source fixture with several declarations and indexed `enclosing` hits, then use tiny response windows. Verify every referenced declaration arrives on the same or an earlier part, and that all declaration and hit values reconstruct exactly once; matching final totals alone does not prove reference ordering.
+Recover every selected hit and its context for whole-word `beacon` in `FIXTURE/data/hits.txt` using a small `responseChars:1200` window. Reconstruct ordered source identities exactly once, including the Unicode text and final selected hit. Compare to the complete policy-matched rg answer. Also assign a valid source fixture with several declarations and indexed `enclosing` hits, then use tiny response windows. Verify every referenced declaration arrives on the same or an earlier part, and that all declaration and hit values reconstruct exactly once; matching final totals alone does not prove reference ordering.
 
 ## LS-04
 
@@ -20,7 +20,7 @@ Locate `beacon` in `FIXTURE/data/longline.txt`; get enough source around the hit
 
 ## LS-05
 
-Search `FIXTURE/data/hits.txt` for the absent literal `not_present_741`; assess whether the response states the scanned scope and gives a usable next step. Then submit the nearby invalid input `matchStrings` instead of `matchString` and assess whether the rejection identifies the actual field without running a search.
+Search `FIXTURE/data/hits.txt` for the absent literal `not_present_741`; assess whether the response states the scanned scope and gives a usable next step. Then submit the nearby invalid input row `matchString` instead of `rgCommand` and assess whether the rejection names `rgCommand` without running a search.
 
 ## LS-06
 
@@ -28,4 +28,4 @@ Repeat LS-01, then search a separate disposable copy after replacing one selecte
 
 ## LS-07
 
-In `FIXTURE/data/hits.txt`, select regex `beacon(?:less)?` with the schema-supported regex engine, first as content with one before/after context line and then as matchOnly with and without uniqueness. Compare ordered occurrences, deduplication policy and context union to corresponding rg commands. Then search `FIXTURE/data` with include `*.txt` and exclude `longline.txt`, keeping both arms on the same file set.
+In `FIXTURE/data/hits.txt`, select regex `beacon(?:less)?` (regex is the default; literal matching needs `-F`), first as content with one context line before and after and then as matched text only. Compare ordered occurrences and context union to corresponding rg commands. Then search `FIXTURE/data` with glob `*.txt` and exclude glob `longline.txt`, keeping both arms on the same file set.

@@ -241,7 +241,7 @@ export interface NotePayload {
   level?: FeedLevel;
 }
 
-/** An astSearch outline entry: a declaration with its members, or a `line\ttext` row. */
+/** A structureSearch symbols outline entry: a declaration with its members, or a `line:text` row. */
 export type AstItem = string | AstSymbol;
 export interface AstSymbol {
   line: number;

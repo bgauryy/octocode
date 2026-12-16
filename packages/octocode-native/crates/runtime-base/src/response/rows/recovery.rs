@@ -19,21 +19,21 @@ pub(crate) fn attach_diagnostics(
 
 /// The guide's URL as a literal, so texts that embed it `concat!` the one
 /// spelling instead of copying it.
+#[macro_export]
 macro_rules! github_token_guide {
     () => {
         "https://github.com/bgauryy/octocode/blob/main/docs/CONFIGURATION.md#github-token-for-mcp"
     };
 }
-pub(crate) use github_token_guide;
 
 /// The sign-in command as a literal, for the same reason: it runs with or
 /// without a global install, so every notice and hint gives this one form.
+#[macro_export]
 macro_rules! github_login_command {
     () => {
-        "npx -y octocode-mcp auth login"
+        "npx -y @octocodeai/octocode-mcp auth login"
     };
 }
-pub(crate) use github_login_command;
 
 /// The guide to giving Octocode a GitHub token: [`GITHUB_LOGIN_COMMAND`], or
 /// a token in the MCP server's `env`. Every notice and hint about a missing
@@ -65,7 +65,7 @@ pub const CANCELLED_HINT: &str = "Retry only if the result is still needed and w
 
 /// The recovery of a source too large to read or analyse whole: valid only
 /// where localSearch and localFetch ranges still serve it.
-pub const LARGE_SOURCE_HINT: &str = "Locate a bounded region with localSearch, then read it with localFetch: ranges for many lines, matchString with a rare literal for a few huge (minified) lines. Full-file structural analysis may remain unavailable.";
+pub const LARGE_SOURCE_HINT: &str = "Read a bounded range or search for a rare literal on very long lines. Full-file structural analysis may remain unavailable.";
 
 /// The recovery of a `fileAccessFailed` whose failing operation was a write
 /// under the home (a graph snapshot, a clone, a materialized tree): the
@@ -217,7 +217,7 @@ pub fn error_code_hint(
             "Check httpStatus and the message; this status is not a network failure."
         }
         ErrorCode::PathPolicyDenied => crate::policy::discovery::WITHHELD_HINT,
-        ErrorCode::InvalidGlob => "Correct the glob named in the error; globs select paths, while regexEngine selects text-pattern syntax. Do not change the intended scope.",
+        ErrorCode::InvalidGlob => "Correct the path glob named in the error. Keep the intended scope.",
         code => {
             if let Some(hint) = tool.error_hint(code, query) {
                 hint
@@ -237,7 +237,7 @@ fn shared_execution_hint(code: ErrorCode) -> Option<&'static str> {
 fn source_hint(code: ErrorCode) -> Option<&'static str> {
     Some(match code {
         ErrorCode::BinaryFileUnsupported => {
-            "Use a reader for this file format or inspect its metadata with structureSearch; text and AST tools cannot read binary content."
+            "Inspect file metadata or use a reader for this binary format."
         }
         ErrorCode::FileAccessFailed | ErrorCode::FileReadFailed => {
             "Verify the exact path, read permissions and text encoding; retry only after correcting the cause."
@@ -271,7 +271,7 @@ fn execution_hint(code: ErrorCode) -> Option<&'static str> {
             "Correct the missing configuration named in the error, then retry; report unavailable coverage until it is configured."
         }
         ErrorCode::CapabilityUnavailable | ErrorCode::LanguageUnsupported => {
-            "Use localFetch for exact text or document outlines and localSearch for text candidates; these do not verify semantic identity."
+            "Check the source or document outline. Text matches alone cannot verify semantic identity."
         }
         // One text for any resource, on every tool's `notFound` row that does
         // not state a recovery of its own. That a miss is no absence

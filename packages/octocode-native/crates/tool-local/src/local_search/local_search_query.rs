@@ -1,7 +1,7 @@
 use octocode_contract_types::{
-    CaseMode, DefaultExcludes, LocalSearchBy, LocalSearchQuery, LocalSearchQueryContent,
-    LocalSearchQueryFiles, LocalSearchQueryFilesView, LocalSearchQueryMatchOnly, LocalSearchSort,
-    RegexEngine, TextMatchTerms,
+    CaseMode, LocalSearchQuery, LocalSearchQueryContent, LocalSearchQueryFiles,
+    LocalSearchQueryFilesView, LocalSearchQueryMatchOnly, LocalSearchSort,
+    LocalSearchSortDescendingBy, RegexEngine, TextMatchTerms,
 };
 use octocode_engine::num::saturating_u32;
 use octocode_engine::types::{SearchContext, SearchSort};
@@ -17,7 +17,6 @@ pub(crate) enum View {
     CountMatches,
     MatchOnly,
 }
-pub(crate) use octocode_contract_types::LocalSearchQueryMatchOnlyUnique as Unique;
 pub(crate) use octocode_contract_types::LocalSearchQueryMultiline as Multiline;
 
 /// Binds `$field` from whichever view variant `$q` is.
@@ -40,7 +39,11 @@ pub(crate) fn case_mode(q: &LocalSearchQuery) -> CaseMode {
     common!(q, case_mode, *case_mode)
 }
 pub(crate) fn regex_mode(q: &LocalSearchQuery) -> RegexEngine {
-    common!(q, regex_engine, *regex_engine)
+    common!(
+        q,
+        regex_engine,
+        regex_engine.unwrap_or(RegexEngine::Literal)
+    )
 }
 pub(crate) fn patterns(q: &LocalSearchQuery) -> &TextMatchTerms {
     common!(q, match_string, match_string)
@@ -63,20 +66,11 @@ pub(crate) fn invert_match(q: &LocalSearchQuery) -> Option<bool> {
 pub(crate) fn whole_word(q: &LocalSearchQuery) -> Option<bool> {
     common!(q, whole_word, Some(*whole_word))
 }
-pub(crate) fn default_excludes(q: &LocalSearchQuery) -> &Option<DefaultExcludes> {
-    common!(q, default_excludes, default_excludes)
-}
-pub(crate) fn page(q: &LocalSearchQuery) -> u32 {
-    common!(q, page, saturating_u32(page.get()))
-}
-/// Rows per page (`limit`): hit rows in content and matchOnly views, files
-/// in the others; `None` cuts pages by the budget alone.
-pub(crate) fn limit(q: &LocalSearchQuery) -> Option<usize> {
-    common!(
-        q,
-        limit,
-        limit.map(|limit| octocode_engine::num::saturating_usize(limit.get()))
-    )
+/// Whether the walk skips the build, dependency and cache dirs other walks
+/// skip by default: unless the command searches ignored files too
+/// (`--no-ignore`), as ripgrep then also searches them.
+pub(crate) fn default_excludes(q: &LocalSearchQuery) -> bool {
+    include_ignored(q) != Some(true)
 }
 pub(crate) fn max_depth(q: &LocalSearchQuery) -> Option<u32> {
     common!(
@@ -85,8 +79,8 @@ pub(crate) fn max_depth(q: &LocalSearchQuery) -> Option<u32> {
         max_depth.map(|depth| saturating_u32(depth.get()).saturating_sub(1))
     )
 }
-/// Candidates, in walk order, the paused windows of a PCRE2 search searched
-/// (see [`super::window`]).
+/// Rows (files in list views) the pages before listed: where a ranked
+/// scan's page starts, and what a streamed walk's pages showed so far.
 pub(crate) fn scan_offset(q: &LocalSearchQuery) -> Option<u32> {
     common!(
         q,
@@ -95,7 +89,8 @@ pub(crate) fn scan_offset(q: &LocalSearchQuery) -> Option<u32> {
     )
 }
 /// Candidates, in walk order, before the first file a streamed page has not
-/// shown whole (see [`super::streamed`](super::executor::streamed)).
+/// shown whole (see [`super::streamed`](super::executor::streamed)), or
+/// that the paused windows of a PCRE2 search searched (see [`super::window`]).
 pub(crate) fn walk_offset(q: &LocalSearchQuery) -> Option<u32> {
     common!(
         q,
@@ -116,20 +111,6 @@ pub(crate) fn snapshot(q: &LocalSearchQuery) -> Option<&str> {
 }
 pub(crate) fn file_type(q: &LocalSearchQuery) -> Option<&str> {
     common!(q, file_type, file_type.as_deref().map(String::as_str))
-}
-pub(crate) fn file_has(q: &LocalSearchQuery) -> Vec<String> {
-    common!(
-        q,
-        file_has,
-        file_has.iter().map(ToString::to_string).collect()
-    )
-}
-pub(crate) fn file_lacks(q: &LocalSearchQuery) -> Vec<String> {
-    common!(
-        q,
-        file_lacks,
-        file_lacks.iter().map(ToString::to_string).collect()
-    )
 }
 pub(crate) fn context(q: &LocalSearchQuery) -> SearchContext {
     match q {
@@ -158,31 +139,25 @@ pub(crate) fn view(q: &LocalSearchQuery) -> View {
 /// The value a matchOnly row leaves out of its spans: the query's one
 /// `matchString` term, so a span equal to it states only where it is and a
 /// reader takes the text from the request. `None` for another view, several
-/// terms, or a term the output gate would not serve as written (a span
-/// showing it would be redacted, never the term).
+/// terms. The shared input gate already refused credential-bearing terms.
 pub(crate) fn derived_value(q: &LocalSearchQuery) -> Option<&str> {
     let [term] = patterns(q).0.as_slice() else {
         return None;
     };
-    (view(q) == View::MatchOnly
-        && octocode_runtime_base::security::ContentSecurity::new()
-            .sanitize_leaf(term.as_str())
-            .is_none())
-    .then_some(term.as_str())
+    (view(q) == View::MatchOnly).then_some(term.as_str())
+}
+/// Whether `q` asks for lean rows (`minify`): a whole hit line without its
+/// indentation, no row naming its declarations or key path.
+pub(crate) fn minify(q: &LocalSearchQuery) -> bool {
+    common!(q, minify, minify.unwrap_or(false))
+}
+/// Whether `q`'s rows name their enclosing declarations: content rows,
+/// unless `minify`.
+pub(crate) fn names_rows(q: &LocalSearchQuery) -> bool {
+    view(q) == View::Content && !minify(q)
 }
 pub(crate) fn multiline(q: &LocalSearchQuery) -> Multiline {
     common!(q, multiline, *multiline)
-}
-/// The `keyPath` scope: hits kept to the value at a key path of JSON and
-/// TOML documents ([`super::key_scope`]).
-pub(crate) fn key_path(q: &LocalSearchQuery) -> Option<&str> {
-    common!(q, key_path, key_path.as_deref().map(String::as_str))
-}
-pub(crate) fn unique(q: &LocalSearchQuery) -> Unique {
-    match q {
-        LocalSearchQuery::MatchOnly(LocalSearchQueryMatchOnly { unique, .. }) => *unique,
-        _ => Unique::Off,
-    }
 }
 /// The query's `sort`, shared by every view.
 fn sort_of(q: &LocalSearchQuery) -> &LocalSearchSort {
@@ -195,7 +170,7 @@ pub(crate) fn sort_time_key(q: &LocalSearchQuery) -> Option<&'static str> {
         SearchSort::Modified => Some("modifiedAt"),
         SearchSort::Accessed => Some("accessedAt"),
         SearchSort::Created => Some("createdAt"),
-        SearchSort::Path | SearchSort::Traversal | SearchSort::MatchCount => None,
+        SearchSort::Path | SearchSort::Traversal => None,
     }
 }
 pub(crate) fn sort(q: &LocalSearchQuery) -> SearchSort {
@@ -204,10 +179,9 @@ pub(crate) fn sort(q: &LocalSearchQuery) -> SearchSort {
         // The ascending form's one key is the path.
         LocalSearchSort::Ascending(_) => SearchSort::Path,
         LocalSearchSort::Descending(measure) => match measure.by {
-            LocalSearchBy::MatchCount => SearchSort::MatchCount,
-            LocalSearchBy::ModifiedAt => SearchSort::Modified,
-            LocalSearchBy::AccessedAt => SearchSort::Accessed,
-            LocalSearchBy::CreatedAt => SearchSort::Created,
+            LocalSearchSortDescendingBy::ModifiedAt => SearchSort::Modified,
+            LocalSearchSortDescendingBy::AccessedAt => SearchSort::Accessed,
+            LocalSearchSortDescendingBy::CreatedAt => SearchSort::Created,
         },
     }
 }
@@ -218,8 +192,7 @@ pub(crate) fn reverse(q: &LocalSearchQuery) -> Option<bool> {
         LocalSearchSort::Descending(measure) => measure.order,
         LocalSearchSort::AscOnly(_) => octocode_contract_types::SortOrder::Asc,
     };
-    let descending = order == octocode_contract_types::SortOrder::Desc;
-    Some(descending != (sort(q) == SearchSort::MatchCount))
+    Some(order == octocode_contract_types::SortOrder::Desc)
 }
 pub(crate) fn pattern(q: &LocalSearchQuery) -> &str {
     patterns(q).0.first().map_or("", |value| value.as_str())
@@ -249,7 +222,7 @@ pub(crate) fn case_sensitive(q: &LocalSearchQuery, term: &str) -> bool {
 /// The alternation of `entries`, each keeping the query's case rule for
 /// itself and escaped unless the query is a regex.
 fn alternation_of<'a>(q: &LocalSearchQuery, entries: impl Iterator<Item = &'a str>) -> String {
-    octocode_tools_shared::match_list::alternation(
+    crate::match_list::alternation(
         entries.map(|entry| (entry, case_sensitive(q, entry))),
         regex_mode(q) != RegexEngine::Literal,
     )

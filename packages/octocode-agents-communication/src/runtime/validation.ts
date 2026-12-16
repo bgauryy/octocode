@@ -80,9 +80,16 @@ export function checkSchema(schema: unknown): void {
   if (typeof schema.pattern === 'string') compilePattern(schema.pattern);
 }
 
+/** Canonical lowercase `8-4-4-4-12` UUID string once braces, hyphens and `urn:uuid:` are stripped, or null. */
+export function canonicalUuid(value: string): string | null {
+  const hex = value.replaceAll('urn:', '').replaceAll('uuid:', '').replace(/^[{}]+|[{}]+$/g, '').replaceAll('-', '').toLowerCase();
+  if (!/^[0-9a-f]{32}$/.test(hex)) return null;
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 /** UUID acceptance: 32 hex digits once braces, hyphens and a `urn:uuid:` prefix are removed. */
 export function isUuid(value: string): boolean {
-  return /^[0-9a-f]{32}$/i.test(value.replaceAll('urn:', '').replaceAll('uuid:', '').replace(/^[{}]+|[{}]+$/g, '').replaceAll('-', ''));
+  return canonicalUuid(value) !== null;
 }
 
 /** JSON equality in which a boolean never equals a number. */

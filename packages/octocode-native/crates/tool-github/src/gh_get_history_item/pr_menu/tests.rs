@@ -3,7 +3,7 @@ use super::*;
 use octocode_test_support::json_fixture;
 
 /// A file GitHub sent without a readable patch (tooLarge, omitted)
-/// is read at both sides, whole; a delivered patch, a binary file or a
+/// is read at both sides, whole. A complete patch, a binary file or a
 /// GraphQL node (no blob sha) never is.
 #[test]
 fn change_reads_prefer_unpatched_text_files() {
@@ -19,8 +19,11 @@ fn change_reads_prefer_unpatched_text_files() {
         }
         file
     };
+    // A complete large patch must account for every reported addition.
+    let added = 900;
+    let complete = format!("@@ -1 +1,{} @@\n x\n{}", added + 1, "+y\n".repeat(added));
     let files = [
-        file("src/big.rs", 900, Some("@@ -1,1 +1,2 @@\n x\n+y")),
+        file("src/big.rs", added as u64, Some(&complete)),
         file("assets/logo.png", 0, None),
         file("src/huge.rs", 70_000, None),
     ];
@@ -62,7 +65,7 @@ fn change_reads_prefer_unpatched_text_files() {
                 octocode_runtime_base::id::ToolId::GhGetFileContent,
                 row
             ),
-            octocode_contract_types::ReadView::Content
+            octocode_tools_shared::test_support::default_read_view()
         );
     }
     // Without an unpatched text file nothing is read: a delivered patch is
@@ -86,8 +89,12 @@ fn every_unpatched_file_is_read_at_each_side() {
     let count = per_call * 2 + 1;
     let files = (0..count)
         .map(|n| {
-            json!({"filename":format!("src/huge{n}.rs"),"status":"modified","additions":9000,
-            "deletions":0,"sha":"1111111111111111111111111111111111111111"})
+            let mut item = json!({"filename":format!("src/huge{n}.rs"),"status":"modified","additions":9000,
+            "deletions":0,"sha":"1111111111111111111111111111111111111111"});
+            if n % 2 == 1 {
+                item["patch"] = Value::Null;
+            }
+            item
         })
         .collect::<Vec<_>>();
     let reads = change_reads("o", "r", &files, &sides, |_| true);
@@ -104,4 +111,22 @@ fn every_unpatched_file_is_read_at_each_side() {
         }
     }
     assert_eq!(seen.len(), count * 2, "{reads:?}");
+}
+
+#[test]
+fn empty_string_patch_is_treated_as_missing_patch() {
+    let sides = ChangeSides {
+        new_ref: Some("head"),
+        old_ref: Some("base"),
+    };
+    let files = vec![json!({
+        "filename": "src/empty_patch.rs",
+        "status": "modified",
+        "additions": 500,
+        "deletions": 12,
+        "sha": "1111111111111111111111111111111111111111",
+        "patch": ""
+    })];
+    let reads = change_reads("o", "r", &files, &sides, |_| true);
+    assert_eq!(reads.len(), 2, "{reads:?}");
 }

@@ -1,4 +1,4 @@
-//! A `regex:"pcre2"` search ranks its whole scope whatever its time budget
+//! A `regexEngine:"pcre2"` search ranks its whole scope whatever its time budget
 //! does: a window the budget pauses lists no file and resumes where it
 //! paused, so the pages a paused search lists are the pages an unpaused one
 //! lists, in its order.
@@ -65,7 +65,7 @@ fn chain(
                     "a paused window lists no file: {body}"
                 );
                 let resume = &body["next"]["nextPage"]["input"]["queries"][0];
-                assert!(resume["scanOffset"].as_u64().is_some(), "{body}");
+                assert!(resume["walkOffset"].as_u64().is_some(), "{body}");
                 assert!(resume["snapshot"].is_string(), "{body}");
             } else {
                 assert!(body.get("partialReasons").is_none(), "{body}");
@@ -96,16 +96,7 @@ fn a_paused_pcre2_search_lists_the_same_pages_in_the_same_order_whatever_the_clo
         json_fixture(
             r#"{
                 "matchString": ["fo(?=o)"],
-                "regexEngine": "pcre2",
-                "limit": 4,
-                "sort": {"by": "matchCount", "order": "desc"}
-            }"#,
-        ),
-        json_fixture(
-            r#"{
-                "matchString": ["fo(?=o)"],
-                "regexEngine": "pcre2",
-                "limit": 4
+                "regexEngine": "pcre2"
             }"#,
         ),
         json_fixture(
@@ -113,7 +104,6 @@ fn a_paused_pcre2_search_lists_the_same_pages_in_the_same_order_whatever_the_clo
                 "matchString": ["fo(?=o)"],
                 "regexEngine": "pcre2",
                 "view": "countMatches",
-                "limit": 3,
                 "sort": {"by": "path", "order": "desc"}
             }"#,
         ),
@@ -150,7 +140,7 @@ fn the_window_that_ends_a_paused_search_has_the_unpaused_snapshot() {
     let (policy, security) = policy_for(root.path());
     let start = ls_query(
         json!({"path": root.path().to_string_lossy(), "matchString": ["fo(?=o)"],
-               "regexEngine": "pcre2", "limit": 4}),
+               "regexEngine": "pcre2"}),
         None,
     );
     let whole = search_in(&start, &policy, &security, None).expect("unpaused");
@@ -176,5 +166,37 @@ fn the_window_that_ends_a_paused_search_has_the_unpaused_snapshot() {
     assert_eq!(last.source_snapshot, whole.source_snapshot);
     assert_eq!(values(&last), values(&whole));
     let next = last.to_row().expect("row")["next"]["nextPage"]["input"]["queries"][0].clone();
-    assert!(next.get("scanOffset").is_none(), "{next}");
+    assert!(next.get("walkOffset").is_none(), "{next}");
+}
+
+/// A paused window names its engine by the command's flag.
+#[test]
+fn a_paused_window_names_its_engine_by_the_flag_of_the_command() {
+    let root = spread();
+    let (policy, security) = policy_for(root.path());
+    let query = ls_query(
+        json!({"path": root.path().to_string_lossy(), "matchString": ["fo(?=o)"],
+               "regexEngine": "pcre2"}),
+        None,
+    );
+    let body = {
+        let _window = test_budget(Some(1));
+        search_in(&query, &policy, &security, None)
+            .expect("window")
+            .to_row()
+            .expect("row")
+    };
+    assert_eq!(
+        body["partialReasons"],
+        json_fixture(r#"["scanBudget"]"#),
+        "{body}"
+    );
+    let paused = body["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .find(|warning| warning.contains("paused"))
+        .unwrap_or_else(|| panic!("a paused-window warning: {body}"));
+    assert_names_the_command_flag(paused);
 }

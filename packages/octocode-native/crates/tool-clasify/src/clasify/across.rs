@@ -4,8 +4,9 @@
 use super::{Row, recovery};
 use serde_json::{Map, Value};
 
-/// A noul answer in this range is unsure ("0.3-0.7 is unsure").
-const UNSURE: std::ops::RangeInclusive<f64> = 0.3..=0.7;
+/// A noul answer in this range is unsure: from a no up to a yes
+/// ([`super::combined::NO`], [`super::combined::YES`]).
+const UNSURE: std::ops::Range<f64> = super::combined::NO..super::combined::YES;
 
 /// The fewest judgments of one question whose unsure answers point at the
 /// question rather than at the sources.
@@ -64,7 +65,7 @@ impl Across {
             };
             // A yes that names its lines is located already
             // ([`super::locate`]); only one that does not needs sections.
-            if noul >= 0.5 && answer.get("lines").is_none() {
+            if noul >= super::combined::YES && answer.get("lines").is_none() {
                 yes.insert(key.clone(), question.clone());
             }
             match self

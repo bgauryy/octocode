@@ -8,7 +8,7 @@ fn a_source_page_requires_the_current_read_policy_even_for_stored_descriptors() 
     let allowed = Fixture::new();
     let other = Fixture::new();
     let graph = Graph {
-        manifest: json!({"workspace": allowed.0, "root": allowed.0}),
+        manifest: json!({"workspace": allowed.0, "root": allowed.0}).into(),
         ..Graph::default()
     };
     let evidence = json!({"sourceEvidence":{"snapshots":[{"path":"module.ts"}]}});
@@ -37,7 +37,7 @@ fn compact_identity_requires_the_span_copied_from_its_single_raw_utf8_source() {
             &NeverCancel,
         )
         .unwrap();
-    let descriptors = table.descriptors;
+    let descriptors = (*table.descriptors).clone();
     let digest = "a".repeat(64);
     assert!(is_identity(&origin, &descriptors, "a.py", &digest));
     assert!(!is_identity(&origin, &descriptors, "other.py", &digest));

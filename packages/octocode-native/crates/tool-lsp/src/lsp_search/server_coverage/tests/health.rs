@@ -1,7 +1,7 @@
 //! A server's report about one project marks only rows that touch it.
 use super::*;
-use octocode_engine::lsp::client::HealthLevel;
-use octocode_engine::lsp::client::ServerHealth;
+use octocode_lsp::client::HealthLevel;
+use octocode_lsp::client::ServerHealth;
 use octocode_test_support::json_fixture;
 
 fn query() -> LspSearchQuery {

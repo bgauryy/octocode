@@ -236,13 +236,14 @@ fn impact_and_drift_pages_reconstruct_their_rows_exactly_once() {
         let total = whole.value["pagination"]["total"].as_u64().unwrap_or(0);
         assert!(total >= 2, "{op}: {}", whole.value);
         assert_eq!(pages.len() as u64, total, "{op}: one row a page");
+        // Each page states once what its rows share: the rows as read.
         let walked = pages
             .iter()
-            .flat_map(|page| page.value["rows"].as_array().cloned().unwrap_or_default())
+            .flat_map(|page| crate::ast_graph::test_support::stated_rows(&page.value))
             .collect::<Vec<_>>();
         assert_eq!(
-            Value::Array(walked),
-            whole.value["rows"],
+            walked,
+            crate::ast_graph::test_support::stated_rows(&whole.value),
             "{op}: pages are the whole set, once, in order"
         );
     }

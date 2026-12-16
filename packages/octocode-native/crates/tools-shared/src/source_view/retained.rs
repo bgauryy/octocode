@@ -51,7 +51,7 @@ static STORE: PageMemo<Arc<Kept>> = PageMemo::new();
 
 /// Whole scanned sources, weighed against the same budget; a source over all
 /// of it is not kept (the next read scans again).
-static SCANNED: PageMemo<Arc<Source<'static>>> = PageMemo::new();
+static SCANNED: PageMemo<Arc<Source<'static>>> = PageMemo::reusable();
 
 /// The store key of a value: the source digest and the policy that shaped
 /// it, so two reads of the same bytes (another view, another path) each
@@ -85,12 +85,15 @@ fn policy<S: ContentScan>(
 pub(super) struct ScannedSource {
     sha256: String,
     policy: String,
+    retains: bool,
 }
 
 impl ScannedSource {
-    /// The key of a range or match read of whole `sha256` bytes; `None` for
-    /// any other read (a whole read's walk keeps its view in [`Retention`], and a streamed window
-    /// is not a source).
+    /// The key of a whole-source read of `sha256` bytes (`None` for a streamed
+    /// byte-origin window or `symbols`, whose outline always scans fresh).
+    /// `compact`, `ranges`, and `matchString` reads retain their scanned source
+    /// for follow-up reads; plain `content` reads probe an already-retained
+    /// scan without copying an unretained whole file.
     pub(super) fn of<S: ContentScan>(
         q: &LocalFetchQuery,
         sha256: &str,
@@ -99,13 +102,17 @@ impl ScannedSource {
         security: &S,
     ) -> Option<Self> {
         if facts.byte_origin.is_some()
-            || !(local_fetch_query::has_matches(q) || local_fetch_query::has_ranges(q))
+            || local_fetch_query::view(q) == octocode_contract_types::ReadView::Symbols
         {
             return None;
         }
+        let retains = local_fetch_query::has_matches(q)
+            || local_fetch_query::has_ranges(q)
+            || local_fetch_query::view(q) == octocode_contract_types::ReadView::Compact;
         Some(Self {
             sha256: sha256.to_owned(),
             policy: policy(None, paths, facts, security)?,
+            retains,
         })
     }
 
@@ -120,6 +127,9 @@ impl ScannedSource {
 
     /// Keep `source`, as the scan left it, for the next read of these bytes.
     pub(super) fn keep(self, source: &Source<'_>) {
+        if !self.retains {
+            return;
+        }
         let weight = source_weight(source);
         let kept = owned(source.shared());
         SCANNED.put(

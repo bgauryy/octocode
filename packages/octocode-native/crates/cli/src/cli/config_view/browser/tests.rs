@@ -173,3 +173,44 @@ fn a_remote_or_display_less_session_prints_instead_of_opening() {
         cfg!(any(target_os = "macos", target_os = "windows"))
     );
 }
+
+#[test]
+fn fallback_launch_page_hides_bootstrap_fragment_from_argv_and_uses_private_modes() {
+    let secret_url = "http://127.0.0.1:4321/#bootstrap-secret-token";
+    let page = FallbackLaunchPage::create(secret_url).expect("fallback launch page");
+    assert!(
+        page.target().starts_with("file://"),
+        "expected file:// URL: {}",
+        page.target()
+    );
+    assert!(
+        !page.target().contains("bootstrap-secret-token"),
+        "argv target must not contain bootstrap fragment: {}",
+        page.target()
+    );
+    let path = url::Url::parse(page.target())
+        .expect("file url")
+        .to_file_path()
+        .expect("path");
+    let html = std::fs::read_to_string(&path).expect("html");
+    assert!(html.contains(secret_url), "{html}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let file_mode = std::fs::metadata(&path)
+            .expect("file meta")
+            .permissions()
+            .mode();
+        assert_eq!(file_mode & 0o777, 0o600);
+        let dir_mode = std::fs::metadata(path.parent().expect("dir"))
+            .expect("dir meta")
+            .permissions()
+            .mode();
+        assert_eq!(dir_mode & 0o777, 0o700);
+    }
+    drop(page);
+    assert!(
+        !path.exists(),
+        "dropping FallbackLaunchPage cleans up the temp dir"
+    );
+}

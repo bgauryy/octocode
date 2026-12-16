@@ -120,9 +120,9 @@ fn the_server_key_covers_the_build_the_workspace_and_the_process_environment() {
     );
 }
 
-/// A process's sandbox is part of its process identity, so of its server's
-/// key: a sandboxed client and an unsandboxed one never share a server, and
-/// one sandbox keeps one server.
+/// Identifiable sandboxes are part of process identity, so of the server key;
+/// unidentifiable sandboxes (Seatbelt, `NoNewPrivs`) bypass warm servers in
+/// `client.rs` and emit no server-splitting key of their own.
 #[test]
 fn the_sandbox_keys_the_server() {
     let env: BTreeMap<String, String> = [("HOME".to_owned(), "/home/a".to_owned())].into();
@@ -133,14 +133,32 @@ fn the_sandbox_keys_the_server() {
             &process_identity_in(&env, sandbox),
         )
     };
-    assert_eq!(key("seatbelt=1"), key("seatbelt=1"));
-    assert_ne!(key("seatbelt=1"), key("seatbelt=0"));
+    assert_eq!(key("seatbelt=0"), key("seatbelt=0"));
+    assert_ne!(key("seatbelt=0"), key(""));
     assert_ne!(key("mounts=mnt:[1]"), key("mounts=mnt:[2]"));
     assert_eq!(
         process_identity(&env),
         process_identity_in(&env, super::super::sandbox::current()),
         "a process keys by its own sandbox"
     );
+}
+
+#[test]
+fn seatbelt_sandbox_bypasses_warm_server_and_emits_no_dead_key() {
+    use super::super::sandbox::from_seatbelt;
+
+    let unsandboxed = from_seatbelt(0);
+    assert!(unsandboxed.identifiable, "{unsandboxed:?}");
+    assert_eq!(unsandboxed.key, "seatbelt=0");
+
+    for code in [1, -1] {
+        let confined = from_seatbelt(code);
+        assert!(!confined.identifiable, "code={code}: {confined:?}");
+        assert_eq!(
+            confined.key, "",
+            "unidentifiable Seatbelt confinement (code={code}) must not format a dead key"
+        );
+    }
 }
 
 /// Linux confinement from `/proc`: a plain host and a container's default
@@ -303,6 +321,12 @@ fn different_versions_do_not_share_a_server() {
         file_identity(&meta, "20.2.0"),
         file_identity(&meta, "20.2.0")
     );
+    let built = file_identity(&meta, "20.2.0").expect("file identity");
+    assert!(built.contains(env!("OCTOCODE_BUILD_IDENTITY")), "{built}");
+    assert!(
+        built.contains(octocode_contract_types::TOOL_TYPES_CONTRACT_FINGERPRINT),
+        "{built}"
+    );
 }
 
 /// A symlink to the binary, and a spelling of its path through `..`, key
@@ -341,4 +365,84 @@ fn a_hard_link_is_one_build_and_a_copy_is_another() {
     let identity = build_identity(&real).expect("real");
     assert_eq!(build_identity(&linked), Some(identity.clone()));
     assert_ne!(build_identity(&copied), Some(identity));
+}
+
+/// Memory storage or `storage.cache = false` runs the call in process: no
+/// warm server is started or reused. `ghCloneRepo` keeps following
+/// `storage.mode` alone.
+#[test]
+fn only_persistent_cached_calls_use_a_warm_server() {
+    use octocode_runtime_base::config::is_persistent_storage_enabled;
+    let home = tempfile::tempdir().expect("home");
+    let cwd = tempfile::tempdir().expect("cwd");
+    for (env, warm, persistent) in [
+        (&[][..], true, true),
+        (&[("OCTOCODE_CACHE", "false")][..], false, true),
+        (&[("OCTOCODE_STORAGE_MODE", "memory")][..], false, false),
+    ] {
+        let (config, _) = identity(home.path(), cwd.path(), env);
+        assert_eq!(serves_warm(&config.resolved), warm, "{env:?}");
+        assert_eq!(
+            is_persistent_storage_enabled(&config.resolved),
+            persistent,
+            "{env:?}"
+        );
+    }
+}
+
+/// The route `surface` resolves in `cwd` with `home` as its Octocode home:
+/// what the CLI resolves for its call, or an MCP session at its start.
+fn route_for(surface: Surface, home: &Path, cwd: &Path) -> Remote {
+    use octocode_runtime_base::config::{acquire_config_input, resolve_config};
+    let env = served_env(BTreeMap::from([(
+        "OCTOCODE_HOME".to_owned(),
+        home.to_string_lossy().into_owned(),
+    )]));
+    let input = acquire_config_input(
+        env.clone(),
+        cwd.to_path_buf(),
+        home.to_path_buf(),
+        surface.runtime(),
+    );
+    let config = resolve_config(&input);
+    Remote::from_target(Target {
+        socket: home.join("started.sock"),
+        cwd: cwd.to_path_buf(),
+        workspace: workspace_of(cwd),
+        os_home: home.to_path_buf(),
+        surface,
+        startup_exe: "exe|1|2".to_owned(),
+        identity: call_identity(&config),
+        process: process_identity(&env),
+        env,
+        config,
+    })
+    .expect("a route")
+}
+
+/// A configuration file that changes mid-session reroutes the CLI's next
+/// call, which reads the files as they are, and leaves an MCP session on
+/// the route it started with: its runtime keeps the configuration it read
+/// at start, so a warm call answers under that one too.
+#[test]
+fn a_changed_configuration_reroutes_the_cli_and_not_an_mcp_session() {
+    let home = tempfile::tempdir().expect("home");
+    let repo = tempfile::tempdir().expect("repo");
+    std::fs::create_dir_all(repo.path().join(".git")).expect("git");
+    let cwd = repo.path().join("a");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    let cli = route_for(Surface::Cli, home.path(), &cwd);
+    let mcp = route_for(Surface::Mcp, home.path(), &cwd);
+    let cli_start = cli.current_route().expect("a CLI route");
+    let mcp_start = mcp.current_route().expect("an MCP route");
+    assert_eq!(cli.current_route().as_ref(), Some(&cli_start), "unchanged");
+
+    std::fs::write(home.path().join(".env"), "OCTOCODE_REDACT_EMAILS=true\n").expect("home .env");
+    let (_, cli_now) = cli.current_route().expect("a CLI route");
+    assert_ne!(cli_now, cli_start.1, "the CLI resolves the changed files");
+    assert_eq!(
+        mcp.current_route(),
+        Some(mcp_start),
+        "the MCP session keeps its start route"
+    );
 }

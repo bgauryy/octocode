@@ -38,7 +38,10 @@ async fn pinned_ghgetfilecontent_reads_its_body_once_without_public_telemetry() 
     assert_no_cache_telemetry(&second);
     assert_eq!(row_data(&first), row_data(&second));
     server.verify().await;
-    assert_eq!(row_data(&second)["content"], "1\thello cache\n");
+    assert_eq!(
+        row_data(&second)["content"],
+        octocode_runtime_base::response::numbered::fixture_rows("1\thello cache\n")
+    );
     // The body is fetched once for both calls. Other requests (the link
     // check's commit-pinned tree) may ride along and are not this test's fact.
     let requests = server.received_requests().await.unwrap_or_default();

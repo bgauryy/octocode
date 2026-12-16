@@ -1,8 +1,10 @@
 //! The rows of one source-read call fill the page like water
 //! ([`super::fill_page`]): a row that finishes under its share leaves the
 //! rest to the rows still reading, each round finishes a row or ends the
-//! fill, and a judged row is never read again.
-use super::fill_page;
+//! fill, and a judged row is never read again. Rows their requests bound
+//! read on into the bounded page ([`super::fill_bounded`]) only when every
+//! one finishes there.
+use super::{fill_bounded, fill_page};
 use octocode_runtime_base::execution::ExecutionError;
 use octocode_runtime_base::response::outcome::DomainResult;
 use octocode_runtime_base::response::read_share::{self, published_chars};
@@ -172,4 +174,51 @@ fn a_failed_read_again_fails_the_fill() {
         Err(ExecutionError::WorkerFailed)
     });
     assert!(matches!(failed, Err(ExecutionError::WorkerFailed)));
+}
+
+/// The rows as `rows` holds them, to compare fills.
+fn data(rows: &[DomainResult]) -> Vec<Value> {
+    rows.iter().map(|row| row.data.clone()).collect()
+}
+
+/// Rows that read on past one page and finish within the bounded page are
+/// read again into it and kept, whole, within its room.
+#[test]
+fn a_bounded_fill_keeps_its_rows_when_every_one_finishes() {
+    let room = 10_000;
+    let source = Source::new(&[14_000, 600]);
+    let mut rows = source.fill(room).expect("fill");
+    assert!(read_share::reads_on(&rows[0].data));
+    let queries = source.queries();
+    let kept = fill_bounded(&mut rows, &queries, (2 * room, room / 2), &|open, share| {
+        Ok(source.read(open, share))
+    })
+    .expect("fill");
+    assert!(kept);
+    assert!(rows.iter().all(|row| !read_share::reads_on(&row.data)));
+    assert!(chars(&rows) <= 2 * room);
+}
+
+/// A row still reading in the bounded page would split across pages: every
+/// row stands as filled for one page, even one that finished in the
+/// bounded page.
+#[test]
+fn a_bounded_fill_that_leaves_a_row_reading_keeps_the_one_page_rows() {
+    let room = 10_000;
+    let source = Source::new(&[30_000, 9_000, 600]);
+    let mut rows = source.fill(room).expect("fill");
+    assert!(read_share::reads_on(&rows[1].data));
+    let one_page = data(&rows);
+    let queries = source.queries();
+    let kept = fill_bounded(&mut rows, &queries, (2 * room, room / 3), &|open, share| {
+        Ok(source.read(open, share))
+    })
+    .expect("fill");
+    assert!(!kept);
+    assert!(
+        source.reads_of(1).len() > 2,
+        "the second row finished in the bounded page: {:?}",
+        source.reads_of(1)
+    );
+    assert_eq!(data(&rows), one_page);
 }

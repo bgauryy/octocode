@@ -30,7 +30,7 @@ fn qualified_notes(out: &serde_json::Value) -> Vec<serde_json::Value> {
 
 /// The one broadenSearch lead's row, if the result offers it.
 fn broaden_row(out: &serde_json::Value) -> Option<serde_json::Value> {
-    checks::find_related_call(out, "astSearch", |input| {
+    checks::find_related_call(out, "structureSearch", |input| {
         input["queries"][0]["rule"].get("any").is_some()
     })
     .map(|call| call["input"]["queries"][0].clone())
@@ -90,7 +90,7 @@ fn a_qualified_path_counts_its_longer_spellings_once() {
         ),
         "{lead}"
     );
-    octocode_runtime_base::contracts::validate_query("astSearch", lead.clone())
+    octocode_runtime_base::contracts::validate_query("structureSearch", lead.clone())
         .expect("a valid lead row");
     let listed = run(&root.0, lead).expect("lead runs");
     assert_eq!(listed["matchCount"], 4, "{listed}");
@@ -171,7 +171,7 @@ fn an_empty_file_scope_names_the_longer_spelling() {
         "{out}"
     );
     assert!(broaden_row(&out).is_some(), "{out}");
-    checks::related_call(&out, "astSearch", |input| {
+    checks::related_call(&out, "structureSearch", |input| {
         input["queries"][0]["operation"] == "syntaxTree"
     });
     assert!(
@@ -322,7 +322,7 @@ fn a_bare_callee_counts_the_calls_that_qualify_it() {
         ),
         "{lead}"
     );
-    octocode_runtime_base::contracts::validate_query("astSearch", lead.clone())
+    octocode_runtime_base::contracts::validate_query("structureSearch", lead.clone())
         .expect("a valid lead row");
     let listed = run(&root.0, lead).expect("lead runs");
     assert_eq!(listed["matchCount"], 5, "{listed}");
@@ -396,7 +396,7 @@ fn a_mixed_directory_counts_each_grammars_spelling() {
             .is_some_and(|m| m.contains("2 more match(es) in 2 file(s)")),
         "{out}"
     );
-    let call = checks::find_related_call(&out, "astSearch", |input| {
+    let call = checks::find_related_call(&out, "structureSearch", |input| {
         input["queries"][0]["rule"].get("any").is_some()
     })
     .unwrap_or_else(|| panic!("broadenSearch: {out}"));
@@ -404,7 +404,7 @@ fn a_mixed_directory_counts_each_grammars_spelling() {
     assert_eq!(rows.len(), 2, "{call}");
     let mut listed = 0;
     for row in rows {
-        octocode_runtime_base::contracts::validate_query("astSearch", row.clone())
+        octocode_runtime_base::contracts::validate_query("structureSearch", row.clone())
             .expect("a valid lead row");
         listed += run(&root.0, row.clone()).expect("lead runs")["matchCount"]
             .as_u64()

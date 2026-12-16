@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::TmpDir;
+use octocode_test_support::TmpDir;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
@@ -15,6 +15,7 @@ mod no_stat;
 mod options;
 mod permissions;
 mod resume;
+mod shared_rules;
 mod walk_order;
 
 fn query_file_system_inner(

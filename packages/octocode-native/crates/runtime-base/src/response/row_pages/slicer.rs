@@ -1,6 +1,6 @@
 use super::arena::{Evidence, FragmentKind, Window, mark_continued_element};
 use super::evidence::DependencyError;
-use super::{Fragment, FragmentArena, Planned, continues_chars, mark_continuations};
+use super::{Fragment, FragmentArena, Planned, continues_chars};
 use serde_json::Value;
 use std::ops::Range;
 
@@ -156,11 +156,13 @@ impl Slicer<'_> {
                 &self.open_evidence,
                 self.window.cancelled,
             )?;
+            // The join puts the pending items before the item in the trial's
+            // first fragment: only one that starts the item takes them.
             if trial[0].1 + pending + extra <= limit
-                && arena.holds_array(&trial[0].0.kind, &self.pointer)
+                && arena.holds_items(&trial[0].0.kind, &self.pointer)
             {
                 out.extend(trial);
-                mark_continuations(&self.pointer, at, index, out);
+                arena.mark_continuations(&self.pointer, at, index, out);
                 self.join_before(arena, at, start..index, pending + extra, out)?;
                 self.mark_enclosing(at, out);
             } else {
@@ -174,7 +176,7 @@ impl Slicer<'_> {
                         .with_continuation(continues_chars(&self.pointer, index)),
                     out,
                 )?;
-                mark_continuations(&self.pointer, at, index, out);
+                arena.mark_continuations(&self.pointer, at, index, out);
                 self.mark_enclosing(at, out);
             }
         } else {
@@ -189,18 +191,28 @@ impl Slicer<'_> {
             // outgrows its page is worth the extra part when both the
             // excess and what the item's first part sheds are more than the
             // fixed parts that part repeats (its context and envelope).
+            // Beside the whole first context the item may not start on its
+            // first part at all (the context's own sections split off
+            // first): the context then goes alone too, and the item starts
+            // the next part.
             let [first, later] = &arena.splits[self.split].contexts;
             let repeated = later.chars.saturating_add(self.window.envelope);
             let own_page = self
                 .limit(arena, at, index)
                 .max(self.limit(arena, at + 1, index));
-            let cut_inside = parts[0].0.kind.opens_text();
+            // A cut of the item's own strings opens beside the first
+            // context; one that reaches the context's strings sends the
+            // context alone.
+            let cut_inside = parts[0].0.kind.opens_text()
+                && arena.windows_outside(&parts[0].0.kind, &format!("{}/0", self.pointer));
+            let elsewhere = !arena.holds_items(&parts[0].0.kind, &self.pointer);
             if at == self.first
-                && (cut_inside || parts[0].1 > own_page.saturating_add(repeated))
-                && first.chars < self.limit(arena, at, index)
+                && (elsewhere
+                    || ((cut_inside || parts[0].1 > own_page.saturating_add(repeated))
+                        && first.chars < self.limit(arena, at, index)))
             {
                 let later = self.plan_single(arena, index, at + 1)?;
-                if cut_inside || later[0].1.saturating_add(repeated) < parts[0].1 {
+                if elsewhere || cut_inside || later[0].1.saturating_add(repeated) < parts[0].1 {
                     let context = &arena.splits[self.split].contexts[0];
                     out.push((
                         Fragment {
@@ -219,7 +231,7 @@ impl Slicer<'_> {
             }
             let at = out.len();
             out.extend(parts);
-            mark_continuations(&self.pointer, at, index, out);
+            arena.mark_continuations(&self.pointer, at, index, out);
             self.mark_enclosing(at, out);
         }
         let last = out.len() - 1;
@@ -263,13 +275,14 @@ impl Slicer<'_> {
         Ok(parts)
     }
 
-    /// A later part of this split (fragment `at`) continues the element the
-    /// split lies in, as [`Self::flush`] marks a chunk.
+    /// Later parts of this split (from fragment `at` after `self.first`)
+    /// continue the element the split lies in, unless a part already carries a
+    /// narrower continuation inside it.
     fn mark_enclosing(&self, at: usize, out: &mut [Planned]) {
-        if at > self.first
-            && let Some((array, index)) = &self.enclosing
-        {
-            mark_continued_element(array, *index, at, out);
+        if let Some((array, index)) = &self.enclosing {
+            for slot in at.max(self.first + 1)..out.len() {
+                mark_continued_element(array, *index, slot, out);
+            }
         }
     }
 

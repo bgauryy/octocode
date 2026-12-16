@@ -1,5 +1,5 @@
 {
-  "purpose": "Reviewed implementation responsibilities and behavioral test entry points. This index is not execution coverage; run the cited suites. Private cursor state (x-cursor) is excluded. Recursive rule fields are recorded once. A path with no entry inherits its nearest declared ancestor's effects (ranges[].startLine -> ranges[] -> ranges); a top-level path with none falls back to common, whose empty array means the field has no behavioral effect. tests/field_effect_coverage.rs gates both directions.",
+  "purpose": "Reviewed implementation responsibilities and behavioral test entry points. This index is not execution coverage; run the cited suites. Private cursor state (x-cursor) is excluded. Recursive rule fields are recorded once. A path with no entry inherits its nearest declared ancestor's effects (ranges[].startLine -> ranges[] -> ranges); a top-level path with none falls back to common, whose empty array means the field has no behavioral effect. tests/field_effect_coverage.rs gates both directions. Native reads it too (contracts/field_effects.rs): a field whose effects are all view, ordering or execution cannot change which rows come back, so a call that cannot use it runs without it and says so; any other field refuses the call, unless the answer is the same without it (normalize/ignored.rs).",
   "effects": [
     "source",
     "filter",
@@ -18,7 +18,10 @@
       "runtime/tests/runtime_page_replay/windows.rs",
       "runtime/tests/runtime_response_cursor.rs",
       "runtime/tests/runtime_one_walk/channels.rs",
-      "runtime-base/src/response/pager/tests/one_page.rs"
+      "runtime-base/src/response/pager/tests/one_page.rs",
+      "runtime-base/src/contracts/normalize/tests/readings.rs",
+      "tool-clasify/src/clasify/rows/tests.rs",
+      "runtime-base/src/security/input/call_brief_tests.rs"
     ],
     "fields": {
       "queries": [
@@ -28,8 +31,12 @@
         "view"
       ],
       "cursor": [
-        "view"
-      ]
+        "selection"
+      ],
+      "mainGoal": [
+        "selection"
+      ],
+      "reasoning": []
     }
   },
   "common": {
@@ -39,11 +46,11 @@
     "clasify": {
       "evidence": [
         "tool-clasify/src/clasify/tests.rs",
-        "tools-shared/src/judgment/batch/tests.rs",
-        "tools-shared/src/judgment/tests.rs",
-        "runtime-base/src/providers/classification/transport/tests/retries.rs",
-        "runtime-base/src/providers/classification/transport/tests/failures.rs",
-        "runtime-base/src/providers/classification/transport/endpoint_policy_tests.rs",
+        "tool-clasify/src/judgment/batch/tests.rs",
+        "tool-clasify/src/judgment/tests.rs",
+        "providers/src/classification/transport/tests/retries.rs",
+        "providers/src/classification/transport/tests/failures.rs",
+        "providers/src/classification/transport/endpoint_policy_tests.rs",
         "runtime/tests/runtime_clasify/gating.rs",
         "runtime/tests/runtime_clasify/judgments.rs",
         "runtime/tests/runtime_clasify/sources.rs",
@@ -52,13 +59,13 @@
         "runtime/tests/runtime_clasify/views.rs",
         "tool-clasify/src/clasify/view.rs",
         "tool-clasify/src/clasify/units.rs",
-        "tools-shared/src/source_capture/assets.rs",
+        "tool-clasify/src/source_capture/assets.rs",
         "runtime/tests/runtime_clasify_media/local_images.rs",
         "runtime/tests/runtime_clasify_media/github_and_models.rs",
         "runtime/tests/runtime_clasify_media/bounds.rs",
         "tool-clasify/src/clasify/sections/tests.rs",
-        "tools-shared/src/source_sections/tests.rs",
-        "tools-shared/src/source_capture/tests.rs",
+        "tool-clasify/src/source_sections/tests.rs",
+        "tool-clasify/src/source_capture/tests.rs",
         "runtime/src/tools/source_capture/page/tests.rs"
       ],
       "fields": {
@@ -75,9 +82,6 @@
           "selection"
         ],
         "longContext": [
-          "selection"
-        ],
-        "mainGoal": [
           "selection"
         ],
         "maxRequests": [
@@ -151,21 +155,31 @@
     "ghSearchCode": {
       "evidence": [
         "tool-github/src/gh_search_code/query.rs",
+        "tool-github/src/gh_search_code/filters.rs",
         "runtime/tests/runtime_github/refs.rs",
-        "tools-shared/src/selection/judge/provider_tests.rs"
+        "tool-clasify/src/selection/judge/provider_tests.rs"
       ],
       "fields": {
+        "exclude": [
+          "filter"
+        ],
         "extensions": [
           "filter"
         ],
         "fields": [
           "view"
         ],
+        "include": [
+          "filter"
+        ],
         "keywords": [
           "filter"
         ],
         "matchIn": [
           "filter"
+        ],
+        "matchString": [
+          "matcher"
         ],
         "nameContains": [
           "filter"
@@ -187,6 +201,9 @@
         ],
         "limit": [
           "view"
+        ],
+        "testCode": [
+          "filter"
         ]
       }
     },
@@ -195,13 +212,21 @@
         "tool-github/src/gh_structure/refs.rs",
         "tool-github/src/gh_structure/tests.rs",
         "tool-github/src/gh_structure/materialize/tests.rs",
+        "tool-github/src/gh_structure/tests/provider_tests/filters.rs",
         "runtime/tests/runtime_github/materialize.rs",
         "runtime/tests/runtime_gh_structure/listing.rs",
         "runtime/tests/runtime_gh_structure/materialize.rs",
-        "runtime/tests/runtime_gh_structure/refs.rs"
+        "runtime/tests/runtime_gh_structure/refs.rs",
+        "runtime/tests/runtime_gh_structure/filters.rs"
       ],
       "fields": {
+        "exclude": [
+          "filter"
+        ],
         "include": [
+          "filter"
+        ],
+        "testCode": [
           "filter"
         ],
         "materialize": [
@@ -238,6 +263,7 @@
     },
     "ghGetFileContent": {
       "evidence": [
+        "tool-github/src/gh_get_file_content/tests/reply_keys.rs",
         "tool-github/src/gh_get_file_content/tests/windows.rs",
         "tool-github/src/gh_get_file_content/tests/continuations.rs",
         "tool-github/src/gh_get_file_content/tests/misses.rs",
@@ -259,7 +285,7 @@
         "tool-local/src/local_fetch/tests/wire.rs",
         "tools-shared/src/source_view/block/tests.rs",
         "runtime/tests/runtime_github/file_reads.rs",
-        "tools-shared/src/selection/judge/provider_tests.rs"
+        "tool-clasify/src/selection/judge/provider_tests.rs"
       ],
       "fields": {
         "block": [
@@ -281,7 +307,7 @@
           "source"
         ],
         "ranges": [
-          "view"
+          "selection"
         ],
         "ref": [
           "source"
@@ -294,9 +320,6 @@
         ],
         "view": [
           "view"
-        ],
-        "readProgress": [
-          "view"
         ]
       }
     },
@@ -305,7 +328,11 @@
         "tool-github/src/gh_search_history/tests/terms.rs",
         "tool-github/src/gh_search_history/tests/provider/request_fields.rs",
         "tool-github/src/gh_search_history/tests/provider/rows.rs",
-        "runtime/tests/runtime_github_history/search.rs"
+        "runtime/tests/runtime_github_history/search.rs",
+        "tool-github/src/gh_search_history/runs/tests.rs",
+        "tool-github/src/gh_search_history/alerts/tests.rs",
+        "tool-github/src/gh_search_history/diff/tests.rs",
+        "tool-github/src/gh_clone_repo/tests/history.rs"
       ],
       "fields": {
         "fields": [
@@ -337,6 +364,15 @@
         ],
         "limit": [
           "view"
+        ],
+        "matchString": [
+          "matcher"
+        ],
+        "regexEngine": [
+          "matcher"
+        ],
+        "workflow": [
+          "filter"
         ]
       }
     },
@@ -345,7 +381,10 @@
         "tool-github/src/gh_get_history_item/tests.rs",
         "tool-github/src/gh_get_history_item/matcher/tests.rs",
         "runtime/tests/runtime_github_history/commits.rs",
-        "runtime/tests/runtime_github_compare/pages.rs"
+        "runtime/tests/runtime_github_compare/pages.rs",
+        "tool-github/src/gh_get_history_item/workflow_run/tests.rs",
+        "tool-github/src/gh_get_history_item/anchor_tests/compare.rs",
+        "tool-github/src/gh_get_history_item/anchor_tests/commit.rs"
       ],
       "fields": {
         "baseRef": [
@@ -391,7 +430,14 @@
           "source"
         ],
         "sections": [
+          "selection",
           "view"
+        ],
+        "runId": [
+          "navigation"
+        ],
+        "jobId": [
+          "navigation"
         ]
       }
     },
@@ -449,7 +495,8 @@
         "tool-packages/src/security_check/repository_tests.rs",
         "tool-packages/src/security_check/tests.rs",
         "tool-packages/src/security_check/url_source_tests.rs",
-        "tool-packages/src/security_check/view_tests.rs"
+        "tool-packages/src/security_check/view_tests.rs",
+        "tool-packages/src/security_check/scorecard_tests.rs"
       ],
       "fields": {
         "ecosystem": [
@@ -503,7 +550,7 @@
           "source"
         ],
         "paths": [
-          "execution"
+          "selection"
         ],
         "ref": [
           "source"
@@ -520,25 +567,29 @@
         "tool-local/src/local_search/tests/binaries.rs",
         "tool-local/src/local_search/tests/scope.rs",
         "runtime/tests/runtime_local/local_search.rs",
-        "tools-shared/src/selection/judge/provider_tests.rs"
+        "tool-clasify/src/selection/judge/provider_tests.rs",
+        "runtime-base/src/contracts/text_query/tests.rs",
+        "runtime-base/src/contracts/rg_command/tests.rs",
+        "tool-local/src/local_search/tests/secrets/rg_command.rs"
       ],
       "fields": {
+        "rgCommand": [
+          "source",
+          "filter",
+          "matcher",
+          "view",
+          "ordering"
+        ],
+        "minify": [
+          "view"
+        ],
         "caseMode": [
           "matcher"
         ],
         "contextLines": [
           "view"
         ],
-        "defaultExcludes": [
-          "filter"
-        ],
         "exclude": [
-          "filter"
-        ],
-        "fileHas": [
-          "filter"
-        ],
-        "fileLacks": [
           "filter"
         ],
         "fileType": [
@@ -551,9 +602,6 @@
           "filter"
         ],
         "includeIgnored": [
-          "filter"
-        ],
-        "keyPath": [
           "filter"
         ],
         "invertMatch": [
@@ -577,9 +625,6 @@
         "sort": [
           "ordering"
         ],
-        "unique": [
-          "view"
-        ],
         "view": [
           "view"
         ],
@@ -588,9 +633,6 @@
         ],
         "testCode": [
           "filter"
-        ],
-        "limit": [
-          "view"
         ]
       }
     },
@@ -613,7 +655,24 @@
         "tool-local/src/structure_search/tests/summaries.rs",
         "tool-local/src/structure_search/tests/probes.rs",
         "runtime/tests/runtime_local/walks.rs",
-        "tool-local/src/structure_search/tests/views.rs"
+        "tool-local/src/structure_search/tests/views.rs",
+        "tool-ast/src/ast_search/execute_tests.rs",
+        "tool-ast/src/ast_search/errors.rs",
+        "tool-ast/src/ast_search/policy_tests/grammar_windows.rs",
+        "tool-ast/src/ast_search/policy_tests/languages.rs",
+        "tool-ast/src/ast_search/policy_tests/walk.rs",
+        "tool-ast/src/ast_search/file_language_tests.rs",
+        "runtime/tests/runtime_local/lsp_ast.rs",
+        "tool-ast/src/ast_search/rule_tests/patterns.rs",
+        "tool-ast/src/ast_search/rule_tests/rules.rs",
+        "tool-ast/src/ast_search/rule_tests/syntax_tree.rs",
+        "syntax/src/structural/octo/tests/patterns.rs",
+        "syntax/src/structural/octo/tests/rules.rs",
+        "tool-ast/src/ast_search/region_tests.rs",
+        "syntax/src/structural/octo/tests/rule_features.rs",
+        "tool-ast/src/ast_search/snippet_tests.rs",
+        "runtime/tests/runtime_ast_snippet.rs",
+        "tool-ast/src/ast_search/symbols_tests/depth.rs"
       ],
       "fields": {
         "access": [
@@ -621,6 +680,12 @@
         ],
         "accessedAt": [
           "filter"
+        ],
+        "bytes": [
+          "filter"
+        ],
+        "content": [
+          "source"
         ],
         "defaultExcludes": [
           "filter"
@@ -640,82 +705,6 @@
         "include": [
           "filter"
         ],
-        "includeHidden": [
-          "filter"
-        ],
-        "includeIgnored": [
-          "filter"
-        ],
-        "maxDepth": [
-          "filter"
-        ],
-        "limit": [
-          "view"
-        ],
-        "minDepth": [
-          "filter"
-        ],
-        "modifiedAt": [
-          "filter"
-        ],
-        "nameRegex": [
-          "execution"
-        ],
-        "operation": [
-          "dispatch"
-        ],
-        "path": [
-          "source"
-        ],
-        "permissions": [
-          "filter"
-        ],
-        "bytes": [
-          "filter"
-        ],
-        "sort": [
-          "ordering"
-        ],
-        "view": [
-          "view"
-        ],
-        "testCode": [
-          "filter"
-        ]
-      }
-    },
-    "astSearch": {
-      "evidence": [
-        "tool-ast/src/ast_search/execute_tests.rs",
-        "tool-ast/src/ast_search/errors.rs",
-        "tool-ast/src/ast_search/policy_tests/grammar_windows.rs",
-        "tool-ast/src/ast_search/policy_tests/languages.rs",
-        "tool-ast/src/ast_search/policy_tests/walk.rs",
-        "tool-ast/src/ast_search/file_language_tests.rs",
-        "runtime/tests/runtime_local/lsp_ast.rs",
-        "tool-ast/src/ast_search/rule_tests/patterns.rs",
-        "tool-ast/src/ast_search/rule_tests/rules.rs",
-        "tool-ast/src/ast_search/rule_tests/syntax_tree.rs",
-        "engine/src/structural/octo/tests/patterns.rs",
-        "engine/src/structural/octo/tests/rules.rs",
-        "tool-ast/src/ast_search/region_tests.rs",
-        "engine/src/structural/octo/tests/rule_features.rs",
-        "tool-ast/src/ast_search/snippet_tests.rs",
-        "runtime/tests/runtime_ast_snippet.rs"
-      ],
-      "fields": {
-        "content": [
-          "source"
-        ],
-        "defaultExcludes": [
-          "filter"
-        ],
-        "exclude": [
-          "filter"
-        ],
-        "include": [
-          "filter"
-        ],
         "includeCaptures": [
           "view"
         ],
@@ -728,10 +717,23 @@
         "includeProvenance": [
           "view"
         ],
+        "limit": [
+          "view"
+        ],
         "line": [
           "navigation"
         ],
         "maxDepth": [
+          "filter",
+          "view"
+        ],
+        "minDepth": [
+          "filter"
+        ],
+        "modifiedAt": [
+          "filter"
+        ],
+        "nameRegex": [
           "filter"
         ],
         "namedOnly": [
@@ -741,13 +743,16 @@
           "dispatch"
         ],
         "parser": [
-          "execution"
+          "matcher"
         ],
         "parserGlobs": [
-          "execution"
+          "matcher"
         ],
         "path": [
           "source"
+        ],
+        "permissions": [
+          "filter"
         ],
         "rule": [
           "filter"
@@ -764,13 +769,10 @@
         "symbolKinds": [
           "filter"
         ],
-        "view": [
-          "view"
-        ],
         "testCode": [
           "filter"
         ],
-        "limit": [
+        "view": [
           "view"
         ]
       }
@@ -799,7 +801,7 @@
         "tool-local/src/local_fetch/executor/tests/open.rs",
         "runtime-base/src/response/numbered/tests.rs",
         "runtime/tests/runtime_local/local_fetch.rs",
-        "tools-shared/src/selection/judge/provider_tests.rs"
+        "tool-clasify/src/selection/judge/provider_tests.rs"
       ],
       "fields": {
         "block": [
@@ -818,15 +820,12 @@
           "source"
         ],
         "ranges": [
-          "view"
+          "selection"
         ],
         "regexEngine": [
           "matcher"
         ],
         "view": [
-          "view"
-        ],
-        "readProgress": [
           "view"
         ],
         "limit": [
@@ -855,22 +854,27 @@
         "tool-lsp/src/lsp_search/tests/sources.rs",
         "tool-lsp/src/lsp_search/tests/test_code.rs",
         "tool-lsp/src/lsp_search/tests/unresolved_anchors.rs",
-        "runtime/tests/runtime_local/lsp_ast.rs"
+        "runtime/tests/runtime_local/lsp_ast.rs",
+        "tool-lsp/src/lsp_search/anchor/tests.rs"
       ],
       "fields": {
         "contextLines": [
           "view"
         ],
         "depth": [
-          "view"
+          "navigation"
         ],
         "includeDeclaration": [
-          "view"
+          "filter"
         ],
         "line": [
           "navigation"
         ],
         "locals": [
+          "filter"
+        ],
+        "maxDepth": [
+          "filter",
           "view"
         ],
         "occurrence": [
@@ -949,7 +953,9 @@
         "tool-graph/src/ast_graph/store/tests/issues.rs",
         "tool-graph/src/ast_graph/store/query/sources.rs",
         "tool-graph/src/ast_graph/store/tools/tests/projection.rs",
-        "tool-graph/src/ast_graph/store/tests/weights.rs"
+        "tool-graph/src/ast_graph/store/tests/weights.rs",
+        "tool-graph/src/ast_graph/store/tests/provenance.rs",
+        "tool-graph/src/ast_graph/store/tests/repo_map.rs"
       ],
       "fields": {
         "path": [
@@ -962,7 +968,8 @@
           "dispatch"
         ],
         "target": [
-          "filter"
+          "filter",
+          "ordering"
         ],
         "to": [
           "navigation"

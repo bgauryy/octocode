@@ -125,10 +125,8 @@ fn the_cfg_test_attribute_line_belongs_to_its_item() {
 
 /// The listed paths of a files or files-without view, sorted.
 fn listed(body: &serde_json::Value) -> Vec<String> {
-    let mut paths = body["files"]
-        .as_array()
+    let mut paths = crate::test_support::flat_files(&body["files"])
         .into_iter()
-        .flatten()
         .map(|file| file["path"].as_str().expect("path").to_owned())
         .collect::<Vec<_>>();
     paths.sort();
@@ -266,7 +264,7 @@ fn a_scoped_search_follows_a_parent_outside_its_root() {
                 "{test_code} {scope}: what the verdicts read proves them"
             );
             let next = ls_query(
-                serde_json::json!({"snapshot": snapshot, "page": 2}),
+                serde_json::json!({"snapshot": snapshot, "scanOffset": 1}),
                 Some(&request),
             );
             search_in(&next, &policy, &security, Some(6_000)).expect("page 2");
@@ -306,7 +304,7 @@ fn a_search_with_no_test_code_filter_keeps_its_scan() {
             "{test_code:?}"
         );
         let next = ls_query(
-            serde_json::json!({"snapshot": snapshot, "page": 2}),
+            serde_json::json!({"snapshot": snapshot, "scanOffset": 1}),
             Some(&request),
         );
         search_in(&next, &policy, &security, Some(6_000)).expect("page 2");
@@ -323,17 +321,11 @@ fn a_scoped_search_follows_a_file_that_appears_and_mounts_it() {
     module_beside_its_parent(root.path(), GATED);
     let (policy, security) = policy_for(root.path());
     let request = ls_query(
-        serde_json::json!({"path": root.path().join("src/sub/a.rs").to_string_lossy(), "matchString": ["needle"], "testCode": "only"}),
+        serde_json::json!({"path": root.path().join("src/sub/a.rs").to_string_lossy(), "matchString": ["needle"], "testCode": "only", "sort": {"by": "path", "order": "asc"}}),
         None,
     );
-    let snapshot = search_in(&request, &policy, &security, Some(6_000))
-        .expect("page 1")
-        .source_snapshot
-        .expect("snapshot");
-    let next = ls_query(
-        serde_json::json!({"snapshot": snapshot, "page": 2}),
-        Some(&request),
-    );
+    let first = search_in(&request, &policy, &security, Some(6_000)).expect("page 1");
+    let next = crate::test_support::next_page(&first).expect("page 2");
     search_in(&next, &policy, &security, Some(6_000)).expect("page 2");
     fs::write(
         root.path().join("src/main.rs"),
@@ -357,17 +349,11 @@ fn a_new_test_only_mount_leaves_a_production_module_current() {
     module_beside_its_parent(root.path(), OPEN);
     let (policy, security) = policy_for(root.path());
     let request = ls_query(
-        serde_json::json!({"path": root.path().join("src/sub/a.rs").to_string_lossy(), "matchString": ["needle"], "testCode": "exclude"}),
+        serde_json::json!({"path": root.path().join("src/sub/a.rs").to_string_lossy(), "matchString": ["needle"], "testCode": "exclude", "sort": {"by": "path", "order": "asc"}}),
         None,
     );
-    let snapshot = search_in(&request, &policy, &security, Some(6_000))
-        .expect("page 1")
-        .source_snapshot
-        .expect("snapshot");
-    let next = ls_query(
-        serde_json::json!({"snapshot": snapshot, "page": 2}),
-        Some(&request),
-    );
+    let first = search_in(&request, &policy, &security, Some(6_000)).expect("page 1");
+    let next = crate::test_support::next_page(&first).expect("page 2");
     search_in(&next, &policy, &security, Some(6_000)).expect("page 2");
     fs::write(
         root.path().join("src/sub/added.rs"),
@@ -501,4 +487,23 @@ fn an_emptied_scope_offers_all_code() {
             assert!(body["testCodeExcluded"].is_object(), "{body}");
         }
     }
+}
+
+/// An empty page under a testCode scope says which code it left out: test
+/// code under "exclude", production code under "only".
+#[test]
+fn an_empty_scoped_page_names_the_code_it_left_out() {
+    let root = tempfile::tempdir().expect("fixture directory");
+    module_beside_its_parent(root.path(), OPEN);
+    let (policy, security) = policy_for(root.path());
+    let request = ls_query(
+        serde_json::json!({"path": root.path().join("src/sub").to_string_lossy(), "matchString": ["needle"], "testCode": "only"}),
+        None,
+    );
+    let row = search_in(&request, &policy, &security, None)
+        .expect("page")
+        .to_row()
+        .expect("row");
+    let hints = row["hints"].to_string();
+    assert!(hints.contains("left out production code"), "{row}");
 }

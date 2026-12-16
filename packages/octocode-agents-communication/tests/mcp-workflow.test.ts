@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test, type TestContext } from 'node:test';
-import { root, spawn, tempWorkspace } from './helpers.ts';
+import { execFileSync, root, spawn, tempWorkspace } from './helpers.ts';
 import type { JsonRecord } from './json-record.ts';
 
 /** Real package entry, private database, maintained identity; no CLI calls after connection. */
@@ -128,6 +128,7 @@ test('MCP alone supports topic discovery, request/progress/reply and silent FYI 
 
 test('MCP review reconstructs Unicode evidence pages and stores searchable records', { timeout: 30000 }, async t => {
   const workspace = tempWorkspace(t, 'communication-mcp-evidence-');
+  execFileSync('git', ['init', '--quiet', workspace], { stdio: 'pipe' });
   const client = await connect(t, workspace, 'reviewer', { selection: 'review' });
   const content = 'Evidence 🐙 שלום\n'.repeat(30);
   await client.call('documents', 'publish', { name: 'review.md', content, reasoning: 'Preserve complete evidence' });

@@ -93,13 +93,14 @@ function providerWorld(answerAll) {
   };
   return {
     state: { requests, requestsFrom, denied, unhandled, responses, failures, osvBodies, osvAnswers, osvRecords },
-    answer: (req, url, sent) => (answerAll ? answerAll(req, url, sent) : fixtureAnswer(req, url, sent)),
+    answer: (req, url, sent, bytes) => (answerAll ? answerAll(req, url, sent, bytes) : fixtureAnswer(req, url, sent)),
   };
 }
 
 /**
- * `hosts`: what it serves. `answer(req, url, body)`, when given, answers every
- * request in place of the fixture routes: a recording, or the live provider.
+ * `hosts`: what it serves; `*.example.com` serves every direct subdomain.
+ * `answer(req, url, body, bytes)`, when given, answers every request in place
+ * of the fixture routes: a recording, or the live provider.
  * The returned object is the world of every caller no scope owns. `scope(owns)`
  * opens another world for the callers `owns(credential)` accepts, with its own
  * requests, failures and OSV state, so callers running at the same time never
@@ -107,6 +108,7 @@ function providerWorld(answerAll) {
  * names a caller.
  */
 export async function startRegistryProxy(tmp, { hosts = REGISTRY_HOSTS, answer: answerAll } = {}) {
+  const serves = host => hosts.includes(host) || hosts.includes(host.replace(/^[^.]+/, '*'));
   const { caFile, key, cert } = certificates(tmp, hosts);
   const root = providerWorld(answerAll);
   const scopes = [];
@@ -122,8 +124,8 @@ export async function startRegistryProxy(tmp, { hosts = REGISTRY_HOSTS, answer: 
       const url = new URL(req.url, `https://${req.headers.host}`);
       state.requests.push(`${req.method} ${url.href}`);
       state.requestsFrom.push({ request: state.requests.at(-1), token: caller });
-      const sent = Buffer.concat(chunks).toString();
-      const answer = await answerOf(req, url, sent);
+      const bytes = Buffer.concat(chunks), sent = bytes.toString();
+      const answer = await answerOf(req, url, sent, bytes);
       if (!answer) state.unhandled.push(`${req.method} ${url.href}`);
       const payload = answer?.body ?? { error: 'Unmapped hermetic registry route' };
       const body = typeof payload === 'string' || Buffer.isBuffer(payload) ? payload : JSON.stringify(payload);
@@ -136,7 +138,7 @@ export async function startRegistryProxy(tmp, { hosts = REGISTRY_HOSTS, answer: 
   proxy.on('connect', (req, socket, head) => {
     const caller = callerOf(req);
     const target = /^([^:]+):443$/.exec(req.url);
-    if (!target || !hosts.includes(target[1])) { worldOf(caller).state.denied.push(req.url); socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
+    if (!target || !serves(target[1])) { worldOf(caller).state.denied.push(req.url); socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
     socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
     if (head.length) socket.unshift(head);
     const secure = new tls.TLSSocket(socket, { isServer: true, key, cert, ALPNProtocols: ['http/1.1'] });

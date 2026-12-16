@@ -23,5 +23,5 @@ Load when captured text is too large to read and an evidence question must choos
 }]}
 ```
 
-- Run: `npx -y octocode-mcp clasify --input .octocode/tmp/octocode-scraping/clasify-request.json` (MCP `clasify` takes the same JSON when available). A capture over the state limit fails its row: select `ranges`.
+- Run: `npx -y @octocodeai/octocode-mcp clasify --input .octocode/tmp/octocode-scraping/clasify-request.json` (MCP `clasify` takes the same JSON when available). A capture over the state limit fails its row: select `ranges`.
 - Before citing, follow the emitted captured-source continuation or read the deciding lines with `localFetch`; `hints` are prose, not executable reads. A low answer never proves whole-site absence.

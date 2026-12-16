@@ -1,5 +1,5 @@
 //! What a build's walk left out of the graph: the files no graph grammar
-//! parses (`leads::unparsed`'s record and sentence, as astSearch names the
+//! parses (`leads::unparsed`'s record and sentence, as structureSearch names the
 //! ones no AST grammar does), and, when the scan parsed no file, what the
 //! walk skipped, as every local tool discloses it (the walk's ledger,
 //! `leads::skipped`'s sentence and lead).
@@ -32,7 +32,7 @@ fn walk_scope(
     Unparsed,
     octocode_runtime_base::policy::discovery::WalkSkips,
 )> {
-    let markup = octocode_engine::signatures::languages::SCRIPT_BEARING_MARKUP;
+    let markup = octocode_syntax::signatures::languages::SCRIPT_BEARING_MARKUP;
     let admission = crate::ast_graph::walk_scope::build_admission(paths, root);
     let walked = octocode_engine::search::fs_query::query_file_system(
         octocode_engine::types::FileSystemQueryOptions {
@@ -129,7 +129,7 @@ pub(super) fn note_skipped(
     ) else {
         return Ok(());
     };
-    let parsed = octocode_engine::signatures::graph_facts::graph_fact_extensions();
+    let parsed = octocode_syntax::signatures::graph_facts::graph_fact_extensions();
     let keep = |path: &Path| {
         parsed.contains(&octocode_engine::text::extension_of(
             &path.to_string_lossy(),
@@ -167,7 +167,7 @@ pub(super) fn note_skipped(
     if parsed_any {
         return Ok(());
     }
-    let Some(disclosure) = skipped::unsearched_ledger(&walked) else {
+    let Some(disclosure) = skipped::unsearched_ledger(ToolId::GraphBuild, &walked) else {
         return Ok(());
     };
     // The same build with exactly the skipping causes lifted.

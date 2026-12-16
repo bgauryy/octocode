@@ -29,14 +29,15 @@ fn missing_files_in_a_sparse_checkout_say_so() {
 
     assert_eq!(r.error_code, Some(ErrorCode::NotFound), "{r:?}");
 
-    // An ordinary repository keeps the plain not-found message, under
-    // the not-found code the other local tools use; the recovery advice
-    // is the row's hint, not a second copy in the message.
+    // An ordinary repository keeps the plain not-found message, the base
+    // the relative path was resolved against named, under the not-found
+    // code the other local tools use; the recovery advice is the row's hint,
+    // not a second copy in the message.
     fs::write(git.join("config"), "[core]\n\tbare = false\n").expect("fixture");
     let r = fetch(&req, &policy);
     assert_eq!(
         r.error.as_deref(),
-        Some("Path does not exist: clone/docs/guide.md"),
+        Some("Path does not exist: clone/docs/guide.md (resolved against the workspace root)"),
         "{r:?}"
     );
     assert_eq!(r.error_code, Some(ErrorCode::NotFound), "{r:?}");
@@ -176,6 +177,18 @@ fn a_stray_control_is_text_and_a_nul_is_binary() {
         Some(ErrorCode::BinaryFileUnsupported),
         "{r:?}"
     );
+    // The metadata the refusal points at is a runnable call: the file's own
+    // entry of its directory's listing.
+    let wire = serde_json::to_value(&r).expect("row");
+    let listing = wire["related"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|call| call["tool"] == "structureSearch")
+        .unwrap_or_else(|| panic!("a metadata call: {wire}"));
+    let query = &listing["input"]["queries"][0];
+    assert_eq!(query["operation"], "files", "{listing}");
+    assert_eq!(query["nameRegex"], "^nul\\.log$", "{listing}");
 }
 
 /// Each page reads its own bytes; a walk of one version prepares it once
@@ -292,10 +305,10 @@ fn concurrent_rows_own_independent_preparations() {
         results.iter().all(|result| result.error.is_none()),
         "{results:?}"
     );
-    assert_eq!(
-        scan.0.load(Ordering::Relaxed),
-        rows.len(),
-        "each row prepares its own source"
+    let scans = scan.0.load(Ordering::Relaxed);
+    assert!(
+        (2..=rows.len()).contains(&scans),
+        "distinct paths never share a scan, while same-path rows may share a retained scan: {scans}"
     );
     assert_eq!(
         results[2].content.as_deref(),

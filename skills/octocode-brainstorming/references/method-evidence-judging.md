@@ -4,17 +4,17 @@ Load when questioning or re-checking the evidence behind the rules on self-evalu
 
 ## Self-evaluation
 
-`self-evaluation` · **proven** for judging reasoning and ranking ideas · rule: [your own judgment](proof-bar.md#your-own-judgment-is-not-evidence), [workers](workers.md#workers)
+`self-evaluation` · **supported** for judging reasoning and ranking ideas · rule: [your own judgment](proof-bar.md#your-own-judgment-is-not-evidence), [workers](workers.md#workers)
 
-Without outside feedback, an LLM's self-correction of reasoning fails and can degrade answers, and its ranking of its own ideas is unreliable. LLM ideas were judged more novel but slightly less feasible than experts' ideas.
+Unaided correction can degrade performance on reasoning tasks. In NLP ideation, models had difficulty judging their own ideas. The effects depend on the task and evaluation.
 
 - [Huang et al. 2024, Large Language Models Cannot Self-Correct Reasoning Yet](https://arxiv.org/abs/2310.01798)
 - [Si, Yang, Hashimoto 2024](https://arxiv.org/abs/2409.04109): failures of LLM self-evaluation; more novel, weaker on feasibility.
-- Against: [Madaan et al. 2023, Self-Refine](https://arxiv.org/abs/2303.17651): outputs refined with self-feedback were preferred by humans and automatic metrics, with task performance about 20% (absolute) higher on average; it improves how output reads, not whether a judgment is right.
+- [Madaan et al. 2023, Self-Refine](https://arxiv.org/abs/2303.17651) report gains on several tasks, including code optimization. Recheck a proposed improvement against the task's actual criterion.
 
 ## Debate
 
-`debate` · **proven** · rule: [debate gate](judging.md#debate-when-and-how)
+`debate` · **supported** · rule: [debate gate](judging.md#debate-when-and-how)
 
 Multi-agent debate does not reliably beat cheaper single-agent methods such as self-consistency and chain-of-thought, even with more compute.
 

@@ -10,33 +10,83 @@ use std::{
 mod evidence_pages;
 mod lookup;
 mod records;
+mod shared;
 #[cfg(test)]
 mod validation;
 mod witness_records;
 use lookup::Degrees;
 pub(super) use lookup::{encode_lookup, validate_indexes, validate_lookup};
 #[cfg(test)]
+pub(crate) use shared::reads_during;
+#[cfg(test)]
 pub(crate) use validation::full_validation;
 
-#[derive(Debug)]
+#[cfg(test)]
+thread_local! {
+    static TOPOLOGY_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `work`'s result and the topologies it decoded on this thread.
+#[cfg(test)]
+pub(crate) fn topology_decodes_during<R>(work: impl FnOnce() -> R) -> (R, usize) {
+    let before = TOPOLOGY_DECODES.with(std::cell::Cell::get);
+    let result = work();
+    (result, TOPOLOGY_DECODES.with(std::cell::Cell::get) - before)
+}
+
+#[derive(Clone, Debug)]
 struct SectionRef {
     offset: u64,
     len: u64,
     digest: [u8; 32],
 }
 
+/// A snapshot's section directory and record block directories: verified
+/// once, then shared by every reader of the same file.
+type SectionDirectory = std::sync::Arc<BTreeMap<[u8; 4], SectionRef>>;
+type BlockDirectories = std::sync::Arc<BTreeMap<[u8; 4], (usize, Vec<blocks::Block>)>>;
+
+#[derive(Debug)]
+struct VerifiedLayout {
+    sections: SectionDirectory,
+    blocks: BlockDirectories,
+    checked: BTreeSet<([u8; 4], Option<usize>)>,
+    bytes_read: u64,
+    snapshot_bytes: u64,
+}
+
+impl VerifiedLayout {
+    fn weight(&self) -> usize {
+        std::mem::size_of::<Self>()
+            .saturating_add(self.sections.len().saturating_mul(64))
+            .saturating_add(
+                self.blocks
+                    .values()
+                    .map(|(_, entries)| {
+                        entries
+                            .len()
+                            .saturating_mul(std::mem::size_of::<blocks::Block>())
+                    })
+                    .fold(0usize, usize::saturating_add),
+            )
+            .saturating_add(self.checked.len().saturating_mul(24))
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct SnapshotReader {
     file: File,
-    sections: BTreeMap<[u8; 4], SectionRef>,
-    blocks: BTreeMap<[u8; 4], (usize, Vec<blocks::Block>)>,
+    sections: SectionDirectory,
+    blocks: BlockDirectories,
     checked: BTreeSet<([u8; 4], Option<usize>)>,
     degrees: Vec<Degrees>,
     /// Decoded `NODE` blocks by index: a point answer reads a row's block
     /// and its file's and parent's blocks, each decoded and checked once.
     node_cache: BTreeMap<usize, Vec<NodeRec>>,
-    declaration_cache: Option<(usize, Vec<DeclarationRec>)>,
+    declaration_cache: Option<(usize, std::sync::Arc<Vec<DeclarationRec>>)>,
     sources: Option<sources::SourceTable>,
+    /// The catalog and record blocks this snapshot's readers share.
+    shared: shared::Shared,
     pub(crate) bytes_read: u64,
     snapshot_bytes: u64,
     decoded_nodes: usize,
@@ -58,6 +108,42 @@ impl SnapshotReader {
         if size > LIMITS.snapshot_bytes as u64 {
             return Err("graph exceeds snapshot byte limit; narrow the ingest scope".into());
         }
+        static LAYOUTS: octocode_tools_shared::page_memo::PageMemo<
+            octocode_tools_shared::page_memo::Proven<VerifiedLayout>,
+        > = octocode_tools_shared::page_memo::PageMemo::reusable();
+        let mut key_hasher = octocode_engine::digest::HashWriter::default();
+        key_hasher.update(path.as_os_str().as_encoded_bytes());
+        key_hasher.update([0]);
+        key_hasher.update(expected);
+        let layout_key = hex::encode(key_hasher.finalize());
+        if let Some(layout) = LAYOUTS.current(&layout_key, "")
+            && layout.snapshot_bytes == size
+        {
+            cancel.check()?;
+            return Ok(Self {
+                file,
+                sections: std::sync::Arc::clone(&layout.sections),
+                blocks: std::sync::Arc::clone(&layout.blocks),
+                checked: layout.checked.clone(),
+                degrees: Vec::new(),
+                node_cache: BTreeMap::new(),
+                declaration_cache: None,
+                sources: None,
+                shared: shared::Shared::new(path.to_path_buf(), layout_key),
+                bytes_read: layout.bytes_read,
+                snapshot_bytes: size,
+                decoded_nodes: 0,
+                decoded_edges: 0,
+                decoded_occurrences: 0,
+                point: false,
+                evidence: None,
+            });
+        }
+        let proof = octocode_engine::stamp::Proof::capture(
+            [path.to_path_buf()],
+            octocode_engine::stamp::Link::Follow,
+            Some(octocode_engine::stamp::settle_clock()),
+        );
         let mut header = [0; HEADER_LEN];
         file.read_exact(&mut header).map_err(|e| e.to_string())?;
         if &header[..8] != MAGIC {
@@ -117,13 +203,14 @@ impl SnapshotReader {
         }
         let mut reader = Self {
             file,
-            sections,
-            blocks: BTreeMap::new(),
+            sections: std::sync::Arc::new(sections),
+            blocks: std::sync::Arc::default(),
             checked: BTreeSet::new(),
             degrees: Vec::new(),
             node_cache: BTreeMap::new(),
             declaration_cache: None,
             sources: None,
+            shared: shared::Shared::new(path.to_path_buf(), layout_key.clone()),
             bytes_read: (HEADER_LEN + directory.len()) as u64,
             snapshot_bytes: size,
             decoded_nodes: 0,
@@ -132,6 +219,7 @@ impl SnapshotReader {
             point: false,
             evidence: None,
         };
+        let mut blocks = BTreeMap::new();
         for tag in [*b"NODE", *b"DECL", *b"STRE", *b"SRCO"] {
             let section = reader
                 .sections
@@ -149,10 +237,29 @@ impl SnapshotReader {
             }
             let parsed = blocks::parse(&directory, len)?;
             blocks::validate_ranges(&tag, &parsed.1, parsed.0)?;
-            reader.blocks.insert(tag, parsed);
+            blocks.insert(tag, parsed);
             reader.checked.insert((tag, None));
         }
+        reader.blocks = std::sync::Arc::new(blocks);
+        if let Some(proof) = proof.filter(octocode_engine::stamp::Proof::holds) {
+            let layout = std::sync::Arc::new(VerifiedLayout {
+                sections: std::sync::Arc::clone(&reader.sections),
+                blocks: std::sync::Arc::clone(&reader.blocks),
+                checked: reader.checked.clone(),
+                bytes_read: reader.bytes_read,
+                snapshot_bytes: reader.snapshot_bytes,
+            });
+            let weight = layout.weight().saturating_add(proof.weight());
+            LAYOUTS.put_proven(layout_key, String::new(), weight, proof, layout);
+        }
         Ok(reader)
+    }
+
+    /// Whether `self` and `other` read one verified layout, not copies.
+    #[cfg(test)]
+    pub(crate) fn shares_layout(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.sections, &other.sections)
+            && std::sync::Arc::ptr_eq(&self.blocks, &other.blocks)
     }
 
     fn read_at(
@@ -186,6 +293,8 @@ impl SnapshotReader {
             .get(&tag)
             .ok_or_else(|| format!("graph section {} is missing", String::from_utf8_lossy(&tag)))?;
         let (offset, len, digest) = (section.offset, section.len, section.digest);
+        #[cfg(test)]
+        shared::note_read(tag, len);
         let bytes = self.read_at(offset, len, cancel)?;
         if blocks::digest(&tag, &bytes)? != digest {
             return Err("graph section checksum mismatch".into());
@@ -210,6 +319,8 @@ impl SnapshotReader {
             block.count,
             block.digest,
         );
+        #[cfg(test)]
+        shared::note_read(tag, len);
         let bytes = self.read_at(offset, len, cancel)?;
         if octocode_engine::digest::sha256_digest(&bytes).as_slice() != digest {
             return Err("graph record block checksum mismatch".into());
@@ -234,6 +345,8 @@ impl SnapshotReader {
         &mut self,
         cancel: &dyn CancellationCheck,
     ) -> Result<GraphTables, String> {
+        #[cfg(test)]
+        TOPOLOGY_DECODES.with(|decodes| decodes.set(decodes.get() + 1));
         let mut sections = BTreeMap::new();
         let tags = self.sections.keys().copied().collect::<Vec<_>>();
         for tag in tags {
@@ -349,12 +462,18 @@ impl SnapshotReader {
         cancel: &dyn CancellationCheck,
     ) -> Result<&sources::SourceTable, String> {
         if self.sources.is_none() {
-            let bytes = self.section(*b"SRCE", cancel)?;
-            self.sources = Some(sources::read_catalog(
-                &bytes,
-                self.blocks[b"SRCO"].0,
-                cancel,
-            )?);
+            let origins = self.blocks[b"SRCO"].0;
+            let table = match self.shared.catalog() {
+                Some(catalog) => sources::SourceTable::sparse(catalog, origins),
+                None => {
+                    let proof = self.shared.proof();
+                    let bytes = self.section(*b"SRCE", cancel)?;
+                    let table = sources::read_catalog(&bytes, origins, cancel)?;
+                    self.shared.keep_catalog(proof, &table.descriptors);
+                    table
+                }
+            };
+            self.sources = Some(table);
         }
         self.sources
             .as_ref()
@@ -380,15 +499,29 @@ impl SnapshotReader {
             let block = &self.blocks[b"SRCO"].1[index];
             (block.first, block.count)
         };
-        let bytes = self.record_block(*b"SRCO", index, cancel)?;
-        // `record_block` prefixes the block's record count.
-        let mut prefix = Reader::new(&bytes, "SRCO");
-        prefix.var()?;
-        let body = &bytes[prefix.at..];
+        let block = match self.shared.origins(index) {
+            Some(block) => block,
+            None => {
+                let proof = self.shared.proof();
+                let bytes = self.record_block(*b"SRCO", index, cancel)?;
+                // `record_block` prefixes the block's record count.
+                let mut prefix = Reader::new(&bytes, "SRCO");
+                prefix.var()?;
+                let block = std::sync::Arc::new(
+                    self.sources
+                        .as_ref()
+                        .ok_or("graph source table is absent")?
+                        .read_origin_block(first, count, &bytes[prefix.at..], cancel)?,
+                );
+                self.shared.keep_origins(proof, index, &block);
+                block
+            }
+        };
         self.sources
             .as_mut()
             .ok_or("graph source table is absent")?
-            .insert_origin_block(first, count, body, cancel)
+            .insert_origin_block(first, block);
+        Ok(())
     }
 
     pub(crate) fn degrees(&self, node: u32, incoming: bool) -> BTreeMap<&'static str, u64> {

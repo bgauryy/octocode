@@ -1,11 +1,19 @@
 // One section (a chunk or the whole root) -> data.json: every file, import, call and declaration of its
 // graph snapshot. Each graph page is handed to `emit` as it arrives, so a viewer grows while paging runs.
-import { cpSync, mkdirSync, readdirSync, mkdtempSync, statSync } from 'node:fs';
-import { appendFile, rename, writeFile } from 'node:fs/promises';
+import {
+  cpSync,
+  mkdirSync,
+  readdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
+import { appendFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 import { basename, dirname, join, resolve } from 'node:path';
+import { writeFileAtomicSync } from './out-lock.ts';
 import { graphBuild, graphCall, readGraphs, totalOf } from './graph-pages.ts';
 import type { BuiltGraph, GraphAnswer } from './graph-pages.ts';
 import type { Load } from '../loads.ts';
@@ -40,6 +48,7 @@ import type {
   UseEdge,
 } from './types.ts';
 import { fileOf } from '../ids.ts';
+import { isCallableKind } from '../graph-model.ts';
 
 /** A `find` (kind file) row: a file node, as the contract states node evidence. */
 export type FileRow = OutputGraphNodeEvidence &
@@ -55,11 +64,11 @@ export type WitnessRow = NonNullable<
 >[number] & { from: string };
 /**
  * The witness fields foldEdges reads: an engine row, or one rebased for the viewer stream. `importKind` is the kind of
- * an import of a package, whose `detail` holds how the package is declared (engines before it omit it).
+ * an import of a package, whose `via` holds how the package is declared (engines before it omit it).
  */
 export type Witness = Pick<
   WitnessRow,
-  'edge' | 'from' | 'to' | 'line' | 'confidence' | 'detail' | 'test'
+  'edge' | 'from' | 'to' | 'line' | 'confidence' | 'via' | 'test'
 > & { importKind?: string; load?: Load };
 /** The fields read of a `diagnostics` row (the contract leaves this operation's rows open). */
 interface DiagnosticRow {
@@ -232,7 +241,7 @@ export function foldEdges(witnesses: readonly Witness[], kind: string) {
     if (Number(w.line) < Number(e.line)) e.line = w.line;
     if ((RANK[w.confidence] ?? 0) > (RANK[e.confidence] ?? 0))
       e.confidence = w.confidence;
-    for (const recorded of [w.detail, w.importKind]) {
+    for (const recorded of [w.via, w.importKind]) {
       if (!recorded) continue;
       if (!e.resolution.includes(recorded)) e.resolution.push(recorded);
       if (kind === 'imports' && isInteger(w.line)) {
@@ -241,9 +250,9 @@ export function foldEdges(witnesses: readonly Witness[], kind: string) {
         if (!at.includes(w.line)) at.push(w.line);
       }
     }
-    // The engine's load belongs to the import's kind: a package import's, not its declaration status (`detail`).
+    // The engine's load belongs to the import's kind: a package import's, not its declaration status (`via`).
     if (kind === 'imports' && w.load)
-      (e.loads ??= {})[w.importKind ?? w.detail] = w.load;
+      (e.loads ??= {})[w.importKind ?? w.via] = w.load;
     by.set(k, e);
   }
   for (const e of by.values()) e.lines.sort((a, b) => a - b);
@@ -262,7 +271,7 @@ function useEdges(witnesses: readonly WitnessRow[], fileIds: Set<string>) {
       source: w.from,
       target: w.to,
       line: w.line,
-      detail: w.detail,
+      detail: w.via,
       ...(w.test && { test: true }),
     }));
 }
@@ -324,7 +333,7 @@ export function externalsOf(importEdges: GraphEdge[]) {
   return [...externals.values()].toSorted((a, b) => b.count - a.count);
 }
 
-// Declarations of every file (stitching binds calls between chunks to them); symbols are those in a call.
+// Stitching needs every declaration. Keep all callables and any other bound endpoints in the saved query index.
 export function symbolRows(
   symbolNodes: SymbolRow[],
   fileIds: Set<string>,
@@ -350,19 +359,22 @@ export function symbolRows(
       ...(x.returns !== undefined && { returns: x.returns }),
     };
     declarations.push(d);
-    if (inCalls.has(x.id)) symbols.set(x.id, { ...d, calls: 0 });
+    if (inCalls.has(x.id) || isCallableKind(x.kind))
+      symbols.set(x.id, { ...d, calls: 0 });
   }
   // A split always has a last part.
   for (const id of inCalls)
-    if (!symbols.has(id))
+    if (!symbols.has(id)) {
+      const member = id.includes('#') ? id.slice(id.indexOf('#') + 1) : id;
       symbols.set(id, {
         id,
         file: fileOf(id),
-        name: id.split('#')[1].split('.').pop()!.replace(/@\d+$/, ''),
+        name: (member.split('.').pop() ?? member).replace(/@\d+$/, ''),
         kind: 'symbol',
         calls: 0,
         exported: false,
       });
+    }
   for (const c of calls) {
     const caller = symbols.get(c.source);
     if (caller) caller.calls++;
@@ -387,7 +399,6 @@ async function batchedWalk(
 
 interface GapScope {
   files: readonly string[];
-  crossPackages: Set<string> | null;
   jobs: number;
   maxTargets?: number;
   graphBatch: number;
@@ -402,8 +413,7 @@ type UnresolvedReason = NonNullable<
 >[number];
 
 // The unresolved-call reasons whose rows can name another chunk's declaration by their spelling (stitch.ts
-// bindCalls: a bare name, `Type::member`, a crate path). Left out: `member-unknown-receiver-in-repo` (a call on a
-// receiver, `x.read()`, which no name lookup can bind without its type), `ambiguous` (the caller's own chunk
+// bindCalls: a bare name, `Type::member`, a crate path). Left out: `ambiguous` (the caller's own chunk
 // declares the name more than once), `local-binding` (a closure or local the caller declares), the parse-recovery
 // reasons and the argument reasons (passes edges, not calls).
 export const CROSS_CHUNK_REASONS: UnresolvedReason[] = [
@@ -414,12 +424,11 @@ export const CROSS_CHUNK_REASONS: UnresolvedReason[] = [
   'constructor-target-unavailable',
 ];
 
-// With no other chunk (`crossPackages` null) there is nothing to bind.
 async function crossCallGaps(
   walk: Walk,
-  { files, crossPackages, jobs, maxTargets, graphBatch }: GapScope
+  { files, jobs, maxTargets, graphBatch }: GapScope
 ): Promise<UnresolvedCall[]> {
-  if (!crossPackages || !files.length) return [];
+  if (!files.length) return [];
   const max = maxTargets ?? (await prepareGraphRun()).maxTargets;
   const groups = [];
   for (let i = 0; i < files.length; i += max)
@@ -428,7 +437,11 @@ async function crossCallGaps(
     operation: 'unresolved',
     target,
     edges: ['calls'],
-    reasons: CROSS_CHUNK_REASONS,
+    // A Rust module path can receive the unknown-receiver reason when a
+    // local method shares its leaf name. Keep native filtering for other languages.
+    reasons: target.some(f => f.endsWith('.rs'))
+      ? [...CROSS_CHUNK_REASONS, 'member-unknown-receiver-in-repo']
+      : CROSS_CHUNK_REASONS,
     limit: 1000,
   }));
   // Every answer is an `unresolved` one.
@@ -442,6 +455,13 @@ async function crossCallGaps(
     .flatMap(p => p.rows)
     .filter((u): u is UnresolvedRow & { targetName: string } =>
       Boolean(u.targetName)
+    )
+    .filter(
+      u =>
+        u.reason !== 'member-unknown-receiver-in-repo' ||
+        ((u.path ?? fileOf(u.from)).endsWith('.rs') &&
+          u.targetName.includes('::') &&
+          !u.targetName.includes('.'))
     )
     .map(u => ({
       from: u.from,
@@ -608,16 +628,18 @@ export interface SectionOptions {
   jobs?: number;
   exclude?: string[];
   emit?: SectionEmit;
-  crossPackages?: Set<string> | null;
+  cross?: boolean;
   graphBatch?: number;
   maxTargets?: number;
   fileGroup?: number;
-  partitions?: readonly (readonly string[])[];
+  partitions?: () => readonly (readonly string[])[];
+  /** Consult the cache only after native ingest has identified the exact snapshot. */
+  restore?: (snap: BuiltGraph) => Promise<SectionData | null>;
 }
 
 // emit(kind, rows, page): kind is `files`, `witnesses` or `symbols` (rows keep the graph's own fields), `build` (one
 // graphBuild progress line in page.line) or `snapshot`.
-// crossPackages: package keys of the other chunks (null when this section is the only chunk).
+// cross: read the native gaps needed to bind calls across sections.
 export async function buildSection(
   section: string,
   {
@@ -625,11 +647,12 @@ export async function buildSection(
     jobs = 8,
     exclude = [],
     emit = () => {},
-    crossPackages = null,
+    cross = false,
     graphBatch = 1,
     maxTargets,
     fileGroup,
     partitions,
+    restore,
   }: SectionOptions
 ): Promise<SectionData> {
   // Kept: the lossless native pages behind every row (tmp/ holds only the frozen copy a build removes).
@@ -639,160 +662,189 @@ export async function buildSection(
   const { path, snap, frozen } = await ingest(section, out, exclude, line =>
     emit('build', [], { line })
   );
-  const ingestMs = Date.now() - t0;
-  // A published snapshot names its root.
-  const queryRoot = statSync(path).isFile() ? dirname(snap.root!) : snap.root!;
-  const workspaceRoot = await nativeWorkspaceRoot();
-  // Evidence is kept whole and gzipped (lossless; read with `gzip -dc`): raw pages run to hundreds of MB.
-  const saved = evidenceWriter();
-  await saved.write(join(evidence, 'ingest.json.gz'), JSON.stringify(snap));
-  // Every query repeats the build's path and pins its snapshot id.
-  const walk = (fields: GraphQueryQuery[]) => {
-    const queries = fields.map(row => ({ ...row, path, graph: snap.graph }));
-    const file = join(
-      evidence,
-      `${createHash('sha256').update(JSON.stringify(queries)).digest('hex')}.jsonl.gz`
-    );
-    let pages = 0;
-    const run = async (tool: string, input: unknown) => {
-      const response = await graphCall(tool, input);
-      pages++;
-      await saved.append(file, `${JSON.stringify({ input, response })}\n`);
-      return response;
-    };
-    return readGraphs(queries, {
-      run,
-      workspaceRoot,
-      snapshotRoot: queryRoot,
-      onPage: (page, index) => {
-        const stream = STREAMED[queries[index].operation];
-        if (stream && page.rows?.length)
-          emit(stream, page.rows, { page: pages, total: totalOf(page) });
-      },
+  const frozenDir = frozen
+    ? statSync(path).isFile()
+      ? dirname(path)
+      : path
+    : null;
+  let frozenCommitted = false;
+  try {
+    const ingestMs = Date.now() - t0;
+    emit('snapshot', [], {
+      id: snap.graph,
+      ingestMs,
+      frozen,
+      counts: snap.counts,
+      linkage: snap.linkage?.ratio,
     });
-  };
-  emit('snapshot', [], {
-    id: snap.graph,
-    ingestMs,
-    frozen,
-    counts: snap.counts,
-    linkage: snap.linkage?.ratio,
-  });
-  const { pages, groups } = await readSectionRows({
-    counts: snap.counts,
-    jobs,
-    graphBatch,
-    fileGroup,
-    partitions,
-    walk,
-  });
-  // readSectionRows answers its fields in order: find (files), diagnostics, cycles, issues, witnesses, symbols.
-  const [found, outside, cyc, iss, rel, sym] = pages as [
-    GraphAnswer<FileRow>,
-    GraphAnswer<DiagnosticRow>,
-    GraphAnswer<CycleRow>,
-    GraphAnswer<IssueRow>,
-    GraphAnswer<WitnessRow>,
-    GraphAnswer<SymbolRow>,
-  ];
-  const fileIds = new Set(found.rows.map(n => n.id));
-  const importEdges = foldEdges(rel.rows, 'imports');
-  const imports = importEdges.filter(
-    e => fileIds.has(e.source) && fileIds.has(e.target)
-  );
-  const files = fileNodes(found.rows, imports);
-  const externals = externalsOf(importEdges);
-  const outsideRoot = outside.rows
-    .filter(d => d.code === 'unresolved-internal' || d.code === 'outside-root')
-    .map(d => ({
-      file: d.path,
-      line: d.line,
-      ...(d.test && { test: true }),
-      specifier: d.message.match(/"(.*)"/)?.[1] ?? null,
-      message: d.message,
-      ...(d.importKind && { importKind: d.importKind }),
-      ...(d.load && { load: d.load }),
-    }));
-  const callEdges = foldEdges(rel.rows, 'calls');
-  const uses = useEdges(rel.rows, fileIds);
-  const calls = callEdges
-    .filter(e => fileIds.has(fileOf(e.source)) && fileIds.has(fileOf(e.target)))
-    .map((e): CallEdge => ({ ...e, via: 'graph' }));
-  const unresolvedCalls = await crossCallGaps(walk, {
-    files: files.map(f => f.id),
-    crossPackages,
-    jobs,
-    graphBatch,
-    maxTargets,
-  });
-  const { declarations, symbols } = symbolRows(sym.rows, fileIds, calls);
-  const linked = new Set(imports.flatMap(e => [e.source, e.target]));
-  const partialReasons = found.graph?.partialReasons ?? [];
-  const snapshot: SectionSnapshot = {
-    ...found.graph,
-    id: snap.graph,
-    root: resolve(path),
-    queryRoot,
-    counts: snap.counts,
-    linkage: snap.linkage?.ratio,
-    isPartial: found.graph?.isPartial === true || partialReasons.length > 0,
-  };
-  const data: SectionData = {
-    section: resolve(section),
-    evidence: 'evidence',
-    groupWalks: Object.fromEntries(
-      (
-        [
-          ['witnesses', rel],
-          ['symbols', sym],
-        ] as const
-      ).map(([op, w]) => [
-        op,
-        {
-          groups,
-          grouped: groups > 1,
-          rows: w.rows.length,
-          total: w.rows.length,
+    if (!frozen && restore) {
+      const cached = await restore(snap);
+      if (cached) return cached;
+    }
+    // A published snapshot names its root.
+    const queryRoot = statSync(path).isFile()
+      ? dirname(snap.root!)
+      : snap.root!;
+    const workspaceRoot = await nativeWorkspaceRoot();
+    // Evidence is kept whole and gzipped (lossless; read with `gzip -dc`): raw pages run to hundreds of MB.
+    const saved = evidenceWriter();
+    await saved.write(join(evidence, 'ingest.json.gz'), JSON.stringify(snap));
+    // Every query repeats the build's path and pins its snapshot id.
+    const walk = (fields: GraphQueryQuery[]) => {
+      const queries = fields.map(row => ({ ...row, path, graph: snap.graph }));
+      const file = join(
+        evidence,
+        `${createHash('sha256').update(JSON.stringify(queries)).digest('hex')}.jsonl.gz`
+      );
+      let pages = 0;
+      const run = async (tool: string, input: unknown) => {
+        const response = await graphCall(tool, input);
+        pages++;
+        await saved.append(file, `${JSON.stringify({ input, response })}\n`);
+        return response;
+      };
+      return readGraphs(queries, {
+        run,
+        workspaceRoot,
+        snapshotRoot: queryRoot,
+        onPage: (page, index) => {
+          const stream = STREAMED[queries[index].operation];
+          if (stream && page.rows?.length)
+            emit(stream, page.rows, { page: pages, total: totalOf(page) });
         },
-      ])
-    ),
-    coverage: {
-      isPartial: snapshot.isPartial,
-      partialReasons,
-      files: files.length,
-      isolated: files.filter(n => !linked.has(n.id)).length,
-      imports: imports.length,
-      calls: calls.length,
-      callsOutside: callEdges.length - calls.length,
-      outsideRoot: outsideRoot.length,
-      declarations: declarations.length,
-      symbolsInCalls: symbols.length,
-    },
-    frozen,
-    ms: { ingest: ingestMs, total: Date.now() - t0 },
-    snapshot,
-    files,
-    imports,
-    symbols,
-    calls,
-    fnFiles: [
-      ...new Set([
-        ...symbols.map(s => s.file),
-        ...calls.flatMap(c => [fileOf(c.source), fileOf(c.target)]),
-      ]),
-    ],
-    insights: insightsOf(files, imports, cyc, iss),
-    externals,
-    outsideRoot,
-    declarations,
-    unresolvedCalls,
-    uses,
-  };
-  // A chunk is done only with its evidence on disk. Its section result is internal state that stitching and refresh
-  // read back: gzipped (lossless, `gzip -dc data.json.gz`), renamed into place complete.
-  await saved.flush();
-  const file = join(out, CHUNK_DATA);
-  await writeFile(`${file}.tmp`, await gzipAsync(JSON.stringify(data)));
-  await rename(`${file}.tmp`, file);
-  return data;
+      });
+    };
+    const { pages, groups } = await readSectionRows({
+      counts: snap.counts,
+      jobs,
+      graphBatch,
+      fileGroup,
+      partitions: partitions?.(),
+      walk,
+    });
+    // readSectionRows answers its fields in order: find (files), diagnostics, cycles, issues, witnesses, symbols.
+    const [found, outside, cyc, iss, rel, sym] = pages as [
+      GraphAnswer<FileRow>,
+      GraphAnswer<DiagnosticRow>,
+      GraphAnswer<CycleRow>,
+      GraphAnswer<IssueRow>,
+      GraphAnswer<WitnessRow>,
+      GraphAnswer<SymbolRow>,
+    ];
+    const fileIds = new Set(found.rows.map(n => n.id));
+    const importEdges = foldEdges(rel.rows, 'imports');
+    const imports = importEdges.filter(
+      e => fileIds.has(e.source) && fileIds.has(e.target)
+    );
+    const files = fileNodes(found.rows, imports);
+    const externals = externalsOf(importEdges);
+    const outsideRoot = outside.rows
+      .filter(
+        d => d.code === 'unresolved-internal' || d.code === 'outside-root'
+      )
+      .map(d => ({
+        file: d.path,
+        line: d.line,
+        ...(d.test && { test: true }),
+        specifier: d.message.match(/"(.*)"/)?.[1] ?? null,
+        message: d.message,
+        ...(d.importKind && { importKind: d.importKind }),
+        ...(d.load && { load: d.load }),
+      }));
+    const callEdges = foldEdges(rel.rows, 'calls');
+    const uses = useEdges(rel.rows, fileIds);
+    const calls = callEdges
+      .filter(
+        e => fileIds.has(fileOf(e.source)) && fileIds.has(fileOf(e.target))
+      )
+      .map((e): CallEdge => ({ ...e, via: 'graph' }));
+    // Native sites include excluded external calls. A rounded ratio of 1
+    // alone cannot prove there are no cross-scope candidates.
+    const allLinked =
+      snap.linkage?.sites !== undefined &&
+      snap.linkage.sites === snap.linkage.linked;
+    const unresolvedCalls =
+      cross && !allLinked
+        ? await crossCallGaps(walk, {
+            files: files.map(f => f.id),
+            jobs,
+            graphBatch,
+            maxTargets,
+          })
+        : [];
+    const { declarations, symbols } = symbolRows(sym.rows, fileIds, calls);
+    const linked = new Set(imports.flatMap(e => [e.source, e.target]));
+    const partialReasons = found.graph?.partialReasons ?? [];
+    const snapshot: SectionSnapshot = {
+      ...found.graph,
+      id: snap.graph,
+      root: resolve(path),
+      queryRoot,
+      counts: snap.counts,
+      linkage: snap.linkage?.ratio,
+      // The snapshot's reasons state its cut; no flag of its own repeats it.
+      isPartial: partialReasons.length > 0,
+    };
+    const data: SectionData = {
+      section: resolve(section),
+      evidence: 'evidence',
+      groupWalks: Object.fromEntries(
+        (
+          [
+            ['witnesses', rel],
+            ['symbols', sym],
+          ] as const
+        ).map(([op, w]) => [
+          op,
+          {
+            groups,
+            grouped: groups > 1,
+            rows: w.rows.length,
+            total: w.rows.length,
+          },
+        ])
+      ),
+      coverage: {
+        isPartial: snapshot.isPartial,
+        partialReasons,
+        files: files.length,
+        isolated: files.filter(n => !linked.has(n.id)).length,
+        imports: imports.length,
+        calls: calls.length,
+        callsOutside: callEdges.length - calls.length,
+        outsideRoot: outsideRoot.length,
+        declarations: declarations.length,
+        symbolsInCalls: symbols.length,
+      },
+      frozen,
+      ms: { ingest: ingestMs, total: Date.now() - t0 },
+      snapshot,
+      files,
+      imports,
+      symbols,
+      calls,
+      fnFiles: [
+        ...new Set([
+          ...symbols.map(s => s.file),
+          ...calls.flatMap(c => [fileOf(c.source), fileOf(c.target)]),
+        ]),
+      ],
+      insights: insightsOf(files, imports, cyc, iss),
+      externals,
+      outsideRoot,
+      declarations,
+      unresolvedCalls,
+      uses,
+    };
+    // A chunk is done only with its evidence on disk. Its section result is internal state that stitching and refresh
+    // read back: gzipped (lossless, `gzip -dc data.json.gz`), renamed into place complete.
+    await saved.flush();
+    const file = join(out, CHUNK_DATA);
+    writeFileAtomicSync(file, await gzipAsync(JSON.stringify(data)));
+    frozenCommitted = true;
+    return data;
+  } finally {
+    if (frozenDir && !frozenCommitted)
+      rmSync(frozenDir, { recursive: true, force: true });
+  }
 }

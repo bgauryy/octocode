@@ -7,8 +7,8 @@ import { loadOf, loadOfKind } from '../src/loads.ts';
 import { externalsOf, foldEdges, symbolRows } from '../src/runtime/section.ts';
 import { stitch } from '../src/runtime/stitch.ts';
 
-const witness = (to, line, detail, load, importKind) => ({
-  edge: 'imports', from: 'a.ts', to, line, confidence: 'high', detail, ...(load && { load }), ...(importKind && { importKind }),
+const witness = (to, line, via, load, importKind) => ({
+  edge: 'imports', from: 'a.ts', to, line, confidence: 'high', via, ...(load && { load }), ...(importKind && { importKind }),
 });
 
 test('a recorded load wins over the kind mirror; a kind with none recorded falls back to it', () => {
@@ -24,7 +24,7 @@ test('folding import witnesses keeps the load the engine states for each kind', 
   const [file] = foldEdges([witness('b.ts', 1, 'type-import', 'type'), witness('b.ts', 2, 'static-import', 'eager')], 'imports');
   assert.deepEqual(file.loads, { 'type-import': 'type', 'static-import': 'eager' });
   assert.equal(loadOf(file.resolution, file.loads), 'eager');
-  // A package import's load belongs to its kind, not to `detail` (how the package is declared).
+  // A package import's load belongs to its kind, not to `via` (how the package is declared).
   const [pkg] = foldEdges([witness('pkg:big', 5, 'external', 'deferred', 'dynamic-import')], 'imports');
   assert.deepEqual(pkg.loads, { 'dynamic-import': 'deferred' });
   // An engine before `load` records none.
@@ -65,4 +65,26 @@ test('stitching keeps each chunk file’s package import lines and loads under i
   const [big] = whole.externals;
   assert.deepEqual(big.lines, { 'app/m.ts': [5], 'web/w.ts': [2] });
   assert.deepEqual(big.loads, { 'dynamic-import': 'deferred', 'static-import': 'eager' });
+});
+
+test('saved symbols retain unlinked callable declarations without promoting types', () => {
+  const defs = ['function', 'method', 'constructor', 'class'].map(
+    (kind, i) => ({
+      id: `a.rs#${kind}`,
+      kind,
+      symbolName: kind,
+      path: 'a.rs',
+      line: i + 1,
+    })
+  );
+  const { symbols, declarations } = symbolRows(defs, new Set(['a.rs']), []);
+  assert.equal(declarations.length, 4);
+  assert.deepEqual(
+    symbols.map(s => [s.kind, s.calls]),
+    [
+      ['function', 0],
+      ['method', 0],
+      ['constructor', 0],
+    ]
+  );
 });

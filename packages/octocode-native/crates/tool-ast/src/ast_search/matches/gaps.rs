@@ -65,13 +65,16 @@ pub(super) fn skipped_walk(
     scan: &Scan,
     states_absence: bool,
 ) -> Option<SkippedWalk> {
-    let later = q.page() > 1 || q.scan_offset() > 0;
+    let later = q.continues() || q.scan_offset() > 0;
     if later && !states_absence {
         return None;
     }
-    let disclosure = octocode_tools_shared::leads::skipped::unsearched_ledger(&scan.skipped)?;
+    let disclosure = octocode_tools_shared::leads::skipped::unsearched_ledger(
+        ToolId::StructureSearch,
+        &scan.skipped,
+    )?;
     let lead = octocode_tools_shared::leads::skipped::lead(
-        ToolId::AstSearch,
+        ToolId::StructureSearch,
         &q.to_value(),
         &disclosure.causes,
     );
@@ -117,6 +120,7 @@ fn walk_grammars(
     );
     let prune = prune::walk_names(q.default_excludes(), &include);
     let discovery = paths.discovery_walk();
+    let only = q.extensions();
     present_grammars(
         root,
         &prune,
@@ -132,7 +136,7 @@ fn walk_grammars(
             exclude: &exclude,
         },
         parsers,
-        &|path, kind| discovery.permits_entry(path, kind),
+        &|path, kind| only.admits(path, kind) && discovery.permits_entry(path, kind),
         &|| cancel.check().is_err(),
     )
     .map_err(super::super::errors::native_error)
@@ -166,12 +170,14 @@ pub(super) fn scope_rejection(
 /// One repair lead that runs the query once per candidate grammar, as a
 /// batch within the input limit (the most frequent grammars lead).
 pub(super) fn language_repair(q: MatchQuery<'_>, languages: &[String]) -> Value {
-    let base =
-        octocode_runtime_base::response::result::fresh_query_row(ToolId::AstSearch, &q.to_value());
+    let base = octocode_runtime_base::response::result::fresh_query_row(
+        ToolId::StructureSearch,
+        &q.to_value(),
+    );
     let queries = languages
         .iter()
         .take(octocode_runtime_base::response::result::rows_per_call(
-            ToolId::AstSearch,
+            ToolId::StructureSearch,
         ))
         .map(|language| {
             let mut row = base.clone();
@@ -180,7 +186,7 @@ pub(super) fn language_repair(q: MatchQuery<'_>, languages: &[String]) -> Value 
         })
         .collect::<Vec<_>>();
     octocode_runtime_base::response::result::Continuation::related_input(
-        ToolId::AstSearch,
+        ToolId::StructureSearch,
         json!({ "queries": queries }),
     )
     .build()

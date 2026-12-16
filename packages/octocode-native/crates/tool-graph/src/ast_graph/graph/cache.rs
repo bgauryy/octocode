@@ -13,12 +13,7 @@ pub(super) fn namespace(
     root: &Path,
     registry: RegistryView<'_>,
 ) -> Result<String, ToolError> {
-    namespace_under(
-        scan,
-        root,
-        registry,
-        octocode_engine::security::patterns_identity(),
-    )
+    namespace_under(scan, root, registry, octocode_security::patterns_identity())
 }
 
 /// [`namespace`] under the known-format list `patterns` names.
@@ -31,7 +26,7 @@ fn namespace_under(
     serde_json::to_string(&(
         root,
         &scan.language_globs,
-        octocode_engine::signatures::GRAPH_FACTS_SCHEMA_VERSION,
+        octocode_syntax::signatures::GRAPH_FACTS_SCHEMA_VERSION,
         env!("CARGO_PKG_VERSION"),
         EXTRACTION_VERSION,
         super::registry_identity(registry)?,

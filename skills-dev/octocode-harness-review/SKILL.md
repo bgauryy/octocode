@@ -1,42 +1,37 @@
 ---
 name: octocode-harness-review
-description: "Load this skill first when asked to cut Octocode tokens, calls or time per answer by reviewing its harness: instructions, tool descriptions, schemas, hints, reply-shaping code. Keeps only fixes a rerun proves."
+description: "Load first for standalone harness benchmark comparisons, including short arithmetic questions on tokens per correct answer, failed attempts and latency. Route runtime audits to octocode-agentic."
 ---
 
 # Octocode harness review
 
-Cut tokens (new input, cached re-reads, output), calls and seconds per correct, cited answer. The cost lives in two
-layers: **context** (instructions, tool descriptions, schemas, hint text) in `../octocode-mcp-host/packages/octocode-core`,
-and **code** (validation, execution, reply shaping, pagination, caching) in `packages/octocode-native`. Evidence is
-never the saving: cut duplication, metadata and round trips, never requested evidence.
+Match tasks, model and budget before attribution. Divide all spend, including failed attempts and retries, by verified correct answers. With no verified success the ratio is undefined. For arithmetic give each ratio and the decision, then stop. Keep capped replies brief.
 
-Run from the repo root; `$DEV` is `node skills-dev/octocode-dev/scripts/dev.mjs` ([AGENTS.md](../../AGENTS.md#work-locally)).
+Measure tokens, calls and seconds per correct cited answer. Check instructions, tool descriptions, schemas and hints in `../octocode-mcp-host/packages/octocode-core`.
+Check validation, execution, reply shaping, pagination and caching in `packages/octocode-native`. Preserve requested evidence.
+
+Run from the repo root; `dev` is `node skills-dev/octocode-dev/scripts/dev.mjs` ([AGENTS.md](../../AGENTS.md#work-locally)).
 
 ## Steps
 
-1. **Measure the baseline** on a pinned binary: `$DEV pin`, then run every call with
-   `NODE_ENV=development OCTOCODE_NATIVE_BIN=<path>`; without `NODE_ENV=development` the launcher ignores the override
-   and measures the installed binary. Take the fixed cost per session, fresh-agent task tallies and a dogfood log as
-   [measure](references/measure.md) gives them.
-2. **Break each issue down.** Walk the chain and stop at the first step that went wrong; that step owns the fix:
-   instructions → tool description → schema and defaults → the call sent → validation → execution → reply shaping
-   and pagination → hints and `next.*` → the agent's next call. For a context issue, quote the sentence that misled
-   the agent, or name the missing one, and write the replacement. For a code issue, read the path end to end and
-   measure it before proposing a change. Judge whole chains: three calls where one would do is an issue even when
-   each call is correct.
-3. **Propose.** Write or update `<repo>/docs/rfcs/context-efficiency.md`. Give each item its breakdown (`path:line`),
-   measurement, change, expected saving, risk and proving check, and rank items by saving per risk. When an item
-   rests on a rule from [tool writing](https://www.anthropic.com/engineering/writing-tools-for-agents),
+1. **Baseline.** Run `dev pin`. For every call set
+   `NODE_ENV=development OCTOCODE_NATIVE_BIN=<path>` or the launcher measures the installed binary.
+   Record fixed costs, fresh-agent tasks and dogfood log per [measure](references/measure.md).
+2. **Diagnose.** Find the first failing step across the complete chain, including redundant calls.
+   Trace instructions → description → schema and defaults → call → validation → execution → reply and pagination
+   → hints and `next.*` → next call. Quote or identify missing text and propose replacements. Read and measure code first.
+3. **Propose.** Use the requested artifact or `<repo>/docs/rfcs/context-efficiency.md` for repo-wide reviews. Include `path:line`,
+   measurement, change, saving, risk and proof. Rank by saving per risk. Cite applicable
+   [tool writing](https://www.anthropic.com/engineering/writing-tools-for-agents),
    [context engineering](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents) or the
-   [MCP spec](https://modelcontextprotocol.io/specification/latest), cite that source beside the item. A
-   review-only request stops here and returns the ranked items.
-4. **Fix and prove.** Land one item at a time: core text first (then `$DEV contracts:regen`), native after. Rerun the
-   same tasks on a newly pinned binary. Keep a change only if answers stay correct and cited and cost drops beyond
-   run-to-run spread (`harness-tally.mjs --before`); undo the rest by editing. Finish with `$DEV gates`, or hand the
-   change to the gates owner in a multi-agent round.
+   [MCP spec](https://modelcontextprotocol.io/specification/latest) beside each item. Stop here for review only.
+4. **Prove.** Apply one change at a time, core text and `dev contracts:regen` before native. Pin again.
+   Replay identical tasks. Require correct cited answers and savings beyond noise
+   ([compare runs](scripts/harness-tally.mjs) with `--before`). Undo regressions. Run `dev gates` or hand off
+   to the gates owner.
 
 ## Return
 
-The result first, then before → after per task (calls, failed calls, tokens new / cached / output, seconds, answer
-correct), each kept change (layer, file, saving), what was undone, and open items. Label unmeasured claims as
+Give outcome, before/after calls, failures, new/cached/output tokens, seconds and correctness by task.
+List retained changes (layer, file, savings), reversions and open items. Label unmeasured claims
 assumptions.

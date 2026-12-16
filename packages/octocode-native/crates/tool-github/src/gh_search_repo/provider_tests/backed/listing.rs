@@ -23,7 +23,8 @@ async fn owner_listing_updated_sort_tracks_pushes_and_excludes_archived() {
     )
     .await
     .expect("owner listing");
-    let names = out.data["repositories"]
+    let names_listed = listed(&out.data);
+    let names = names_listed
         .as_array()
         .expect("rows")
         .iter()
@@ -60,7 +61,8 @@ async fn an_owner_listing_states_each_rows_push_time() {
     )
     .await
     .expect("owner listing");
-    let times = out.data["repositories"]
+    let times_listed = listed(&out.data);
+    let times = times_listed
         .as_array()
         .expect("rows")
         .iter()
@@ -89,7 +91,7 @@ async fn owner_listing_default_sort_is_recent_activity_not_creation() {
     )
     .await
     .expect("owner listing");
-    assert_eq!(out.data["repositories"][0]["repo"], "live", "{}", out.data);
+    assert_eq!(listed(&out.data)[0]["repo"], "live", "{}", out.data);
     assert!(out.data.get("order").is_none(), "{}", out.data);
 }
 
@@ -137,7 +139,7 @@ async fn owner_listing_reads_past_archived_pages_and_follows_the_link_cursor() {
             .await;
     }
     let names = |out: &ToolData| {
-        out.data["repositories"]
+        listed(&out.data)
             .as_array()
             .expect("rows")
             .iter()

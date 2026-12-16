@@ -113,6 +113,34 @@ impl GitHubTransport {
         Ok(metadata)
     }
 
+    /// Whether a repository page this credential already holds (a saved
+    /// answer or one this request read) states `owner/repo` private.
+    /// Nothing is sent: a page not held says nothing, and is `false`.
+    pub async fn holds_private_repository(
+        &self,
+        owner: &str,
+        repo: &str,
+        context: &RequestContext,
+    ) -> bool {
+        #[derive(Deserialize)]
+        struct Visibility {
+            #[serde(default)]
+            private: bool,
+        }
+        let Ok(url) = self.endpoint().rest(&["repos", owner, repo]) else {
+            return false;
+        };
+        let spec = RequestSpec::get(url);
+        if !self.answers_unasked(&spec, context) {
+            return false;
+        }
+        self.execute(spec, context)
+            .await
+            .ok()
+            .and_then(|page| serde_json::from_slice::<Visibility>(&page.body).ok())
+            .is_some_and(|page| page.private)
+    }
+
     /// Find and remember how `owner`'s repositories are listed: as an
     /// organization, else as a user (the token's own login lists privately).
     async fn probe_owner_route(
@@ -192,16 +220,15 @@ impl GitHubTransport {
         Ok(item)
     }
 
-    /// `repos/{owner}/{repo}` decoded directly as `T`.
-    async fn repository_as<T: for<'de> Deserialize<'de>>(
+    /// Reads `repos/{owner}/{repo}` once so a batch's rows share its page.
+    pub async fn warm_repository_page(
         &self,
         owner: &str,
         repo: &str,
         context: &RequestContext,
-    ) -> Result<T, ProviderError> {
+    ) -> Result<crate::ResponsePage, ProviderError> {
         let url = self.endpoint().rest(&["repos", owner, repo])?;
-        let page = self
-            .execute(RequestSpec::get(url), context)
+        self.execute(RequestSpec::get(url), context)
             .await
             .map_err(|error| {
                 if error.status == Some(404) {
@@ -209,7 +236,28 @@ impl GitHubTransport {
                 } else {
                     error
                 }
-            })?;
+            })
+    }
+
+    /// `repos/{owner}/{repo}` decoded directly as `T`.
+    async fn repository_as<T: for<'de> Deserialize<'de>>(
+        &self,
+        owner: &str,
+        repo: &str,
+        context: &RequestContext,
+    ) -> Result<T, ProviderError> {
+        if let Some(memo) = context.ref_memo()
+            && let Some(resolved) = memo.repository_page(owner, repo).await
+        {
+            memo.adopt_waits(context);
+            let page = resolved?;
+            memo.adopt_observed(context);
+            return decode(
+                page.body.as_ref(),
+                "invalid GitHub repository metadata response",
+            );
+        }
+        let page = self.warm_repository_page(owner, repo, context).await?;
         decode(
             page.body.as_ref(),
             "invalid GitHub repository metadata response",

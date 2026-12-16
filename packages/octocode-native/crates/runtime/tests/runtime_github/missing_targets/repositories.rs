@@ -376,7 +376,7 @@ async fn a_missing_owner_row_is_the_same_on_every_repository_tool() {
         assert_eq!(data["errorCode"], "notFound", "{tool} {input}: {data}");
         assert_eq!(
             data["error"],
-            octocode_tools_shared::gh_shared::owner_not_found_message("ghost"),
+            octocode_tool_github::gh_shared::owner_not_found_message("ghost"),
             "{tool} {input}: {data}"
         );
         for lead in data["related"].as_array().into_iter().flatten() {

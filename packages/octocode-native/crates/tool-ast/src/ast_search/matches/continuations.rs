@@ -4,7 +4,7 @@ use super::query::Move;
 use super::rows::continuation_with;
 use super::types::{ScanCut, Scope};
 use octocode_contract_types::{
-    AstSearchChannel, AstSearchQuerySyntaxTreePath, ErrorCode, SyntaxTreeOperation,
+    ErrorCode, StructureSearchChannel, StructureSearchQuerySyntaxTreeFile, SyntaxTreeOperation,
 };
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::ToolError;
@@ -38,9 +38,9 @@ pub(super) fn narrow_leads(
         return None;
     }
     let mut row =
-        octocode_runtime_base::response::result::fresh_query_row(ToolId::AstSearch, &query);
+        octocode_runtime_base::response::result::fresh_query_row(ToolId::StructureSearch, &query);
     let fields = row.as_object_mut()?;
-    for field in ["include", "exclude", "maxDepth", "scope"] {
+    for field in ["include", "extensions", "exclude", "maxDepth", "scope"] {
         fields.remove(field);
     }
     fields.insert("path".to_owned(), json!(display));
@@ -48,7 +48,7 @@ pub(super) fn narrow_leads(
         let mut row = row.clone();
         row["scope"] =
             json!({"start": {"line": from, "column": 1}, "end": {"line": to, "column": 1}});
-        octocode_runtime_base::response::result::restart_query(ToolId::AstSearch, &row)
+        octocode_runtime_base::response::result::restart_query(ToolId::StructureSearch, &row)
     };
     Some([half(start, middle), half(middle, end)])
 }
@@ -76,11 +76,23 @@ pub(super) fn attach_match_continuations(
     q: MatchQuery<'_>,
     out: &mut Value,
     cut: ScanCut<'_>,
-    more: bool,
+    next: Option<Move>,
     snapshot: &str,
 ) -> Result<(), ToolError> {
     let truncated = cut.truncated;
-    let page = u64::from(q.page().max(1));
+    let more = next.is_some();
+    // The next window after a page that listed rows is no longer the walk's
+    // first page: `limit` sized that one only.
+    let listed = out["files"]
+        .as_array()
+        .is_some_and(|files| !files.is_empty());
+    let window = |offset| {
+        if listed {
+            Move::NextWindow(offset)
+        } else {
+            Move::ScanWindow(offset)
+        }
+    };
     // The scan continues after the files this window evaluated
     // (`scanOffset`), so the lead is offered once the window's last page is
     // reached.
@@ -94,37 +106,42 @@ pub(super) fn attach_match_continuations(
         continuation_with(q, to, snapshot).ok_or_else(|| {
             ToolError::new(
                 ErrorCode::OutputContractViolation,
-                format!("astSearch could not build the continuation for {to:?}"),
+                format!("structureSearch could not build the continuation for {to:?}"),
             )
         })
     };
-    if more {
+    if let Some(next) = next {
         out["calls"] = octocode_runtime_base::response::collection::walk_calls(
-            ToolId::AstSearch,
+            ToolId::StructureSearch,
             None,
-            with(Move::Page(page + 1))?,
+            with(next)?,
         );
     }
     match expand_scan.filter(|_| !more) {
         // A window its page filled is the walk's next page: the same listing
         // goes on in the next window, counted as loaded until it ends.
         Some(offset) if cut.filled => {
-            let next =
-                continuation_with(q, Move::ScanWindow(offset), cut.pin).ok_or_else(|| {
-                    ToolError::new(
-                        ErrorCode::OutputContractViolation,
-                        "astSearch could not build the next window's page",
-                    )
-                })?;
+            let next = continuation_with(q, window(offset), cut.pin).ok_or_else(|| {
+                ToolError::new(
+                    ErrorCode::OutputContractViolation,
+                    "structureSearch could not build the next window's page",
+                )
+            })?;
             out["calls"] = octocode_runtime_base::response::collection::walk_calls(
-                ToolId::AstSearch,
+                ToolId::StructureSearch,
                 None,
                 next,
             );
             super::super::scan_window::mark_resumed(out);
         }
         Some(offset) => {
-            insert_expand_scan(q, out, Some(offset), cut.pin)?;
+            let call = continuation_with(q, window(offset), cut.pin).ok_or_else(|| {
+                ToolError::new(
+                    ErrorCode::OutputContractViolation,
+                    "structureSearch could not build the scan window's continuation",
+                )
+            })?;
+            insert_next(&mut out["calls"], StructureSearchChannel::ExpandScan, call);
             super::super::scan_window::mark_resumed(out);
         }
         None => {}
@@ -145,11 +162,34 @@ pub(super) fn insert_expand_scan(
         .ok_or_else(|| {
             ToolError::new(
                 ErrorCode::OutputContractViolation,
-                "astSearch could not build the scan window's continuation",
+                "structureSearch could not build the scan window's continuation",
             )
         })?;
-    insert_next(&mut out["calls"], AstSearchChannel::ExpandScan, call);
+    insert_next(&mut out["calls"], StructureSearchChannel::ExpandScan, call);
     Ok(())
+}
+
+/// The call that counts every match of `q`'s scope: the same rule and
+/// scope in the countMatches view, from its first page.
+pub(super) fn count_lead(q: MatchQuery<'_>) -> Option<Value> {
+    let mut row = octocode_runtime_base::response::result::fresh_query_row(
+        ToolId::StructureSearch,
+        &q.to_value(),
+    );
+    let fields = row.as_object_mut()?;
+    for content_only in ["includeCaptures", "includeProvenance", "limit"] {
+        fields.remove(content_only);
+    }
+    fields.insert("view".to_owned(), json!("countMatches"));
+    Some(
+        octocode_runtime_base::response::result::Continuation::related_input(
+            ToolId::StructureSearch,
+            json!({ "queries": [row] }),
+        )
+        // The total the row asked for and does not state yet.
+        .required()
+        .build(),
+    )
 }
 
 /// A query that does not compile against one file leads to that file's
@@ -159,6 +199,102 @@ pub(super) fn tree_repair(mut error: ToolError, q: MatchQuery<'_>, scope: &Scope
         error.calls = tree_lead(q, scope, &scope.canonical, None)
             .map(|lead| Box::new(json!({ "viewSyntax": lead })));
     }
+    error
+}
+
+/// The closings a declaration written without its body may take: braces,
+/// or a colon and the body (a grammar takes the one it parses).
+const BODIES: [&str; 2] = ["{ $$$ }", ": $$$"];
+
+/// `pattern` closed with a body: a trailing bare `$$$` (or `$$$NAME`) is
+/// what stood for the body and is replaced; a pattern that stops after its
+/// signature gets the body appended. The first closing `compiles` accepts.
+fn with_body(pattern: &str, compiles: &dyn Fn(&str) -> bool) -> Option<String> {
+    let stem = pattern.trim_end();
+    let stem = match stem.rsplit_once(char::is_whitespace) {
+        Some((head, last)) if last.starts_with("$$$") => head.trim_end(),
+        _ if stem.starts_with("$$$") => "",
+        _ => stem,
+    };
+    // A stem with an unclosed bracket lacks more than a body.
+    let mut open = 0_i32;
+    for ch in stem.chars() {
+        match ch {
+            '(' | '[' | '{' => open += 1,
+            ')' | ']' | '}' => open -= 1,
+            _ => {}
+        }
+    }
+    if stem.is_empty() || open != 0 {
+        return None;
+    }
+    BODIES
+        .iter()
+        .map(|body| {
+            format!(
+                "{stem}{}{body}",
+                if body.starts_with(':') { "" } else { " " }
+            )
+        })
+        .find(|candidate| compiles(candidate))
+}
+
+/// The query's rule with every pattern that does not compile closed with a
+/// body ([`with_body`]), when that makes the whole rule compile. `compiles`
+/// answers for a rule as the failing call would parse it.
+pub(super) fn body_repair(q: MatchQuery<'_>, compiles: &dyn Fn(&Value) -> bool) -> Option<Value> {
+    let mut rule = q.rule()?;
+    let mut repaired = false;
+    for found in q.patterns() {
+        let Value::String(text) = &found.pattern else {
+            continue;
+        };
+        let alone = |pattern: &str| compiles(&json!({ "pattern": pattern }));
+        if alone(text) {
+            continue;
+        }
+        let closed = with_body(text, &alone)?;
+        *rule.pointer_mut(&found.at)?.get_mut("pattern")? = Value::String(closed);
+        repaired = true;
+    }
+    (repaired && compiles(&rule)).then_some(rule)
+}
+
+/// The failing call again with `rule`: a related call that runs as written.
+pub(super) fn rule_lead(q: MatchQuery<'_>, rule: Value) -> Option<Value> {
+    let mut row = octocode_runtime_base::response::result::fresh_query_row(
+        ToolId::StructureSearch,
+        &q.to_value(),
+    );
+    *row.as_object_mut()?.get_mut("rule")? = rule;
+    Some(
+        octocode_runtime_base::response::result::Continuation::related_input(
+            ToolId::StructureSearch,
+            json!({ "queries": [row] }),
+        )
+        .build(),
+    )
+}
+
+/// An `invalidPattern` error that a body would settle also carries the
+/// corrected call, ahead of the syntax tree.
+pub(super) fn body_lead(
+    mut error: ToolError,
+    q: MatchQuery<'_>,
+    compiles: &dyn Fn(&Value) -> bool,
+) -> ToolError {
+    if error.code != ErrorCode::InvalidPattern {
+        return error;
+    }
+    let Some(lead) = body_repair(q, compiles).and_then(|rule| rule_lead(q, rule)) else {
+        return error;
+    };
+    let mut calls = serde_json::Map::new();
+    calls.insert("fixPattern".to_owned(), lead);
+    if let Some(Value::Object(others)) = error.calls.take().map(|calls| *calls) {
+        calls.extend(others);
+    }
+    error.calls = Some(Box::new(Value::Object(calls)));
     error
 }
 
@@ -177,12 +313,12 @@ pub(super) fn tree_lead(
     }
     // One bounded page: the nodes at `line` (the statement that spells the
     // query's anchor), else the file's first nodes, with the rest a page on.
-    let tree = AstSearchQuerySyntaxTreePath {
+    let tree = StructureSearchQuerySyntaxTreeFile {
         include_provenance: None,
         line: line.and_then(std::num::NonZeroU64::new),
         named_only: true,
         operation: SyntaxTreeOperation::SyntaxTree,
-        page: std::num::NonZeroU64::MIN,
+        row_offset: None,
         parser: match q.language().filter(|_| scope.is_file) {
             Some(language) => Some(language.parse().ok()?),
             None => None,
@@ -197,9 +333,9 @@ pub(super) fn tree_lead(
 /// as a whole word (`def` is not in `default`): where a parsed file's tree
 /// is compared with the query's shape.
 pub(super) fn anchor_line(q: MatchQuery<'_>, scope: &Scope, file: &std::path::Path) -> Option<u64> {
-    let anchors = octocode_engine::structural::query_anchors(None, q.rule().as_ref())?;
+    let anchors = octocode_syntax::structural::query_anchors(None, q.rule().as_ref())?;
     let source = scope.parse_source(file).ok().flatten()?;
-    super::super::source::matched_text(file, &source)
+    super::super::source::parse_text(file, &source)
         .ok()?
         .lines()
         .position(|line| {

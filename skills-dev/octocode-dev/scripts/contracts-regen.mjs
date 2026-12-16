@@ -14,9 +14,15 @@ import { fileURLToPath } from 'node:url';
 import { ROOT } from './lib/workspaces.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const CORE = path.resolve(ROOT, '..', 'octocode-mcp-host', 'packages', 'octocode-core');
+const CORE = path.resolve(
+  ROOT,
+  '..',
+  'octocode-mcp-host',
+  'packages',
+  'octocode-core'
+);
 const { REGEN_KIND, exitOnSignals, withSlot } = createRequire(import.meta.url)(
-  path.join(ROOT, 'packages', 'octocode-native', 'scripts', 'build-slot.cjs'),
+  path.join(ROOT, 'packages', 'octocode-native', 'scripts', 'build-slot.cjs')
 );
 
 /** The steps in order, as [what it does, command, args, cwd]; the first applies only beside a sibling core. */
@@ -24,20 +30,43 @@ export const STEPS = [
   ['core typecheck', 'yarn', ['typecheck'], CORE],
   ['core build', 'node', [path.join(HERE, 'core-build.mjs')], ROOT],
   ['install pinned dependencies', 'yarn', ['install'], ROOT],
-  ['generate the tool contract', 'yarn', ['workspace', '@octocodeai/config', 'generate:tool-contract'], ROOT],
-  ['tool-flow route table', 'node', [path.join(ROOT, 'skills', 'common', 'tool-flow.mjs')], ROOT],
+  [
+    'generate the tool contract',
+    'yarn',
+    ['workspace', '@octocodeai/config', 'generate:tool-contract'],
+    ROOT,
+  ],
+  [
+    'generate the config contract',
+    'yarn',
+    ['workspace', '@octocodeai/config', 'generate:config-contract'],
+    ROOT,
+  ],
+  [
+    'tool-flow route table',
+    'node',
+    [path.join(ROOT, 'skills', 'common', 'tool-flow.mjs')],
+    ROOT,
+  ],
 ];
 
 function run(env) {
   for (const [what, command, args, cwd] of STEPS) {
     if (cwd === CORE && !existsSync(CORE)) continue;
-    const { status, error } = spawnSync(command, args, { cwd, stdio: 'inherit', env });
+    const { status, error } = spawnSync(command, args, {
+      cwd,
+      stdio: 'inherit',
+      env,
+    });
     if (error) {
       console.error(`contracts:regen: ${what} did not start: ${error.message}`);
       return 1;
     }
     if (status !== 0) {
-      const hint = what === 'core typecheck' ? ' (core does not typecheck: fix it, or wait for the agent editing it; nothing was regenerated)' : '';
+      const hint =
+        what === 'core typecheck'
+          ? ' (core does not typecheck: fix it, or wait for the agent editing it; nothing was regenerated)'
+          : '';
       console.error(`contracts:regen: ${what} failed${hint}`);
       return status ?? 1;
     }
@@ -45,7 +74,15 @@ function run(env) {
   return 0;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
   exitOnSignals();
-  process.exit(await withSlot('contracts:regen', async slot => run(slot.env), { kind: REGEN_KIND, count: 1 }));
+  process.exit(
+    await withSlot('contracts:regen', async slot => run(slot.env), {
+      kind: REGEN_KIND,
+      count: 1,
+    })
+  );
 }

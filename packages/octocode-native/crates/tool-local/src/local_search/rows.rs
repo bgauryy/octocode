@@ -4,15 +4,15 @@ use super::types::*;
 use octocode_engine::num::saturating_u32;
 use octocode_engine::types::SearchContext;
 
-/// The row a page shows for `matched`. `span_columns`: the view's rows are
+/// Move the materialized text of `matched` into its page row. `span_columns`: the view's rows are
 /// spans, each stating its column
 /// ([`shows_span_columns`](super::local_search_query::shows_span_columns)).
 pub(super) fn project_match(
-    matched: &octocode_engine::types::TextSearchMatch,
+    matched: &mut octocode_engine::types::TextSearchMatch,
     span_columns: bool,
 ) -> SearchMatch {
-    let (mut row, value) = project_shape(matched, span_columns);
-    row.value = value.to_owned();
+    let (mut row, _) = project_shape(matched, span_columns);
+    row.value = std::mem::take(&mut matched.value);
     row
 }
 
@@ -35,7 +35,6 @@ pub(super) fn project_shape(
         end_line: matched.last_line.filter(|&last| last > matched.line),
         match_lines: None,
         match_spans: Vec::new(),
-        count: matched.count,
         enclosing: None,
         declaration: None,
     };
@@ -65,7 +64,6 @@ pub(super) fn context_window(
         line: matched.line,
         first_line: matched.first_line,
         span,
-        counted: matched.count.is_some(),
         partial: matched.window_start.is_some(),
     };
     shape.window(&matched.value, context)
@@ -73,12 +71,11 @@ pub(super) fn context_window(
 
 /// What places a row's value in its source: its match line, the line the
 /// search says the value starts at, how many lines the match spans, and
-/// whether the value is a count, or part of a long line, rather than lines.
+/// whether the value is part of a long line rather than lines.
 struct WindowShape {
     line: u32,
     first_line: u32,
     span: u32,
-    counted: bool,
     partial: bool,
 }
 
@@ -86,7 +83,7 @@ impl WindowShape {
     /// `value`'s first source line and lines when it is a plain window
     /// ([`context_window`]).
     fn window(self, value: &str, context: SearchContext) -> Option<(u32, Vec<&str>)> {
-        if self.counted || self.partial || self.line == 0 || self.first_line == 0 {
+        if self.partial || self.line == 0 || self.first_line == 0 {
             return None;
         }
         let lines: Vec<&str> = value.split('\n').collect();
@@ -110,6 +107,23 @@ pub(super) struct HitWindow {
     pub(super) last: u32,
 }
 
+/// First source line and lines of a search hit's context window, as
+/// [`context_window`] reads a page row's; `None` when its value is not a
+/// plain window.
+pub(super) fn search_window(
+    matched: &octocode_engine::types::TextSearchMatch,
+    context: SearchContext,
+) -> Option<(u32, Vec<&str>)> {
+    let last_matched = matched.last_line.unwrap_or(matched.line).max(matched.line);
+    WindowShape {
+        line: matched.line,
+        first_line: matched.first_line,
+        span: last_matched - matched.line + 1,
+        partial: matched.window_start.is_some(),
+    }
+    .window(&matched.value, context)
+}
+
 impl HitWindow {
     /// The window `matched`'s value holds, as the search joined it.
     pub(super) fn of(
@@ -117,14 +131,7 @@ impl HitWindow {
         context: SearchContext,
     ) -> Self {
         let last_matched = matched.last_line.unwrap_or(matched.line).max(matched.line);
-        let shape = WindowShape {
-            line: matched.line,
-            first_line: matched.first_line,
-            span: last_matched - matched.line + 1,
-            counted: matched.count.is_some(),
-            partial: matched.window_start.is_some(),
-        };
-        match shape.window(&matched.value, context) {
+        match search_window(matched, context) {
             Some((first, lines)) => Self {
                 line: matched.line,
                 matched_last: last_matched,
@@ -196,21 +203,36 @@ pub(super) fn merge_context_windows(
         /// The bytes of its line each hit covers, beside `match_lines`.
         match_spans: Vec<(u32, u32)>,
     }
-    // Every window is numbered `<line>\t<text>`, so a cited
-    // line never has to be counted from `line`.
+    // Every window is numbered rows, a hit line `<line>:<text>` and a
+    // context line `<line>-<text>`, so a cited line never has to be counted
+    // from `line`.
     fn flush(block: Block) -> SearchMatch {
+        use octocode_runtime_base::response::numbered::{Mark, push_row};
         let mut head = block.head;
         head.first_line = block.start;
+        // A match over several lines matches each of them.
+        let own = head.line..=head.end_line.unwrap_or(head.line).max(head.line);
         // One number per window line, blank lines included (a window can end
         // on an empty line, which a split-based numberer would drop).
         let mut value = String::new();
+        let mut selected = block.match_lines.iter().copied().peekable();
         for (index, (line, number)) in block.lines.iter().zip(block.start..).enumerate() {
             if index > 0 {
                 value.push('\n');
             }
-            octocode_runtime_base::response::numbered::push_numbered(&mut value, number, line);
+            let mark = if selected.next_if_eq(&number).is_some() || own.contains(&number) {
+                Mark::Selected
+            } else {
+                Mark::Context
+            };
+            push_row(&mut value, number, mark, line);
         }
-        head.value = value;
+        // A window of one line is the hit line alone, a row like any hit
+        // without context: its line number is `line`, not a gutter.
+        head.value = match block.lines.as_slice() {
+            [only] => only.clone(),
+            _ => value,
+        };
         if block.match_lines.len() > 1 {
             head.match_lines = Some(block.match_lines);
             head.match_spans = block.match_spans;

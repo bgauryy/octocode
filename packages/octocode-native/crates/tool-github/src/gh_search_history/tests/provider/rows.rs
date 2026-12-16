@@ -60,7 +60,10 @@ async fn plain_issue_listing_pages_issue_search_without_pr_gaps() {
     .await;
     // Page 2 at the default 50 a page: GitHub's results 51 to 100.
     assert_eq!(
-        data["issues"].as_array().map(|rows| rows
+        Some(crate::gh_search_history::lines::parse::rows(
+            &data, "issues"
+        ))
+        .map(|rows| rows
             .iter()
             .map(|row| row["number"].clone())
             .collect::<Vec<_>>()),
@@ -200,12 +203,17 @@ async fn happy_path_rows_carry_the_next_hop_anchors() {
         r#"{"operation": "pullRequest", "owner": "o", "repo": "r"}"#,
     ))
     .await;
-    for row in prs["pullRequests"].as_array().expect("pull requests") {
+    let objects = crate::gh_search_history::lines::parse::rows(&prs, "pullRequests");
+    assert!(!objects.is_empty(), "{prs}");
+    for row in &objects {
         assert_repository(row);
         assert!(row["number"].is_u64(), "{row}");
-        // Who wrote it is a `fields` pick.
-        assert!(row.get("author").is_none(), "{row}");
+        // Who wrote it is on every default row: the login a filter takes.
+        assert_eq!(row["author"], "dev", "{row}");
     }
+    // One repository is stated once, on the page; each row is one line.
+    assert_repository(&prs);
+    assert!(prs["pullRequests"][0].is_string(), "{prs}");
     let authors = run(json_fixture(
         r#"{
             "operation": "pullRequest",
@@ -215,12 +223,16 @@ async fn happy_path_rows_carry_the_next_hop_anchors() {
         }"#,
     ))
     .await;
-    for row in authors["pullRequests"].as_array().expect("pull requests") {
+    for row in &crate::gh_search_history::lines::parse::rows(&authors, "pullRequests") {
         assert_eq!(row["author"], "dev", "{row}");
     }
-    assert_eq!(prs["pullRequests"][0]["state"], "merged");
-    assert_eq!(prs["pullRequests"][0]["mergedAt"], "2026-09-02T00:00:00Z");
-    assert_eq!(prs["pullRequests"][1]["createdAt"], "2026-09-03T00:00:00Z");
+    assert_eq!(objects[0]["state"], "merged");
+    assert_eq!(objects[0]["mergedAt"], "2026-09-02T00:00:00Z");
+    assert!(
+        objects[0]["createdAt"].is_string(),
+        "the list's order: {prs}"
+    );
+    assert_eq!(objects[1]["createdAt"], "2026-09-03T00:00:00Z");
     // A state the query fixes is not restated per row.
     let open = run(json_fixture(
         r#"{
@@ -231,14 +243,20 @@ async fn happy_path_rows_carry_the_next_hop_anchors() {
         }"#,
     ))
     .await;
-    assert!(open["pullRequests"][1].get("state").is_none(), "{open}");
+    assert!(
+        crate::gh_search_history::lines::parse::row(&open, "pullRequests", 1)
+            .get("state")
+            .is_none(),
+        "{open}"
+    );
 
     let issues = run(json_fixture(
         r#"{"operation": "issue", "owner": "o", "repo": "r"}"#,
     ))
     .await;
-    assert_repository(&issues["issues"][0]);
-    assert!(issues["issues"][0]["number"].is_u64(), "{issues}");
+    let issue = crate::gh_search_history::lines::parse::row(&issues, "issues", 0);
+    assert_repository(&issue);
+    assert!(issue["number"].is_u64(), "{issues}");
 
     let listed = run(json_fixture(
         r#"{"operation": "commit", "owner": "o", "repo": "r"}"#,
@@ -325,12 +343,12 @@ async fn a_sorted_history_search_states_the_field_it_is_ranked_by() {
             let data = execute(&provider, &query, &default_context(), &Passthrough)
                 .await
                 .expect("history search");
-            let rows = data[rows_key].as_array().expect("rows");
+            let rows = crate::gh_search_history::lines::parse::rows(&data, rows_key);
             assert_eq!(rows.len(), 2, "{data}");
-            for row in rows {
+            for row in &rows {
                 assert!(row.get(stated).is_some(), "{operation} {by}: {data}");
                 // Nothing else a default row leaves to `fields` comes back.
-                for detail in ["author", "labels", "baseRef"] {
+                for detail in ["labels", "baseRef"] {
                     assert!(
                         row.get(detail).is_none(),
                         "{operation} {by} {detail}: {data}"

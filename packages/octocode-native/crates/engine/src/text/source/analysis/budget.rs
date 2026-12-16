@@ -165,7 +165,7 @@ impl<'a> MapBudget<'a> {
             Ok(())
         }
     }
-    pub(crate) fn reserve<T>(
+    pub fn reserve<T>(
         &mut self,
         values: &mut Vec<T>,
         additional: usize,

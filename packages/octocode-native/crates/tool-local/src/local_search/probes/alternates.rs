@@ -88,8 +88,7 @@ impl<'q> Alternates<'q> {
                 .iter()
                 .any(|term| mixes_case(term) && local_search_query::case_sensitive(written, term)))
         .then(|| {
-            "No case-sensitive match; the related[] call runs the same search with caseMode \"insensitive\"."
-                .to_owned()
+            "No case-sensitive match; the related[] call runs the same search with -i.".to_owned()
         })
     }
 
@@ -119,7 +118,7 @@ impl<'q> Alternates<'q> {
             map.insert("asRegex".into(), lead);
         }
         row.hints.push(
-            "No literal match; the terms hold regex syntax: the related[] call reads them with regexEngine \"rust\"."
+            "No literal match; the terms hold regex syntax: the related[] call reads them as a regex, without -F."
                 .to_owned(),
         );
     }
@@ -150,7 +149,7 @@ impl<'q> Alternates<'q> {
             || view == View::FilesWithout
             || local_search_query::invert_match(written) == Some(true)
             || local_search_query::snapshot(written).is_some()
-            || local_search_query::page(written) > 1
+            || local_search_query::scan_offset(written).is_some()
         {
             return;
         }
@@ -158,7 +157,7 @@ impl<'q> Alternates<'q> {
             **hits == 0 && regex_widens(term) && regex::Regex::new(term).is_ok()
         }) {
             row.warnings.push(format!(
-                "No literal match for `{term}`, which holds regex syntax; regexEngine:\"rust\" reads every term as a regex."
+                "No literal match for `{term}`, which holds regex syntax; without -F every term reads as a regex."
             ));
         }
     }

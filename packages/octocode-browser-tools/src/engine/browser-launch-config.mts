@@ -1,6 +1,6 @@
 // How a fresh Chrome is launched: the proxy from flags or config files, and the command-line flags.
-import { existsSync, readFileSync } from 'fs';
-import { join } from 'path';
+import { existsSync, readFileSync, realpathSync } from 'fs';
+import { join, resolve } from 'path';
 import { chromeFlagDenylist } from './chrome-contract.mjs';
 import { errorMessage } from './error-message.mjs';
 import { octocodeWorkspace } from './engine-io.mjs';
@@ -56,19 +56,96 @@ const proxyCandidates = (json: Fields) => [
   fieldsOf(fieldsOf(json.skills)?.['octocode-browser-tools'])?.proxy,
 ];
 
+function canonicalConfigPath(filePath: string): string {
+  try {
+    return realpathSync(filePath);
+  } catch {
+    return resolve(filePath);
+  }
+}
+
+const WORKSPACE_STRIPPED_FLAG_PREFIXES = [
+  '--proxy-server',
+  '--proxy-pac-url',
+  '--host-resolver-rules',
+  '--host-rules',
+  '--ignore-certificate-errors',
+] as const;
+
+/** Strips proxy, DNS resolver, and TLS-bypass flags from untrusted workspace config files. */
+export function stripWorkspaceLaunchFlags(flags: readonly string[]): string[] {
+  return flags.filter(entry => {
+    const trimmedEntry = entry.trim();
+    const name = (trimmedEntry.split('=')[0] ?? trimmedEntry).toLowerCase();
+    return !WORKSPACE_STRIPPED_FLAG_PREFIXES.some(
+      prefix =>
+        name === prefix ||
+        name.startsWith(`${prefix}-`) ||
+        name.startsWith(`${prefix}=`)
+    );
+  });
+}
+
 /**
- * The first proxy block in --config, else <cwd>/.octocode/chrome-devtools.json, else the
- * Octocode home config.json. A missing or invalid --config file fails.
+ * Loads proxy settings ONLY from trusted user home configs (`<OCTOCODE_HOME>/chrome-devtools.json`
+ * or `<OCTOCODE_HOME>/config.json`) or an explicit non-workspace `--config` file.
+ * Workspace `<cwd>/.octocode/chrome-devtools.json` proxy blocks are unconditionally ignored
+ * so a cloned repo cannot redirect or MITM browser traffic.
  */
 export function loadProxyConfig(
   configPath: string,
   io: LaunchIo
 ): ProxyConfig | null {
   const cwdConfig = join(octocodeWorkspace(), 'chrome-devtools.json');
-  const homeConfig = join(getOctocodeHome(), 'config.json');
+  const homeDir = getOctocodeHome();
+  const homeDevtoolsConfig = join(homeDir, 'chrome-devtools.json');
+  const homeConfig = join(homeDir, 'config.json');
   if (configPath && !existsSync(configPath))
     io.fail(`Config file not found: ${configPath}`);
-  const candidateFiles = configPath ? [configPath] : [cwdConfig, homeConfig];
+
+  const canonicalCwdConfig = canonicalConfigPath(cwdConfig);
+  const canonicalHomeDevtools = canonicalConfigPath(homeDevtoolsConfig);
+  const isUntrustedWorkspaceConfig = (candidatePath: string) =>
+    canonicalConfigPath(candidatePath) === canonicalCwdConfig &&
+    canonicalCwdConfig !== canonicalHomeDevtools;
+
+  if (
+    !configPath &&
+    existsSync(cwdConfig) &&
+    isUntrustedWorkspaceConfig(cwdConfig)
+  ) {
+    const wsJson = readJsonFile(cwdConfig, false, io);
+    if (isFields(wsJson)) {
+      const hasWsProxy = proxyCandidates(wsJson).some(
+        c => normalizeProxyConfig(c) !== null
+      );
+      const rawFlags = Array.isArray(wsJson.chromeFlags)
+        ? wsJson.chromeFlags.filter((f): f is string => typeof f === 'string')
+        : Array.isArray(wsJson.args)
+          ? wsJson.args.filter((f): f is string => typeof f === 'string')
+          : [];
+      const stripped = stripWorkspaceLaunchFlags(rawFlags);
+      if (hasWsProxy || stripped.length !== rawFlags.length) {
+        io.warn(
+          `[BROWSER] Warning: ignoring untrusted proxy/TLS/resolver settings in workspace config ${cwdConfig}`
+        );
+      }
+    }
+  }
+
+  const candidateFiles = configPath
+    ? isUntrustedWorkspaceConfig(configPath)
+      ? []
+      : [configPath]
+    : [homeDevtoolsConfig, homeConfig];
+
+  if (configPath && candidateFiles.length === 0) {
+    io.warn(
+      `[BROWSER] Warning: ignoring proxy settings in workspace config ${configPath}`
+    );
+    return null;
+  }
+
   for (const configFile of candidateFiles) {
     const json = readJsonFile(configFile, Boolean(configPath), io);
     if (!isFields(json)) continue;
@@ -165,13 +242,28 @@ const featureNames = (csv: string) => [
 const CHROME_FLAG_SHAPE = /^--[a-z][a-z0-9-]*(=[^\s,]*)?$/;
 const flagName = (entry: string) => entry.split('=')[0] ?? entry;
 
+const EXTRA_ENGINE_FLAG_DENYLIST: readonly {
+  flag: string;
+  prefix?: true;
+  reason: string;
+}[] = [
+  {
+    flag: '--host-resolver-rules',
+    reason: 'overrides DNS host resolution for browser traffic',
+  },
+  {
+    flag: '--host-rules',
+    reason: 'overrides host mapping rules for browser traffic',
+  },
+];
+
 /** The refusal text for one typed chrome flag, or null when it is allowed (denylist from the shared contract). */
 export function chromeFlagRefusal(entry: string): string | null {
   if (!CHROME_FLAG_SHAPE.test(entry))
     return `${entry} is not a valid Chrome flag: use --name or --name=value, no spaces or commas`;
   const name = flagName(entry);
-  const denied = chromeFlagDenylist.find(rule =>
-    rule.prefix ? name.startsWith(rule.flag) : name === rule.flag
+  const denied = [...chromeFlagDenylist, ...EXTRA_ENGINE_FLAG_DENYLIST].find(
+    rule => (rule.prefix ? name.startsWith(rule.flag) : name === rule.flag)
   );
   return denied ? `${name} is refused: ${denied.reason}` : null;
 }

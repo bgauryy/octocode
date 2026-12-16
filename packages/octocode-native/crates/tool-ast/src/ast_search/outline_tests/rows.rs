@@ -96,9 +96,9 @@ fn symbols_rows_are_objects_and_pages_count_top_level_rows() {
         // with their parent.
         let start = json!({"operation":"symbols","path":source});
         let mut paged = Vec::new();
-        checks::walker::walk("astSearch", json!({"queries":[start]}), |call| {
+        checks::walker::walk("structureSearch", json!({"queries":[start]}), |call| {
             let input = octocode_runtime_base::test_support::opened_input(
-                octocode_runtime_base::id::ToolId::AstSearch,
+                octocode_runtime_base::id::ToolId::StructureSearch,
                 call,
             );
             let row = &input["queries"][0];
@@ -111,7 +111,7 @@ fn symbols_rows_are_objects_and_pages_count_top_level_rows() {
             paged.extend(rows.iter().cloned());
             checks::Page {
                 output: octocode_runtime_base::test_support::published(
-                    octocode_runtime_base::id::ToolId::AstSearch,
+                    octocode_runtime_base::id::ToolId::StructureSearch,
                     &page,
                 ),
                 rows: rows.iter().map(serde_json::Value::to_string).collect(),
@@ -134,7 +134,7 @@ fn symbols_rows_are_objects_and_pages_count_top_level_rows() {
         .sum();
     assert_eq!(out["pagination"]["total"], rows, "{out}");
     octocode_runtime_base::test_support::checks::assert_output_contract(
-        "astSearch",
+        "structureSearch",
         &json!({"results":[{"index":0,"data":out}]}),
     );
 }
@@ -385,4 +385,70 @@ fn an_empty_single_file_outline_counts_one_file() {
         json_fixture(r#"["0 declarations in 1 file."]"#),
         "{out}"
     );
+}
+
+/// An outline states what its declarations' headers write: the modifiers
+/// that change a use of the name, and the types a class names. A trait
+/// impl's name already states its trait, so the row says it once.
+#[test]
+fn rows_state_modifiers_and_base_types() {
+    let root = Fixture::new();
+    for (name, source, expected) in [
+        (
+            "dog.ts",
+            "export class Dog extends Animal<T> implements Pet, ns.Named {\n  static async load() {}\n  get age() { return 1; }\n}\n",
+            json!([
+                {"symbolName": "Dog", "extends": ["Animal"], "implements": ["Pet", "ns.Named"]},
+                {"symbolName": "load", "modifiers": ["static", "async"]},
+                {"symbolName": "age", "modifiers": ["getter"]},
+            ]),
+        ),
+        (
+            "dog.py",
+            "class Dog(Animal, metaclass=Meta):\n    async def bark(self):\n        pass\n",
+            json!([
+                {"symbolName": "Dog", "extends": ["Animal"]},
+                {"symbolName": "bark", "modifiers": ["async"]},
+            ]),
+        ),
+        (
+            "dog.rs",
+            "trait Pet: Named {}\nimpl Pet for Dog {\n    async fn bark(&self) {}\n}\n",
+            json!([
+                {"symbolName": "Pet", "extends": ["Named"]},
+                {"symbolName": "Pet for Dog"},
+                {"symbolName": "bark", "modifiers": ["async"]},
+            ]),
+        ),
+        (
+            "dog.go",
+            "package p\n\ntype Dog struct {\n\tanimal.Base\n\tage int\n}\n",
+            // An embedded type is a member too, by its bare name.
+            json!([
+                {"symbolName": "Dog", "embeds": ["animal.Base"]},
+                {"symbolName": "Base"},
+                {"symbolName": "age"},
+            ]),
+        ),
+    ] {
+        let path = root.0.join(name);
+        std::fs::write(&path, source).expect("source");
+        let out = run(&root.0, json!({"operation":"symbols","path":path})).expect("symbols");
+        fn facts(rows: &Value, into: &mut Vec<Value>) {
+            for row in rows.as_array().expect("rows") {
+                let mut kept = row.as_object().expect("row").clone();
+                kept.retain(|key, _| {
+                    ["symbolName", "modifiers", "extends", "implements", "embeds"]
+                        .contains(&key.as_str())
+                });
+                into.push(Value::Object(kept));
+                if let Some(members) = row.get("members") {
+                    facts(members, into);
+                }
+            }
+        }
+        let mut listed = Vec::new();
+        facts(&out["symbols"], &mut listed);
+        assert_eq!(Value::Array(listed), expected, "{name}: {out}");
+    }
 }

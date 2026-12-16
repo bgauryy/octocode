@@ -115,3 +115,185 @@ fn snapshot_write_limit_includes_padding_before_writing() {
         (limit, 0)
     );
 }
+
+#[test]
+fn streaming_fdig_fcmp_and_entr_sections_match_collected_varints_byte_for_byte() {
+    let mut tables = GraphTables {
+        strings: [
+            "src/a.rs",
+            "src/b.rs",
+            "rust",
+            "digest_a",
+            "digest_b",
+            "crates/core",
+            "core",
+            "cargo;library",
+            "main_fn",
+            "bin_target",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<Strings>(),
+        nodes: vec![
+            NodeRec {
+                kind: NodeKind::File,
+                flags: 0,
+                key: 0,
+                name: 0,
+                detail: 2,
+                file: 0,
+                parent: NONE,
+                line: NONE,
+                end_line: NONE,
+            },
+            NodeRec {
+                kind: NodeKind::File,
+                flags: 0,
+                key: 1,
+                name: 1,
+                detail: 2,
+                file: 1,
+                parent: NONE,
+                line: NONE,
+                end_line: NONE,
+            },
+        ],
+        out_offsets: vec![0, 0, 0],
+        in_offsets: vec![0, 0, 0],
+        key_index: vec![0, 1],
+        name_index: vec![0, 1],
+        digests: vec![(0, 3), (1, 4)],
+        components: vec![(0, 5, 6, 7), (1, 5, 6, 7)],
+        entries: vec![(0, 8), (1, 9)],
+        ..Default::default()
+    };
+    tables.sources = super::super::evidence_tests::origins_fixture(&[(0, 4)]);
+
+    let encoder = Encoder::new(&tables);
+    let mut scratch = Vec::new();
+
+    encode_varints_into(
+        &mut scratch,
+        tables.digests.len() * 2,
+        tables
+            .digests
+            .iter()
+            .flat_map(|(node, digest)| [*node, encoder.sid(*digest)]),
+    );
+    let expected_fdig = varints(
+        &tables
+            .digests
+            .iter()
+            .flat_map(|(node, digest)| [*node, encoder.sid(*digest)])
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(scratch, expected_fdig);
+
+    encode_varints_into(
+        &mut scratch,
+        tables.components.len() * 4,
+        tables
+            .components
+            .iter()
+            .flat_map(|(node, dir, name, meta)| {
+                [
+                    *node,
+                    encoder.sid(*dir),
+                    encoder.sid(*name),
+                    encoder.sid(*meta),
+                ]
+            }),
+    );
+    let expected_fcmp = varints(
+        &tables
+            .components
+            .iter()
+            .flat_map(|(node, dir, name, meta)| {
+                [
+                    *node,
+                    encoder.sid(*dir),
+                    encoder.sid(*name),
+                    encoder.sid(*meta),
+                ]
+            })
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(scratch, expected_fcmp);
+
+    encode_varints_into(
+        &mut scratch,
+        tables.entries.len() * 2,
+        tables
+            .entries
+            .iter()
+            .flat_map(|(node, rule)| [*node, encoder.sid(*rule)]),
+    );
+    let expected_entr = varints(
+        &tables
+            .entries
+            .iter()
+            .flat_map(|(node, rule)| [*node, encoder.sid(*rule)])
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(scratch, expected_entr);
+
+    let (snapshot_bytes, snapshot_digest) =
+        encode_with(&encoder, &NeverCancel).expect("encode snapshot");
+    let (decoded, decoded_digest) =
+        super::super::reader::decode(&snapshot_bytes).expect("decode snapshot");
+    assert_eq!(snapshot_digest, decoded_digest);
+    assert_eq!(decoded.digests.len(), 2);
+    assert_eq!(decoded.components.len(), 2);
+    assert_eq!(decoded.entries.len(), 2);
+    let str_at = |id: u32| decoded.strings.get(usize::try_from(id).unwrap());
+    assert_eq!(str_at(decoded.digests[0].1), Some("digest_a"));
+    assert_eq!(str_at(decoded.digests[1].1), Some("digest_b"));
+    assert_eq!(str_at(decoded.components[0].1), Some("crates/core"));
+    assert_eq!(str_at(decoded.components[0].2), Some("core"));
+    assert_eq!(str_at(decoded.components[0].3), Some("cargo;library"));
+    assert_eq!(str_at(decoded.entries[0].1), Some("main_fn"));
+    assert_eq!(str_at(decoded.entries[1].1), Some("bin_target"));
+}
+
+#[test]
+fn blocked_section_parallel_wave_matches_immediate_body_sealing_byte_for_byte() {
+    let rows = blocks::ROWS * 20 + 17;
+    let texts: Vec<String> = (0..rows)
+        .map(|idx| format!("src/pkg_{idx:04}/module_{idx:04}.ts::call_site({idx})"))
+        .collect();
+    let limit = LIMITS.snapshot_bytes as u64;
+
+    // Parallel BlockedSection::sealed path (21 blocks -> parallel DEFLATE sealing).
+    let mut par_cursor = std::io::Cursor::new(Vec::new());
+    let mut par_table = Vec::new();
+    let mut par_section =
+        BlockedSection::begin(&mut par_cursor, 0, texts.len(), limit, &NeverCancel)
+            .expect("begin par");
+    blocks::string_blocks(&texts, &mut |body| par_section.sealed(b"STRE", body))
+        .expect("par string_blocks");
+    let par_end = par_section
+        .finish(b"STRE", &mut par_table)
+        .expect("par finish");
+
+    // Sequential reference path writing each sealed block immediately via `section.body`.
+    let mut seq_cursor = std::io::Cursor::new(Vec::new());
+    let mut seq_table = Vec::new();
+    let mut seq_section =
+        BlockedSection::begin(&mut seq_cursor, 0, texts.len(), limit, &NeverCancel)
+            .expect("begin seq");
+    blocks::string_blocks(&texts, &mut |body| {
+        let stored = blocks::seal(b"STRE", body.bytes, limit)?;
+        seq_section.body(&blocks::Body {
+            bytes: &stored,
+            ..body
+        })
+    })
+    .expect("seq string_blocks");
+    let seq_end = seq_section
+        .finish(b"STRE", &mut seq_table)
+        .expect("seq finish");
+
+    assert_eq!(par_end, seq_end);
+    assert_eq!(par_table, seq_table);
+    assert_eq!(par_cursor.into_inner(), seq_cursor.into_inner());
+}

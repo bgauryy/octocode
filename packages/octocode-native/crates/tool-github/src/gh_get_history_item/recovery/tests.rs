@@ -17,7 +17,7 @@ fn missing_items_list_where_the_right_one_is() {
         assert_eq!(
             next[name]["input"]["queries"][0],
             json!({"operation":operation,"owner":"o","repo":"r",
-                "limit":octocode_tools_shared::gh_shared::RECOVERY_LIMIT}),
+                "limit":crate::gh_shared::RECOVERY_LIMIT}),
             "{next}"
         );
         assert!(recovery(ProviderErrorKind::RateLimited, None, &query).is_none());
@@ -47,8 +47,8 @@ fn missing_items_list_where_the_right_one_is() {
 /// compare the default branch with itself.
 #[tokio::test]
 async fn a_missing_ref_is_recovered_inside_the_tool() {
+    use crate::gh_shared::test_support::{default_context, one_shot_provider};
     use octocode_runtime_base::security::scan::Passthrough;
-    use octocode_tools_shared::gh_shared::test_support::{default_context, one_shot_provider};
     use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -163,13 +163,93 @@ async fn a_missing_ref_is_recovered_inside_the_tool() {
     assert!(!lead(&same, "viewRefs").is_null());
 }
 
+/// A version tag asked without (or with) its `v` prefix fails as a missing
+/// ref; the failure names the spelling that exists and leads to the same
+/// call at it, for a commit read and for each missing side of a comparison.
+#[tokio::test]
+async fn a_missing_version_tag_leads_to_its_other_spelling() {
+    use crate::gh_shared::test_support::{default_context, one_shot_provider};
+    use octocode_runtime_base::security::scan::Passthrough;
+    use wiremock::matchers::{method, path, path_regex};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json_fixture(
+            r#"{"default_branch": "master", "full_name": "a/b", "private": false, "archived": false}"#,
+        )))
+        .mount(&server)
+        .await;
+    for missing in ["5.0.0", "5.1.0"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v3/repos/a/b/commits/{missing}")))
+            .respond_with(
+                ResponseTemplate::new(422)
+                    .set_body_json(json_fixture(r#"{"message": "No commit found for SHA"}"#)),
+            )
+            .mount(&server)
+            .await;
+    }
+    for resolved in ["v5.0.0", "v5.1.0"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v3/repos/a/b/commits/{resolved}")))
+            .respond_with(ResponseTemplate::new(200).set_body_string("a".repeat(40)))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path_regex("^/api/v3/repos/a/b/compare/"))
+        .respond_with(
+            ResponseTemplate::new(404).set_body_json(json_fixture(r#"{"message": "Not Found"}"#)),
+        )
+        .mount(&server)
+        .await;
+    let provider = one_shot_provider(&server);
+    let fail = async |row: Value| {
+        let request = super::super::HistoryItemRequest::from_row(&row).expect("row");
+        super::super::run(&provider, &request, &row, &default_context(), &Passthrough)
+            .await
+            .expect_err("missing ref")
+    };
+    let spelled = |failure: &GhFailure| {
+        failure.calls.as_deref().expect("leads")["atSpelledRef"]["input"]["queries"][0].clone()
+    };
+
+    let commit = fail(json_fixture(
+        r#"{"operation": "commit", "owner": "a", "repo": "b", "ref": "5.0.0"}"#,
+    ))
+    .await;
+    assert!(
+        commit.message.contains("\"v5.0.0\" exists"),
+        "{}",
+        commit.message
+    );
+    assert_eq!(spelled(&commit)["ref"], "v5.0.0");
+
+    let compare = fail(json_fixture(
+        r#"{"operation": "compare", "owner": "a", "repo": "b", "baseRef": "5.0.0", "headRef": "5.1.0"}"#,
+    ))
+    .await;
+    assert!(
+        compare.message.contains("\"v5.0.0\" and \"v5.1.0\" exist"),
+        "{}",
+        compare.message
+    );
+    let row = spelled(&compare);
+    assert_eq!(
+        (&row["baseRef"], &row["headRef"]),
+        (&json!("v5.0.0"), &json!("v5.1.0"))
+    );
+}
+
 /// A missing ref in a repository GitHub redirected to a new name states
 /// the rename once and leads (`viewRefs`) under the canonical name; a
 /// repository that was never redirected states none.
 #[tokio::test]
 async fn a_missing_ref_of_a_renamed_repository_names_the_rename() {
+    use crate::gh_shared::test_support::{default_context, one_shot_provider};
     use octocode_runtime_base::security::scan::Passthrough;
-    use octocode_tools_shared::gh_shared::test_support::{default_context, one_shot_provider};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -234,4 +314,63 @@ async fn a_missing_ref_of_a_renamed_repository_names_the_rename() {
     };
     assert!(next.get("atDefaultBranch").is_none(), "{next}");
     assert_eq!(named("viewRefs"), (json!("c"), json!("d")), "{next}");
+}
+
+#[test]
+fn a_wrong_kind_lead_keeps_the_discussion_search_and_bot_filter() {
+    let query = json!({
+        "operation":"issue","owner":"o","repo":"r","number":9,"bots":false,
+        "matchString":["Token"],"caseMode":"sensitive","regexEngine":"literal",
+        "contextLines":{"before":1,"after":2}
+    });
+    let lead = recovery(
+        ProviderErrorKind::NotFound,
+        Some(ProviderErrorReason::IssueIsPullRequest),
+        &query,
+    )
+    .expect("pull request lead");
+    let row = &lead["readPullRequest"]["input"]["queries"][0];
+    let mut expected = query.clone();
+    expected["operation"] = json!("pullRequest");
+    expected["sections"] = json!(["comments"]);
+    assert_eq!(row, &expected);
+
+    let mut mixed = expected;
+    mixed["sections"] = json!(["comments", "patches"]);
+    mixed["include"] = json!(["a.rs"]);
+    let lead = recovery(
+        ProviderErrorKind::NotFound,
+        Some(ProviderErrorReason::PullRequestIsIssue),
+        &mixed,
+    )
+    .expect("issue lead");
+    let mut discussion = query;
+    discussion["sections"] = json!(["comments"]);
+    assert_eq!(lead["readIssue"]["input"]["queries"][0], discussion);
+}
+
+#[test]
+fn an_issue_lead_never_turns_a_patch_search_into_a_comment_search() {
+    let mut query = json!({
+        "operation":"pullRequest","owner":"o","repo":"r","number":9,
+        "matchString":["Token"],"caseMode":"sensitive","regexEngine":"literal",
+        "contextLines":{"before":1,"after":2}
+    });
+    for explicit in [false, true] {
+        if explicit {
+            query["sections"] = json!(["patches"]);
+        }
+        let lead = recovery(
+            ProviderErrorKind::NotFound,
+            Some(ProviderErrorReason::PullRequestIsIssue),
+            &query,
+        )
+        .expect("issue summary");
+        assert_eq!(
+            lead["readIssue"]["input"]["queries"][0],
+            json!({
+                "operation":"issue","owner":"o","repo":"r","number":9
+            })
+        );
+    }
 }

@@ -97,7 +97,12 @@ test('either snapshot or coverage partial metadata survives stitching without mi
   }
 });
 
-test('call gaps are read from every file of a chunk, so an inline crate path with no `use` can be stitched', () => {
+for (const {label, linkage, needed} of [
+  {label:'missing native counts', linkage:{ratio:null}, needed:true},
+  {label:'excluded external site even at full eligible ratio', linkage:{sites:2,linked:1,ratio:1}, needed:true},
+  {label:'no native calls', linkage:{sites:0,linked:0,ratio:null}, needed:false},
+  {label:'all native sites linked', linkage:{sites:2,linked:2,ratio:1}, needed:false},
+]) test(`cross-scope gap walk covers inline crate paths when needed: ${label}`, () => {
   const folder = tempDir('graph-gaps-');
   const script = join(folder, 'fake-cli.mjs');
   // run.rs imports past the chunk root; inline.rs names another crate only in a call path
@@ -119,19 +124,23 @@ test('call gaps are read from every file of a chunk, so an inline crate path wit
         diagnostics: [{code:'outside-root',path:'src/run.rs',line:1,message:'"other_crate::memo"'}],
       }[query.operation] ?? [];
       const data = tool === 'graphBuild'
-        ? {graph:'snapshot',root:query.path,counts:{nodes:2,edges:0},linkage:{ratio:null}}
+        ? {graph:'snapshot',root:query.path,counts:{nodes:2,edges:0},linkage:${JSON.stringify(linkage)}}
         : {graph:{id:'snapshot',root:query.path},rows};
       console.log(JSON.stringify({results:[{index:0,data}]}));
     }
   `);
   const source = `
     import { buildSection } from ${JSON.stringify(new URL('../src/runtime/section.ts', import.meta.url).href)};
-    await buildSection(${JSON.stringify(folder)}, {out:${JSON.stringify(join(folder, 'section'))},jobs:1,crossPackages:new Set(['other_crate']),maxTargets:100});
+    await buildSection(${JSON.stringify(folder)}, {out:${JSON.stringify(join(folder, 'section'))},jobs:1,cross:true,maxTargets:100});
   `;
   const built = spawnSync(process.execPath, ['--input-type=module', '-e', source], {
     encoding: 'utf8', env: { ...process.env, OCTOCODE_CLI: `${process.execPath} ${script}` },
   });
   assert.equal(built.status, 0, built.stderr);
+  if (!needed) {
+    assert.equal(existsSync(join(folder, 'targets')), false);
+    return;
+  }
   const targets = readFileSync(join(folder, 'targets'), 'utf8').trim().split('\n').flatMap((l) => JSON.parse(l));
   assert.deepEqual(targets.map((t) => t.split('/').slice(-2).join('/')).sort(), ['src/inline.rs', 'src/run.rs']);
 });

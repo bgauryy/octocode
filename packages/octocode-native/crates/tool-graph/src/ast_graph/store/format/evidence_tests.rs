@@ -165,7 +165,10 @@ pub(super) fn evidence_fixture() -> GraphTables {
 fn evidence_round_trips_and_rejects_non_source_nodes() {
     let t = evidence_fixture();
     let (bytes, _) = encode(&t);
-    assert!(decode(&bytes).is_ok());
+    let (decoded, _) = decode(&bytes).expect("decoded");
+    assert_eq!(decoded.witnesses.len(), t.witnesses.len());
+    assert_eq!(decoded.unresolved.len(), t.unresolved.len());
+    assert_eq!(encode(&decoded).0, bytes, "nothing lost or changed");
     for corrupt in [0, 1] {
         let mut t = evidence_fixture();
         if corrupt == 0 {
@@ -349,8 +352,14 @@ fn saved_source_correspondence_rejects_dangling_and_mismatched_evidence() {
             0 => t.declarations[0].source_origin = NONE,
             1 => t.declarations[0].selection_origin = 900,
             2 => t.declarations[0].source_end = 7,
-            3 => t.sources.descriptors.representations[0].source_digest = "b".repeat(64),
-            4 => t.sources.descriptors.units[0].regions = vec![source::ByteRange::new(2, 4)],
+            3 => {
+                std::sync::Arc::make_mut(&mut t.sources.descriptors).representations[0]
+                    .source_digest = "b".repeat(64);
+            }
+            4 => {
+                std::sync::Arc::make_mut(&mut t.sources.descriptors).units[0].regions =
+                    vec![source::ByteRange::new(2, 4)];
+            }
             _ => t.declarations[0].selection_origin = 0,
         }
         assert!(

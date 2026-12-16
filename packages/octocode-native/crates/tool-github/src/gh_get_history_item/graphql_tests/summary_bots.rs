@@ -59,7 +59,7 @@ async fn a_summary_counts_bot_entries_per_section_in_its_one_graphql_read() {
         .mount(&server)
         .await;
     mount_rest_pr(&server, 1).await;
-    let summary = json!({"operation": "pullRequest", "owner": "a", "repo": "b", "number": 7});
+    let summary = json!({"operation": "pullRequest", "owner": "a", "repo": "b", "number": 7, "sections": ["stats"]});
     let out = read(&server, summary).await;
     let pr = &out.data["pullRequests"][0];
     let stated = &pr["botEntries"];
@@ -108,7 +108,7 @@ async fn a_summary_without_bot_entries_states_none() {
     )
     .await;
     mount_rest_pr(&server, 1).await;
-    let summary = json!({"operation": "pullRequest", "owner": "a", "repo": "b", "number": 7});
+    let summary = json!({"operation": "pullRequest", "owner": "a", "repo": "b", "number": 7, "sections": ["stats"]});
     let out = read(&server, summary).await;
     let pr = &out.data["pullRequests"][0];
     assert!(pr.get("botEntries").is_none(), "{pr}");

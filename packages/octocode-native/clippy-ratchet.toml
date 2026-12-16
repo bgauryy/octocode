@@ -1,10 +1,10 @@
 # Bans for the local ratchet, `dev.mjs lint:rust` (skills-dev/octocode-dev/scripts/rust-lint.mjs). They are not in
-# clippy.toml, so plain `cargo clippy`, CI and the editor do not see them. Production code only; findings that
+# clippy.toml, so plain `cargo clippy`, CI and the editor do not see them; a ban in clippy.toml holds everywhere,
+# tests and this ratchet included. Production code only; findings that
 # predate a ban are in clippy-baseline.json, which only shrinks. A site that must stay says why in the code:
 #   #[cfg_attr(octocode_clippy_ratchet, expect(clippy::disallowed_methods, reason = "..."))]
 # rust-lint enables this cfg with these bans; plain Clippy must not expect a ban it does not load.
 disallowed-methods = [
-    { path = "alloc::string::String::leak", reason = "leaks per call in a long-lived server process: bind to a local instead" },
     # Evidence is paged, never trimmed. A truncate that drops rows or lines is a defect.
     { path = "alloc::vec::Vec::truncate", reason = "does this drop evidence? Page it, or say with #[expect] why nothing is lost" },
     { path = "alloc::string::String::truncate", reason = "does this drop evidence? Page it, or say with #[expect] why nothing is lost" },
@@ -14,9 +14,11 @@ disallowed-methods = [
     { path = "std::thread::sleep", reason = "a guessed wait that blocks a thread: wait on the event, or poll under the cancellation check" },
     { path = "tokio::time::sleep", reason = "a guessed wait: wait on the event, or under the request deadline" },
     { path = "tokio::time::timeout", reason = "a fixed timeout: use the request deadline" },
-    # Each new child process is a code-execution and environment-leak question.
-    { path = "std::process::Command::new", reason = "a child process: state its environment and its bound; see engine process_env and tools-shared bounded_process.rs" },
-    { path = "tokio::process::Command::new", reason = "a child process: state its environment and its bound; see engine process_env and tools-shared bounded_process.rs" },
+    # Each new child process is a code-execution and environment-leak question. Every child starts in
+    # octocode_engine::process::command, which gives it the limits this process was started with.
+    { path = "std::process::Command::new", reason = "a child process: start it with octocode_engine::process::command, which gives it this process's starting limits" },
+    { path = "tokio::process::Command::new", reason = "a child process: start it with tokio::process::Command::from(octocode_engine::process::command(..)), which gives it this process's starting limits" },
+    { path = "octocode_engine::process::command", reason = "a child process: state its environment and its bound; see engine process_env and tools-shared bounded_process.rs" },
     # One client carries the proxy, trust and redirect policy.
     { path = "reqwest::Client::new", reason = "build HTTP clients in octocode_io::http" },
     { path = "reqwest::Client::builder", reason = "build HTTP clients in octocode_io::http" },

@@ -291,7 +291,7 @@ fn an_artifact_that_cannot_be_written_is_uncheckpointed_not_fatal() {
     .unwrap()
     .unwrap();
     let text = "export const main = () => 1;\n";
-    let facts = octocode_engine::signatures::extract_graph_facts(text, "main.ts").unwrap();
+    let facts = octocode_syntax::signatures::extract_graph_facts(text, "main.ts").unwrap();
     let digest = octocode_engine::digest::sha256(text.as_bytes());
     let stop = || false;
     let mut budget = octocode_engine::text::analysis::MapBudget::new(

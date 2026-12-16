@@ -8,15 +8,23 @@
 //! result value and never inside it, so no input, key or serialized field
 //! can set one. The gate honors a mark only where the leaf at that pointer
 //! still has that digest; a leaf changed after it was judged (a page cut, a
-//! hint, a transformed view) is judged by the full gate again. A marked leaf
-//! still passes the patterns the whole pass did not apply
-//! ([`octocode_engine::security::sanitizer::sanitize_judged_leaf`](super::ContentSecurity::sanitize_judged_leaf)).
+//! hint, a transformed view) is judged by the full gate again. An unchanged
+//! marked leaf keeps the whole-source judgment without rescanning its cuts.
 //!
 //! A tool that shows many fragments of the sources it judged
 //! ([`JudgedText`]) marks them by text instead: the digests of the texts it
 //! showed, held beside its row and scoped to that row's data
 //! ([`JudgedLeaves::shown`]). A leaf there with one of those digests is that
 //! judged text, wherever the row puts it.
+//!
+//! A tool that serves source as written (structureSearch code shape,
+//! lspSearch) marks its row's data instead ([`JudgedLeaves::as_written`]):
+//! the gate of an agent's reply passes the source text the row shows
+//! unjudged ([`written_leaves`]), and judges every path, call and note in
+//! it as any row's. Its text never reaches a provider unjudged: an egress
+//! shows what the whole-source judgment of each file it was cut from hides
+//! as that judgment's placeholder, then drops the mark, so the full gate
+//! judges the rest ([`JudgedLeaves::for_egress`]).
 use octocode_engine::digest::sha256_digest;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -78,61 +86,147 @@ pub struct JudgedLeaf {
     source: String,
 }
 
-/// The marked leaves of one value: by JSON pointer, and by text under a
-/// pointer (each set of shown texts with the pointer of the data it marks).
+/// The marked leaves of one value: by JSON pointer, by text under a
+/// pointer (each set of shown texts with the pointer of the data it marks),
+/// and the values served as written, by pointer.
+/// Boxed when non-empty so unjudged rows carry one pointer (`8` B) on stack.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct JudgedLeaves(Vec<(String, JudgedLeaf)>, Vec<(String, Shown)>);
+pub struct JudgedLeaves(Option<Box<JudgedLeavesInner>>);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct JudgedLeavesInner {
+    pointed: Vec<(String, JudgedLeaf)>,
+    shown: Vec<(String, Shown)>,
+    /// Values whose keys and leaves the tool serves as written
+    /// ([`JudgedLeaves::as_written`]).
+    written: Vec<String>,
+}
+
+const _: () = assert!(std::mem::size_of::<JudgedLeaves>() == std::mem::size_of::<usize>());
 
 /// Texts a row showed of its judged sources, by digest, with the path each
 /// source was judged at.
 type Shown = std::sync::Arc<HashMap<[u8; 32], String>>;
 
 impl JudgedLeaves {
+    fn inner_mut(&mut self) -> &mut JudgedLeavesInner {
+        self.0.get_or_insert_with(Box::default)
+    }
+
     /// Marks every string leaf of the value whose text is one `shown` holds
     /// ([`JudgedFiles::leaves`]).
     pub fn shown(shown: HashMap<[u8; 32], String>) -> Self {
         if shown.is_empty() {
             return Self::default();
         }
-        Self(
-            Vec::new(),
-            vec![(String::new(), std::sync::Arc::new(shown))],
-        )
+        Self(Some(Box::new(JudgedLeavesInner {
+            pointed: Vec::new(),
+            shown: vec![(String::new(), std::sync::Arc::new(shown))],
+            written: Vec::new(),
+        })))
+    }
+
+    /// Marks the value as a row that serves its source as written: the
+    /// output gate of an agent's reply passes the source text it shows
+    /// unjudged (`written_leaves`) and keeps the reply in this process
+    /// ([`super::Sanitized::held`]). The row's keys, paths, calls and notes,
+    /// and every other part of the reply (errors, other rows, the envelope),
+    /// are judged as before.
+    pub fn as_written() -> Self {
+        Self(Some(Box::new(JudgedLeavesInner {
+            written: vec![String::new()],
+            ..JudgedLeavesInner::default()
+        })))
+    }
+
+    /// These marks for `value` when it leaves this machine (a provider's
+    /// request). A value served as written first shows every value the
+    /// whole-source judgment of each of `sources` (the files its rows were
+    /// cut from) hides as that judgment's placeholder
+    /// ([`JudgedText::scrubbed`]), as a read of those files shows them; the
+    /// full gate then judges it, so only whole-source judgments stay.
+    #[must_use]
+    pub fn for_egress(self, value: &mut Value, sources: &[JudgedText]) -> Self {
+        let Some(mut inner) = self.0 else {
+            return Self::default();
+        };
+        for pointer in std::mem::take(&mut inner.written) {
+            if let Some(written) = value.pointer_mut(&pointer) {
+                for source in sources {
+                    source.scrub(written);
+                }
+            }
+        }
+        Self(Some(inner))
+    }
+
+    /// Whether any value is marked as served as written
+    /// ([`Self::as_written`]).
+    #[must_use]
+    pub fn is_written(&self) -> bool {
+        !self.written().is_empty()
+    }
+
+    /// The pointers of the values marked as served as written.
+    pub(super) fn written(&self) -> &[String] {
+        self.0
+            .as_ref()
+            .map_or(&[], |inner| inner.written.as_slice())
     }
 
     /// Marks the string leaf at `pointer` (RFC 6901) as `leaf`.
     pub fn mark(&mut self, pointer: impl Into<String>, leaf: JudgedLeaf) {
-        self.0.push((pointer.into(), leaf));
+        self.inner_mut().pointed.push((pointer.into(), leaf));
     }
 
     /// These marks for the value placed at `prefix` of an enclosing value.
     pub fn under(self, prefix: &str) -> Self {
-        Self(
-            self.0
+        let Some(inner) = self.0 else {
+            return Self::default();
+        };
+        Self(Some(Box::new(JudgedLeavesInner {
+            pointed: inner
+                .pointed
                 .into_iter()
                 .map(|(pointer, leaf)| (format!("{prefix}{pointer}"), leaf))
                 .collect(),
-            self.1
+            shown: inner
+                .shown
                 .into_iter()
                 .map(|(pointer, shown)| (format!("{prefix}{pointer}"), shown))
                 .collect(),
-        )
+            written: inner
+                .written
+                .into_iter()
+                .map(|pointer| format!("{prefix}{pointer}"))
+                .collect(),
+        })))
     }
 
     pub fn extend(&mut self, other: Self) {
-        self.0.extend(other.0);
-        self.1.extend(other.1);
+        let Some(other) = other.0 else {
+            return;
+        };
+        let inner = self.inner_mut();
+        inner.pointed.extend(other.pointed);
+        inner.shown.extend(other.shown);
+        inner.written.extend(other.written);
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty() && self.1.is_empty()
+        self.0.as_ref().is_none_or(|inner| {
+            inner.pointed.is_empty() && inner.shown.is_empty() && inner.written.is_empty()
+        })
     }
 
     /// The marked string leaves of `value` whose text still has the marked
     /// digest, by the address of their text, with the path their source was
     /// judged at. An address names a live leaf only while `value` is not
     /// rewritten; the walker takes each one once, as it reaches the leaf.
-    pub(super) fn resolve(&self, value: &Value) -> HashMap<usize, &str> {
+    pub(super) fn resolve(
+        &self,
+        value: &Value,
+    ) -> HashMap<usize, &str, foldhash::fast::FixedState> {
         self.verified(value)
             .map(|(text, source)| (text.as_ptr() as usize, source))
             .collect()
@@ -143,23 +237,100 @@ impl JudgedLeaves {
         &'s self,
         value: &'v Value,
     ) -> impl Iterator<Item = (&'v str, &'s str)> + use<'s, 'v> {
-        let pointed = self.0.iter().filter_map(|(pointer, leaf)| {
-            let text = value.pointer(pointer)?.as_str()?;
-            (!text.is_empty() && digest(text) == leaf.digest)
-                .then_some((text, leaf.source.as_str()))
-        });
-        let shown = self.1.iter().flat_map(|(pointer, shown)| {
-            let mut leaves = Vec::new();
-            if let Some(data) = value.pointer(pointer) {
-                string_leaves(data, &mut leaves);
-            }
-            leaves.into_iter().filter_map(|text| {
-                let source = shown.get(&digest(text))?;
-                Some((text, source.as_str()))
-            })
-        });
+        let pointed = self
+            .0
+            .iter()
+            .flat_map(|inner| inner.pointed.iter())
+            .filter_map(|(pointer, leaf)| {
+                let text = value.pointer(pointer)?.as_str()?;
+                (!text.is_empty() && digest(text) == leaf.digest)
+                    .then_some((text, leaf.source.as_str()))
+            });
+        let shown =
+            self.0
+                .iter()
+                .flat_map(|inner| inner.shown.iter())
+                .flat_map(|(pointer, shown)| {
+                    let mut leaves = Vec::new();
+                    if let Some(data) = value.pointer(pointer) {
+                        string_leaves(data, &mut leaves);
+                    }
+                    leaves.into_iter().filter_map(|text| {
+                        let source = shown.get(&digest(text))?;
+                        Some((text, source.as_str()))
+                    })
+                });
         pointed.chain(shown)
     }
+}
+
+/// Keys under which a row served as written (structureSearch code shape,
+/// lspSearch) shows its file's source or a language server's text about it:
+/// hits, declarations, outlines, syntax nodes, hovers, hierarchy parents
+/// and library callees. A runtime's own message (an expansion failure, a
+/// warning) is never among them.
+const SOURCE_TEXT: [&str; 7] = [
+    "matches",
+    "declarations",
+    "symbols",
+    "nodes",
+    "hover",
+    "unexpandedParents",
+    "builtinLib",
+];
+
+/// Keys that name a place, a call or a note, never source: judged wherever
+/// they lie, inside source text too (a hit's `path`, a hover's `path`).
+const NEVER_WRITTEN: [&str; 10] = [
+    "path",
+    "root",
+    "dir",
+    "workspaceRoot",
+    "repoPath",
+    "next",
+    "related",
+    "resume",
+    "hints",
+    "warnings",
+];
+
+/// The JSON pointers (under `at`) of the string leaves of `value`, a row
+/// marked as served as written, that show its source as written: the
+/// leaves under a [`SOURCE_TEXT`] key, short of a [`NEVER_WRITTEN`] key or a
+/// call (`{tool, input}`). Object keys are never among them: a key is the
+/// row's own name or the caller's (a metavariable), judged as any.
+pub(super) fn written_leaves(value: &Value, at: &str, out: &mut Vec<String>) {
+    fn walk(value: &Value, at: &str, source: bool, out: &mut Vec<String>) {
+        match value {
+            Value::String(_) if source => out.push(at.to_owned()),
+            Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    walk(item, &format!("{at}/{index}"), source, out);
+                }
+            }
+            Value::Object(fields) => {
+                let call = fields.get("tool").is_some_and(Value::is_string)
+                    && fields.get("input").is_some_and(Value::is_object);
+                if call {
+                    return;
+                }
+                for (key, field) in fields {
+                    if NEVER_WRITTEN.contains(&key.as_str()) {
+                        continue;
+                    }
+                    let at = format!("{at}/{}", crate::json_pointer::escape(key));
+                    walk(
+                        field,
+                        &at,
+                        source || SOURCE_TEXT.contains(&key.as_str()),
+                        out,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(value, at, false, out);
 }
 
 /// Every non-empty string leaf of `value`.
@@ -178,9 +349,9 @@ fn digest(text: &str) -> [u8; 32] {
 
 mod text;
 pub use text::WholePass;
-#[cfg(any(test, feature = "test-support"))]
-pub use text::scanned_on_this_thread;
 pub use text::{JudgedFiles, JudgedText, meets_written, searched_text};
+#[cfg(any(test, feature = "test-support"))]
+pub use text::{add_scanned_on_this_thread, scanned_on_this_thread};
 
 #[cfg(test)]
 mod tests;

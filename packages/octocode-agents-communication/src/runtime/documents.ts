@@ -128,7 +128,7 @@ function announcement(record: JsonObject): Pick<DocumentData, 'name' | 'author' 
   return { name: stored(record, 'name'), author: stored(record, 'author'), ...(context === undefined ? {} : { context }) };
 }
 
-/** The document record a `document` row stores (written by `shareDocument`, so every field is present). */
+/** A document record written by `shareDocument`, with every stored metadata field present. */
 function documentData(record: JsonObject): DocumentData {
   const bytes = optionalNumber(record, 'bytes');
   if (bytes === undefined) throw new TypeError('Stored document field bytes is not a number');
@@ -140,7 +140,7 @@ function documentData(record: JsonObject): DocumentData {
 }
 
 export function documentRecord(host: StoreHost, name: string): DocumentData | null {
-  const rows = query(host.db, 'SELECT a.data,d.workspace FROM documents d JOIN records a ON a.id=d.id WHERE d.workspace IN (SELECT value FROM json_each(?)) AND d.name=?', [dumps(host.sharedWorkspaces()), name]);
+  const rows = query(host.db, "SELECT data,path AS workspace FROM records WHERE type='document' AND path IN (SELECT value FROM json_each(?)) AND key=?", [dumps(host.sharedWorkspaces()), name]);
   // share_document keeps one name per repository; only a nonconforming SQL client can break it.
   if (rows.length > 1) throw new ValidationError(`Document name ${name} is registered in several worktrees: ${compact(rows.map(row => rowText(row, 'workspace')))}`);
   return rows.length ? documentData(parseObject(rowText(rows[0]!, 'data'), 'document record')) : null;
@@ -227,9 +227,9 @@ export function context(host: StoreHost, session: string, value: ContextInput): 
   return readTransaction(host.db, () => {
     host.known(session, true);
     const workspaces = dumps(host.sharedWorkspaces());
-    const through = value.through ?? host.db.integer('SELECT coalesce(max(id),0) FROM documents WHERE workspace IN (SELECT value FROM json_each(?))', [workspaces]);
+    const through = value.through ?? host.db.integer("SELECT coalesce(max(id),0) FROM records WHERE type='document' AND path IN (SELECT value FROM json_each(?))", [workspaces]);
     if (through < after) throw new ValidationError('Context through must be at least after');
-    const rows = query(host.db, 'SELECT d.id,d.workspace,a.branch,a.data FROM documents d JOIN records a ON a.id=d.id WHERE d.workspace IN (SELECT value FROM json_each(?)) AND d.id>? AND d.id<=? ORDER BY d.id LIMIT ?', [workspaces, after, through, CONTEXT_SCAN]);
+    const rows = query(host.db, "SELECT id,path AS workspace,branch,data FROM records WHERE type='document' AND path IN (SELECT value FROM json_each(?)) AND id>? AND id<=? ORDER BY id LIMIT ?", [workspaces, after, through, CONTEXT_SCAN]);
     const items: CommandResults['context']['items'] = [];
     let cursor = after;
     let scanned = 0;
@@ -298,7 +298,7 @@ export function readDocument(host: StoreHost, session: string, value: ReadDocume
   const name = documentName(value);
   const record = documentRecord(host, name);
   if (record === null) {
-    const candidates = query(host.db, 'SELECT name FROM documents WHERE workspace IN (SELECT value FROM json_each(?)) AND name>=? AND name<? ORDER BY name LIMIT 5', [dumps(host.sharedWorkspaces()), `${name}.`, `${name}/`]);
+    const candidates = query(host.db, "SELECT key AS name FROM records WHERE type='document' AND path IN (SELECT value FROM json_each(?)) AND key>=? AND key<? ORDER BY key LIMIT 5", [dumps(host.sharedWorkspaces()), `${name}.`, `${name}/`]);
     throw new ValidationError(`Unknown document '${name}' in this repository. Use the exact published document.name, including its extension. Matching names (up to 5): ${compact(candidates.map(row => rowText(row, 'name')))}. Read the document successfully before using its contents.`);
   }
   const offset = value.offset ?? 0;

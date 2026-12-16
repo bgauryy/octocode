@@ -51,7 +51,13 @@ fn a_refused_read_does_not_scan_and_refuses_the_same() {
         let error = extract(&q, &source, &[])
             .err()
             .expect("a refused selection");
-        let expected = serde_json::to_value(extraction_error(&q, error, lines)).expect("row");
+        let page = crate::source_view::pagination::tail_page_lines(
+            source.as_bytes(),
+            lines,
+            crate::source_view::pagination::line_page_bytes(facts.window),
+        );
+        let expected =
+            serde_json::to_value(extraction_error(&q, error, (lines, page))).expect("row");
         let scan = Counted::of(&source);
         let refused = read(&q, &source, "/fixture/refused.rs", &facts, &scan);
         assert_eq!(scan.scans(), 0, "{fields}");

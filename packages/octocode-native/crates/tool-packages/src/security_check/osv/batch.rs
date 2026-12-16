@@ -6,7 +6,7 @@
 //! [`super::hydrate`].
 use super::super::Net;
 use super::{Ask, malformed, post};
-use crate::artifact::{ArtifactError, ArtifactHttpResponse};
+use crate::artifact::{ArtifactError, Shared, SharedBody};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -73,19 +73,20 @@ async fn request(net: &Net<'_>, chunk: &[PageQuery<'_>]) -> Vec<Result<Page, Art
         .iter()
         .map(|query| query.ask.body(query.token))
         .collect::<Vec<_>>();
-    let asked = json!({"queries": queries});
+    let asked = Asked::new(&json!({"queries": queries}));
     let failed = |error: ArtifactError| chunk.iter().map(|_| Err(error.clone())).collect();
-    let body = match kept_list(net, &asked) {
-        Some(body) => body,
-        None => match post(net, "querybatch", &asked, &target).await {
+    let kept_at = list_key(net, &asked);
+    let body = match kept_list(net, kept_at.as_ref()) {
+        Some(body) => SharedBody::Text(body),
+        None => match post(net, "querybatch", asked.text, &asked.digest, &target).await {
             Ok(response) => {
-                keep_list(net, &asked, &response);
+                keep_list(net, kept_at, &response);
                 response.body
             }
             Err(error) => return failed(error),
         },
     };
-    match results(&body, chunk.len()) {
+    match results(body.bytes(), chunk.len()) {
         Ok(results) => results
             .into_iter()
             .zip(chunk)
@@ -97,9 +98,24 @@ async fn request(net: &Net<'_>, chunk: &[PageQuery<'_>]) -> Vec<Result<Page, Art
     }
 }
 
+/// A list request's body as sent, and its SHA-256: what both the call's
+/// single flight and the kept list are keyed by, serialized and hashed once.
+pub(super) struct Asked {
+    text: String,
+    digest: String,
+}
+
+impl Asked {
+    pub(super) fn new(asked: &Value) -> Self {
+        let text = asked.to_string();
+        let digest = octocode_engine::digest::sha256(text.as_bytes());
+        Self { text, digest }
+    }
+}
+
 /// Where a list answer is kept: OSV's origin, no credential (none is sent),
 /// and the exact request body.
-pub(super) fn list_key(net: &Net<'_>, asked: &Value) -> Option<(String, String)> {
+pub(super) fn list_key(net: &Net<'_>, asked: &Asked) -> Option<(String, String)> {
     let origin = url::Url::parse(net.osv_api)
         .ok()?
         .origin()
@@ -107,15 +123,14 @@ pub(super) fn list_key(net: &Net<'_>, asked: &Value) -> Option<(String, String)>
     let scope = octocode_github::Partition::new(origin, None::<&secrecy::SecretString>)
         .identity()
         .to_owned();
-    let digest = octocode_engine::digest::sha256(asked.to_string().as_bytes());
-    Some((scope, format!("OSV querybatch {digest}")))
+    Some((scope, format!("OSV querybatch {}", asked.digest)))
 }
 
-/// The list answer kept for this exact request, within the search window; its
-/// reuse is recorded, so the row discloses when it was observed.
-fn kept_list(net: &Net<'_>, asked: &Value) -> Option<Vec<u8>> {
-    let (scope, identity) = list_key(net, asked)?;
-    let saved = net.answers?.load(&scope, &identity)?;
+/// The list answer kept under `key` ([`list_key`]), within the search
+/// window; its reuse is recorded, so the row discloses when it was observed.
+fn kept_list(net: &Net<'_>, key: Option<&(String, String)>) -> Option<octocode_github::AnswerBody> {
+    let (scope, identity) = key?;
+    let saved = net.answers?.load(scope, identity)?;
     let reuse = saved.reuse(
         false,
         Some(octocode_github::SEARCH_REUSE_WINDOW),
@@ -126,12 +141,13 @@ fn kept_list(net: &Net<'_>, asked: &Value) -> Option<Vec<u8>> {
         octocode_github::Reuse::Window => net.reused.record(saved.observed_ms),
         _ => return None,
     }
-    Some(saved.answer.body.as_bytes().to_vec())
+    Some(saved.answer.body)
 }
 
-/// Keeps a list answer for a repeat of the same request ([`kept_list`]).
-fn keep_list(net: &Net<'_>, asked: &Value, response: &ArtifactHttpResponse) {
-    let (Some(store), Some((scope, identity))) = (net.answers, list_key(net, asked)) else {
+/// Keeps a list answer under `key` for a repeat of the same request
+/// ([`kept_list`]).
+fn keep_list(net: &Net<'_>, key: Option<(String, String)>, response: &Shared) {
+    let (Some(store), Some((scope, identity))) = (net.answers, key) else {
         return;
     };
     if !octocode_github::worth_keeping(
@@ -142,7 +158,7 @@ fn keep_list(net: &Net<'_>, asked: &Value, response: &ArtifactHttpResponse) {
         store.forget(&scope, &identity);
         return;
     }
-    let Ok(text) = std::str::from_utf8(&response.body) else {
+    let SharedBody::Text(text) = &response.body else {
         store.forget(&scope, &identity);
         return;
     };
@@ -154,7 +170,7 @@ fn keep_list(net: &Net<'_>, asked: &Value, response: &ArtifactHttpResponse) {
                 request: identity.clone(),
                 status: response.status,
                 headers: response.headers.clone(),
-                body: text.to_owned().into(),
+                body: text.clone(),
                 next: None,
                 not_found: None,
             },
@@ -172,7 +188,10 @@ fn now_millis() -> u64 {
 fn results(body: &[u8], asked: usize) -> Result<Vec<Value>, String> {
     let value =
         serde_json::from_slice::<Value>(body).map_err(|_| "a body that is not JSON".to_owned())?;
-    let Some(Value::Array(results)) = value.get("results").cloned() else {
+    let Value::Object(mut fields) = value else {
+        return Err("no results list".to_owned());
+    };
+    let Some(Value::Array(results)) = fields.remove("results") else {
         return Err("no results list".to_owned());
     };
     if results.len() != asked {

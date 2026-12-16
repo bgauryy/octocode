@@ -1,12 +1,17 @@
-use octocode_contract_types::{GhSearchRepoQuery, GitHubArchive};
-use octocode_tools_shared::gh_shared::{query::SearchTerms, ranges};
+use super::keywords;
+use crate::gh_shared::{query::SearchTerms, ranges};
+use octocode_contract_types::{GhSearchRepoQuery, KeptRepositories};
 
+/// `query` as GitHub's search string. Keywords GitHub cannot search as they
+/// ask never get here: the call is refused first ([`super::execute`]).
 pub(super) fn repositories(query: &GhSearchRepoQuery) -> String {
-    let keywords = super::access::keywords(query);
-    let mut terms = SearchTerms::new(keywords.iter().map(String::as_str));
+    let keywords = keywords::parse(&super::access::keywords(query)).unwrap_or_default();
+    let mut terms = SearchTerms::of(keywords.classic().unwrap_or_default());
     terms.scope(super::access::owner(query), super::access::repo(query));
-    if super::access::owner(query).is_some() {
-        terms.push("fork:true");
+    match super::access::fork(query) {
+        KeptRepositories::Include => terms.push("fork:true"),
+        KeptRepositories::Only => terms.push("fork:only"),
+        KeptRepositories::Exclude => {}
     }
     if let Some(filters) = super::access::filters(query) {
         for topic in &filters.topics {
@@ -56,9 +61,9 @@ pub(super) fn repositories(query: &GhSearchRepoQuery) -> String {
         );
     }
     match super::access::archive(query) {
-        GitHubArchive::Exclude => terms.push("archived:false"),
-        GitHubArchive::Only => terms.push("archived:true"),
-        GitHubArchive::Include => {}
+        KeptRepositories::Exclude => terms.push("archived:false"),
+        KeptRepositories::Only => terms.push("archived:true"),
+        KeptRepositories::Include => {}
     }
     terms.finish()
 }

@@ -144,7 +144,7 @@ fn a_path_outside_the_workspace_names_a_route() {
     .expect("execute");
     let text = refused.data.to_string();
     assert!(
-        text.contains("astSearch") && text.contains("localSearch"),
+        text.contains("structureSearch") && text.contains("localSearch"),
         "{text}"
     );
 }

@@ -1,13 +1,14 @@
-//! One directory of the walk, entry by entry: each decided, listed and counted,
-//! the directories under it entered and read ahead.
+//! Iterative directory driver: steps through the top [`ActiveLevel`] entry by
+//! entry, pushing child directories onto the heap stack and popping exhausted
+//! levels with zero call-stack recursion.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::super::compiled::{CompiledQuery, Verdict};
 use super::super::filters::{EntryKind, lstat, visit_path, visit_replayed};
 use super::super::{EntryFilter, Visit};
-use super::{MAX_RECURSION_DEPTH, QueryState, walk_children, walk_frame};
+use super::{ActiveLevel, FrameEnter, QueryState, enter_frame};
 use crate::error::Error;
 use crate::search::walk::read_ahead;
 use crate::search::walk::{DirRules, Stop};
@@ -46,8 +47,7 @@ fn queue_ahead(
 /// Whether the walk's time budget ran out at this entry, which it then names,
 /// leaving the cursor that resumes there. The budget starts at the first new
 /// entry, which a positive budget always inspects: every resumed window makes
-/// progress. The clock is read at every later entry: a read costs tens of
-/// nanoseconds against microseconds per walked entry.
+/// progress.
 fn time_ran_out(
     base: &std::path::Path,
     file_name: &std::ffi::OsStr,
@@ -71,46 +71,43 @@ fn time_ran_out(
     true
 }
 
-pub(super) fn walk_level(
-    level: usize,
-    inner: &[Frame],
+pub(super) fn drive_levels(
+    levels: &mut Vec<ActiveLevel>,
     query: &CompiledQuery,
     state: &mut QueryState,
     admit: &EntryFilter<'_>,
     stop: &Stop<'_>,
-    rules: Option<&DirRules>,
 ) -> Result<(), Error> {
-    if let Some((first, rest)) = inner.split_first() {
-        walk_frame(first.clone(), rest, query, state, admit, stop)?;
-        if state.finished(query) {
-            return Ok(());
+    while let Some(level) = levels.len().checked_sub(1) {
+        let index = state.stack[level].next;
+        if index >= levels[level].children.len() {
+            state.stack.pop();
+            if let Some(finished_level) = levels.pop()
+                && let Some(dir) = finished_level.passed
+                && let Some(ahead) = state.ahead.as_mut()
+            {
+                ahead.drop_unused(&dir);
+            }
+            continue;
         }
-    }
-    let frame = &state.stack[level];
-    let (base, depth, start) = (frame.base.clone(), frame.depth, frame.next);
-    let children = frame.children.clone().unwrap_or_default();
-    // Child directories this one reads at the next depth: the ones read
-    // ahead while the walk is inside an earlier sibling.
-    let reads_next = query.recursive
-        && depth < MAX_RECURSION_DEPTH
-        && query.max_depth.is_none_or(|max_depth| depth < max_depth);
-    // The directory child last inspected: when the walk did not enter it,
-    // its listing read ahead is dropped.
-    let mut passed: Option<PathBuf> = None;
-    // Each directory's subdirectories are queued once, as soon as the walk
-    // reads ahead at all.
-    let mut queued = false;
 
-    for (index, child) in children.iter().enumerate().skip(start) {
-        if let Some(dir) = passed.take()
+        if let Some(dir) = levels[level].passed.take()
             && let Some(ahead) = state.ahead.as_mut()
         {
             ahead.drop_unused(&dir);
         }
-        if reads_next && !queued && state.ahead.is_some() {
-            queued = true;
-            queue_ahead(&children[index..], &base, query, state, rules);
+        if levels[level].reads_next && !levels[level].queued && state.ahead.is_some() {
+            levels[level].queued = true;
+            let base = state.stack[level].base.clone();
+            queue_ahead(
+                &levels[level].children[index..],
+                &base,
+                query,
+                state,
+                levels[level].rules.as_ref(),
+            );
         }
+
         // The next entry of this directory a resume inspects.
         state.stack[level].next = index;
         // Look ahead to one additional matching entry before declaring overflow.
@@ -121,7 +118,13 @@ pub(super) fn walk_level(
         if stop() {
             return Err(Error::cancelled());
         }
-        let file_name = child.name.as_os_str();
+
+        let base = state.stack[level].base.clone();
+        let depth = state.stack[level].depth;
+        let file_type = levels[level].children[index].file_type;
+        let child_name = levels[level].children[index].name.clone();
+        let file_name = child_name.as_os_str();
+
         // The leading `skip_entries` entries were inspected by the walk this
         // one resumes: replayed below. They and the `budget_after` ones spend
         // none of the time budget.
@@ -133,7 +136,6 @@ pub(super) fn walk_level(
         state.stack[level].next = index + 1;
 
         let path = base.join(file_name);
-        let file_type = child.file_type;
         let mut metadata = None;
         let kind = match file_type {
             Some(file_type) => EntryKind::of(file_type),
@@ -149,7 +151,7 @@ pub(super) fn walk_level(
         };
         let is_directory = kind.is_dir;
         if is_directory {
-            passed = Some(path.clone());
+            levels[level].passed = Some(path.clone());
         }
         // A replayed entry only counts, unless the caller reads what the replay
         // lists: the walk it resumes listed it or not, and entered it or not
@@ -170,7 +172,7 @@ pub(super) fn walk_level(
             is_directory,
             (file_type, visit),
             admit,
-            rules,
+            levels[level].rules.as_ref(),
         ) {
             Verdict::Ignored { counted } => {
                 if counted && !replaying {
@@ -207,10 +209,11 @@ pub(super) fn walk_level(
             Verdict::Enters => {}
         }
 
+        let lossy_name = file_name.to_string_lossy();
         if replaying {
             visit_replayed(
                 &path,
-                &file_name.to_string_lossy(),
+                &lossy_name,
                 (depth, kind),
                 &mut metadata,
                 query,
@@ -218,17 +221,7 @@ pub(super) fn walk_level(
             );
         } else {
             let listed = state.entries.len();
-            if visit_path(
-                &path,
-                &file_name.to_string_lossy(),
-                depth,
-                kind,
-                &mut metadata,
-                query,
-                state,
-            )
-            .is_err()
-            {
+            if visit_path(&path, &lossy_name, depth, kind, &mut metadata, query, state).is_err() {
                 continue;
             }
             if state.entries.len() > listed && state.position > 0 {
@@ -236,7 +229,7 @@ pub(super) fn walk_level(
                 if query.window_rows == Some(state.listed) {
                     let entering = (query.recursive && is_directory).then(|| Frame {
                         base: path.clone(),
-                        depth: depth + 1,
+                        depth: depth.saturating_add(1),
                         children: None,
                         read_at: None,
                         next: 0,
@@ -247,16 +240,27 @@ pub(super) fn walk_level(
         }
 
         if query.recursive && is_directory {
-            walk_children(&path, depth + 1, query, state, admit, stop)?;
-            if state.finished(query) {
-                return Ok(());
+            let child_frame = Frame {
+                base: path,
+                depth: depth.saturating_add(1),
+                children: None,
+                read_at: None,
+                next: 0,
+            };
+            match enter_frame(child_frame, query, state, levels) {
+                FrameEnter::Pushed => {
+                    if state.finished(query) {
+                        return Ok(());
+                    }
+                }
+                FrameEnter::Skipped => {
+                    if state.finished(query) {
+                        return Ok(());
+                    }
+                }
+                FrameEnter::Late => return Ok(()),
             }
         }
-    }
-    if let Some(dir) = passed
-        && let Some(ahead) = state.ahead.as_mut()
-    {
-        ahead.drop_unused(&dir);
     }
     Ok(())
 }

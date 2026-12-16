@@ -27,3 +27,25 @@ pub fn of(analysis: &'static str, path: &str) -> usize {
 pub fn facts_of(path: &str) -> usize {
     of("graphFacts", path)
 }
+
+/// Bytes each path's extractions were charged to the shared whole-file
+/// budget while they parsed ([`octocode_engine::memory::WHOLE_FILES`]).
+static CHARGED: LazyLock<Mutex<HashMap<String, usize>>> = LazyLock::new(Mutex::default);
+
+pub(super) fn charge(path: &str, bytes: usize) {
+    *CHARGED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(path.to_owned())
+        .or_default() += bytes;
+}
+
+/// Bytes the extractions of `path` were charged while they parsed.
+pub fn charged(path: &str) -> usize {
+    CHARGED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(path)
+        .copied()
+        .unwrap_or(0)
+}

@@ -37,7 +37,7 @@ use super::source::SourceCache;
 use crate::lsp_search::lsp_search_query;
 use futures_util::stream::{self, StreamExt, TryStreamExt};
 use octocode_contract_types::LspSearchQuery;
-use octocode_engine::lsp::client::{NativeLspClient, SnippetReadPolicy};
+use octocode_lsp::client::{NativeLspClient, SnippetReadPolicy};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
 use serde_json::{Value, json};
@@ -323,7 +323,7 @@ impl Window {
 /// on a server that answers them only from what it has opened: tsserver's
 /// program, and clangd's dynamic index until a background index covers the file.
 pub(super) fn applies(language_id: Option<&str>, operation: &str) -> bool {
-    use octocode_engine::lsp::family::{is_c_family, is_typescript_family};
+    use octocode_lsp::family::{is_c_family, is_typescript_family};
     (is_typescript_family(language_id) || is_c_family(language_id))
         && matches!(operation, "references" | "callers")
 }
@@ -333,22 +333,35 @@ pub(super) fn applies(language_id: Option<&str>, operation: &str) -> bool {
 /// `classify_occurrences` replaces wherever oxc parses the file.
 pub(super) fn occurrences(content: &str, symbol: &str) -> Vec<(u32, u32, bool)> {
     let mut found = Vec::new();
-    for (line_index, line) in content.lines().enumerate() {
-        let mut from = 0;
-        while let Some(offset) = line[from..].find(symbol) {
-            let start = from + offset;
+    if symbol.is_empty() {
+        return found;
+    }
+    // LSP hides the initial BOM. lines() consumes LF and CRLF, leaving lone CRs.
+    let text = content.strip_prefix('\u{feff}').unwrap_or(content);
+    for (line_index, line) in text.lines().flat_map(|line| line.split('\r')).enumerate() {
+        let mut previous = 0;
+        let mut column = 0;
+        for (start, _) in line.match_indices(symbol) {
             let end = start + symbol.len();
-            from = end;
             if !octocode_engine::text::is_whole_word(line.as_bytes(), start, end) {
                 continue;
             }
-            let (Ok(line_number), Ok(character)) = (
-                u32::try_from(line_index),
-                u32::try_from(line[..start].encode_utf16().count()),
-            ) else {
+            // Count each prefix once, even on one long minified line.
+            let Some(prefix) = line.get(previous..start) else {
                 continue;
             };
-            let is_call = line[end..].trim_start().starts_with('(');
+            column += prefix.encode_utf16().count();
+            previous = start;
+            let (Ok(line_number), Ok(character)) =
+                (u32::try_from(line_index), u32::try_from(column))
+            else {
+                continue;
+            };
+            let is_call = line
+                .get(end..)
+                .unwrap_or_default()
+                .trim_start()
+                .starts_with('(');
             found.push((line_number, character, is_call));
         }
     }

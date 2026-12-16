@@ -89,6 +89,10 @@ fn a_file_tree_root_leads_to_reading_the_file() {
         .expect_err("a file is not a directory");
         assert_eq!(error.code, ErrorCode::NotADirectory, "{error:?}");
         assert!(
+            error.message.contains("parent") && !error.message.contains("localFetch"),
+            "{error:?}"
+        );
+        assert!(
             !error.message.contains(&*root.0.to_string_lossy()),
             "absolute path leaked: {error:?}"
         );
@@ -145,16 +149,25 @@ fn a_missing_path_leads_to_its_nearest_existing_parent() {
 }
 
 #[test]
-fn old_ast_shapes_are_not_structure_queries() {
+fn retired_listing_fields_are_not_structure_queries() {
     let root = Fixture::new();
     for retired in [
         json!({"operation":"tree","treeKind":"filesystem","path":root.0}),
-        json!({"operation":"syntaxTree","path":root.0}),
         json!({"operation":"tree","path":root.0,"fileType":"rust"}),
     ] {
         assert!(
-            serde_json::from_value::<StructureSearchQuery>(retired).is_err(),
+            serde_json::from_value::<octocode_contract_types::StructureSearchQuery>(retired)
+                .is_err(),
             "not a structureSearch query"
         );
     }
+    // A syntax tree is the code-shape engine's row, never a listing's.
+    let syntax = json!({"operation":"syntaxTree","path":root.0});
+    assert!(
+        serde_json::from_value::<octocode_tools_shared::structure_rows::ListingRow>(syntax.clone())
+            .is_err()
+    );
+    assert!(
+        serde_json::from_value::<octocode_tools_shared::structure_rows::CodeShape>(syntax).is_ok()
+    );
 }

@@ -3,7 +3,7 @@
 //! in the LSP shapes the payload builders take.
 use super::super::source::read_bounded_source;
 use octocode_engine::graph::{GraphFactDeclaration, GraphFactsDocument, GraphRange};
-use octocode_engine::lsp::types::{LspCodeSnippet, LspExactPosition, LspRange};
+use octocode_lsp::types::{LspCodeSnippet, LspExactPosition, LspRange};
 use octocode_tools_shared::declarations;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -21,14 +21,14 @@ impl File {
     pub(super) fn read(path: &str) -> Option<Self> {
         Some(Self {
             path: path.to_owned(),
-            uri: octocode_engine::lsp::uri::path_to_uri(path).ok()?,
+            uri: octocode_lsp::uri::path_to_uri(path).ok()?,
             content: read_bounded_source(std::path::Path::new(path)).ok()?.text,
-            language_id: octocode_engine::lsp::config::detect_language_id(path),
+            language_id: octocode_lsp::config::detect_language_id(path),
         })
     }
 
     pub(super) fn canonical_name<'a>(&self, name: &'a str) -> &'a str {
-        octocode_engine::lsp::resolver::canonical_symbol_name(self.language_id.as_deref(), name)
+        octocode_lsp::resolver::canonical_symbol_name(self.language_id.as_deref(), name)
     }
 
     pub(super) fn same_name(&self, left: &str, right: &str) -> bool {
@@ -130,38 +130,36 @@ pub(super) fn occurrences(
     stopped: &(dyn Fn() -> bool + Sync),
 ) -> (Vec<LspCodeSnippet>, Vec<String>) {
     let (scanned, mut unread) = each_file(files, stopped, |file| {
-        let found =
-            octocode_engine::lsp::resolver::code_occurrences(&file.path, &file.content, name).map(
-                |occurrences| {
-                    let index = octocode_engine::text::LineIndex::new(&file.content);
-                    occurrences
-                        .ranges()
-                        .iter()
-                        .map(|range| {
-                            let first = range.start.line;
-                            let end = range.end.line;
-                            let last = end
-                                .saturating_sub(u32::from(range.end.character == 0 && end > first));
-                            let start = index.position_to_byte(&file.content, first, 0) as usize;
-                            let end =
-                                index.position_to_byte(&file.content, last.saturating_add(1), 0)
-                                    as usize;
-                            LspCodeSnippet {
-                                uri: file.uri.clone(),
-                                range: range.clone(),
-                                content: file
-                                    .content
-                                    .get(start..end)
-                                    .unwrap_or_default()
-                                    .trim_end_matches(['\r', '\n'])
-                                    .to_owned(),
-                                symbol_kind: None,
-                                display_range: None,
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                },
-            );
+        let found = octocode_lsp::resolver::code_occurrences(&file.path, &file.content, name).map(
+            |occurrences| {
+                let index = octocode_engine::text::LineIndex::new(&file.content);
+                occurrences
+                    .ranges()
+                    .iter()
+                    .map(|range| {
+                        let first = range.start.line;
+                        let end = range.end.line;
+                        let last =
+                            end.saturating_sub(u32::from(range.end.character == 0 && end > first));
+                        let start = index.position_to_byte(&file.content, first, 0) as usize;
+                        let end = index.position_to_byte(&file.content, last.saturating_add(1), 0)
+                            as usize;
+                        LspCodeSnippet {
+                            uri: file.uri.clone(),
+                            range: range.clone(),
+                            content: file
+                                .content
+                                .get(start..end)
+                                .unwrap_or_default()
+                                .trim_end_matches(['\r', '\n'])
+                                .to_owned(),
+                            symbol_kind: None,
+                            display_range: None,
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            },
+        );
         (file.path.clone(), found)
     });
     let mut found = Vec::new();

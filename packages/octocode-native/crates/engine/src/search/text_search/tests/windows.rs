@@ -29,8 +29,8 @@ fn window(files: Option<u32>, resume: Option<Resume>) -> SearchWindow {
     }
 }
 
-/// Fifteen files over nested directories, with match counts that rank in
-/// another order than their paths, one without a match.
+/// Fifteen files over nested directories, with differing match counts, one
+/// without a match.
 fn tree() -> TmpDir {
     let t = TmpDir::new();
     for index in 0..15_usize {
@@ -132,11 +132,7 @@ fn a_paused_pcre2_search_resumed_to_its_end_equals_one_unpaused_search() {
         &[Some(3), None],
         &[None, Some(2)],
     ];
-    for sort in [
-        SearchSort::MatchCount,
-        SearchSort::Path,
-        SearchSort::Traversal,
-    ] {
+    for sort in [SearchSort::Path, SearchSort::Traversal] {
         let o = pcre2(t.path(), sort);
         let whole = search(o.clone()).expect("unpaused");
         assert_eq!(whole.files.len(), 12, "{sort:?}: {:?}", whole.stats);
@@ -282,7 +278,7 @@ fn a_resumed_window_holds_what_earlier_windows_kept() {
 #[test]
 fn a_kept_window_whose_files_changed_is_searched_again() {
     let t = tree();
-    let o = pcre2(t.path(), SearchSort::MatchCount);
+    let o = pcre2(t.path(), SearchSort::Path);
     let filter: Arc<dyn TextSearchPathFilter> = Arc::new(AllowAll);
     let Windowed::Paused(pause) = search_window(
         o.clone(),

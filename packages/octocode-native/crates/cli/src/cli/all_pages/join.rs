@@ -6,8 +6,14 @@
 //! way is narrowed to the element it continues. A collection the output
 //! contract declares (`collectionPaths`, through `collectionRefs`) appends
 //! the new elements and merges the continued one with the piece's first;
-//! any other array is repeated context and must match; the text the marker
-//! points at (`text`) is appended; any other value must repeat exactly.
+//! any other array is repeated context and must match, or come empty; the
+//! text the marker points at (`text`) is appended; any other value must
+//! repeat exactly, a string also empty: required evidence the first part
+//! delivered rides later parts in its empty form (`""`, `[]`).
+//! A walk opened at a cursor inside a row holds it from that piece on,
+//! while later markers still count the elements before it: each array on
+//! a marker's route is read from where the opened walk began it
+//! ([`Opened`]).
 //! Every disagreement is an error: the pieces cannot be one row.
 use octocode_runtime_base::id::ToolId;
 use serde_json::{Map, Value};
@@ -133,13 +139,14 @@ impl Collections {
     }
 }
 
-/// Whether `pattern` (`*` any one step) matches the start of `parts`.
+/// Whether `pattern` (`*` any one step, `*/` a folder group's key) matches
+/// the start of `parts`.
 fn matches(pattern: &[String], parts: &[String]) -> bool {
     pattern.len() <= parts.len()
         && pattern
             .iter()
             .zip(parts)
-            .all(|(key, part)| key == "*" || key == part)
+            .all(|(key, part)| octocode_runtime_base::json_pointer::step_takes(key, part))
 }
 
 /// A JSON pointer's unescaped steps (`""` has none).
@@ -164,6 +171,102 @@ struct Saved {
     of: u64,
 }
 
+/// A row the walk opened inside: how many elements of each array on a
+/// later marker's route (by its pointer in the row's own coordinates) came
+/// before the walk, so the marker's coordinates name the elements joined.
+/// A piece continues the element the one before it ended in, the last one
+/// joined at each array of its route: an array first met there is read
+/// from that element.
+#[derive(Default)]
+struct Opened {
+    before: HashMap<String, usize>,
+}
+
+impl Opened {
+    /// `pointer` (the row's coordinates) in the joined row's, and with
+    /// `index`, that element of the array it names; an error when it names
+    /// an element before the walk.
+    fn joined(
+        &mut self,
+        row: &Value,
+        pointer: &str,
+        index: Option<&Value>,
+    ) -> Result<(String, Option<Value>), String> {
+        let missing =
+            || format!("Response fragment continues a missing collection element at {pointer}");
+        let (mut full, mut joined) = (String::new(), String::new());
+        let mut value = Some(row);
+        for step in steps(pointer) {
+            let escaped = escape(&step);
+            match (value, step.parse::<usize>()) {
+                (Some(Value::Array(items)), Ok(at)) => {
+                    let at = self.element(&full, items.len(), at).ok_or_else(missing)?;
+                    full.push('/');
+                    full.push_str(&escaped);
+                    joined.push('/');
+                    joined.push_str(&at.to_string());
+                    value = items.get(at);
+                }
+                (current, _) => {
+                    full.push('/');
+                    full.push_str(&escaped);
+                    joined.push('/');
+                    joined.push_str(&escaped);
+                    value = current.and_then(|current| own_field(current, &step));
+                }
+            }
+        }
+        let index = match (index, value) {
+            (None, _) => None,
+            (Some(index), Some(Value::Array(items))) => {
+                let at = index
+                    .as_u64()
+                    .and_then(|at| usize::try_from(at).ok())
+                    .and_then(|at| self.element(&full, items.len(), at))
+                    .ok_or_else(missing)?;
+                Some(Value::from(at))
+            }
+            (Some(index), _) => Some(index.clone()),
+        };
+        Ok((joined, index))
+    }
+
+    /// `marker` in the joined row's coordinates: its text pointer and the
+    /// element it continues.
+    fn joined_marker(&mut self, row: &Value, marker: Marker) -> Result<Marker, String> {
+        let text = match marker.text {
+            Some(text) => Some(self.joined(row, &text, None)?.0),
+            None => None,
+        };
+        let continues = match marker.continues {
+            Some((array, index)) => {
+                let (array, index) = self.joined(row, &array, Some(&index))?;
+                Some((array, index.unwrap_or(Value::Null)))
+            }
+            None => None,
+        };
+        Ok(Marker {
+            text,
+            continues,
+            ..marker
+        })
+    }
+
+    /// The joined position of element `at` (the row's coordinates) of the
+    /// array at `full` that holds `len` elements joined.
+    fn element(&mut self, full: &str, len: usize, at: usize) -> Option<usize> {
+        let before = match self.before.get(full) {
+            Some(before) => *before,
+            None => {
+                let before = at.checked_sub(len.checked_sub(1)?)?;
+                self.before.insert(full.to_owned(), before);
+                before
+            }
+        };
+        at.checked_sub(before).filter(|at| *at < len)
+    }
+}
+
 /// The joined rows of a walk, in arrival order: each whole row, and each
 /// row its `rowPart` pieces make.
 pub(super) struct Joiner {
@@ -173,6 +276,12 @@ pub(super) struct Joiner {
     rows: Vec<Value>,
     /// Per result `index`, the row its pieces join into.
     parts: HashMap<Option<String>, Saved>,
+    /// Per result `index` of a row the walk opened inside, what came before.
+    opened: HashMap<Option<String>, Opened>,
+    /// The rows the walk opened inside, at a later piece than the first: a
+    /// walk may start at any cursor a reply handed out. Each keeps that
+    /// piece's marker, and the reply says the pieces before it were not read.
+    opened_inside: Vec<String>,
 }
 
 impl Joiner {
@@ -182,17 +291,20 @@ impl Joiner {
             collections: None,
             rows: Vec::new(),
             parts: HashMap::new(),
+            opened: HashMap::new(),
+            opened_inside: Vec::new(),
         }
     }
 
     /// Add one row of a page: appended whole, or joined into the row its
-    /// earlier pieces started.
-    pub(super) fn add(&mut self, row: Value) -> Result<(), String> {
+    /// earlier pieces started. A row of the walk's first page (`opens`) may
+    /// start at any piece: the walk began at a cursor inside it.
+    pub(super) fn add(&mut self, row: Value, opens: bool) -> Result<(), String> {
         let Some(marker) = row.get("rowPart") else {
             self.rows.push(row);
             return Ok(());
         };
-        let marker = Marker::of(marker)?;
+        let mut marker = Marker::of(marker)?;
         let key = row.get("index").map(Value::to_string);
         // A first part after a finished row starts a new row.
         let prior = self
@@ -200,17 +312,38 @@ impl Joiner {
             .get(&key)
             .copied()
             .filter(|saved| !(saved.part == saved.of && marker.part == 1));
-        check_part_order(&marker, prior)?;
+        let opened_inside = opens && prior.is_none() && marker.part > 1;
+        if prior.is_none() {
+            self.opened.remove(&key);
+        }
+        if !opened_inside {
+            check_part_order(&marker, prior)?;
+        } else if marker.part > marker.of {
+            return Err("Response fragment parts are missing or out of order".to_owned());
+        }
         let at = match prior {
             Some(prior) => {
+                if let Some(opened) = self.opened.get_mut(&key) {
+                    marker = opened.joined_marker(&self.rows[prior.at], marker)?;
+                }
                 let joined = std::mem::take(&mut self.rows[prior.at]);
                 self.rows[prior.at] = self.join_part(joined, row, &marker)?;
                 prior.at
             }
             None => {
                 let mut row = row;
-                if let Some(fields) = row.as_object_mut() {
+                // A row opened inside keeps the marker of the piece it starts
+                // at: what it holds begins there.
+                if !opened_inside && let Some(fields) = row.as_object_mut() {
                     fields.shift_remove("rowPart");
+                }
+                if opened_inside {
+                    self.opened.insert(key.clone(), Opened::default());
+                    let index = row.get("index").map_or_else(String::new, Value::to_string);
+                    self.opened_inside.push(format!(
+                        "results[{index}] starts at rowPart {} of {}: this walk began at a cursor inside the row, so its pieces before were not read in it; the call without the cursor reads them.",
+                        marker.part, marker.of
+                    ));
                 }
                 self.rows.push(row);
                 self.rows.len() - 1
@@ -225,6 +358,12 @@ impl Joiner {
             },
         );
         Ok(())
+    }
+
+    /// What the reply says of the rows the walk opened inside: the pieces
+    /// before were not read in it.
+    pub(super) fn opened_inside(&self) -> &[String] {
+        &self.opened_inside
     }
 
     /// The joined rows; an error when a row's pieces ended before its last.
@@ -354,6 +493,13 @@ fn merge_part(
     match fragment {
         Value::Array(fragment) => merge_array(previous, fragment, merge, path),
         Value::Object(fragment) => merge_object(previous, fragment, merge, path),
+        // Required evidence the first part delivered rides a later part in
+        // its empty form, so the part validates: the first part's text holds.
+        Value::String(fragment)
+            if fragment.is_empty() && previous.as_ref().is_some_and(Value::is_string) =>
+        {
+            Ok(previous.unwrap_or_default())
+        }
         fragment => match previous {
             Some(previous) if previous != fragment => Err(format!(
                 "Repeated response fragment context disagrees at {path}"

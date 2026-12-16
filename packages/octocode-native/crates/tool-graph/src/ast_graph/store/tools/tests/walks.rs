@@ -358,7 +358,7 @@ fn graph_queries_answer_the_shared_algorithm_cases() {
                 "operation": "path", "target": format!("app/{}", step["from"].as_str().expect("from")), "to": format!("app/{}", step["to"].as_str().expect("to")), "direction": "out", "edges": ["imports"],
             }));
             let found = (out["found"] == true).then(|| {
-                out["path"]
+                out["hops"]
                     .as_array()
                     .expect("hops")
                     .iter()

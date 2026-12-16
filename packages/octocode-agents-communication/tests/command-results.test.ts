@@ -158,7 +158,7 @@ async function scenario(driver: Driver, { exhaustive }: { exhaustive: boolean })
   await ok('skill', null);
   await ok('schema', null);
   await ok('schema tools', null);
-  for (const vendor of ['claude', 'codex', 'cursor', 'grok']) await ok('host-config', null, undefined, ['--vendor', vendor]);
+  for (const vendor of ['claude', 'codex', 'cursor', 'grok', 'octocode', 'antigravity']) await ok('host-config', null, undefined, ['--vendor', vendor]);
   await ok('leave', {}, alice);
 }
 
@@ -187,15 +187,21 @@ function streaming(t: TestContext, args: readonly string[], env: NodeJS.ProcessE
 }
 
 test('host-hook results satisfy their schema for every hook vendor', t => {
-  for (const vendor of ['cursor', 'grok', 'claude', 'codex', 'independent-provider']) {
+  for (const vendor of ['cursor', 'grok', 'claude', 'codex', 'octocode', 'antigravity', 'independent-provider']) {
     const f = fixture(t, { git: true });
     const flags = ['--workspace', f.workspace, '--database', f.file];
-    const names = vendor === 'cursor' ? ['sessionStart', 'beforeSubmitPrompt', 'postToolUse'] : vendor === 'grok' ? ['SessionStart', 'UserPromptSubmit', 'PostToolUse'] : ['SessionStart', 'UserPromptSubmit', 'PostToolUse'];
+    const names = vendor === 'cursor'
+      ? ['sessionStart', 'beforeSubmitPrompt', 'postToolUse']
+      : vendor === 'antigravity'
+        ? ['SessionStart', 'PostToolUse', 'PreInvocation']
+        : ['SessionStart', 'UserPromptSubmit', 'PostToolUse'];
     const event = (name: string) => vendor === 'cursor'
       ? { hook_event_name: name, conversation_id: 'results-fixture', workspace_roots: [f.workspace] }
-      : vendor === 'grok'
-        ? { hook_event_name: name, hookEventName: name, sessionId: 'results-fixture', workspaceRoot: f.workspace }
-        : { hook_event_name: name, session_id: 'results-fixture', cwd: f.workspace };
+      : vendor === 'antigravity'
+        ? { hookEventName: name, conversationId: 'results-fixture', workspacePaths: [f.workspace], cwd: f.workspace }
+        : vendor === 'grok'
+          ? { hook_event_name: name, hookEventName: name, sessionId: 'results-fixture', workspaceRoot: f.workspace }
+          : { hook_event_name: name, session_id: 'results-fixture', cwd: f.workspace };
     const hook = (name: string): unknown => {
       const value: unknown = JSON.parse(execFileSync(binary, ['host-hook', '--vendor', vendor, ...flags], { input: JSON.stringify(event(name)), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }));
       conforms('host-hook', value);

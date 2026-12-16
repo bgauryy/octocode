@@ -61,7 +61,7 @@ async fn pypi_version_lookups_pin_exact_and_specifier_forms() {
     );
     let item = &exact.artifacts[0];
     assert_eq!(item.version.as_deref(), Some("2.31.0"));
-    assert_eq!(item.published_at.as_deref(), Some("2023-05-22"));
+    assert_eq!(item.published_at.as_deref(), Some("2023-05-22T15:12:42Z"));
     assert_eq!(item.requires_python.as_deref(), Some(">=3.7"));
     assert_eq!(
         item.dependencies.as_ref().map(Vec::len),
@@ -347,7 +347,7 @@ async fn a_missing_version_names_which_nearest_releases_are_yanked() {
     .await
     .expect_err("missing version");
     assert!(missing.missing_version, "{missing:?}");
-    assert_eq!(missing.yanked, ["2.32.0"], "{missing:?}");
+    assert_eq!(*missing.yanked, ["2.32.0"], "{missing:?}");
 }
 
 /// A release whose own metadata names no repository (requests 2.19.1 names

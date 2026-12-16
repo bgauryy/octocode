@@ -177,8 +177,8 @@ impl Scope {
     /// The files the answer does not cover that lie outside the anchor
     /// declaration's reach: the scanned ones that spell the name (`files`),
     /// and apart from them every listed one a bounded scan left unread
-    /// (`unsearched`, [`Self::text_files_in_reach`]), with that reach as a
-    /// reader checks it; `None` when there are none or no bound is known.
+    /// (`unsearched`, [`Self::text_files_in_reach`]); `None` when there are
+    /// none or no bound is known.
     pub(in super::super) fn out_of_reach(&self, symbol: &str) -> Option<OutOfReach> {
         let files = self
             .unanswered(symbol)?
@@ -186,12 +186,9 @@ impl Scope {
             .filter(|file| self.code_use(symbol, file) == Use::OutOfReach)
             .count();
         let unsearched = self.unsearched(symbol);
-        let reach = self.reach_of(symbol, &|| false)?;
-        (files + unsearched > 0).then(|| OutOfReach {
-            files,
-            unsearched,
-            bound: reach.describe(&self.root),
-        })
+        // No bound known: nothing is out of reach.
+        self.reach_of(symbol, &|| false)?;
+        (files + unsearched > 0).then_some(OutOfReach { files, unsearched })
     }
 
     /// The listed files the bounded scan of `symbol` left unread; empty for
@@ -239,11 +236,16 @@ impl Scope {
     }
 
     /// Whether the anchor's declaration of `symbol` is a local binding (a
-    /// parameter, a name bound inside a function or a block): no other file
-    /// can name it, so no importer or other file holds a use of it.
+    /// parameter, a name bound inside a function or a block) or a top-level
+    /// declaration its ES module does not export: no other file can name it,
+    /// so no importer or other file holds a use of it.
     pub(in super::super) fn confined(&self, symbol: &str) -> bool {
-        self.reach_of(symbol, &|| false)
-            .is_some_and(|reach| matches!(*reach, reach::Reach::Local { .. }))
+        self.reach_of(symbol, &|| false).is_some_and(|reach| {
+            matches!(
+                *reach,
+                reach::Reach::Local { .. } | reach::Reach::Module { .. }
+            )
+        })
     }
 
     /// Whether a file (canonical) lies in the reach of the declaration of
@@ -412,8 +414,6 @@ pub(in super::super) struct OutOfReach {
     /// Listed files a bounded scan did not read: outside the reach, so
     /// unread, and counted apart from `files`.
     pub(in super::super) unsearched: usize,
-    /// The reach as a reader checks it (`pub(super) reaches only module …`).
-    pub(in super::super) bound: String,
 }
 
 fn classify(
@@ -474,7 +474,7 @@ fn uses_in_code(symbol: &str, file: &str, question: Question) -> bool {
             return Some(true);
         };
         Some(
-            octocode_engine::lsp::resolver::code_occurrences(file, &text, symbol).is_none_or(
+            octocode_lsp::resolver::code_occurrences(file, &text, symbol).is_none_or(
                 |occurrences| {
                     !occurrences.lines.is_empty()
                         && question.may_answer(symbol, file, &text, &occurrences)

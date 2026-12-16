@@ -15,10 +15,12 @@ Record requests and expected skill/action/output/check: ordinary and implicit in
 | References | Named load condition, predictive filename, direct route to critical detail; no prerequisite detours or orphan cycles. |
 | Scripts/assets | Real commands, dependencies, inputs, effects, output and failure/recovery. Inspect imports needed by the shipped operation. Every script has a documented command and answers `--help`. |
 | Prose doing code's job | A step describes an exact operation for the agent to do by hand (the script column of [code over prose](code-over-prose.md)): replace it with a script and its command. |
-| Result | Evidence and unchecked scope are clear; readiness or ratings have stated criteria. |
+| Missing input | Try a supplied answer, a recoverable fact and a genuine blocker. Ask only in the last case. Never guess an unknown. |
+| Authority | Contrast draft with send, advice with execution and interrupted with safe to retry. Check actual calls and side effects. |
+| Result | Test a short inline reply, a named destination and a format override. Count the complete reply. For reports, check Markdown alone and requested HTML separately. Rate evidence and gaps independently of format. |
 | Standalone bundle | Required resources and imports ship without sibling skills or repository-only dependencies. |
 
-Classify each resource as required, conditional or unrouted. Read authored instructions and script contracts. Compare repeated decisions and examples by purpose. Walk the two requests from the [work loop](../SKILL.md#work-loop), including what the reader must open before acting, from an isolated skill folder. A link can pass in a monorepo while failing for someone who installed just that skill; the checker warns on it (`link-escapes-skill`).
+Use `--routes --sizes` to spot detours and large entries. A short path does not prove the host used it. Compare actual file reads with the needed inputs. Classify resources as required, conditional or unrouted. Read authored instructions and script contracts. Compare repeated decisions and examples by purpose. Walk the two requests from the [work loop](../SKILL.md#work-loop), including what the reader must open before acting, from an isolated skill folder. A link can pass in a monorepo while failing for someone who installed just that skill; the checker warns on it (`link-escapes-skill`).
 
 Repair by the [placement rules](../SKILL.md#decide-placement) and the editing rules in [lobby and files](write-skills.md#lobby-and-files), then rewalk both requests. Moving text does not establish a size or efficiency improvement.
 

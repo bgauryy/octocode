@@ -1,38 +1,42 @@
-# Local core 30: per-question baselines
+# Local code: per-question ledger (same host, 2026-12-10)
 
-Stored per-question numbers for the [local-core questions](../../questions/local-core/README.md), from `results/local-30q-2026-10-10/run.json`: 2026-10-10, one pass, Sonnet 5.5 runner per question, gpt-5.5 blind judge. `local-mcp-v9` is the pre-release v20 build (native 20.2.0); `local-mcp-19-1-0` is published 19.1.0; `local-shell` is the [lean shell arm](../../briefs/arms/local-shell.md).
+Per-question results for the [30 local code questions](../../questions/local-core/README.md) on Claude Code
+`2.1.341`, runner `claude-sonnet-5-5`, one pass, v20 (12 tools) against v19 (8 tools), judged blind by
+`claude-opus-5-5` in both orders (mean shown; every question tied). Calls are model calls; tokens are new input +
+output. Summary: [COMPARISON.md](../rounds/20.4.0-2026-12-10/COMPARISON.md).
 
-Judged pairs: `local-mcp-clasify-v9~local-mcp-v9` (30), `local-mcp-v9~local-mcp-19-1-0` (30), `local-mcp-v9~local-shell` (30). An arm in several pairs shows each pair's correctness, separated by `/`.
+| Question | v20: score · calls · failed tool calls · tokens · cost | v19: score · calls · failed tool calls · tokens · cost |
+|---|---|---|
+| [Tokio's free spawn_blocking function](../../questions/local-core/Q1.md) | 10 · 4 · 0 · 9,181 · $0.0559 | 10 · 5 · 1 · 17,996 · $0.1061 |
+| [Lodash chunk body](../../questions/local-core/Q2.md) | 10 · 4 · 0 · 5,694 · $0.0406 | 10 · 5 · 1 · 13,154 · $0.0838 |
+| [Prometheus chunk encoding directory](../../questions/local-core/Q3.md) | 10 · 3 · 0 · 5,128 · $0.0363 | 10 · 4 · 2 · 7,813 · $0.0571 |
+| [Redis listpack encoding constant](../../questions/local-core/Q4.md) | 10 · 3 · 0 · 7,126 · $0.0404 | 10 · 6 · 1 · 27,812 · $0.1507 |
+| [Cats Functor type class](../../questions/local-core/Q5.md) | 10 · 4 · 0 · 7,125 · $0.0456 | 9 · 5 · 1 · 11,679 · $0.0761 |
+| [Django get_random_string](../../questions/local-core/Q6.md) | 10 · 3 · 0 · 5,183 · $0.0328 | 10 · 5 · 1 · 14,621 · $0.0867 |
+| [Excalidraw isTextBindableContainer call sites](../../questions/local-core/Q7.md) | 10 · 3 · 0 · 7,545 · $0.0489 | 10 · 11 · 3 · 90,432 · $0.4825 |
+| [Prometheus NewRangeQuery callers](../../questions/local-core/Q8.md) | 10 · 3 · 0 · 9,660 · $0.0577 | 10 · 13 · 1 · 58,950 · $0.3555 |
+| [Tokio fs functions that skip asyncify](../../questions/local-core/Q9.md) | 10 · 5 · 0 · 22,943 · $0.1303 | 10 · 7 · 2 · 60,208 · $0.3210 |
+| [Django SuspiciousOperation subclasses](../../questions/local-core/Q10.md) | 10 · 2 · 0 · 6,821 · $0.0418 | 10 · 13 · 3 · 66,438 · $0.3939 |
+| [Django query.py outline](../../questions/local-core/Q11.md) | 10 · 2 · 0 · 6,043 · $0.0405 | 10 · 5 · 1 · 20,627 · $0.1218 |
+| [Excalidraw package dependency sections](../../questions/local-core/Q12.md) | 10 · 2 · 0 · 3,591 · $0.0238 | 10 · 6 · 2 · 25,802 · $0.1437 |
+| [Tokio backtrace dependency](../../questions/local-core/Q13.md) | 10 · 2 · 0 · 6,077 · $0.0340 | 10 · 7 · 1 · 40,788 · $0.2157 |
+| [Guava ForwardingCollection subclasses](../../questions/local-core/Q14.md) | 10 · 3 · 0 · 8,539 · $0.0549 | 10 · 6 · 1 · 24,165 · $0.1481 |
+| [Redis setGenericCommand callers](../../questions/local-core/Q15.md) | 10 · 3 · 0 · 18,427 · $0.0947 | 9 · 9 · 2 · 35,829 · $0.2161 |
+| [Newtonsoft license headers behind a BOM](../../questions/local-core/Q16.md) | 10 · 3 · 0 · 4,231 · $0.0336 | 10 · 7 · 2 · 19,099 · $0.1253 |
+| [Checker declarations in an 8 MB fixture](../../questions/local-core/Q17.md) | 10 · 4 · 0 · 6,102 · $0.0480 | 10 · 5 · 2 · 18,197 · $0.1154 |
+| [LangChain v1 langgraph pin and lock](../../questions/local-core/Q18.md) | 10 · 2 · 0 · 1,238 · $0.0131 | 10 · 7 · 1 · 29,229 · $0.1657 |
+| [TypeScript assignability diagnostic codes](../../questions/local-core/Q19.md) | 10 · 2 · 0 · 4,493 · $0.0285 | 10 · 9 · 2 · 27,735 · $0.1755 |
+| [Histogram in Rust versus Go](../../questions/local-core/Q20.md) | 10 · 3 · 0 · 7,721 · $0.0451 | 10 · 6 · 2 · 14,491 · $0.0952 |
+| [Django non-ASCII static file](../../questions/local-core/Q21.md) | 10 · 3 · 0 · 8,905 · $0.0523 | 10 · 5 · 1 · 15,116 · $0.0952 |
+| [pkg/errors in Prometheus](../../questions/local-core/Q22.md) | 10 · 4 · 0 · 19,664 · $0.1149 | 10 · 11 · 4 · 80,960 · $0.4462 |
+| [Prometheus target relabeling function](../../questions/local-core/Q23.md) | 10 · 3 · 0 · 10,641 · $0.0604 | 10 · 4 · 1 · 13,806 · $0.0837 |
+| [TypeScript compiler pins across three repos](../../questions/local-core/Q24.md) | 10 · 3 · 0 · 7,804 · $0.0496 | 9 · 8 · 2 · 62,289 · $0.3272 |
+| [Kubelet eviction decisions](../../questions/local-core/Q25.md) | 10 · 4 · 0 · 20,646 · $0.1089 | 10 · 9 · 2 · 45,545 · $0.2660 |
+| [Sorted-set add option conflicts](../../questions/local-core/Q26.md) | 10 · 3 · 0 · 7,007 · $0.0420 | 10 · 8 · 2 · 40,660 · $0.2253 |
+| [Tokio work-stealing search](../../questions/local-core/Q27.md) | 10 · 5 · 0 · 16,756 · $0.0976 | 9 · 9 · 2 · 43,419 · $0.2590 |
+| [Django CSRF checks on HTTPS](../../questions/local-core/Q28.md) | 10 · 4 · 0 · 8,537 · $0.0573 | 10 · 7 · 2 · 23,110 · $0.1440 |
+| [Guava cache weight eviction](../../questions/local-core/Q29.md) | 10 · 6 · 0 · 19,754 · $0.1145 | 10 · 9 · 3 · 41,496 · $0.2473 |
+| [JSON lexer surrogate pairs](../../questions/local-core/Q30.md) | 10 · 3 · 0 · 6,964 · $0.0414 | 10 · 15 · 2 · 38,374 · $0.2627 |
+| **All 30** | **10 · 98 · 0 · 279,546 · $1.69** | 9.87 · 226 · 53 · 1,029,840 · $5.99 |
 
-| Q | local-mcp-v9 chars | local-mcp-v9 calls | local-mcp-v9 secs | local-mcp-v9 correct | local-mcp-clasify-v9 chars | local-mcp-clasify-v9 calls | local-mcp-clasify-v9 secs | local-mcp-clasify-v9 correct | local-mcp-19-1-0 chars | local-mcp-19-1-0 calls | local-mcp-19-1-0 secs | local-mcp-19-1-0 correct | local-shell chars | local-shell calls | local-shell secs | local-shell correct |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Q1 | 1,667 | 1 | 4.2 | 10/10/10 | 7,177 | 1 | 6.0 | 10 | 7,454 | 2 | 10.1 | 10 | 1,237 | 1 | 4.8 | 10 |
-| Q2 | 3,047 | 1 | 5.4 | 10/10/10 | 3,036 | 1 | 5.0 | 10 | 5,738 | 3 | 9.0 | 10 | 1,958 | 1 | 5.2 | 10 |
-| Q3 | 1,544 | 1 | 3.4 | 10/10/10 | 1,592 | 1 | 3.6 | 9 | 2,046 | 1 | 4.9 | 10 | 1,967 | 1 | 5.1 | 10 |
-| Q4 | 1,286 | 1 | 3.9 | 10/10/10 | 1,351 | 1 | 4.4 | 10 | 3,405 | 2 | 7.0 | 10 | 662 | 1 | 3.8 | 10 |
-| Q5 | 2,293 | 2 | 5.8 | 10/10/10 | 2,124 | 2 | 5.5 | 10 | 5,356 | 3 | 10.1 | 10 | 1,538 | 1 | 4.7 | 10 |
-| Q6 | 2,585 | 2 | 5.5 | 10/10/10 | 3,063 | 2 | 5.9 | 10 | 7,034 | 2 | 6.3 | 10 | 1,503 | 1 | 4.0 | 10 |
-| Q7 | 5,952 | 1 | 6.8 | 10/10/10 | 4,152 | 1 | 6.9 | 9 | 25,343 | 8 | 35.4 | 8 | 7,273 | 4 | 11.1 | 8 |
-| Q8 | 2,732 | 1 | 6.8 | 10/10/10 | 2,742 | 1 | 6.5 | 10 | 14,826 | 5 | 19.2 | 8 | 4,985 | 2 | 7.6 | 10 |
-| Q9 | 20,107 | 4 | 15.8 | 10/10/10 | 23,467 | 5 | 20.2 | 10 | 25,278 | 4 | 19.6 | 10 | 31,869 | 8 | 23.9 | 9 |
-| Q10 | 4,600 | 1 | 6.7 | 10/10/10 | 3,371 | 1 | 7.0 | 10 | 9,294 | 2 | 12.0 | 9 | 3,367 | 1 | 6.6 | 10 |
-| Q11 | 5,388 | 2 | 7.7 | 10/10/10 | 5,539 | 2 | 8.4 | 9 | 20,097 | 5 | 17.4 | 10 | 2,735 | 1 | 6.2 | 9 |
-| Q12 | 2,070 | 1 | 5.0 | 10/10/10 | 1,887 | 1 | 4.9 | 10 | 6,080 | 1 | 10.1 | 10 | 1,636 | 1 | 5.5 | 10 |
-| Q13 | 2,348 | 2 | 6.4 | 10/10/10 | 3,474 | 1 | 6.1 | 10 | 9,227 | 2 | 8.3 | 10 | 3,370 | 2 | 7.4 | 10 |
-| Q14 | 6,459 | 3 | 10.2 | 10/10/10 | 5,112 | 1 | 7.0 | 8 | 5,723 | 2 | 9.3 | 10 | 3,828 | 3 | 9.4 | 10 |
-| Q15 | 3,557 | 1 | 6.5 | 10/10/10 | 4,913 | 1 | 6.5 | 10 | 9,591 | 2 | 14.3 | 10 | 3,584 | 2 | 7.5 | 10 |
-| Q16 | 6,261 | 4 | 9.0 | 10/10/10 | 3,930 | 3 | 8.3 | 9 | 10,903 | 3 | 12.1 | 10 | 1,209 | 2 | 7.2 | 10 |
-| Q17 | 3,234 | 3 | 8.0 | 10/10/10 | 3,180 | 2 | 7.3 | 10 | 6,071 | 2 | 10.5 | 10 | 1,382 | 2 | 4.5 | 10 |
-| Q18 | 1,591 | 2 | 4.2 | 10/10/10 | 2,672 | 1 | 5.1 | 10 | 6,290 | 2 | 10.2 | 7 | 1,021 | 2 | 4.1 | 10 |
-| Q19 | 3,906 | 1 | 5.0 | 10/10/10 | 2,993 | 1 | 4.0 | 10 | 5,902 | 2 | 9.7 | 10 | 3,311 | 1 | 4.7 | 10 |
-| Q20 | 2,633 | 2 | 6.0 | 10/10/10 | 2,936 | 3 | 6.9 | 10 | 7,440 | 3 | 9.9 | 10 | 2,053 | 3 | 6.9 | 10 |
-| Q21 | 5,416 | 5 | 9.2 | 10/10/10 | 5,198 | 4 | 8.9 | 9 | 11,692 | 3 | 13.1 | 9 | 3,134 | 4 | 8.0 | 8 |
-| Q22 | 6,475 | 2 | 9.4 | 10/9/10 | 4,604 | 2 | 10.6 | 9 | 8,972 | 2 | 12.2 | 10 | 3,988 | 3 | 8.4 | 10 |
-| Q23 | 6,521 | 3 | 10.1 | 10/10/10 | 4,662 | 2 | 8.4 | 10 | 13,193 | 4 | 14.0 | 9 | 11,498 | 4 | 10.3 | 10 |
-| Q24 | 3,771 | 2 | 8.3 | 10/10/10 | 4,038 | 2 | 9.1 | 10 | 9,825 | 2 | 10.3 | 10 | 2,818 | 1 | 6.5 | 10 |
-| Q25 | 6,954 | 2 | 8.8 | 10/10/10 | 7,877 | 2 | 9.0 | 10 | 15,881 | 4 | 14.3 | 10 | 6,855 | 2 | 9.0 | 9 |
-| Q26 | 3,465 | 2 | 7.1 | 10/10/10 | 2,242 | 1 | 5.7 | 10 | 6,180 | 3 | 10.2 | 9 | 4,025 | 3 | 9.1 | 8 |
-| Q27 | 8,197 | 2 | 10.2 | 9/10/10 | 9,709 | 2 | 10.9 | 10 | 15,064 | 3 | 14.9 | 10 | 6,818 | 3 | 11.9 | 8 |
-| Q28 | 7,679 | 3 | 9.3 | 10/10/10 | 9,988 | 4 | 10.9 | 10 | 19,766 | 5 | 15.7 | 10 | 6,410 | 2 | 8.2 | 9 |
-| Q29 | 7,336 | 2 | 9.5 | 10/10/10 | 7,230 | 2 | 9.6 | 10 | 20,211 | 5 | 15.8 | 10 | 5,520 | 2 | 8.7 | 10 |
-| Q30 | 5,136 | 2 | 8.1 | 9/10/10 | 7,109 | 2 | 8.1 | 10 | 9,631 | 2 | 10.2 | 10 | 9,176 | 2 | 9.0 | 10 |
+Tool time, wall time, reply characters and the paired ratios: [COMPARISON.md, section 3](../rounds/20.4.0-2026-12-10/COMPARISON.md#3-local-code-on-disk-30-questions).

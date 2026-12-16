@@ -1,26 +1,37 @@
 ---
 name: octocode-rfc-generator
-description: "Load this skill first when asked to write, revise or review an RFC, design proposal or migration plan. Weigh alternatives, record each decision and trace it to tasks, checks and rollout."
+description: "Load first to write or review an RFC, migration plan or design proposal, even a single paragraph. Covers goals, non-goals, compatibility, rollout, backout and rollback."
 ---
 
 # Octocode RFC Generator
 
-Identify the decision, its owner and the requested deliverable. If the decision or owner is missing, ask; if no answer can come, mark the assumption and add a `Blocking:` question naming who settles it. For review, compare the existing RFC with current code and return findings. For a settled decision, write the requested implementation plan. For an open decision, keep the proposal and plan in one RFC; with no option to propose yet, first use `octocode-brainstorming` (web evidence) or `octocode-engineer` (codebase trade-offs). Read the [artifact structure](output.md) before drafting. Implementation requires its own authorization.
+For one section return only that paragraph. Under a cap aim for two brief sentences. Limit non-goals to exclusions entailed by the stated scope. Omit unrelated exclusions. For rollback use an observable trigger, pause affected writes, verify backward compatibility before reverting and check recovered data. Never assume flags, retained versions or thresholds.
+
+Use supplied summaries for narrow reviews. Name the decision, blockers and known owners. Ask only for decisive gaps.
+
+- **Review** an existing RFC against current code and return findings.
+- **Plan** settled decisions as requested. Keep open choices and plan together. Use `octocode-brainstorming` for alternatives.
+- **Draft or revise** a project RFC using the [artifact structure](output.md). Implementation requires separate authorization.
 
 ## Work loop
 
-1. Frame the problem, users, current behavior, goals, constraints and prerequisites. Trace the entities and current flow from source; verify deciding claims in original sources and keep their links for Sources.
-2. Decide: compare viable alternatives; for each real choice record evidence, reasoning, rejected options and what would reverse it. Try the strongest counterargument; keep unsupported likelihoods unknown. When an alternative turns on a technical claim (it works, its timing, its output quality) that a short run can settle, ask the user before running a [POC](references/poc.md) and record its result as evidence.
-3. Plan features (who observes which change), the proposed flow beside the current one, and tasks (what to make, where, after what, done when), thin end-to-end slice first. Name compatibility, acceptance, rollout and rollback for each material change. For risky plans, work backward from failure: what escapes containment or affects downstream consumers? Prefer a reversible trial when it resolves uncertainty.
-4. Check real outcomes independently of success metrics, and that features, tasks, checks and sources trace: run `node <skill-folder>/scripts/rfc-trace.mjs <RFC.md>` and read it with the [trace rules](references/trace.md). Resolve decision blockers with evidence; otherwise deliver provisional direction, the gaps and the next deciding checks. Defer an execution detail only with an owner and a trigger that cannot reverse the decision.
+1. Trace a critical flow and verify modules, layers and contracts. Use `octocode-engineer` for ownership trade-offs.
+2. Compare goals, constraints and objections. Cite decisive evidence and reversal conditions. Use an authorized [POC](references/poc.md) when decisive. Ask only for missing authority.
+3. Trace flows to acceptance. Plan a thin working slice, dependencies, compatibility, rollout, rollback and downstream risks.
+4. Run [tracer](scripts/rfc-trace.mjs) for project RFCs via `node <skill-folder>/scripts/rfc-trace.mjs <RFC.md>` ([trace rules](references/trace.md)). Verify the goal. Report blockers and next check. Name an owner and trigger for deferrals.
 
-## Conditional detail
+For credentials consult [configuration](references/configuration.md).
 
 | Need | Read or run |
 |---|---|
-| Completeness, planning features and tasks; tracing them; closing blockers or declaring ready | [Checklist](references/checklist.md); [trace](references/trace.md); [questions](references/questions.md) |
-| A flow, diagram, graph or chart | [Diagrams](references/diagrams.md), then [drawing rules](references/diagram-drawing.md) |
-| Evidence gathering, auditing an existing RFC, a disagreement source review cannot settle | [Workflow](references/workflow.md), with its optional `clasify` review |
-| Locate an existing RFC or render accepted HTML | [Report commands](references/report-output.md#render-and-retrieve), [renderer](scripts/render-report.mjs) |
+| Completeness and readiness | [Checklist](references/checklist.md) or [questions](references/questions.md) |
+| Wire protocol or IETF Internet-Draft | [Protocol and publication checks](references/protocol-spec.md) |
+| Flow, diagram, graph or chart | [Diagrams](references/diagrams.md), then [drawing rules](references/diagram-drawing.md) |
+| Unresolved claims or disagreements | [Workflow](references/workflow.md) and optional `clasify` review |
+| Locate an RFC or render accepted HTML | [Report commands](references/report-output.md#render-and-retrieve), [renderer](scripts/render-report.mjs) |
 
-Save an authored RFC and reply per the [saved report rules](output.md#saved-report): decision, expected effect, risks and document path. Keep `status: Proposed` until the owner accepts.
+Save an authored project RFC and reply per the [saved report rules](output.md#saved-report): decision, expected effect, risks and document path. Keep `status: Proposed` until the owner accepts.
+
+- Review — [evidence](references/evidence.md), [style](references/writing-tells.md), [scan](scripts/residue-scan.mjs).
+- Delivery — [handoffs](references/protocol-catalog.md), [format](references/presentation.md), [rendering](references/report-render.md).
+- Visuals — [Mermaid](references/report-mermaid.md), [charts](references/report-widgets.md).

@@ -82,13 +82,15 @@ fn pr(changed_files: usize) -> Value {
     })
 }
 
-/// A numbered patch view without its gutter (`N\t`: new-side numbers on
+/// A numbered patch view without its gutter (`N `: new-side numbers on
 /// kept and added lines, old-side on removed ones): the raw patch.
 fn raw_patch(view: &str) -> String {
     view.split_inclusive('\n')
-        .map(|line| match line.split_once('\t') {
+        .map(|line| match line.split_once(' ') {
             Some((gutter, text))
-                if !line.starts_with("@@") && gutter.bytes().all(|b| b.is_ascii_digit()) =>
+                if !line.starts_with("@@")
+                    && !gutter.is_empty()
+                    && gutter.bytes().all(|b| b.is_ascii_digit()) =>
             {
                 text
             }
@@ -171,6 +173,23 @@ async fn run(server: &MockServer, query: Value) -> Value {
 }
 
 async fn run_status(server: &MockServer, query: Value) -> (String, Value) {
+    run_page(server, query, None).await
+}
+
+/// Characters a page gives each compact inventory row (`"M +1 -1 f9.rs"`,
+/// which renders in far fewer): a page of `rows` such rows holds them all.
+const INVENTORY_ROW_CHARS: usize = 100;
+
+/// [`run`] on a response page sized to hold an inventory of `rows` files.
+async fn run_inventory_of(server: &MockServer, query: Value, rows: usize) -> Value {
+    let (status, data) = run_page(server, query, Some(rows * INVENTORY_ROW_CHARS)).await;
+    assert_eq!(status, "success", "{data}");
+    data
+}
+
+/// The pull request row `query` reads and the reply's one exit, its
+/// top-level `next` (`Null` when the reply is read to its end).
+async fn run_with_exit(server: &MockServer, query: Value) -> (Value, Value) {
     let workspace = Workspace::new();
     let runtime = workspace.runtime(&[("GITHUB_API_URL", format!("{}/api/v3", server.uri()))]);
     let mut query = query;
@@ -178,7 +197,31 @@ async fn run_status(server: &MockServer, query: Value) -> (String, Value) {
     query["owner"] = json!("a");
     query["repo"] = json!("b");
     query["number"] = json!(9);
-    let row = support::run(&runtime, "ghGetHistoryItem", query).await;
+    let row = support::run(&runtime, "ghGetHistoryItem", json!({"queries": [query]})).await;
+    let exit = row.structured_content["next"].clone();
+    let data = row.data().clone();
+    runtime.close().await;
+    (data, exit)
+}
+
+/// The pull request row `query` reads, under `response_chars` when set.
+async fn run_page(
+    server: &MockServer,
+    query: Value,
+    response_chars: Option<usize>,
+) -> (String, Value) {
+    let workspace = Workspace::new();
+    let runtime = workspace.runtime(&[("GITHUB_API_URL", format!("{}/api/v3", server.uri()))]);
+    let mut query = query;
+    query["operation"] = json!("pullRequest");
+    query["owner"] = json!("a");
+    query["repo"] = json!("b");
+    query["number"] = json!(9);
+    let mut input = json!({"queries": [query]});
+    if let Some(chars) = response_chars {
+        input["responseChars"] = json!(chars);
+    }
+    let row = support::run(&runtime, "ghGetHistoryItem", input).await;
     let (status, data) = (row.status().to_owned(), row.data().clone());
     runtime.close().await;
     (status, data)

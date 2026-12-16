@@ -1,5 +1,7 @@
-//! A row cut from a private-key block: a key pasted across string literals
-//! has no marker in the piece a pattern selects.
+//! Rows cut from private-key blocks and keyed secrets: structureSearch
+//! matches and shows a source as written (its path policy decides which
+//! files it reads; no text of a file it reads is withheld). Every key here
+//! is fake.
 
 use super::*;
 
@@ -15,7 +17,7 @@ fn key_file() -> (String, Vec<String>) {
 }
 
 #[test]
-fn no_row_or_capture_shows_a_line_of_a_key_block() {
+fn every_row_and_capture_shows_a_key_block_as_written() {
     let (text, body) = key_file();
     let root = Fixture::new();
     let path = root.write("k.js", text);
@@ -28,10 +30,10 @@ fn no_row_or_capture_shows_a_line_of_a_key_block() {
     for row in rows {
         let out = run(&root.0, row.clone()).expect("match");
         let shown = out.to_string();
-        // The block's lines are what a read withholds: no match is made of
-        // them, and nothing of them is shown.
+        // Each line of the block is a string of the source: matched and
+        // shown as written.
         for line in &body {
-            assert!(!shown.contains(line.as_str()), "{row}: {shown}");
+            assert!(shown.contains(line.as_str()), "{row}: {shown}");
         }
     }
     let out = run(
@@ -42,11 +44,11 @@ fn no_row_or_capture_shows_a_line_of_a_key_block() {
     assert!(out.to_string().contains("plain text"), "{out}");
 }
 
-/// A key hidden from a string keeps the string's quotes: the source parses as
-/// its raw text does, so a call after the key's string is still found, and
-/// nothing of the key shows in a row, a capture or the count.
+/// A key in a string parses as the string it is: a call after the key's
+/// string is still found, and a capture of the key's call shows the key as
+/// written.
 #[test]
-fn a_hidden_key_keeps_the_parse_and_every_match() {
+fn a_key_in_a_string_keeps_the_parse_and_every_match() {
     const BODY: &str = "MIIEpQIBAAKCAQEA7Yn8xK2vJ9qLmN3pQrStWzHvuy3fEWJr5musirUr5JYe5CMp";
     let root = Fixture::new();
     let path = root.write(
@@ -63,20 +65,16 @@ fn a_hidden_key_keeps_the_parse_and_every_match() {
         let out = run(&root.0, row.clone()).expect("match");
         let shown = out.to_string();
         assert!(shown.contains("\"matchCount\":3"), "{row}: {shown}");
-        for piece in BODY.as_bytes().as_chunks::<8>().0 {
-            let piece = std::str::from_utf8(piece).unwrap_or_default();
-            assert!(
-                !shown.contains(piece),
-                "{row}: key bytes {piece} shown: {shown}"
-            );
+        if row["includeCaptures"] == true {
+            assert!(shown.contains(BODY), "{row}: the key as written: {shown}");
         }
     }
 }
 
 /// A body written after a BEGIN armor on the line of a format string
 /// (`"…KEY-----\n{body}\n");`, a test that builds a key file, or the key
-/// itself) hides without the string's closing quote: every call after it is
-/// still found, with no key byte shown.
+/// itself) parses as written: every call after it is still found, and the
+/// key's call shows the key.
 #[test]
 fn a_key_after_an_armor_in_a_string_keeps_every_later_match() {
     const BODY: &str = "MIIEpQIBAAKCAQEAunterminatedKeyBodyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -95,21 +93,19 @@ fn a_key_after_an_armor_in_a_string_keeps_every_later_match() {
         let out = run(&root.0, row.clone()).expect("match");
         let shown = out.to_string();
         assert!(shown.contains("\"matchCount\":3"), "{row}: {shown}");
-        for piece in BODY.as_bytes().as_chunks::<8>().0 {
-            let piece = std::str::from_utf8(piece).unwrap_or_default();
-            assert!(
-                !shown.contains(piece),
-                "{row}: key bytes {piece} shown: {shown}"
-            );
-        }
     }
+    let out = run(
+        &root.0,
+        json!({"operation":"match","path":path,"rule":{"pattern":"f($K)"},"includeCaptures":true}),
+    )
+    .expect("match");
+    assert!(out.to_string().contains(BODY), "the key as written: {out}");
 }
 
-/// Two keys on one line with code between them hide as one span, which can
-/// leave a quote unpaired: the parse that may hide a match is disclosed, and
-/// nothing of either key shows.
+/// Two keys on one line with code between them parse as the strings they
+/// are: no recovered parse, every call found, and the keys shown as written.
 #[test]
-fn a_hidden_key_that_breaks_the_parse_is_disclosed() {
+fn two_keys_on_one_line_parse_as_written() {
     const BODY: &str = "MIIEpQIBAAKCAQEA7Yn8xK2vJ9qLmN3pQrStWzHvuy3fEWJr5musirUr5JYe5CMp";
     let root = Fixture::new();
     let path = root.write(
@@ -123,16 +119,21 @@ fn a_hidden_key_that_breaks_the_parse_is_disclosed() {
         json!({"operation":"match","path":path,"rule":{"pattern":"$F($A)"},"includeCaptures":true}),
     )
     .expect("match");
-    assert_eq!(out["isPartial"], json!(true), "{out}");
+    assert_ne!(out["isPartial"], json!(true), "{out}");
     assert!(
-        out["partialReasons"].to_string().contains("parseRecovered"),
-        "{out}"
+        !out.to_string().contains("parseRecovered"),
+        "a key string parses: {out}"
     );
-    let shown = out.to_string();
-    for piece in BODY.as_bytes().as_chunks::<8>().0 {
-        let piece = std::str::from_utf8(piece).unwrap_or_default();
-        assert!(!shown.contains(piece), "key bytes {piece} shown: {shown}");
-    }
+    assert_eq!(out["matchCount"], json!(2), "f(1) and g(2): {out}");
+    let strings = run(
+        &root.0,
+        json!({"operation":"match","path":path,"rule":{"kind":"string"}}),
+    )
+    .expect("match");
+    assert!(
+        strings.to_string().contains(BODY),
+        "the keys as written: {strings}"
+    );
 }
 
 /// A file with no key keeps its rows as they are.
@@ -154,10 +155,10 @@ fn a_file_with_no_key_block_is_not_touched() {
     );
 }
 
-/// A string cut from a keyed secret has nothing of its key in it: the line it
-/// came from says what it is. The other members stay readable.
+/// A string cut from a keyed secret is shown as written, as the other
+/// members are.
 #[test]
-fn no_row_shows_a_keyed_secret_cut_from_its_line() {
+fn a_keyed_secret_cut_from_its_line_is_shown_as_written() {
     let scalar = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
     let public = "Public0Coordinate9Stays8Readable7Always6Ab";
     let root = Fixture::new();
@@ -173,6 +174,6 @@ fn no_row_shows_a_keyed_secret_cut_from_its_line() {
     )
     .expect("match");
     let shown = out.to_string();
-    assert!(!shown.contains(scalar), "{shown}");
+    assert!(shown.contains(scalar), "{shown}");
     assert!(shown.contains(public), "{shown}");
 }

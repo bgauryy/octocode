@@ -474,3 +474,36 @@ fn a_registry_tab_segment_is_not_a_version() {
     let (_, _, version) = parsed("https://crates.io/crates/time/v0.1.44");
     assert_eq!(version.as_deref(), Some("0.1.44"));
 }
+
+#[test]
+fn percent_encoded_credentials_in_purls_and_package_pages_are_refused() {
+    for secret_url in [
+        "pkg:npm/ghp_%31%3234567890abcdefghijklmnopqrstuvwxyzABCD@1.0.0",
+        "pkg:npm/lodash@ghp_%31%3234567890abcdefghijklmnopqrstuvwxyzABCD",
+        "https://www.npmjs.com/package/ghp_%31%3234567890abcdefghijklmnopqrstuvwxyzABCD/v/1.0.0",
+        "https://user:pass@www.npmjs.com/package/lodash",
+    ] {
+        let err = parse(secret_url).expect_err(secret_url);
+        assert!(
+            err.reason.contains("looks like a credential"),
+            "{secret_url}: {}",
+            err.reason
+        );
+    }
+    let gh_err = github("https://user:pass@github.com/acme/tool")
+        .expect("github url")
+        .expect_err("userinfo");
+    assert!(
+        gh_err.reason.contains("looks like a credential"),
+        "{}",
+        gh_err.reason
+    );
+    assert_eq!(
+        parsed("pkg:npm/%40babel/traverse@7.0.0"),
+        (
+            Ecosystem::Npm,
+            "@babel/traverse".to_owned(),
+            Some("7.0.0".to_owned())
+        )
+    );
+}

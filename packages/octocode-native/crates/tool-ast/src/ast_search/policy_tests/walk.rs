@@ -4,7 +4,7 @@
 use super::*;
 use octocode_test_support::json_fixture;
 
-/// Each astSearch walk (the outline scan of `symbols`, the structural scan
+/// Each structureSearch walk (the outline scan of `symbols`, the structural scan
 /// of `match`; neither is structureSearch's walk) applies the path policy
 /// before it counts or reads a descendant: with `includeHidden`, the
 /// credential directory, the sensitive file names and `.env.ts` are neither
@@ -15,7 +15,7 @@ fn descendant_policy_precedes_discovery_totals_and_line_reads() {
     root.write(".aws/hidden.ts", "oldCall(secret);\n");
     root.write(".env.ts", "oldCall(ignored);\n");
     root.write("visible.ts", "oldCall(visible);\n");
-    let (paths, security) = simple_policy(&root.0);
+    let (paths, _) = simple_policy(&root.0);
     let canonical_root = root.0.canonicalize().expect("canonical root");
     for (row, count, expected) in [
         (
@@ -29,7 +29,7 @@ fn descendant_policy_precedes_discovery_totals_and_line_reads() {
             1,
         ),
     ] {
-        let out = execute_row(row.clone(), &paths, &security, &NeverCancel).expect("walk");
+        let out = execute_row(row.clone(), &paths, &NeverCancel).expect("walk");
         assert_eq!(out[count], expected, "{row}: {out}");
         let listed = checks::paths_in(&out["files"]);
         assert!(!listed.is_empty(), "{row}: {out}");
@@ -231,11 +231,10 @@ fn directory_prefilter_skips_are_aggregated_once() {
     for name in ["one.ts", "two.ts", "three.ts"] {
         std::fs::write(root.0.join(name), "const value = 1;\n").expect("source");
     }
-    let (paths, security) = simple_policy(&root.0);
+    let (paths, _) = simple_policy(&root.0);
     let result = execute_row(
         json!({"operation":"match","path":root.0,"parser":"typescript","rule":{"pattern":"missingCall($A);"}}),
         &paths,
-        &security,
         &NeverCancel,
     )
     .expect("structural zero");
@@ -276,11 +275,10 @@ fn a_partial_prefilter_skip_is_counted_within_the_files_scanned() {
     for name in ["two.ts", "three.ts"] {
         std::fs::write(root.0.join(name), "const value = 1;\n").expect("source");
     }
-    let (paths, security) = simple_policy(&root.0);
+    let (paths, _) = simple_policy(&root.0);
     let result = execute_row(
         json!({"operation":"match","path":root.0,"parser":"typescript","rule":{"pattern":"missingCall($A);"}}),
         &paths,
-        &security,
         &NeverCancel,
     )
     .expect("structural zero");
@@ -305,13 +303,13 @@ fn a_partial_prefilter_skip_is_counted_within_the_files_scanned() {
     assert_eq!(of_code("structural.pattern.shape").len(), 1, "{result}");
 }
 
-/// A cancellation during either astSearch directory walk stops it with
+/// A cancellation during either structureSearch directory walk stops it with
 /// `cancelled`.
 #[test]
 fn cancellation_interrupts_descendant_traversal() {
     let root = Fixture::new();
     root.write("source.rs", "source");
-    let (paths, security) = simple_policy(&root.0);
+    let (paths, _) = simple_policy(&root.0);
     for row in [
         json!({"operation":"symbols","path":root.0}),
         json!({"operation":"match","path":root.0,"parser":"rust","rule":{"pattern":"source($A)"}}),
@@ -319,7 +317,6 @@ fn cancellation_interrupts_descendant_traversal() {
         let error = execute_row(
             row.clone(),
             &paths,
-            &security,
             &AfterRoot(std::sync::atomic::AtomicUsize::new(0)),
         )
         .expect_err("cancel the walk");
@@ -334,7 +331,7 @@ fn cancellation_interrupts_descendant_traversal() {
 fn an_empty_match_over_ignored_and_hidden_files_leads_to_them() {
     use octocode_tools_shared::empty_walk::Cause;
     for (dir, cause) in [("gen", Cause::Ignored), (".cfg", Cause::Hidden)] {
-        let (flag, _) = cause.flag();
+        let (flag, _) = cause.flag(octocode_runtime_base::id::ToolId::StructureSearch);
         let root = Fixture::new();
         std::fs::create_dir_all(root.0.join(".git")).expect("git dir");
         root.write(".gitignore", "gen/\n");
@@ -348,7 +345,7 @@ fn an_empty_match_over_ignored_and_hidden_files_leads_to_them() {
         assert!(empty["next"].get("repair").is_none(), "{dir}: {empty}");
         let lead = &super::super::test_rows::skipped_call(&empty)
             .unwrap_or_else(|| panic!("missing skipped-scope lead: {empty}"));
-        assert_eq!(lead["tool"], "astSearch", "{dir}: {empty}");
+        assert_eq!(lead["tool"], "structureSearch", "{dir}: {empty}");
         let retry = &lead["input"]["queries"][0];
         assert_eq!(retry[flag], true, "{dir}: {empty}");
         assert_unsearched(&empty, &[cause]);
@@ -448,7 +445,10 @@ fn a_skipped_file_is_one_skip_with_one_diagnostic() {
         .expect("too large");
     let recovery = large["recovery"].as_str().expect("recovery");
     assert!(
-        recovery.contains("localSearch") && recovery.contains("localFetch"),
+        recovery.contains("Search the text")
+            && recovery.contains("line ranges")
+            && !recovery.contains("localFetch")
+            && !recovery.contains("localSearch"),
         "{recovery}"
     );
     assert!(!recovery.contains("maxFileBytes"), "{recovery}");

@@ -42,3 +42,35 @@ async fn an_abandoned_read_leaves_the_key_to_the_next_asker() {
     );
     assert_eq!(flights.once("k".into(), async { 7 }).await, 7);
 }
+
+/// Every asker of a key reads the one body the flight received: the rows of
+/// a call share it, none gets a copy of its own.
+#[tokio::test]
+async fn every_asker_of_a_request_reads_the_one_body_received() {
+    let share = super::CallShare::new();
+    let body = "{\"name\":\"p\"}".repeat(64);
+    let read = || async {
+        Ok(super::Shared::from(crate::artifact::ArtifactHttpResponse {
+            status: 200,
+            body: body.clone().into_bytes(),
+            headers: vec![("etag".into(), "\"e\"".into())],
+        }))
+    };
+    let (first, second) = tokio::join!(
+        share.requests.once("k".into(), read()),
+        share.requests.once("k".into(), read()),
+    );
+    let later = share.requests.once("k".into(), read()).await;
+    let bodies = [first, second, later].map(|answer| answer.expect("an answer").body);
+    assert!(
+        bodies
+            .iter()
+            .all(|shared| shared.bytes() == body.as_bytes())
+    );
+    assert!(
+        bodies
+            .iter()
+            .all(|shared| shared.bytes().as_ptr() == bodies[0].bytes().as_ptr()),
+        "one buffer"
+    );
+}

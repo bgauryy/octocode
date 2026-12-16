@@ -53,7 +53,7 @@ impl Query<'_> {
                 .node_ids()
                 .filter(|id| self.g.t.nodes[*id as usize].kind == NodeKind::File)
                 .collect::<Vec<_>>();
-            files.sort_by(|a, b| self.g.key(*a).cmp(self.g.key(*b)));
+            files.sort_by(|a, b| self.g.key_order(*a, *b));
             return Ok(files);
         }
         sources
@@ -152,11 +152,14 @@ impl Query<'_> {
             window,
         };
         let page = walk(g, &seeds, &how, self.cancel)?;
-        let (hints, mut related) = if page.total == 0 {
+        let (mut hints, mut related) = if page.total == 0 {
             self.empty_walk_leads(&seeds, &how)?
         } else {
             (Vec::new(), Vec::new())
         };
+        if matches!(op, "deps" | "dependents") {
+            self.module_declaration_leads(&seeds, &how, &mut hints, &mut related)?;
+        }
         // Grouped counts combine imports and re-export users without edge kinds.
         if reexports
             && grouped
@@ -393,7 +396,7 @@ impl Query<'_> {
                 ));
             }
         }
-        if how.filter.kinds.contains(&EdgeKind::Calls) {
+        if how.filter.binds() {
             for weaker in [Confidence::Medium, Confidence::Low] {
                 if weaker <= how.filter.weakest {
                     continue;
@@ -474,6 +477,86 @@ impl Query<'_> {
         Ok((hints, related))
     }
 
+    /// A Rust `mod c;` is a `contains` edge between files: module structure,
+    /// no import, so the walk of `imports` leaves it out and an empty or
+    /// partial answer could read as "nothing depends on it". When the files in
+    /// the seeds are declared by, or declare, other files, a hint and the call
+    /// that lists them with the imports.
+    fn module_declaration_leads(
+        &self,
+        seeds: &[u32],
+        how: &Walk,
+        hints: &mut Vec<String>,
+        related: &mut Vec<Value>,
+    ) -> Result<(), GraphOutput> {
+        if how.filter.kinds.contains(&EdgeKind::Contains) {
+            return Ok(());
+        }
+        let filter = EdgeFilter {
+            kinds: vec![EdgeKind::Contains],
+            weakest: how.filter.weakest,
+            tests: how.filter.tests,
+        };
+        let declarations = walk(
+            self.g,
+            seeds,
+            &Walk {
+                filter: &filter,
+                depth: 1,
+                kind: Some(NodeKind::File),
+                reexports: false,
+                lists: WalkRows::Nodes,
+                window: 0..0,
+                ..*how
+            },
+            self.cancel,
+        )?
+        .total;
+        if declarations == 0 {
+            return Ok(());
+        }
+        let who = if how.direction == Direction::In {
+            format!("{declarations} file(s) declare it as a module (`mod`)")
+        } else {
+            format!("it declares {declarations} module file(s) (`mod`)")
+        };
+        hints.push(format!(
+            "{who}: `contains` edges, not imports, so not in these rows; edges {} list them",
+            kinds_with_contains(&how.filter.kinds).join(", ")
+        ));
+        // Only what a `deps` or `dependents` row takes: the request may carry
+        // fields of another operation.
+        let mut row = query_row(self.options, &self.g.id);
+        row.retain(|field, _| {
+            matches!(
+                field.as_str(),
+                "operation"
+                    | "graph"
+                    | "path"
+                    | "target"
+                    | "kind"
+                    | "view"
+                    | "direction"
+                    | "depth"
+                    | "confidence"
+                    | "limit"
+                    | "includeProvenance"
+            )
+        });
+        row.insert(
+            "edges".into(),
+            json!(kinds_with_contains(&how.filter.kinds)),
+        );
+        related.push(
+            octocode_runtime_base::response::result::Continuation::related(
+                octocode_runtime_base::id::ToolId::GraphQuery,
+                Value::Object(row),
+            )
+            .build(),
+        );
+        Ok(())
+    }
+
     pub(super) fn path(&self) -> Result<GraphOutput, GraphOutput> {
         let g = self.g;
         let from = self.target("a source reference")?;
@@ -501,17 +584,67 @@ impl Query<'_> {
         let direction = self.flags.direction.unwrap_or(Direction::Out);
         let mut out = path(g, from, to, direction, &filter, self.cancel)?;
         out.value["interpretation"] = json!({"kind":"candidate","conditionCompatibility":"notAssessed","execution":"notObserved"});
-        if filter.kinds.contains(&EdgeKind::Calls) {
+        if filter.binds() {
             out.value["confidence"] = json!(filter.weakest.as_str());
+        }
+        if filter.kinds.contains(&EdgeKind::Calls) {
             out.value["coverage"] = g.coverage(from);
         }
         if out.value["found"] == false {
-            let wider = self.wider_paths(direction, &filter);
+            let through_modules = self.path_through_declarations(from, to, direction, &filter)?;
+            let mut wider = self.wider_paths(direction, &filter);
+            if let Some(lead) = through_modules {
+                octocode_runtime_base::response::result::add_hints(
+                    &mut out.value,
+                    vec![format!(
+                        "no path through these edges; `mod` declarations (`contains` edges, not imports) join the files: edges {} find it",
+                        kinds_with_contains(&filter.kinds).join(", ")
+                    )],
+                );
+                wider.push(lead);
+            }
             if !wider.is_empty() {
                 out.value["related"] = Value::Array(wider);
             }
         }
         Ok(out)
+    }
+
+    /// The call that finds the path through `mod` declarations (`contains`
+    /// edges) when the edges asked for miss it: a declared module is no import.
+    fn path_through_declarations(
+        &self,
+        from: u32,
+        to: u32,
+        direction: Direction,
+        filter: &EdgeFilter,
+    ) -> Result<Option<Value>, GraphOutput> {
+        if filter.kinds.contains(&EdgeKind::Contains) {
+            return Ok(None);
+        }
+        let with_contains = EdgeFilter {
+            kinds: filter
+                .kinds
+                .iter()
+                .copied()
+                .chain([EdgeKind::Contains])
+                .collect(),
+            weakest: filter.weakest,
+            tests: filter.tests,
+        };
+        let found = path(self.g, from, to, direction, &with_contains, self.cancel)?;
+        if found.value["found"] != true {
+            return Ok(None);
+        }
+        let mut row = query_row(self.options, &self.g.id);
+        row.insert("edges".into(), json!(kinds_with_contains(&filter.kinds)));
+        Ok(Some(
+            octocode_runtime_base::response::result::Continuation::related(
+                octocode_runtime_base::id::ToolId::GraphQuery,
+                Value::Object(row),
+            )
+            .build(),
+        ))
     }
 
     /// The walks a path the request did not find may take: this request
@@ -562,22 +695,40 @@ impl Query<'_> {
         // What the ranking counts is one static fact of the walk: stated once,
         // in `rankBy` and `testEdges`, with the first page (a fresh request's
         // `edges` and defaulted `confidence` are dropped as echoes of its
-        // query), never repeated by the pages after it.
+        // query), never repeated by the pages after it. The default ranking
+        // of the kind asked is the output description's: not restated.
         let mut extra = Map::new();
         if first_page(self.options) {
-            extra.insert(
-                "rankBy".into(),
-                json!(ranking(&filter, direction, self.flags.rank_by)),
-            );
+            let ranked = ranking(&filter, direction, self.flags.rank_by);
+            let default = if natural == EdgeKind::Calls {
+                format!(
+                    "fanIn of calls (confidence {})",
+                    super::flags::DEFAULT_CONFIDENCE.as_str()
+                )
+            } else {
+                "fanIn of imports".to_owned()
+            };
+            if ranked != default {
+                extra.insert("rankBy".into(), json!(ranked));
+            }
             extra.insert("testEdges".into(), json!("excluded"));
         }
         Ok(run_page(self.options, self.g, extra, page))
     }
 }
 
+/// The names of `kinds` and `contains`.
+fn kinds_with_contains(kinds: &[EdgeKind]) -> Vec<&'static str> {
+    kinds
+        .iter()
+        .chain([&EdgeKind::Contains])
+        .map(|kind| kind.as_str())
+        .collect()
+}
+
 /// What a `hubs` page ranks by: the row value it sorts on, the edge kinds
 /// counted (reversed for a PageRank over outgoing edges), what weights them
-/// and, when calls are among them, the weakest call confidence.
+/// and, when name-bound kinds are among them, the weakest confidence.
 fn ranking(filter: &EdgeFilter, direction: Direction, rank_by: RankBy) -> String {
     let kinds = filter
         .kinds
@@ -593,7 +744,7 @@ fn ranking(filter: &EdgeFilter, direction: Direction, rank_by: RankBy) -> String
         }
         (RankBy::PageRank, _) => format!("pageRank of {kinds} weighted by sites"),
     };
-    if filter.kinds.contains(&EdgeKind::Calls) {
+    if filter.binds() {
         format!("{ranked} (confidence {})", filter.weakest.as_str())
     } else {
         ranked

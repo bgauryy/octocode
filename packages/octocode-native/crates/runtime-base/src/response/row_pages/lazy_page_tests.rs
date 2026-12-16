@@ -9,7 +9,7 @@ mod split_parts;
 /// The tool whose declared collections (`/data/files`,
 /// `/data/files/*/matches`, `/data/diagnostics`,
 /// `/data/skippedPaths/entries`) the [`envelope`] rows split on.
-const TOOL: crate::id::ToolId = crate::id::ToolId::AstSearch;
+const TOOL: crate::id::ToolId = crate::id::ToolId::StructureSearch;
 
 fn envelope() -> Map<String, Value> {
     envelope_of(400)

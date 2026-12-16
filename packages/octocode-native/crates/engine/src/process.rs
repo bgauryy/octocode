@@ -16,26 +16,42 @@ use std::path::Path;
 mod identity;
 mod job;
 mod metrics;
+mod open_files;
 // The Linux `/proc` readers; the synthetic-tree tests run them on every host.
 #[cfg(any(test, target_os = "linux"))]
 mod proc_table;
 mod teardown;
 
 #[cfg(any(test, unix))]
-pub(crate) use identity::Process;
+pub use identity::Process;
 #[cfg(unix)]
 pub use identity::parent_pid;
 pub use job::Job;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-pub(crate) use metrics::TreeCpuClock;
+pub use metrics::TreeCpuClock;
+/// This process's footprint: the memory it holds, in bytes (the physical
+/// footprint on macOS, resident plus swapped-out memory on Linux); `None`
+/// where it cannot be read.
+#[must_use]
+pub fn own_memory_bytes() -> Option<u64> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        metrics::memory_bytes(std::process::id())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(crate) use metrics::tree_memory_bytes;
+pub use metrics::tree_memory_bytes;
+pub use open_files::raise_open_file_limit;
 #[cfg(any(test, target_os = "linux"))]
 use proc_table::{children_from_table, read_proc_table};
 #[cfg(unix)]
 pub use teardown::exited_without_reaping;
 #[cfg(unix)]
-pub(crate) use teardown::wait_for_exit_without_reaping;
+pub use teardown::wait_for_exit_without_reaping;
 pub use teardown::{
     TreeSnapshot, kill_tree, kill_tree_blocking, kill_tree_blocking_with, kill_tree_with,
 };
@@ -52,8 +68,26 @@ const MAX_TREE_PROCESSES: usize = 4_096;
 /// and cannot be found this way; callers snapshot the tree before killing any
 /// of it.
 #[cfg(unix)]
-pub(crate) fn descendants(root: u32) -> Vec<Process> {
+pub fn descendants(root: u32) -> Vec<Process> {
     walk_descendants(root, children_lookup())
+}
+
+/// [`descendants`] for sampling the tree, as memory watchdogs do every few
+/// seconds. On Linux from each parent's `children` files, which read only
+/// the tree where [`descendants`] reads every process on the host; a child
+/// the kernel misses while others start or exit during the read is counted
+/// by the next sample. Elsewhere the same walk as [`descendants`]. Never for
+/// teardown, which must find every process.
+#[cfg(unix)]
+pub(crate) fn sampled_descendants(root: u32) -> Vec<Process> {
+    #[cfg(target_os = "linux")]
+    {
+        walk_descendants(root, proc_table::sampled_children(Path::new("/proc")))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        descendants(root)
+    }
 }
 
 /// The one tree walk shared by every platform: `children_of(pid)` yields
@@ -130,9 +164,35 @@ fn children_lookup() -> impl Fn(u32) -> Vec<Process> {
     |_| Vec::new()
 }
 
-/// Give a child its own process group before spawning it. Windows containment
-/// is attached immediately after spawn through [`Job`].
-pub fn contain(command: &mut std::process::Command) {
+/// A child process of `program`: every child starts here, with the limits
+/// this process was started with. A soft open-file limit this process
+/// raised ([`raise_open_file_limit`]) goes back to the one it was given:
+/// programs written for the default may size tables by it, close every
+/// descriptor below it, or `select` on descriptors under `FD_SETSIZE`. The
+/// caller states the child's environment and its bound.
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "the one constructor of child processes; each caller states the child's environment and bound"
+    )
+)]
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    #[cfg(unix)]
+    open_files::for_child(&mut command, open_files::inherited());
+    command
+}
+
+/// Give a long-lived child its own process group before spawning it, without
+/// Linux's thread-bound `PR_SET_PDEATHSIG`. On Linux `PR_SET_PDEATHSIG` fires
+/// when the *spawning OS thread* exits rather than only on parent-process exit,
+/// so pooled children that outlive a transient worker or blocking thread (such
+/// as language servers) use this helper and rely on pipe EOF plus explicit
+/// process-group teardown ([`kill_tree`]). Windows containment is attached
+/// immediately after spawn through [`Job`]. The child is one [`command`]
+/// started.
+pub fn contain_long_lived(command: &mut std::process::Command) {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -140,6 +200,40 @@ pub fn contain(command: &mut std::process::Command) {
     }
     #[cfg(not(unix))]
     let _ = command;
+}
+
+/// Give a short-lived synchronous child its own process group before spawning
+/// it ([`contain_long_lived`]), and on Linux ask the kernel to `SIGKILL` the
+/// child if its spawning thread or parent process dies abruptly. Use only when
+/// the spawning OS thread stays alive until the child exits; long-lived pooled
+/// children must use [`contain_long_lived`]. Windows containment is attached
+/// immediately after spawn through [`Job`]. The child is one [`command`]
+/// started.
+pub fn contain(command: &mut std::process::Command) {
+    contain_long_lived(command);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: `getpid()` has no preconditions and reads the parent
+        // process ID before `fork()` so the child can close the race window
+        // where the parent dies between `fork()` and `prctl`.
+        let parent_pid = unsafe { libc::getpid() };
+        // SAFETY: `pre_exec` runs in the forked child before `exec` using
+        // only async-signal-safe `libc` syscalls (`prctl`, `getppid`,
+        // `_exit`) on `Copy` integer state captured before `fork()`,
+        // without heap allocation or lock acquisition.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::getppid() != parent_pid {
+                    libc::_exit(1);
+                }
+                Ok(())
+            });
+        }
+    }
 }
 
 #[cfg(test)]

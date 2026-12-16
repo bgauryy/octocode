@@ -2,7 +2,7 @@
   "commands": [
     {
       "name": "join",
-      "description": "Register identity; reuse supplied ID. Presence lasts 60s: listen or heartbeat every 15s.",
+      "description": "Register identity; reuse supplied ID. Bootstrap presence expires in 60s unless renewed via heartbeat (or listen every 15s); static MCP hosts ignoring notifications/tools/list_changed should pass --session <id> or --auto-session.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -16,7 +16,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 256,
-            "description": "Your provider/host label; preserve it in caller metadata on each tool call."
+            "description": "Your provider/host label; any supplied caller metadata must match this binding."
           },
           "vendorSession": {
             "type": "string",
@@ -585,18 +585,19 @@
     },
     {
       "name": "mcp",
-      "description": "Provider-neutral stdio messaging tools by default. Unbound connections expose init; --managed owns presence/cleanup and --session borrows the host identity. --tools opts into additional capabilities.",
+      "description": "Provider-neutral stdio messaging tools by default. Unbound connections expose init; --managed owns presence/cleanup, --session borrows the host identity, and --auto-session (or COMMUNICATION_AUTO_SESSION=1) bootstraps a deterministic (workspace, ppid) session exposing the selected tools immediately for static MCP hosts. --tools opts into additional capabilities.",
       "inputSchema": {
         "type": "object",
         "properties": {},
         "additionalProperties": false
       },
-      "usage": "mcp --workspace <path> [--database <file>] [--tools <names>] [--managed --vendor <host>] [--name <name> | --session <id>]",
+      "usage": "mcp --workspace <path> [--database <file>] [--tools <names>] [--auto-session | --managed --vendor <host>] [--name <name> | --session <id>]",
       "cliFlags": [
         "workspace",
         "database",
         "session",
         "managed",
+        "auto-session",
         "vendor",
         "name",
         "tools"
@@ -606,6 +607,9 @@
           {
             "properties": {
               "managed": {
+                "const": false
+              },
+              "autoSession": {
                 "const": false
               }
             },
@@ -628,6 +632,9 @@
             "properties": {
               "managed": {
                 "const": true
+              },
+              "autoSession": {
+                "const": false
               }
             },
             "required": [
@@ -656,6 +663,24 @@
                 }
               }
             ]
+          },
+          {
+            "properties": {
+              "managed": {
+                "const": false
+              },
+              "autoSession": {
+                "const": true
+              }
+            },
+            "required": [
+              "autoSession"
+            ],
+            "not": {
+              "required": [
+                "session"
+              ]
+            }
           }
         ]
       }
@@ -1015,7 +1040,7 @@
     },
     {
       "name": "host-hook",
-      "description": "Provider-neutral stdin lifecycle JSON: hook_event_name, session_id, cwd. Bind at SessionStart; deliver on PostToolUse/PostToolUseFailure; leave at SessionEnd. Built-in host envelopes are also accepted. Fails open; configure a host timeout.",
+      "description": "Provider-neutral stdin lifecycle JSON: hook_event_name, session_id, cwd. Bind at SessionStart; deliver on PostToolUse/PostToolUseFailure (or Antigravity PreInvocation/PostInvocation); leave at SessionEnd. Built-in host envelopes are also accepted. Fails open; configure a host timeout.",
       "usage": "host-hook --vendor <provider> --workspace <path> [--database <file>]",
       "cliFlags": [
         "workspace",
@@ -1039,8 +1064,8 @@
     },
     {
       "name": "host-config",
-      "description": "Preview Claude/Codex/Cursor/Grok/Octocode messaging hook config with host-compatible events and timeouts; writes no settings or DB. Merge into the documented host location; separate edit guards are optional.",
-      "usage": "host-config --vendor claude|codex|cursor|grok|octocode --workspace <path> [--database <file>]",
+      "description": "Preview Claude/Codex/Cursor/Grok/Octocode/Antigravity messaging hook config with host-compatible events and timeouts; writes no settings or DB. Merge into the documented host location; separate edit guards are optional.",
+      "usage": "host-config --vendor claude|codex|cursor|grok|octocode|antigravity --workspace <path> [--database <file>]",
       "cliFlags": [
         "workspace",
         "database",
@@ -1059,7 +1084,8 @@
               "codex",
               "cursor",
               "grok",
-              "octocode"
+              "octocode",
+              "antigravity"
             ],
             "description": "Host receiving the hook configuration."
           }
@@ -2698,10 +2724,16 @@
             "id": {
               "type": "string"
             },
+            "agentId": {
+              "type": "string"
+            },
             "name": {
               "type": "string"
             },
             "vendor": {
+              "type": "string"
+            },
+            "task": {
               "type": "string"
             },
             "expiresAt": {
@@ -2711,8 +2743,10 @@
           "additionalProperties": false,
           "required": [
             "id",
+            "agentId",
             "name",
             "vendor",
+            "task",
             "expiresAt"
           ]
         },
@@ -3499,36 +3533,6 @@
       }
     },
     {
-      "type": "delivery.claimed",
-      "writer": "delivery owner",
-      "description": "A delivery owner claims one recipient/message for external delivery. owner is a dispatcher claim token, not an agent ID.",
-      "dataSchema": {
-        "type": "object",
-        "properties": {
-          "messageId": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "owner": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "messageId",
-          "owner"
-        ]
-      },
-      "example": {
-        "messageId": 17,
-        "owner": "dispatcher-claim-1"
-      },
-      "routing": "recipient → original sender; visible to fixed message participants",
-      "fetch": {
-        "type": "delivery.claimed"
-      }
-    },
-    {
       "type": "delivery.acknowledged",
       "writer": "complete",
       "description": "Recipient completes handling; from is recipient, to original sender. This receipt is not proof of correctness or approval.",
@@ -3866,7 +3870,7 @@
       "example": {
         "goal": "Typed message protocols",
         "done": [
-          "schema v7"
+          "schema v1"
         ],
         "inProgress": [
           "catalog"
@@ -3903,6 +3907,12 @@
         },
         "expiresAt": {
           "type": "integer"
+        },
+        "hints": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false,
@@ -4849,31 +4859,84 @@
         },
         "hookSpecificOutput": {
           "$ref": "#/$defs/hookSpecificOutput"
+        },
+        "injectSteps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "systemMessage": {
+                "type": "object",
+                "properties": {
+                  "systemMessage": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "systemMessage"
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "systemMessage"
+            ]
+          }
+        },
+        "decision": {
+          "type": "string",
+          "enum": [
+            "allow"
+          ]
         }
       },
       "additionalProperties": false,
       "description": "The hook output the host reads: empty when there is nothing to add."
     },
     "host-config": {
-      "type": "object",
-      "properties": {
-        "version": {
-          "const": 1
-        },
-        "hooks": {
+      "anyOf": [
+        {
           "type": "object",
-          "additionalProperties": {
-            "type": "array",
-            "items": {
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "hooks": {
               "type": "object",
-              "additionalProperties": true
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
             }
-          }
+          },
+          "additionalProperties": false,
+          "required": [
+            "hooks"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "octocode-agents-communication": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "octocode-agents-communication"
+          ]
         }
-      },
-      "additionalProperties": false,
-      "required": [
-        "hooks"
       ],
       "description": "Hook settings to merge into the host configuration."
     },

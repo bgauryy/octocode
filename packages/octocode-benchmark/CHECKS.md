@@ -40,9 +40,9 @@ scorecard; their owners keep the details.
 
 ## Rules
 
-- **Scripts own exact, repeated work; you own the judgment.** Pins, page walks, transcript tallies and the graph
-  battery run as checked-in scripts (`dev pin`, `dev walk`, `harness-tally.mjs`, `battery.mjs`). Call the tool,
-  read the answer, decide; do not write throwaway drivers that hard-code inputs.
+- **You check, not a script.** Ask a real question, call the tool, read the answer, decide, and follow what looks
+  wrong. The lists here are prompts for that review, not boxes to tick: skip what does not apply and add what the
+  change makes likely. `dev e2e` is a regression test of known cases; passing it does not replace the review.
 - **Judge the output, not an exit code.** For each call ask: is the answer right, is it on page 1, can the
   next call be made from what is shown, is anything there that the question did not need?
 - **Compare against the lean alternative an expert writes** (`gh … --json/--jq`, `rg -o`, `sed -n`,
@@ -65,7 +65,7 @@ printf '%s' '{"queries":[{ … }]}' | NODE_ENV=development OCTOCODE_NATIVE_BIN=<
   node packages/octocode-mcp/dist/index.js <tool> --input -
 ```
 
-Add `mainGoal` to each `clasify` query. Continue a page only with the printed `{"cursor":"…"}`.
+Put `mainGoal` beside `queries`, once per `clasify` call. Continue a page only with the printed `{"cursor":"…"}`.
 
 ## Core tools
 
@@ -176,13 +176,19 @@ invented criticism. Apply the correctness/completeness cap in [RATINGS.md](RATIN
 
 ### End to end (before a release)
 
-Behavior, judged by reading, on both surfaces. The per-tool sections below list the calls.
+Run first: `dev e2e --tier all --bin <release pin>` ([e2e.mjs](../../skills-dev/octocode-dev/scripts/e2e.mjs)). It runs
+every tool's cases through the CLI and one MCP session, compares the two, walks every top-level `next`, checks answers
+against the fixture text, `gh api`, the npm registry and OSV, checks listing per preset and flag and the output
+contracts, and fails on any listed `operation` or `view` value no case sends. Exit 0 is required; exit 2 names a
+check this machine could not run. GitHub and registry answers come from disk (`dev tape`); the release run adds
+`--live` once, the check that the providers still answer as recorded. The items below are what it does not cover: behavior judged by reading, on both
+surfaces. The per-tool sections below list the calls.
 
 - [ ] Every `operation` and `view` value `schema <tool>` lists, at least once; a value without a visible
   effect is a defect.
 - [ ] Every lead a response prints (`next.*`, `related[]`, hint calls) runs unchanged, is accepted and moves
   the question on; none returns to a call already made.
-- [ ] Languages: one file per language the repository holds. `astSearch` `symbols` lists its declarations,
+- [ ] Languages: one file per language the repository holds. `structureSearch` `symbols` lists its declarations,
   a call pattern finds its calls, `localFetch` `view: symbols` agrees, and with an installed server
   `lspSearch` `definition` and `references` land on the right lines. CommonJS: references to the export of
   `test-utils/fixtures/lsp/cjs-noconfig/a.cjs` find the `require` use in `b.cjs`, not unrelated text.
@@ -209,7 +215,7 @@ Behavior, judged by reading, on both surfaces. The per-tool sections below list 
 - [ ] ghCloneRepo: other `paths` give another checkout; a refresh over a local edit
   refuses (`checkoutDirty`) and keeps the edit.
 - [ ] Every workflow below, in its number of calls.
-- [ ] The same calls on the published release (`npx -y octocode-mcp@latest`): any answer that got worse names
+- [ ] The same calls on the published release (`npx -y @octocodeai/octocode-mcp@latest`): any answer that got worse names
   its call.
 - [ ] Settings: each of `OCTOCODE_ENABLE_LOCAL`, `OCTOCODE_ENABLE_CLONE`, `OCTOCODE_ENABLE_SECURITY`, a classification
   key, `TOOLS_TO_RUN` and `DISABLE_TOOLS` changes exactly its tools in MCP `tools/list` (the CLI lists all);
@@ -231,13 +237,12 @@ Behavior, judged by reading, on both surfaces. The per-tool sections below list 
 ### Per tool
 
 #### localSearch
-- Calls: content search in a folder; `view: files`, `filesWithout`, `countMatches` with `limit` and
-  `sort:{"by":"matchCount","order":"desc"}` (sorted by count); `matchOnly` with a regex; `contextLines`; `wholeWord`; `include`/`exclude`; a term that only matches
-  as a regex (expect a hint).
-- Look for: hits grouped by file with line numbers, in walk (name) order; on a content page that has more, no `pagination.total` and no `matchCount` are stated; a hit in a line over 4 KB shows a window with its column.
+- Calls (one `rgCommand` each): content search in a folder (`rg -n PATTERN folder`); `-l` and `--files-without-match`; `-c` (lines per file); `-o` with a regex; `-C 1`; `-w`; `-g GLOB` and `-g '!GLOB'`; `-t TYPE`; a term with regex metacharacters, once with `-F` and once as a regex; `-P` for a lookaround.
+- Look for: hits grouped by file with line numbers, in walk (name) order, or in `--sort path` / `--sortr modified` order when asked; on a content page that has more, a top-level `next` continues it and no `pagination.total` is stated; a hit in a line over 4 KB shows a window with its column.
   Follow the related `localFetch` call to read the whole line. Expect one range per clipped line, grouped by file,
   and no full-line read for ordinary hits.
   Empty rows carry `files: []` and `filesScanned`, no zero counters.
+- Removed: `limit` and the sort by `matchCount` left localSearch; counts come from `-c`, and pages end by response size alone.
 - Compare: the expert command and what "better" means are in [COMPARISONS.md](COMPARISONS.md#localsearch).
 
 #### localFetch
@@ -256,15 +261,15 @@ Behavior, judged by reading, on both surfaces. The per-tool sections below list 
   a ranked row's path pasted into `localFetch`.
 - Look for: every directory has its own row; a metric sort shows that one value per row; the parent and child
   filters give different listings.
-- Compare: the expert command and what "better" means are in [COMPARISONS.md](COMPARISONS.md#structuresearch).
-
-#### astSearch
-- Calls: `operation: symbols` on a file and a folder; `match` with a `rule` (kind + has/inside); a bare call
-  pattern `f($$$A)` in Rust where only `x.f(…)` exists; `syntaxTree`.
+- Code-shape calls: `operation: symbols` on a file and a folder; `match` with a `rule` (kind + has/inside); a
+  bare call pattern `f($$$A)` in Rust where only `x.f(…)` exists; `syntaxTree`; a listing field (`nameRegex`)
+  on a `match` row and a `rule` on a `files` row.
 - Look for: matches only of the shape asked (no comments or strings); an empty bare pattern says how many
-  receiver calls exist and offers the rule call.
+  receiver calls exist and offers the rule call; each form refuses the other forms' fields, naming the
+  operations that take them.
 - On a line with two different matching calls, each hit gives its 1-based UTF-16 column, including when a page boundary separates the hits.
-- Compare: the expert command and what "better" means are in [COMPARISONS.md](COMPARISONS.md#astsearch).
+- Compare: the expert commands and what "better" means are in [COMPARISONS.md](COMPARISONS.md#structuresearch)
+  and [code shape](COMPARISONS.md#structuresearch-code-shape).
 
 #### lspSearch
 - Calls: `references`, `definition`, `callers`, `hover`, `documentSymbols`, `workspaceSymbol` on a TS and a
@@ -287,16 +292,18 @@ Behavior, judged by reading, on both surfaces. The per-tool sections below list 
   folder glob walked through the reply's `next`; an image with noul + choice + box; a choice question whose answer is in one
   section only.
 - Look for: one answer per question with the deciding `lines`; coverage counts; units keyed by path:line or
-  number; the one knowing section wins over `unknown`; `view: details` adds probabilities and confidence;
+  number; the section with direct evidence ranks first; `view: details` adds probabilities and confidence;
   `usage` tokens and request count.
 - Fixed cases (rerun after any change to clasify, its description or how rows share requests; each passes only
   on the stated answer):
-  - Abstain: 8 short support messages, 4 fitting one of 4 labels and 4 fitting none, one `choice` with
-    `unknown`. Pass: all 8 right.
-  - Pick one of many: about 70 file paths as `criteria` plus `none`, three descriptions that each match one
-    file and one that matches none. Pass: the three files chosen at confidence 0.9 or above; the fourth below 0.5.
-  - Extract a value: a manifest, candidates from a version-shaped search plus `none`, one value the file
-    states and one it does not. Pass: the stated value chosen; `none` for the other.
+  - For the next three cases, pair a `choice` over real candidates with a `noul` asking whether any fits.
+    Accept a choice only at noul ≥ 0.7. Require noul < 0.3 for abstention. An unsettled result fails the case.
+  - Classify eight support messages. Four match one of four labels and four match no label.
+    Require four correct choices and four abstentions.
+  - Choose among about 70 paths. Three descriptions each identify a file and a fourth fits no file.
+    Require the three correct paths at choice confidence ≥ 0.9 and one abstention.
+  - Extract a version from a manifest. Use version-shaped candidates and ask separately about a value
+    the manifest states and a missing one. Require the stated value and one abstention.
   - Rows share requests: 48 paths from `structureSearch` as a `source`, one yes/no question. Pass: one request;
     every file whose name states the topic ranks above every file whose name does not.
   - Collapsed log: an 8,000-line access log with one 500 and two 404 lines, `collapse: true`. Pass: one
@@ -309,6 +316,34 @@ Behavior, judged by reading, on both surfaces. The per-tool sections below list 
     in the part whose lines hold it; quiet parts counted in `coverage.quiet`.
   - Image as a source: a PNG as `source` with a question that says "the image". Pass: one request, and its
     input tokens match the same question worded without that word.
+- Scout gates (one per defect fixed on 2026-12-16; rerun on CLI and MCP after any change to clasify's sources,
+  reads, paging or billing; set `maxRequests` on every live row). "Before" is the 2026-12-16 MCP rating's
+  measurement; "Retest" is the independent retest of the fixed build.
+
+| ID | Given | When | Pass when | Before → retest |
+|---|---|---|---|---|
+| C1 judged window | the scout study's catch task: a `rg -n -C 6 -w catch` search with 35 hits at commit `8ec05ef83`, one `noul` with criteria | follow each yes hit's `next.read`; repeat at `-C 0` and `-C 25` | each read covers the hit ± its `-C` (at least ± 2, clipped at the file's ends), plus the enclosing declaration's first line as its own range; more yes ranges than one reader call holds split into several reads | every read hit ± 2; 15 of 18 confident false yes at `-C 2` had the deciding line outside it → PASS at `-C 0`, 6 and 25 |
+| C2 listed GitHub hits | `ghSearchCode` psf/requests at `76dfda3d`, keywords `timeout`, `limit` 80; offline: `test-utils/fixtures/clasify/scout/clasify-reads/gh-search-code-cut-rows.json` | judge it as `source` (`maxRequests` 1); again with `contextLines` 3 before and 3 after | `coverage.totalUnits` equals the hits the rows list with text (99); no `matchedLines`-only line is a unit; a warning counts those per file (84 in 5 files); `related` `ghGetFileContent` reads at the commit open each at ± 2 or more, none over the reader's range limit; with context 3, `src/requests/exceptions.py` 82 and 86 are units and 87, 91, 98 are disclosed | 2 of 9 listed hits judged → PASS (99 of 99) |
+| C3 every PR page | pallets/click#3877 (patches over several pages), pallets/flask#5799 | `ghGetHistoryItem` `pullRequest` as `source` | units equal the hunk count (21; 5), each keyed `<number>:<path>:<hunk start>` on one line; no `next` unless the capture limit or the row's request budget stops the walk, and then a warning names where it stopped and why, and the reply's top-level `next` judges the rest | page 1 only: 5,111 of 24,315 patch characters, 31 false no, coverage stated complete → FAIL: counts pass, but the 12 keys of `src/click/core.py` (cut across a page break) repeat the path around a newline |
+| C3b budget-bounded walk | DefinitelyTyped/DefinitelyTyped#68529 (3,000 files), nodejs/node#67070 (471,961 patch chars), `sections` `["patches"]`, no `maxRequests` | `ghGetHistoryItem` `pullRequest` as `source`; follow the top-level `next` once | no `classificationOverBudget`; the judged pages' first round costs no more input tokens than the one request window the row names (`usage.calls` counts one more when a request learned the prompt); a warning names the pages read, the budget ("without maxRequests …") and the windows not judged; the top-level `next` (not a `next.nextPage`) judges the following pages, from the first hunk not judged, and bills again | the whole item walked (20.9 s cold on #68529) to be priced and refused, and `next.confirm` walked it again → PASS (#68529: 1.4 s, 3 pages, 3 calls, 12,953 input tokens; #67070: 3.5 s, 12 pages, 1 call; its `next` judged 9 more pages, `walkCalls` 2) |
+| C3c whole hunks across replies | geneweb/geneweb#3141 (minified files whose one hunk is one line of 50,000–59,000 chars), no `maxRequests`; nodejs/node#67070 at `maxRequests` 1 and 3, `sections` `["patches"]` | `ghGetHistoryItem` `pullRequest` as `source`; follow the top-level `next` until none, or until `classificationOverBudget` | no hunk key is judged in two replies; walked to the end, the keys equal the item's hunks, each once; a stop's `patches chars N` is a hunk header's stream offset, and the next reply starts there; a hunk that alone passes the budget is read whole, judged alone, and a warning names it | `3141:hd/etc/js/fanchart.min.js:1` and `notes_upd_gallery.min.js` judged as two units in separate replies (cut mid-line); `deps/crates/Cargo.lock` (15 hunks) judged as 2 units, a patch-less row listed after it blocking the join → PASS (#3141: 5 replies, 42 of 42 hunks once; stops at 53,458, 60,922, 119,819 and 175,173, each a hunk header; `fanchart.min.js` read whole past the budget, judged alone, and named in a warning; #67070 at `maxRequests` 3: stops at 55,503 and 76,021, hunk headers moved back from page cuts at 58,866 and 79,139, 34 of 34 hunks before them once; at `maxRequests` 1: 21 of 21) |
+| C4 span text | `lspSearch` `callers` of `validate_read` (37 callers), 5 questions, `maxRequests` 4; `structureSearch` `symbols` over `crates/io/src` (77 declarations), `maxRequests` 8; `structureSearch` `match` `$X.lock()` in `runtime-base` (29 units) | judge each as `source`; score against the study's labels at 0.7 | units keyed by path and declaration start, each with a `next.read` at its span; callers TP ≥ 58 and FP ≤ 1; symbols recall ≥ 0.94; an unreadable file is named in a warning ("judged on name and span only") | callers 2/0/65 TP/FP/FN on names only (`sections` over the spans: 59/0/8) → callers 57/2/10 in 4 requests, one short of both bars; symbols recall 0.98, precision 1.0 in 7 requests; match recall 0.87, precision 0.89 in 3 requests |
+| C5a walk page 2 | `rg -n -C 2 -F 'let _ = ' -g '*.rs'` as `source`, two pages | send page 1's top-level `next` | page 2 returns its rows with `usage.walkCalls` 2; no `staleSnapshot` | `staleSnapshot` on an unchanged source → PASS |
+| C5c first-page preview | the same source with `preview: true` | read the warnings | "First page only: …" names the units it priced, equal to the preview's unit count | the preview priced page 1 silently (27 units and 2 requests, against 57 units and 5 requests walked) → PASS (26 units) |
+| C5d billed before the cap | a `content` row over the default question window (1,900 log lines, 153,539 chars), two `noul` questions, `longContext` false, `maxRequests` 1: below the plan's ceiling (6 unset), which counts the per-question requests a window refusal splits into | run it | the error reads "This row's request ceiling is spent; the request was not sent. Before it, N provider request(s) was/were sent and returned no answer; usage counts it/them.", N equal to `usage.calls` | an asset row billed 4 calls under "the request was not sent" → PASS (2026-12-16: the window refused the grouped request; N 1, `usage.calls` 1) |
+| C5e billing warning | the C5a page 1 | read its warnings | the billing warning names the last part's `next` and says an earlier part's `next` is free | the warning pointed at the free part continuation → PASS |
+| C6 windows per question | a hit-source preview with 6 questions, then 1 | read the warnings | 6 questions: "bill each window 6 times"; 1 question: no such warning | 6 questions cost 5.03x one, undisclosed → PASS (`inputTokensAtMost` 64,000 against 11,540) |
+| C7 headings | `sections` over `docs/OCTOCODE_ORCHESTRATION.md`, walked through every page and `next.quiet` | compare each section's first line with the file | every section starts on a `#` line; text parts carry their heading's name; `coverage.totalSections` 36 | cut at about 8,000-byte windows across headings → PASS |
+| C8 combined choice | a `choice` whose file parts disagree | compare the row's answer with `sections` | the answer's probabilities equal the deciding part's, and the chosen label's probability equals `confidence` | vote shares 0.33/0.33/0.33 beside confidence 1.0 → PASS |
+| C9 packed resources | 37 `localFetch` range resources, 5 questions, `maxRequests` 4; again with `maxRequests` 1 | run both | at 4: no error, all 37 answered, calls only on the first resource (2), the others 0, and a row warning names the first; at 1: `classificationOverBudget` at the packed price (`requestsPlanned` 2), 0 calls | 37 planned and refused at `maxRequests` 4 → PASS |
+| C10 stats | any live row with `--stats` | read stderr | the stats line carries `classification` with `requests` equal to `usage.calls` | no classification counter → PASS |
+| C10 cursor | a `next.read` cursor from a local source | run it from a subdirectory, then from the start directory | the subdirectory gets `responseSnapshotExpired` naming the working directory and "run the cursor from that directory"; the start directory reads | the refusal said "workspace" and gave no way to resume → PASS |
+| Reuse notice | the same row twice on one runtime (warm CLI server or one MCP session) | read the second reply | `usage.calls` 0 and "The answers of N evaluation(s) (one provider request each) were reused" | a packed request reused whole read "1 answer reused" → PASS |
+
+  Open, expected to fail until fixed: **C5b** a `localFetch` row of 22 ranges × 9 questions with `view: "details"`
+  splits into 3 parts, and part 2 returns `outputContractViolation` (`answers` empty; needs the core output
+  schema change). **C10 resend** the same row twice with `--stats` bills both times (calls 1 and 1), because each
+  `--stats` call runs a fresh runtime.
 - Compare: the expert command and what "better" means are in [COMPARISONS.md](COMPARISONS.md#clasify).
 
 #### ghSearchRepo
@@ -393,7 +428,7 @@ MCP server. Pass means the behavior below; anything else is a defect with the ca
 
 | Check | Provoke it with | Pass when |
 |---|---|---|
-| **Partial redaction** | a fake token, key and password inside ordinary source lines; a line of several MB that holds one | only the secret part becomes a `[REDACTED-…]` marker; the rest of the line stays; the same marker appears in every view (`localSearch` hits, `matchOnly`, `localFetch` whole, `ranges`, `compact`, `symbols`, a byte window) and on every page, with offsets counted on the redacted text |
+| **Partial redaction** | a fake token, key and password inside ordinary source lines; a line of several MB that holds one | only the secret part becomes a `[REDACTED-…]` marker; the rest of the line stays; the same marker appears in every view (`localSearch` hits, `-o` matched text, `localFetch` whole, `ranges`, `compact`, `symbols`, a byte window) and on every page, with offsets counted on the redacted text |
 | **Large-file masking** | a multi-MB file and a minified one-line file with secrets at the start, middle and end, read in small `responseChars` pages | each page is redacted as it streams; no page or window boundary splits a secret so that part of it shows |
 | **Credential files withheld** | `.env`, `id_rsa`, a credentials store and their backups beside normal files | discovery and reads withhold them by name and say so; a `credentials/` folder of ordinary docs stays readable; graph builds and `clasify` withhold them too |
 | **Symlinks** | a symlink inside the workspace that points outside it, or at a credential file | the target is not read; the refusal names the real reason |

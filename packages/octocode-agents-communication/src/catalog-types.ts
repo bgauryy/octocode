@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compile } from 'json-schema-to-typescript';
 import { root } from './entry-points.ts';
 import { recordVariants, type RecordTypeEntry } from './runtime/record-variants.ts';
 import { isReply, writeFileIfChanged } from './script-support.ts';
@@ -39,6 +38,7 @@ export async function renderCatalogTypes(): Promise<string> {
   // The root interface keeps every name, including those the compiler merged into one declaration, so the maps below read it.
   const names = Object.keys(definitions).filter(key => /^[A-Z]/.test(key));
   const schema = { $defs: definitions, type: 'object', additionalProperties: false, required: names, properties: Object.fromEntries(names.map(key => [key, { $ref: `#/$defs/${key}` }])) };
+  const { compile } = await import('json-schema-to-typescript');
   const body = await compile(schema as never, 'CatalogTypes', {
     bannerComment: '', additionalProperties: false, declareExternallyReferenced: true, enableConstEnums: false,
     // Cardinality stays a runtime check; tuple expansion of maxItems would emit every length as its own union member.
@@ -71,7 +71,15 @@ export type RecordType = keyof RecordData;
 
 /** Writes the declarations; with \`check\`, fails when the committed file differs instead. */
 export async function emitCatalogTypes(check = false): Promise<void> {
-  const text = await renderCatalogTypes();
+  let text: string;
+  try {
+    text = await renderCatalogTypes();
+  } catch (error) {
+    if (!check && error && typeof error === 'object' && 'code' in error && error.code === 'ERR_MODULE_NOT_FOUND') {
+      return;
+    }
+    throw error;
+  }
   if (!check) return writeFileIfChanged(catalogTypesFile, text);
   let current = '';
   try { current = readFileSync(catalogTypesFile, 'utf8'); } catch { /* a missing file is stale */ }

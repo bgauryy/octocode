@@ -32,6 +32,14 @@ pub struct LocalFetchResult {
     pub resource_missing: bool,
     pub source_sha256: Option<String>,
     pub content: Option<String>,
+    /// The file's outline, as `view:"symbols"` gives it, on the first page of
+    /// a whole read that does not fit its page: publication places it ahead
+    /// of the page's lines ([`octocode_runtime_base::response::numbered`]).
+    pub outline: Option<String>,
+    /// Every line of the source ends in `\r\n` and this page is a raw line
+    /// page: numbering shows its rows without the `\r`
+    /// ([`octocode_runtime_base::response::numbered::CRLF`]).
+    pub crlf: bool,
     pub view: Option<ReadView>,
     pub view_fallback: Option<ViewFallback>,
     pub error_code: Option<ErrorCode>,
@@ -51,6 +59,10 @@ pub struct LocalFetchResult {
     pub match_keys: Vec<(usize, String)>,
     /// The declarations a `block:true` match read widened hits to.
     pub blocks: Vec<DeclaredBlock>,
+    /// A read's first page: the `matchString` entries, as written, that
+    /// matched nothing while others matched. Not serialized: each tool
+    /// states it in its own form (a warning, or `matchNotFound`).
+    pub unmatched: Vec<String>,
     pub selected_match_count: Option<usize>,
     /// A match read: the masked secret spans of the source it searched, whatever
     /// the match strings (`maskedSpans`); absent when none.
@@ -72,7 +84,7 @@ pub struct LocalFetchResult {
     /// `content` as a piece of the text its whole source was judged as
     /// (`None`: a view or window the whole-source pass did not return).
     /// Never serialized: the output gate reads it beside the row.
-    pub(crate) judged: Option<octocode_runtime_base::security::JudgedLeaf>,
+    pub judged: Option<octocode_runtime_base::security::JudgedLeaf>,
 }
 impl LocalFetchResult {
     /// The judged leaves of this result's wire form ([`Serialize`]):
@@ -96,6 +108,8 @@ impl LocalFetchResult {
             resource_missing: false,
             source_sha256: None,
             content: None,
+            outline: None,
+            crlf: false,
             view: None,
             view_fallback: None,
             error_code: None,
@@ -111,6 +125,7 @@ impl LocalFetchResult {
             matched_lines: vec![],
             match_keys: vec![],
             blocks: vec![],
+            unmatched: vec![],
             selected_match_count: None,
             masked_spans: None,
             returned_bytes: None,
@@ -180,6 +195,30 @@ impl LocalFetchResult {
                     .iter()
                     .any(|range| (range.start..=range.end).contains(line))
             })
+            && !self.shows_inner_empty_line()
+    }
+
+    /// Whether a window of the page holds an empty line (`\n` alone) past
+    /// its first and before its last: publication leaves such a line out
+    /// unless `matchedLines` names it
+    /// ([`octocode_runtime_base::response::numbered::EMPTY_LINE`]), so a page
+    /// whose every line is a hit still names them.
+    fn shows_inner_empty_line(&self) -> bool {
+        let Some(content) = self.content.as_deref() else {
+            return false;
+        };
+        let mut rows = content
+            .split_inclusive('\n')
+            .filter(|record| !octocode_runtime_base::response::numbered::is_separator(record));
+        self.source_line_ranges.iter().any(|range| {
+            (range.start..=range.end).any(|line| {
+                rows.next().is_some_and(|record| {
+                    line != range.start
+                        && line != range.end
+                        && record == octocode_runtime_base::response::numbered::EMPTY_LINE
+                })
+            })
+        })
     }
     /// The matched line ranges this page shows: each clipped to the page's
     /// source lines, so a later page never restates hits an earlier one sent.
@@ -230,21 +269,27 @@ impl Serialize for PaginationWire<'_> {
     /// `total` dropped when it repeats `totalLines` and `outOfRange` added.
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let page = self.page;
-        // A selection's byte page names its source's bytes (`placed`).
-        let (unit, offset, total) = match (page.unit, page.placed) {
-            (ReadProgressUnit::Lines, _) => ("lines", page.offset, page.total_lines),
-            (ReadProgressUnit::Bytes, Some((offset, total))) => ("bytes", offset, total),
-            (ReadProgressUnit::Bytes, None) => ("bytes", page.offset, page.total_bytes),
+        // A selection's byte page names its source's bytes (`placed`); a line
+        // page of a read that pages a line in bytes states those bytes too.
+        let (unit, offset, length, total) = match (page.unit, page.placed, page.in_bytes) {
+            (ReadProgressUnit::Lines, _, Some(bytes)) => {
+                ("bytes", bytes.offset, bytes.length, bytes.total)
+            }
+            (ReadProgressUnit::Lines, _, None) => {
+                ("lines", page.offset, page.length, page.total_lines)
+            }
+            (ReadProgressUnit::Bytes, Some((offset, total)), _) => {
+                ("bytes", offset, page.length, total)
+            }
+            (ReadProgressUnit::Bytes, None, _) => {
+                ("bytes", page.offset, page.length, page.total_bytes)
+            }
         };
-        let mut facts = octocode_runtime_base::response::pages::SpanFacts::window(
-            unit,
-            offset,
-            page.length,
-            total,
-        )
-        .out_of_range(self.out_of_range)
-        .walked(page.has_more);
-        if page.unit == ReadProgressUnit::Lines && self.source_lines == Some(total) {
+        let mut facts =
+            octocode_runtime_base::response::pages::SpanFacts::window(unit, offset, length, total)
+                .out_of_range(self.out_of_range)
+                .walked(page.has_more);
+        if unit == "lines" && self.source_lines == Some(total) {
             facts = facts.without_total();
         }
         let block = facts.to_value();
@@ -317,9 +362,41 @@ impl LocalFetchResult {
         if !self.match_keys.is_empty() {
             map.serialize_entry("matchKeys", &crate::match_keys::MatchKeys(&self.match_keys))?;
         }
-        // A source match can cover several lines; its count is distinct.
+        // A source match can cover several lines; its count is distinct,
+        // unless the page's own hit rows state it.
+        let selected = selected.filter(|count| !self.hit_rows_state_count(*count));
         opt(map, "selectedMatchCount", &selected)?;
         Ok(())
+    }
+
+    /// `count` (occurrences) is what this page's `"<line>:"` rows state: the
+    /// rows are the exact text (no minified or outline view, located lines)
+    /// and show every hit, one occurrence each. Several on one line, a hit
+    /// line not shown, or hits on later pages make `count` exceed the shown
+    /// hit lines, so it stays; so does the count of a hit on a row without a
+    /// number: the continued piece of a line, or text the gutter does not
+    /// number ([`octocode_runtime_base::response::numbered::omits_bytes`]).
+    fn hit_rows_state_count(&self, count: usize) -> bool {
+        if !matches!(self.view, None | Some(ReadView::Content))
+            || self.source_line_ranges.is_empty()
+            || self.content.as_deref().is_some_and(|text| {
+                text.split_inclusive('\n')
+                    .any(octocode_runtime_base::response::numbered::omits_bytes)
+            })
+        {
+            return false;
+        }
+        let shown = |line: &usize| {
+            self.continues_line != Some(*line)
+                && self
+                    .source_line_ranges
+                    .iter()
+                    .any(|range| (range.start..=range.end).contains(line))
+        };
+        let mut hits = self.matched_lines.clone();
+        hits.sort_unstable();
+        hits.dedup();
+        count > 0 && count == hits.len() && hits.iter().all(shown)
     }
 
     /// `fact`, a fact of the whole read: stated on its first page only.
@@ -352,8 +429,21 @@ impl Serialize for LocalFetchResult {
             map.serialize_entry("path", &self.path)?;
         }
         opt(&mut map, "content", &self.content)?;
-        // The file as is is the default view; only a transformed view is news.
-        opt(&mut map, "view", &self.view)?;
+        opt(
+            &mut map,
+            octocode_runtime_base::response::numbered::OUTLINE,
+            &self.outline,
+        )?;
+        if self.crlf {
+            map.serialize_entry(octocode_runtime_base::response::numbered::CRLF, &true)?;
+        }
+        // Exact text states nothing: a minified page says so, an outline
+        // names its view.
+        match self.view {
+            Some(ReadView::Compact) => map.serialize_entry("minified", &true)?,
+            Some(ReadView::Symbols) => map.serialize_entry("view", &ReadView::Symbols)?,
+            Some(ReadView::Content) | None => {}
+        }
         opt(&mut map, "viewFallback", &self.view_fallback)?;
         opt(&mut map, "errorCode", &self.error_code)?;
         opt(&mut map, "error", &self.error)?;

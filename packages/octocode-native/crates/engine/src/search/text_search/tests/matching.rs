@@ -9,23 +9,13 @@ fn a_long_line_yields_every_span() {
     let t = TmpDir::new();
     let total = 14_024;
     t.write("many.txt", "needle ".repeat(total));
-    for count_unique in [false, true] {
-        let mut options = opts(t.path(), "needle");
-        options.output = SearchOutput::Spans(if count_unique {
-            SpanValues::Counted
-        } else {
-            SpanValues::Every
-        });
-        let result = search(options).expect("search ok");
-        assert_eq!(result.stats.match_count, Some(total as u32));
-        assert_eq!(result.stats.capped, Some(false));
-        assert_eq!(result.stats.cap_reasons, []);
-        if count_unique {
-            assert_eq!(result.files[0].matches[0].count, Some(total as u32));
-        } else {
-            assert_eq!(result.files[0].matches.len(), total);
-        }
-    }
+    let mut options = opts(t.path(), "needle");
+    options.output = SearchOutput::Spans;
+    let result = search(options).expect("search ok");
+    assert_eq!(result.stats.match_count, Some(total as u32));
+    assert_eq!(result.stats.capped, Some(false));
+    assert_eq!(result.stats.cap_reasons, []);
+    assert_eq!(result.files[0].matches.len(), total);
 }
 
 #[test]
@@ -177,7 +167,7 @@ fn perl_regex_catastrophic_backtracking_terminates() {
     // stops at its JIT stack / match limit with an error naming the regex.
     match outcome {
         Ok(result) => assert!(result.files.is_empty(), "{:?}", result.files),
-        Err(error) => assert!(!error.to_string().is_empty(), "{error:?}"),
+        Err(error) => assert!(error.to_string().contains("(a+)+$"), "{error:?}"),
     }
     handle.join().expect("worker thread panicked");
 }

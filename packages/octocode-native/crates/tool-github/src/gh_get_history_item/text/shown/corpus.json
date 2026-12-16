@@ -1,0 +1,114 @@
+[
+ {
+  "name": "pull request template (CRLF)",
+  "text": "## Summary\r\n<!-- hidden: Describe your change. -->\r\nFixes the parser.\r\n\r\n## Checklist\r\n<!--\r\n  hidden: tick what applies\r\n-->\r\n- [x] Tests\r\n"
+ },
+ {
+  "name": "review bot finding (axios/axios#10644)",
+  "text": "<!-- metadata:{\"confidence\":9} hidden -->\nP2: Renaming the HTTP/2 section left the TOC anchor outdated, breaking in-page navigation for that entry.\n\n<details>\n<summary>Prompt for AI agents</summary>\n\n```text\nCheck if this issue is valid — if so, understand the root cause and fix it. At README.md, line 1869:\n\n<comment>Renaming the HTTP/2 section left the TOC anchor outdated, breaking in-page navigation for that entry.</comment>\n\n<file context>\n@@ -1866,18 +1866,15 @@ export async function load({ fetch }) {\n-## 🔥 HTTP2\n+#### HTTP/2 Support\n</file context>\n```\n\n</details>\n\n✅ Addressed in [`28f0178`](https://github.com/axios/axios/commit/28f017854298ba6ab43d8802ac6edb23a861dbbc)"
+ },
+ {
+  "name": "review bot summary (axios/axios#10644)",
+  "text": "**1 issue found** across 1 file\n\nConfidence score: **4/5**\n- This PR is likely safe to merge.\n\n<details>\n<summary>Prompt for AI agents (unresolved issues)</summary>\n\n```text\nCheck if these issues are valid.\n\n<file name=\"README.md\">\n<violation number=\"1\" location=\"README.md:687\">\nP2: README contains conflicting HTTP/2 guidance.</violation>\n</file>\n```\n\n</details>\n\n<sub>Reply with feedback, questions, or to request a fix.</sub>\n\n<!-- cubic:attribution hidden: a review tool's attribution note -->"
+ },
+ {
+  "name": "inline comment between words",
+  "text": "See <!-- hidden note --> this 🚨"
+ },
+ {
+  "name": "inline comment at a line end and before a hard break",
+  "text": "Done.<!-- hidden -->\nNext line <!-- hidden too -->  \nhard break kept"
+ },
+ {
+  "name": "code span",
+  "text": "Use `<!-- kept -->` to hide text, <!-- hidden --> like this."
+ },
+ {
+  "name": "code span across lines",
+  "text": "a `foo\nbar <!-- kept -->` b"
+ },
+ {
+  "name": "fenced block",
+  "text": "```html\n<!-- kept -->\n```\n<!-- hidden -->\nafter"
+ },
+ {
+  "name": "tilde fence",
+  "text": "~~~\n<!-- kept -->\n~~~"
+ },
+ {
+  "name": "fence in a list item",
+  "text": "1. step\n   ```\n   <!-- kept -->\n   ```"
+ },
+ {
+  "name": "fence in a blockquote",
+  "text": "> ```\n> <!-- kept -->\n> ```"
+ },
+ {
+  "name": "indented code",
+  "text": "para\n\n    <!-- kept -->\n"
+ },
+ {
+  "name": "escaped",
+  "text": "a \\<!-- kept --> b"
+ },
+ {
+  "name": "unclosed inline",
+  "text": "a <!-- kept b\n\nmore"
+ },
+ {
+  "name": "inline text ending in a dash",
+  "text": "a <!-- kept ---> b"
+ },
+ {
+  "name": "comment ended by --!>",
+  "text": "<!-- kept --!> b -->\nafter"
+ },
+ {
+  "name": "empty comment forms",
+  "text": "a <!--> b <!---> c <!----> d <!-- hidden --> e"
+ },
+ {
+  "name": "comment block between paragraphs",
+  "text": "para\n<!-- hidden -->\nmore"
+ },
+ {
+  "name": "inline comment in a heading",
+  "text": "## Title <!-- hidden -->\ntext"
+ },
+ {
+  "name": "comment as a list item",
+  "text": "- <!-- hidden -->\n- item"
+ },
+ {
+  "name": "comment in a blockquote",
+  "text": "> <!-- hidden -->\n> quoted"
+ },
+ {
+  "name": "comment in a table cell",
+  "text": "| a | b |\n|---|---|\n| x <!-- hidden --> | y |"
+ },
+ {
+  "name": "text after a comment block",
+  "text": "<!-- hidden --> tail text\nafter"
+ },
+ {
+  "name": "comment block between blank lines",
+  "text": "Intro\n\n<!-- hidden -->\n\nBody"
+ },
+ {
+  "name": "comment block first",
+  "text": "<!-- hidden -->\n\nBody"
+ },
+ {
+  "name": "fence inside a comment block",
+  "text": "<!--\nhidden\n```\nstill hidden\n-->\nafter ```code``` text"
+ },
+ {
+  "name": "comment with dashes in an HTML block",
+  "text": "<details>\n<summary>More</summary>\n<!-- hidden -- dashes -->\n</details>"
+ },
+ {
+  "name": "two comments on one line",
+  "text": "x <!-- hidden a --> y <!-- hidden b --> z"
+ }
+]

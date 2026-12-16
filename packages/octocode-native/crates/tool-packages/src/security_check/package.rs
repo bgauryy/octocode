@@ -14,8 +14,8 @@ use super::update::{self, Latest};
 use super::upgrade;
 use crate::artifact::query::artifact_type;
 use crate::artifact::{
-    ArtifactError, ArtifactItem, ArtifactProviderContext, ArtifactProviderPage, Pin, exact_pins,
-    execute_artifact, lookalike,
+    ArtifactError, ArtifactItem, ArtifactProviderContext, ArtifactProviderPage, Pin, VersionSpec,
+    exact_pins, execute_artifact, lookalike, lookup_text, order_of, spec_of,
 };
 use octocode_contract_types::{ArtifactSearchQuery, ErrorCode, SecurityCheckView};
 use octocode_runtime_base::id::ToolId;
@@ -32,8 +32,6 @@ pub(super) struct Package<'a> {
     pub release: Option<&'a str>,
     /// The source's token: this row continues a walk the registry confirmed.
     pub resume: Option<&'a str>,
-    /// `mainGoal` and `reasoning`, carried into the next page.
-    pub brief: Map<String, Value>,
     /// How much of the finished row the answer states.
     pub view: SecurityCheckView,
 }
@@ -110,7 +108,14 @@ async fn target_of(
             Confirmed {
                 ecosystem: package.ecosystem,
                 name: package.name.to_owned(),
-                version: package.version.map(str::to_owned),
+                version: match registry_kind(package) {
+                    // The version the registry answered the first page with.
+                    Some(_) => package
+                        .version
+                        .filter(|version| !ecosystem::names_branch(package.ecosystem, version))
+                        .map(str::to_owned),
+                    None => one_version(package),
+                },
                 resume: Some(token.to_owned()),
                 release: package.release.map(str::to_owned),
                 import: None,
@@ -124,6 +129,35 @@ async fn target_of(
     }
 }
 
+/// GitHub's database read beside OSV for the version first confirmed: what
+/// [`global::read`] depends on, to tell whether that read still answers.
+struct EarlyGlobal {
+    name: String,
+    version: Option<String>,
+    release: Option<String>,
+}
+
+impl EarlyGlobal {
+    /// Asked on a first page whose version is confirmed and that names no
+    /// distribution release ([`global::read`] answers nothing otherwise).
+    fn asked(confirmed: &Confirmed, resumed: bool) -> Option<Self> {
+        (!resumed && confirmed.version.is_some() && confirmed.release.is_none()).then(|| Self {
+            name: confirmed.name.clone(),
+            version: confirmed.version.clone(),
+            release: confirmed.release.clone(),
+        })
+    }
+
+    /// Whether the early read answers for the row's target: still the one
+    /// it asked about. An unlisted version resolved to another moved it, so
+    /// the read is made again for the target the row states.
+    fn answers(&self, confirmed: &Confirmed) -> bool {
+        self.name == confirmed.name
+            && self.version == confirmed.version
+            && self.release == confirmed.release
+    }
+}
+
 pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, ArtifactError> {
     ecosystem::check_release(package.ecosystem, package.release)?;
     let (confirmed, mut notes) = target_of(package, net).await?;
@@ -134,7 +168,7 @@ pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, A
     // npm's security placeholder names npm's holding repository, not the
     // package's source: no repository trust is read for it, and the row
     // says why.
-    let placeholder = super::malware::npm_placeholder(
+    let placeholder = crate::artifact::npm_placeholder(
         &confirmed.ecosystem.to_string(),
         confirmed.version.as_deref(),
     )
@@ -148,14 +182,33 @@ pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, A
         .as_ref()
         .and_then(|_| ecosystem::registry(package.ecosystem).ok().flatten())
         .or(notes.unregistered_name);
-    let (results, trust, latest, near) = tokio::join!(
-        ask_all(&target, net),
+    // GitHub's database at the confirmed version is read beside OSV, on a
+    // first page that names no distribution release: it needs only the
+    // version, and stands when OSV's walk turns out whole and the version
+    // stays the one confirmed ([`EarlyGlobal::answers`]).
+    let early_global = EarlyGlobal::asked(&confirmed, resumed);
+    let ((results, early_read), (trust, early_card), latest, near) = tokio::join!(
+        async {
+            tokio::join!(ask_all(&target, net), async {
+                match &early_global {
+                    Some(_) => global::read(&confirmed, net).await,
+                    None => None,
+                }
+            })
+        },
         async {
             match registered {
                 Some(registered) if placeholder.is_none() => {
-                    Some(trust::read(registered, &confirmed, net).await)
+                    let trust = trust::read(registered, &confirmed, net).await;
+                    // A repository GitHub has is not followed elsewhere
+                    // ([`Trust::follow`]): its Scorecard is read now, beside OSV.
+                    let card = match (trust.repository_missing(), trust.scorecard_of()) {
+                        (false, Some(facts)) => Some(super::scorecard::read(&facts, net).await),
+                        _ => None,
+                    };
+                    (Some(trust), card)
                 }
-                _ => None,
+                _ => (None, None),
             }
         },
         async {
@@ -208,28 +261,25 @@ pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, A
         }
         None => {}
     }
-    // A version whose repository GitHub lacks is read where its latest
-    // release says the project lives.
-    if let (Some(trust), Some(latest)) = (&mut notes.trust, &notes.latest) {
-        trust.follow(latest, &confirmed, net).await;
-    }
-    // A failed by-name ask leaves the empty answer not covered, and says why.
-    let probe_failed = match release_named(&confirmed, &results, net).await {
-        // Not asked again: OSV just failed.
-        _ if osv_failed.is_some() => None,
-        Ok(named) => {
-            notes.release_named = named;
-            None
-        }
-        Err(error) => Some(octocode_runtime_base::security::quoted(&error.message).into_owned()),
-    };
     let finished = results.iter().all(|result| result.resume.is_none());
-    // Each of these reads OSV's answer and none reads another's: the upgrade
-    // probes, the aliases set against the list, GitHub's database (compared
-    // with OSV's whole list only) and, on the last page of a resumed walk, the
-    // source repository (the first page could not compare its advisories with
-    // a walk that was not whole; this page holds all of OSV's records).
-    let (upgrade, disputes, mut github, ()) = tokio::join!(
+    let early_stands = early_global
+        .as_ref()
+        .is_some_and(|asked| asked.answers(&confirmed));
+    // The first page's trust and its latest release move out of `notes` while
+    // the reads below run: the repository branch owns them, and the last
+    // page of a resumed walk writes `notes` beside it.
+    let mut first_trust = notes.trust.take();
+    let latest = notes.latest.take();
+    // Each of these reads OSV's answer or the registry's and none reads
+    // another's: the upgrade probes, the aliases set against the list,
+    // GitHub's database (compared with OSV's whole list only), the by-name
+    // ask of a release OSV lists no advisory for, the repository (a version
+    // whose repository GitHub lacks is read where its latest release says
+    // the project lives, and then scored) and, on the last page of a resumed
+    // walk, the source repository (the first page could not compare its
+    // advisories with a walk that was not whole; this page holds all of
+    // OSV's records).
+    let (upgrade, disputes, mut github, (), named, scorecard) = tokio::join!(
         async {
             match osv_failed {
                 // No upgrade stands on OSV's list when OSV did not answer.
@@ -239,9 +289,10 @@ pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, A
         },
         disputes(package.view, &confirmed, &results, net),
         async {
-            match finished {
-                true => global::read(&confirmed, net).await,
-                false => None,
+            match (finished, early_stands) {
+                (true, true) => early_read,
+                (true, false) => global::read(&confirmed, net).await,
+                (false, _) => None,
             }
         },
         async {
@@ -249,7 +300,45 @@ pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, A
                 last_page_trust(package, &confirmed, &mut notes, net).await;
             }
         },
+        async {
+            match osv_failed {
+                // Not asked again: OSV just failed.
+                Some(_) => None,
+                None => Some(release_named(&confirmed, &results, net).await),
+            }
+        },
+        async {
+            if let (Some(trust), Some(latest)) = (&mut first_trust, &latest) {
+                trust.follow(latest, &confirmed, net).await;
+            }
+            // The source repository's Scorecard, once the repository the row
+            // states is known: a fact of the first page, as the repository's
+            // other facts. Read beside OSV already unless the repository was
+            // followed.
+            match early_card {
+                Some(card) => Some(card),
+                None => match first_trust.as_ref().and_then(Trust::scorecard_of) {
+                    Some(facts) => Some(super::scorecard::read(&facts, net).await),
+                    None => None,
+                },
+            }
+        },
     );
+    // The last page of a resumed walk reads its own trust: it stands.
+    notes.trust = notes.trust.take().or(first_trust);
+    notes.latest = latest;
+    // A failed by-name ask leaves the empty answer not covered, and says why.
+    let probe_failed = match named {
+        Some(Ok(named)) => {
+            notes.release_named = named;
+            None
+        }
+        Some(Err(error)) => Some(error.message),
+        None => None,
+    };
+    if let (Some(trust), Some(scorecard)) = (&mut notes.trust, scorecard) {
+        trust.scored(scorecard);
+    }
     let mut results = results;
     let disputes = disputes.mark(&mut results);
     if let Some(trust) = &mut notes.trust {
@@ -284,7 +373,7 @@ pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, A
         needs_release,
     );
     if let Some(github) = &github {
-        github.apply(&mut data, &package.brief);
+        github.apply(&mut data);
         octocode_runtime_base::response::result::finish_calls(&mut data);
     }
     if let Some(error) = &osv_failed {
@@ -391,7 +480,6 @@ fn osv_unanswered(
         Some(version) => format!("{}@{version}", confirmed.name),
         None => confirmed.name.clone(),
     });
-    let why = format!("{}. Retry later.", super::osv::unread_reason(error));
     let ids = results
         .iter()
         .flat_map(|result| &result.advisories)
@@ -437,15 +525,7 @@ fn osv_unanswered(
     data["answer"] = json!(format!(
         "{osv}, so {target} was not checked against it. {github}"
     ));
-    let entry = json!({"source": "osv", "status": "failed", "errorCode": error.code, "why": why});
-    match data["sources"].as_array_mut() {
-        Some(sources) => sources.insert(0, entry),
-        None => data["sources"] = json!([entry]),
-    }
-    // OSV's failure is one a retry may clear, as its error said before.
-    data["retryable"] = json!(true);
-    // The OSV entry states why; the warnings do not repeat it.
-    super::source::source_failed(data, &[]);
+    super::osv::record_failure(data, error, "");
 }
 
 /// The `lookalikeName` caution of a confirmed package whose registry has a
@@ -465,8 +545,7 @@ fn lookalike_caution(
                 data,
                 [format!(
                     "{}: the names one edit away could not be counted ({}), so no lookalike was checked.",
-                    confirmed.name,
-                    octocode_runtime_base::security::quoted(&error.message)
+                    confirmed.name, error.message
                 )],
             );
             return;
@@ -517,7 +596,7 @@ fn malware_caution(
         data,
         &reports,
         confirmed.version.is_some(),
-        super::malware::npm_placeholder(
+        crate::artifact::npm_placeholder(
             &confirmed.ecosystem.to_string(),
             confirmed.version.as_deref(),
         ),
@@ -871,7 +950,25 @@ fn not_on_registry(
         ),
     )
     .with_status(404);
-    error.hints = vec!["Check the name and ecosystem as the manifest spells them.".to_owned()];
+    let lowercase_npm = (kind == octocode_contract_types::ArtifactType::Npm
+        && name.bytes().any(|b| b.is_ascii_uppercase()))
+    .then(|| name.to_ascii_lowercase());
+    error.hints = match &lowercase_npm {
+        Some(lower) => vec![format!(
+            "npm package names are lowercase; retry with packageName \"{lower}\"."
+        )],
+        None => vec!["Check the name and ecosystem as the manifest spells them.".to_owned()],
+    };
+    let package_query = |candidate: &str| {
+        let mut row = Map::new();
+        row.insert("operation".into(), json!("package"));
+        row.insert("ecosystem".into(), json!(package.ecosystem.to_string()));
+        row.insert("packageName".into(), json!(candidate));
+        if let Some(version) = package.version {
+            row.insert("version".into(), json!(version));
+        }
+        Value::Object(row)
+    };
     if let Some(near) = near.filter(|near| !near.names.is_empty()) {
         let limit =
             octocode_runtime_base::contracts::batch_limit(ToolId::SecurityCheck).unwrap_or(1);
@@ -888,37 +985,59 @@ fn not_on_registry(
                 more => format!(", and {more} more with fewer"),
             }
         );
-        let queries = read
-            .iter()
-            .map(|(other, _)| {
-                let mut row = package.brief.clone();
-                row.insert("operation".into(), json!("package"));
-                row.insert("ecosystem".into(), json!(package.ecosystem.to_string()));
-                row.insert("packageName".into(), json!(other));
-                Value::Object(row)
-            })
-            .collect::<Vec<_>>();
+        let mut queries = Vec::new();
+        if let Some(lower) = &lowercase_npm
+            && !read.iter().any(|(other, _)| other == lower)
+        {
+            queries.push(package_query(lower));
+        }
+        for (other, _) in read {
+            if queries.len() >= limit {
+                break;
+            }
+            let mut row = Map::new();
+            row.insert("operation".into(), json!("package"));
+            row.insert("ecosystem".into(), json!(package.ecosystem.to_string()));
+            row.insert("packageName".into(), json!(other));
+            queries.push(Value::Object(row));
+        }
         error.calls = Some(Box::new(json!({
             "repair": Continuation::related_input(ToolId::SecurityCheck, json!({ "queries": queries })).build()
         })));
         return error;
     }
+    let mut calls = serde_json::Map::new();
+    if let Some(lower) = &lowercase_npm {
+        calls.insert(
+            "repair".into(),
+            Continuation::related_input(
+                ToolId::SecurityCheck,
+                json!({ "queries": [package_query(lower)] }),
+            )
+            .build(),
+        );
+    }
     // PyPI has no keyword search to broaden an unknown name into.
     if kind != octocode_contract_types::ArtifactType::Pypi {
+        let target_name = lowercase_npm.as_deref().unwrap_or(name);
         // A scoped npm name: npm's search lists its scope's packages.
         let keyword = match kind {
-            octocode_contract_types::ArtifactType::Npm if name.starts_with('@') => {
-                name.split('/').next().unwrap_or(name)
+            octocode_contract_types::ArtifactType::Npm if target_name.starts_with('@') => {
+                target_name.split('/').next().unwrap_or(target_name)
             }
-            _ => name,
+            _ => target_name,
         };
-        let mut search = package.brief.clone();
+        let mut search = Map::new();
         search.insert("operation".into(), json!("search"));
         search.insert("ecosystem".into(), json!(kind));
         search.insert("keywords".into(), json!([keyword]));
-        error.calls = Some(Box::new(json!({
-            "broadenSearch": Continuation::related(ToolId::ArtifactSearch, Value::Object(search)).build()
-        })));
+        calls.insert(
+            "broadenSearch".into(),
+            Continuation::related(ToolId::ArtifactSearch, Value::Object(search)).build(),
+        );
+    }
+    if !calls.is_empty() {
+        error.calls = Some(Box::new(Value::Object(calls)));
     }
     error
 }
@@ -942,6 +1061,12 @@ fn unregistered_answer(
             package.name,
             sentence(&error.message)
         );
+        if kind == octocode_contract_types::ArtifactType::Npm
+            && package.name.starts_with('@')
+            && package.name.bytes().any(|b| b.is_ascii_uppercase())
+        {
+            attach_lowercase_npm_repair(package, &mut error);
+        }
         return Err(error);
     }
     if results.iter().any(|result| !result.advisories.is_empty()) {
@@ -952,6 +1077,36 @@ fn unregistered_answer(
         package,
         near.and_then(|near| near.as_ref().ok()),
     ))
+}
+
+fn attach_lowercase_npm_repair(package: &Package<'_>, error: &mut ArtifactError) {
+    let lower = package.name.to_ascii_lowercase();
+    if resolve_query(
+        octocode_contract_types::ArtifactType::Npm,
+        &lower,
+        package.version,
+    )
+    .is_ok()
+    {
+        let hint = format!("npm package names are lowercase; retry with packageName \"{lower}\".");
+        if !error.hints.contains(&hint) {
+            error.hints.push(hint);
+        }
+        let mut row = Map::new();
+        row.insert("operation".into(), json!("package"));
+        row.insert("ecosystem".into(), json!(package.ecosystem.to_string()));
+        row.insert("packageName".into(), json!(lower));
+        if let Some(version) = package.version {
+            row.insert("version".into(), json!(version));
+        }
+        error.calls = Some(Box::new(json!({
+            "repair": Continuation::related_input(
+                ToolId::SecurityCheck,
+                json!({ "queries": [Value::Object(row)] }),
+            )
+            .build()
+        })));
+    }
 }
 
 /// The anonymous read of the public registry: the one resolve path, with no
@@ -965,12 +1120,13 @@ async fn confirm(
 ) -> Result<(Confirmed, Notes), ArtifactError> {
     let name = package.name;
     let Some(kind) = ecosystem::registry(package.ecosystem)? else {
-        // No registry reads this ecosystem: OSV hears the name as given.
+        // No registry reads this ecosystem: OSV hears the name as given,
+        // and a version only where the request names one.
         return Ok((
             Confirmed {
                 ecosystem: package.ecosystem,
                 name: name.to_owned(),
-                version: package.version.map(str::to_owned),
+                version: one_version(package),
                 resume: None,
                 release: package.release.map(str::to_owned),
                 import: None,
@@ -981,7 +1137,18 @@ async fn confirm(
             },
         ));
     };
-    let resolve = resolve_query(kind, name, package.version)?;
+    let resolve = match resolve_query(kind, name, package.version) {
+        Ok(resolve) => resolve,
+        Err(mut error) => {
+            if kind == octocode_contract_types::ArtifactType::Npm
+                && name.bytes().any(|b| b.is_ascii_uppercase())
+                && error.code != ErrorCode::Cancelled
+            {
+                attach_lowercase_npm_repair(package, &mut error);
+            }
+            return Err(error);
+        }
+    };
     let page = match execute_artifact(&resolve, &context(net)).await {
         Ok(page) => page,
         // The package is public and this version is not: OSV hears the name,
@@ -1012,6 +1179,13 @@ async fn confirm(
                 "{} Advisories were not checked; nothing was sent to OSV.",
                 sentence(&error.message)
             );
+            if kind == octocode_contract_types::ArtifactType::Npm
+                && name.starts_with('@')
+                && name.bytes().any(|b| b.is_ascii_uppercase())
+                && error.code != ErrorCode::Cancelled
+            {
+                attach_lowercase_npm_repair(package, &mut error);
+            }
             return Err(error);
         }
     };
@@ -1020,7 +1194,8 @@ async fn confirm(
             Confirmed {
                 ecosystem: package.ecosystem,
                 name: name.to_owned(),
-                version: package.version.map(str::to_owned),
+                // No release list resolves a range or a tag here.
+                version: one_version(package),
                 resume: None,
                 release: package.release.map(str::to_owned),
                 import: None,
@@ -1039,7 +1214,10 @@ async fn confirm(
         Confirmed {
             ecosystem: package.ecosystem,
             name: source_name(artifact),
-            version: artifact.version.clone(),
+            version: artifact
+                .version
+                .clone()
+                .filter(|version| !ecosystem::names_branch(package.ecosystem, version)),
             resume: None,
             release: package.release.map(str::to_owned),
             import: go_import(artifact),
@@ -1117,7 +1295,7 @@ fn resolve_query(
         "packageName": name,
     });
     if let Some(version) = version {
-        resolve["version"] = json!(version);
+        resolve["version"] = json!(lookup_text(kind, version));
     }
     let resolve =
         octocode_runtime_base::contracts::validate_query(ToolId::ArtifactSearch.as_str(), resolve)
@@ -1268,9 +1446,9 @@ fn sentence(message: &str) -> String {
 }
 
 /// The next row of a stopped walk, or the row that reads the nearest published
-/// versions, carrying the query's brief.
+/// versions.
 fn package_row(package: &Package<'_>, name: &str, version: Option<&str>) -> Map<String, Value> {
-    let mut row = package.brief.clone();
+    let mut row = Map::new();
     row.insert("operation".into(), json!("package"));
     row.insert("ecosystem".into(), json!(package.ecosystem.to_string()));
     if let Some(release) = package.release {
@@ -1325,20 +1503,18 @@ fn facts_count(results: &[SourceResult]) -> usize {
     answer::Facts::of(results).count
 }
 
-/// A requested version that is a range (`^4.17.0`, `>=1, <2`, `4.x`) resolves
-/// to one version, its newest match: the rest of the range was not checked,
-/// and the answer says only that version's verdict.
-fn range_warning(requested: Option<&str>, resolved: Option<&str>) -> Option<String> {
-    let (requested, resolved) = (requested?, resolved?);
-    let ranged = requested != resolved
-        && (requested.contains(['^', '~', '<', '>', '*', '|', ',', ' '])
-            || requested
-                .split('.')
-                .any(|part| part.eq_ignore_ascii_case("x")));
-    ranged.then(|| {
-        format!(
-            "version {requested} is a range: only {resolved}, its newest match, was checked; lower versions in the range were not. Name one exact version to check it."
-        )
+/// The registry that resolved `package`'s version; `None` where none reads it.
+fn registry_kind(package: &Package<'_>) -> Option<octocode_contract_types::ArtifactType> {
+    ecosystem::registry(package.ecosystem).ok().flatten()
+}
+
+/// The one version the request names ([`ecosystem::one_version`]), for a name
+/// or a version no registry confirmed. `None` also for a text the registry's
+/// order does not read: OSV answers such a "version" with every advisory it
+/// cannot compare, which is no verdict.
+fn one_version(package: &Package<'_>) -> Option<String> {
+    ecosystem::one_version(package.ecosystem, package.version?).filter(|version| {
+        registry_kind(package).is_none_or(|kind| (order_of(kind).cmp)(version, version).is_some())
     })
 }
 
@@ -1374,15 +1550,14 @@ async fn ask_unlisted(
     net: &Net<'_>,
 ) -> (Confirmed, Vec<SourceResult>) {
     let finished = |results: &[SourceResult]| results.iter().all(|result| result.resume.is_none());
-    let requested = package
-        .version
-        .filter(|_| notes.absent.is_some() && confirmed.version.is_none());
+    let requested =
+        one_version(package).filter(|_| notes.absent.is_some() && confirmed.version.is_none());
     let known = results.iter().any(|result| !result.advisories.is_empty());
     let Some(requested) = requested.filter(|_| finished(&results) && known) else {
         return (confirmed, results);
     };
     let asked = Confirmed {
-        version: Some(requested.to_owned()),
+        version: Some(requested),
         ..confirmed.clone()
     };
     match ask_all(&Target::Package(asked.clone()), net).await {
@@ -1433,7 +1608,12 @@ fn respond(
     facts.upgrade_to = upgrade.to.as_deref();
     facts.upgrade_note = upgrade.note.as_deref();
     facts.version_evaluated = version.is_some();
-    facts.all_versions = notes.unconfirmed && version.is_none();
+    facts.branch = version.is_none()
+        && notes.absent.is_none()
+        && package
+            .version
+            .is_some_and(|version| ecosystem::names_branch(package.ecosystem, version));
+    facts.all_versions = (notes.unconfirmed || facts.branch) && version.is_none();
     facts.release_named = notes.release_named;
     facts.release_unmatched =
         confirmed.release.is_some() && facts.count == 0 && !notes.release_named;
@@ -1446,12 +1626,24 @@ fn respond(
     if version.is_none()
         && let Some(requested) = package.version
     {
-        facts.unregistered = Some((requested, listing_version(results, requested)));
+        let named = one_version(package).unwrap_or_else(|| requested.to_owned());
+        facts.unregistered = Some((requested, listing_version(results, &named)));
         facts.unregistered_clear = notes.unlisted_clear;
     }
     facts.unregistered_name = notes
         .unregistered_name
         .map(crate::artifact::query::artifact_type::as_str);
+    facts.range = package
+        .version
+        .map(str::trim)
+        .filter(|_| version.is_some() && !notes.unlisted)
+        .filter(|requested| {
+            registry_kind(package)
+                .is_some_and(|kind| matches!(spec_of(kind, requested), VersionSpec::Range(_)))
+        });
+    facts.unresolved = package
+        .version
+        .filter(|_| version.is_none() && (notes.unconfirmed || facts.branch));
     let (mut data, answer) = answer::lead(&target, &facts);
     data["packageName"] = json!(name);
     match version {
@@ -1459,7 +1651,8 @@ fn respond(
         // is the registry's, and this field says so.
         Some(_) if notes.unlisted => data["versionListed"] = json!(false),
         Some(version) => data["version"] = json!(version),
-        None if notes.unconfirmed => {}
+        // Said in the answer: the text asked names no one version.
+        None if facts.all_versions => {}
         None => data["versionEvaluated"] = json!(false),
     }
     if notes.unconfirmed {
@@ -1515,13 +1708,18 @@ fn respond(
             );
         }
     }
-    answer::read_disputing(&mut data, results, &package.brief);
+    answer::read_disputing(&mut data, results);
     pinned_calls(&mut data, package, &notes.pinned);
     module_call(&mut data, package, shown, version, &facts);
     paging::push_warnings(&mut data, notes.prerelease_warning);
     // Stated once per call however many rows it holds for.
     paging::push_warnings(&mut data, answer::unconfirmed_warning(&facts));
-    paging::push_warnings(&mut data, range_warning(package.version, version));
+    paging::push_warnings(
+        &mut data,
+        package.version.zip(version).and_then(|(requested, read)| {
+            ecosystem::reading_of(package.ecosystem, requested, read)
+        }),
+    );
     // A distribution matches versions per release: with none given, OSV's
     // answer counts what every release lists for the version.
     if confirmed.release.is_none()
@@ -1548,7 +1746,7 @@ fn respond(
         );
     }
     if let Some(trust) = &notes.trust {
-        trust.apply(&mut data, &package.brief);
+        trust.apply(&mut data);
     }
     if let Some(mut absent) = notes.absent {
         match version {
@@ -1593,7 +1791,7 @@ fn respond(
         }
     }
     if let Some(resume) = results.iter().find_map(|result| result.resume.as_ref()) {
-        let mut next = package_row(package, name, version);
+        let mut next = package_row(package, name, version.or(facts.unresolved));
         summary::carry(package.view, &mut next);
         next.insert("resume".into(), json!(resume.token));
         octocode_runtime_base::response::collection::insert_row_walk(

@@ -1,10 +1,11 @@
 //! PyPI: exact releases (PEP 440 pins and specifiers, yanked releases), the
 //! project's license and requirements, and the upstream release tag.
-use super::http::{JSON, RegistryClient};
+use super::http::{JSON, RegistryClient, View};
 use super::util::{
-    date_prefix, github_slug, object_for, parse_url, repository_url, required, safe_url, string,
+    github_slug, object_for, parse_url, release_time, repository_url, required, safe_url, string,
 };
-use super::versions::VersionSpec;
+use super::versions::{VersionSpec, is_range};
+use super::view::Shape;
 use super::{Advisory, ArtifactError, ArtifactItem, ArtifactProviderPage};
 use crate::artifact::query::artifact_search_query;
 use octocode_contract_types::{ArtifactSearchQuery, ArtifactType, ErrorCode};
@@ -64,7 +65,7 @@ pub(crate) async fn pypi(
         .get("urls")
         .and_then(Value::as_array)
         .and_then(|files| files.first())
-        .and_then(|file| date_prefix(file.get("upload_time_iso_8601")));
+        .and_then(|file| release_time(file.get("upload_time_iso_8601")));
     artifact.yanked = (info.get("yanked") == Some(&Value::Bool(true))).then_some(true);
     artifact.yanked_reason = artifact.yanked.and(string(info.get("yanked_reason")));
     // PyPI states these for the release this document describes; `[]` lists none.
@@ -157,7 +158,15 @@ async fn latest_source(artifact: &mut ArtifactItem, client: &RegistryClient<'_>)
     ))
     .ok()?;
     let project = client
-        .json(ArtifactType::Pypi, url, true, None, None, JSON)
+        .json_view(
+            ArtifactType::Pypi,
+            url,
+            true,
+            None,
+            None,
+            JSON,
+            DOCUMENT_VIEW,
+        )
         .await
         .ok()??;
     let info = project.get("info").and_then(Value::as_object)?;
@@ -198,11 +207,14 @@ fn names_an_extra(requirement: &str) -> bool {
         return false;
     };
     marker.match_indices("extra").any(|(at, word)| {
-        let standalone = marker[..at]
-            .chars()
-            .next_back()
+        let standalone = marker
+            .get(..at)
+            .and_then(|prefix| prefix.chars().next_back())
             .is_none_or(|before| !(before.is_ascii_alphanumeric() || before == '_'));
-        standalone && marker[at + word.len()..].trim_start().starts_with("==")
+        standalone
+            && marker
+                .get(at + word.len()..)
+                .is_some_and(|rest| rest.trim_start().starts_with("=="))
     })
 }
 
@@ -234,22 +246,98 @@ fn pypi_license(info: &serde_json::Map<String, Value>) -> Option<String> {
         })
 }
 
-/// The release a PEP 440 `==`/`===` pin names (no wildcard, one clause):
-/// such a pin selects a yanked release too (PEP 592), so it is an exact
-/// lookup, not a specifier pip resolves.
-fn pypi_pin(specifier: &str) -> Option<&str> {
-    let specifier = specifier.trim();
-    let pinned = specifier
+/// What a row reads of a PyPI project or release document
+/// ([`super::view`]): `info` and `vulnerabilities` whole, each file's upload
+/// instant (`urls`: the release's files) and, of every file of every release
+/// (`releases`, a project document's: megabytes for a project with thousands
+/// of files), whether it is yanked.
+const DOCUMENT: Shape = Shape::Fields(&[
+    ("info", Shape::Whole),
+    ("vulnerabilities", Shape::Whole),
+    (
+        "urls",
+        Shape::Each(&Shape::Fields(&[("upload_time_iso_8601", Shape::Whole)])),
+    ),
+    (
+        "releases",
+        Shape::Values(&Shape::Each(&Shape::Fields(&[("yanked", Shape::Whole)]))),
+    ),
+]);
+
+/// A PyPI document as [`DOCUMENT`] keeps it.
+const DOCUMENT_VIEW: View = View {
+    name: "pypi document",
+    decode: |body| super::view::decode(DOCUMENT, body),
+};
+
+/// What a PyPI `version` asks for. A bare release or an `==`/`===` pin is one
+/// version (npm's and Cargo's `=` read as that pin), and selects a yanked release too (PEP 592); everything else is a
+/// PEP 440 specifier, a release ending in a wildcard read as one
+/// ([`wildcard_clause`]), and [`Specifiers::parse`] refuses what is none.
+pub(super) fn version_spec(version: &str) -> VersionSpec {
+    let version = version.trim();
+    let pinned = version
         .strip_prefix("===")
-        .or_else(|| specifier.strip_prefix("=="))?
-        .trim();
-    (!pinned.is_empty() && !pinned.contains(['<', '>', '=', '!', '~', ',', '*', ' ']))
-        .then_some(pinned)
+        .or_else(|| version.strip_prefix("=="))
+        .or_else(|| version.strip_prefix('='))
+        .map(str::trim);
+    let named = pinned.unwrap_or(version);
+    if version == "latest" {
+        VersionSpec::Tag(version.to_owned())
+    } else if !named.is_empty()
+        && !is_range(named)
+        && !named.contains(['=', '!'])
+        && (pinned.is_some() || !matches!(VersionSpec::parse(named), VersionSpec::Tag(_)))
+    {
+        VersionSpec::Exact(super::versions::bare(named).to_owned())
+    } else {
+        VersionSpec::Range(wildcard_clause(version).unwrap_or_else(|| version.to_owned()))
+    }
 }
 
-/// The PyPI release document for `version` (none: the latest release; a
-/// bare number is exact; operators make a PEP 440 specifier), or `None`
-/// when the project or the resolved release is unknown.
+/// The `==` clause a release ending in a wildcard means, for the two ways it
+/// is written outside PEP 440: `2.31.*` lacks only the operator, and in npm's
+/// `2.31.x` and `2.x.x` an `x` stands for each number left open, which no
+/// PEP 440 version holds. `None` for anything else, which is read as written:
+/// a second `.*` is no PEP 440, and a wildcard before a number, after a
+/// pre-release or under an ordering operator names no one set of releases.
+fn wildcard_clause(version: &str) -> Option<String> {
+    let written = version.strip_prefix("==").unwrap_or(version).trim();
+    let open = |text| str::strip_suffix(text, ".x").or_else(|| text.strip_suffix(".X"));
+    let release = match written.strip_suffix(".*") {
+        Some(release) => release,
+        None => {
+            let mut release = open(written)?;
+            while let Some(shorter) = open(release) {
+                release = shorter;
+            }
+            release
+        }
+    };
+    pep440::Version::parse(release)?
+        .is_bare_release()
+        .then(|| format!("=={release}.*"))
+}
+
+/// How `version` was read where that is not how it was written: the clause a
+/// wildcard release means ([`wildcard_clause`]), or the release a single `=`
+/// pins. `None` for a form PEP 440 defines.
+pub(super) fn version_reading(version: &str) -> Option<String> {
+    if version.trim().starts_with('=')
+        && !version.trim().starts_with("==")
+        && let VersionSpec::Exact(read) = version_spec(version)
+    {
+        return Some(format!("version {} read as {read}.", version.trim()));
+    }
+    let clause = wildcard_clause(version.trim())?;
+    Specifiers::parse(version)
+        .is_err()
+        .then(|| format!("version {} read as {clause}.", version.trim()))
+}
+
+/// The PyPI release document for `version` ([`version_spec`]; none: the
+/// latest release), or `None` when the project or the resolved release is
+/// unknown.
 async fn pypi_release_json(
     package_name: &str,
     version: Option<&str>,
@@ -261,45 +349,52 @@ async fn pypi_release_json(
             super::util::encode_component(package_name)
         ))
     };
-    // A bare release number or an `==`/`===` pin is exact; other operators
-    // make a PEP 440 specifier.
-    let requested = version.filter(|value| *value != "latest");
-    let exact = requested.and_then(|value| {
-        pypi_pin(value).or_else(|| {
-            (!value.contains(['<', '>', '=', '!', '~', ',', '*'])
-                && !matches!(VersionSpec::parse(value), VersionSpec::Tag(_)))
-            .then_some(value)
-        })
-    });
-    let response = match (requested, exact) {
-        (None, _) => {
+    let response = match version.map(|asked| (asked, version_spec(asked))) {
+        None | Some((_, VersionSpec::Tag(_))) => {
             client
-                .json(ArtifactType::Pypi, project("")?, true, None, None, JSON)
-                .await?
-        }
-        (Some(asked), Some(version)) => {
-            let found = client
-                .json(
+                .json_view(
                     ArtifactType::Pypi,
-                    project(&format!("{}/", super::util::encode_component(version)))?,
+                    project("")?,
                     true,
                     None,
                     None,
                     JSON,
+                    DOCUMENT_VIEW,
+                )
+                .await?
+        }
+        Some((asked, VersionSpec::Exact(version))) => {
+            let found = client
+                .json_view(
+                    ArtifactType::Pypi,
+                    project(&format!("{}/", super::util::encode_component(&version)))?,
+                    true,
+                    None,
+                    None,
+                    JSON,
+                    DOCUMENT_VIEW,
                 )
                 .await?;
             if found.is_none()
                 && let Some(project) = client
-                    .json(ArtifactType::Pypi, project("")?, true, None, None, JSON)
+                    .json_view(
+                        ArtifactType::Pypi,
+                        project("")?,
+                        true,
+                        None,
+                        None,
+                        JSON,
+                        DOCUMENT_VIEW,
+                    )
                     .await?
             {
                 return Err(pypi_version_not_found(&project, package_name, asked));
             }
             found
         }
-        (Some(specifier), None) => {
+        Some((specifier, VersionSpec::Range(clauses))) => {
             // A malformed specifier is the caller's to fix; it costs no request.
-            let specifiers = Specifiers::parse(specifier).map_err(|clause| {
+            let specifiers = Specifiers::parse(&clauses).map_err(|clause| {
                 ArtifactError::new(
                     ErrorCode::InvalidInput,
                     format!(
@@ -308,7 +403,15 @@ async fn pypi_release_json(
                 )
             })?;
             let Some(project_json) = client
-                .json(ArtifactType::Pypi, project("")?, true, None, None, JSON)
+                .json_view(
+                    ArtifactType::Pypi,
+                    project("")?,
+                    true,
+                    None,
+                    None,
+                    JSON,
+                    DOCUMENT_VIEW,
+                )
                 .await?
             else {
                 return Ok(None);
@@ -322,7 +425,7 @@ async fn pypi_release_json(
                         "{package_name} has no unyanked version matching \"{specifier}\"; yanked {yanked} matches"
                     ));
                     error.nearest = vec![yanked.to_owned()];
-                    error.yanked = error.nearest.clone();
+                    error.yanked = error.nearest.clone().into();
                     return Err(error);
                 }
                 return Err(pypi_version_not_found(
@@ -332,13 +435,14 @@ async fn pypi_release_json(
                 ));
             };
             client
-                .json(
+                .json_view(
                     ArtifactType::Pypi,
                     project(&format!("{}/", super::util::encode_component(resolved)))?,
                     true,
                     None,
                     None,
                     JSON,
+                    DOCUMENT_VIEW,
                 )
                 .await?
         }
@@ -358,7 +462,7 @@ fn pypi_version_not_found(project: &Value, name: &str, requested: &str) -> Artif
         .collect::<Vec<_>>();
     super::versions::discouraged_last(
         ArtifactError {
-            yanked: yanked.clone(),
+            yanked: yanked.clone().into(),
             ..super::versions::version_not_found(ArtifactType::Pypi, name, requested, &all)
         },
         |version| yanked.iter().any(|known| known == version),

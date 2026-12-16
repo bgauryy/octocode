@@ -13,7 +13,7 @@ pub(in crate::lsp_search) async fn sync_document(
     target: &Target,
     document: Option<&source::Source>,
     sources: &mut SourceCache<'_>,
-    client: &octocode_engine::lsp::client::NativeLspClient,
+    client: &octocode_lsp::client::NativeLspClient,
     cancel: &dyn CancellationCheck,
 ) -> Result<Option<Readiness>, Exit> {
     if let Some(document) = document {

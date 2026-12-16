@@ -106,10 +106,12 @@ pub(in crate::local_search) fn redact_scan(
 /// shows. It keeps what redaction changed and the row's exact price. A line
 /// that may be key material stays unpriced: its file needs the whole-file
 /// key-block scan of [`redact_file`].
-pub(in crate::local_search) fn scan_inspector() -> octocode_engine::types::DeferredInspector {
-    octocode_engine::types::DeferredInspector(std::sync::Arc::new(move |path, hit| {
-        if octocode_runtime_base::security::snippet_may_hold_key_material(&hit.value) {
-            hit.value = String::new();
+pub(in crate::local_search) fn scan_inspector(
+    minify: bool,
+) -> octocode_engine::types::DeferredInspector {
+    octocode_engine::types::DeferredInspector(std::sync::Arc::new(move |path, line_text, hit| {
+        if octocode_runtime_base::security::snippet_may_hold_key_material(line_text) {
+            hit.value.clear();
             hit.deferred = Some(0);
             return;
         }
@@ -117,11 +119,26 @@ pub(in crate::local_search) fn scan_inspector() -> octocode_engine::types::Defer
         // is judged with its whole source, never here: alone, a value named
         // a secret on another line reads as data, and code as configuration.
         let _ = path;
-        hit.deferred = None;
-        let price = crate::local_search::layout::row_chars(hit, false);
+        let shown = shown_line(minify, hit, line_text);
+        let price = crate::local_search::layout::row_chars_with_value(hit, shown, false);
         hit.deferred = Some(saturating_u32(price));
-        hit.value = String::new();
+        hit.value.clear();
     }))
+}
+
+/// The text a deferred content row shows of `line`: under `minify`, a whole
+/// line without its indentation ([`crate::local_search::layout::minified`]);
+/// a window of a long line as it is.
+fn shown_line<'l>(
+    minify: bool,
+    hit: &octocode_engine::types::TextSearchMatch,
+    line: &'l str,
+) -> &'l str {
+    if minify && hit.window_start.is_none() {
+        crate::local_search::layout::minified(line)
+    } else {
+        line
+    }
 }
 
 /// Whether the scan already redacted and priced every value of `file`.
@@ -259,7 +276,13 @@ fn redact_file(
             };
             if matched.deferred.is_some() {
                 matched.deferred = None;
-                let price = crate::local_search::layout::row_chars(matched, false);
+                let shown = shown_line(
+                    crate::local_search::local_search_query::minify(query),
+                    matched,
+                    &matched.value,
+                );
+                let price =
+                    crate::local_search::layout::row_chars_with_value(matched, shown, false);
                 matched.deferred = Some(saturating_u32(price));
                 if !changed {
                     matched.value = String::new();
@@ -314,7 +337,7 @@ pub(super) fn redact_key_block_lines<'a>(
     let fits = |value_line: &str, n: u32| {
         let core = strip_clip_markers(value_line).trim();
         source(n).is_some_and(|source| {
-            octocode_engine::security::placeholder_regex()
+            octocode_security::placeholder_regex()
                 .split(core)
                 .map(str::trim)
                 .all(|segment| segment.is_empty() || source.contains(segment))

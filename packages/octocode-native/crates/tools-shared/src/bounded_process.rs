@@ -51,7 +51,21 @@ pub struct BoundedOutput {
 }
 
 const STDERR_BYTES: usize = 64 * 1024;
+/// The longest wait between checks that the command ended. The wait starts at
+/// `POLL / POLL_FIRST_DIVISOR`, so a command that ends at once is not held for a full
+/// interval, and doubles up to this while a long command runs.
 const POLL: Duration = Duration::from_millis(20);
+const POLL_FIRST_DIVISOR: u32 = 20;
+
+/// The first wait between checks.
+fn first_pause() -> Duration {
+    POLL / POLL_FIRST_DIVISOR
+}
+
+/// The wait after `pause`: doubled, never past [`POLL`].
+fn next_pause(pause: Duration) -> Duration {
+    (pause * 2).min(POLL)
+}
 
 /// Runs `command` to completion. `label` names it in errors.
 pub fn run_bounded(
@@ -65,7 +79,7 @@ pub fn run_bounded(
 }
 
 /// [`run_bounded`] feeding `input` to the command's stdin, then closing it.
-pub(crate) fn run_bounded_input(
+pub fn run_bounded_input(
     command: Command,
     label: &str,
     timeout: Duration,
@@ -175,6 +189,7 @@ where
         });
         let stdout_reader = scope.spawn(|| reader(stdout));
         let stderr_reader = scope.spawn(|| read_stderr(stderr));
+        let mut pause = first_pause();
         let outcome = loop {
             #[cfg(unix)]
             let completed = octocode_engine::process::exited_without_reaping(child.id());
@@ -198,7 +213,8 @@ where
                     timeout.as_secs_f64()
                 )));
             }
-            thread::sleep(POLL);
+            thread::sleep(pause);
+            pause = next_pause(pause);
         };
         // Sweep while the leader is still unreaped: its pid cannot be reused.
         octocode_engine::process::kill_tree(child.id());
@@ -228,7 +244,7 @@ where
 /// The record cap deliberately reuses the caller's collected-output cap: a
 /// malformed individual record remains bounded, while a legitimate index with
 /// many records is not rejected for its aggregate size.
-pub(crate) fn run_bounded_records(
+pub fn run_bounded_records(
     command: Command,
     label: &str,
     timeout: Duration,
@@ -255,7 +271,7 @@ pub(crate) fn run_bounded_records(
 /// Runs `command` with `input` on stdin, delivering its stdout to `chunk` as
 /// it arrives and keeping none of it: output of any size passes through in
 /// bounded pieces. The sink's error fails the run.
-pub(crate) fn run_bounded_chunks(
+pub fn run_bounded_chunks(
     command: Command,
     label: &str,
     timeout: Duration,

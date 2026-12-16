@@ -548,3 +548,25 @@ fn a_stopped_waiter_computes_without_waiting_for_the_leader() {
         assert_eq!(leader.join().expect("joined"), 1);
     });
 }
+
+/// `storage.cache = false`: a store a fresh request may reuse serves and
+/// keeps nothing in a cache-bypass scope, while one only a continuation reads
+/// still serves the next page.
+#[test]
+fn only_continuation_stores_serve_under_cache_bypass() {
+    use octocode_io::memo::with_cache_bypass;
+    let reused: PageMemo<u32> = PageMemo::reusable();
+    let continued: PageMemo<u32> = PageMemo::new();
+    for store in [&reused, &continued] {
+        with_cache_bypass(true, || store.put("snapshot".into(), "policy".into(), 8, 1));
+    }
+    with_cache_bypass(true, || {
+        assert_eq!(reused.get("snapshot", "policy", |value| *value), None);
+        assert_eq!(continued.get("snapshot", "policy", |value| *value), Some(1));
+    });
+    assert_eq!(
+        reused.get("snapshot", "policy", |value| *value),
+        None,
+        "the bypassed call kept nothing for a later one"
+    );
+}

@@ -42,8 +42,13 @@ fn answer<'a>(recording: &'a Value, url_end: &str) -> &'a Value {
 async fn a_repository_row_states_what_github_answered() {
     let (recording, data) = answered("github/repo-get").await;
     let github = answer(&recording, "/repos/octocat/Hello-World");
-    let row = &data["repositories"][0];
-    assert_eq!(data["owner"], github["owner"]["login"], "{data}");
+    // One line; read back, the repository GitHub answered. Its owner is
+    // the request's (a first page restates no value its request names).
+    let rows = octocode_tool_github::test_support::repository_rows(&data);
+    let row = &rows[0];
+    if let Some(owner) = data.get("owner") {
+        assert_eq!(owner, &github["owner"]["login"], "{data}");
+    }
     assert_eq!(row["repo"], github["name"], "{data}");
     assert_eq!(row["defaultBranch"], github["default_branch"], "{data}");
 }

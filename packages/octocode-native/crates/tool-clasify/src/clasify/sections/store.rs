@@ -1,10 +1,10 @@
 //! Retained assessment plans: the cache store and the process and
 //! transaction locks that serialize them.
 use super::{Session, unavailable};
+pub use crate::judgment::ClassificationError;
 use octocode_io::flight::KeyedFlight;
 use octocode_runtime_base::cache::{CacheClass, CacheConfig, CacheKey, Store};
 use octocode_runtime_base::execution::ExecutionContext;
-pub use octocode_tools_shared::judgment::ClassificationError;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 

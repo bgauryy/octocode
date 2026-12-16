@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::Path;
 
+mod automatic;
 mod channels;
 mod fill;
 mod row_parts;
@@ -54,6 +55,7 @@ fn the_next_calls(output: &Value) -> Vec<Value> {
 
 /// `(index, line)` of every hit on one page, each read once.
 fn collect_hits(output: &Value, seen: &mut BTreeSet<(u64, String, u64)>) {
+    let output = &crate::support::hit_objects(output);
     for row in output["results"].as_array().into_iter().flatten() {
         let index = row["index"].as_u64().expect("index");
         for file in row["data"]["files"].as_array().into_iter().flatten() {
@@ -93,6 +95,9 @@ async fn walk(
     pages
 }
 
+/// Hits in the long file: more than the largest `responseChars` below holds.
+const LONG: usize = 600;
+
 fn numbered(file: usize, lines: usize) -> String {
     (1..=lines)
         .map(|line| format!("needle file {file} line {line} {}\n", "padding ".repeat(4)))
@@ -105,20 +110,21 @@ fn numbered(file: usize, lines: usize) -> String {
 #[tokio::test]
 async fn a_file_spanning_pages_is_read_once_through_the_replys_next() {
     let workspace = Workspace::new();
-    workspace.write("docs/long.txt", numbered(0, 13));
+    workspace.write("docs/long.txt", numbered(0, LONG));
     workspace.write("docs/short.txt", numbered(1, 3));
     let runtime = workspace.runtime(&[]);
     for response_chars in [1500, 20_000] {
         let pages = walk(
             &runtime,
             "localSearch",
-            json!({"queries": [{"path": "docs", "matchString": ["needle"], "limit": 4}],
+            json!({"queries": [{"rgCommand": "rg -i needle docs"}],
                 "responseChars": response_chars}),
         )
         .await;
         assert!(pages.len() > 1, "the search pages: {pages:?}");
         let mut read = std::collections::BTreeMap::<String, Vec<u64>>::new();
         for page in &pages {
+            let page = crate::support::hit_objects(page);
             for file in page["results"][0]["data"]["files"]
                 .as_array()
                 .into_iter()
@@ -140,46 +146,62 @@ async fn a_file_spanning_pages_is_read_once_through_the_replys_next() {
                 );
             }
         }
-        assert_eq!(read["docs/long.txt"], (1..=13).collect::<Vec<_>>());
+        assert_eq!(read["docs/long.txt"], (1..=LONG as u64).collect::<Vec<_>>());
         assert_eq!(read["docs/short.txt"], (1..=3).collect::<Vec<_>>());
     }
     runtime.close().await;
 }
 
+/// A row whose page outgrows the reply is cut into parts, and the reply's
+/// `next` after its final part reads the row's next page: the walk reads
+/// the file once. (A search page is cut at a whole hit by its walk, so its
+/// rows do not split; a read's line shorter than a byte page is read whole
+/// and split into parts, [`crate::support::display`].)
 #[tokio::test]
 async fn the_final_part_of_a_split_row_carries_the_rows_next_page() {
     let workspace = Workspace::new();
-    for file in 0..6 {
-        workspace.write(&format!("docs/f{file}.txt"), numbered(file, 25));
-    }
+    let short = |n: usize| format!("short line {n:02}\n");
+    let body = (0..20).map(short).collect::<String>()
+        + &crate::support::display::line()
+        + &(20..40).map(short).collect::<String>();
+    workspace.write("docs/mixed.txt", &body);
     let runtime = workspace.runtime(&[]);
     let pages = walk(
         &runtime,
-        "localSearch",
-        json_fixture(
-            r#"{
-                "queries": [
-                    {
-                        "path": "docs",
-                        "matchString": ["needle"],
-                        "view": "content",
-                        "limit": 40
-                    }
-                ],
-                "responseChars": 1500
-            }"#,
-        ),
+        crate::support::display::TOOL,
+        json_fixture(r#"{"queries": [{"path": "docs/mixed.txt"}], "responseChars": 1500}"#),
     )
     .await;
-    let mut seen = BTreeSet::new();
-    pages.iter().for_each(|page| collect_hits(page, &mut seen));
-    assert_eq!(seen.len(), 150, "every hit once");
-    assert!(
-        pages
-            .iter()
-            .any(|page| page["results"][0]["rowPart"]["part"].as_u64() > Some(1)),
-        "a split row"
+    let text = crate::support::display::joined_content(&pages, 0);
+    assert_eq!(
+        crate::support::display::tokens_in(&text),
+        crate::support::display::every_token(),
+        "the long line once"
     );
+    for n in 0..40 {
+        let line = short(n);
+        assert_eq!(
+            text.matches(line.trim_end()).count(),
+            1,
+            "{line} once: {text}"
+        );
+    }
+    let finals = pages
+        .iter()
+        .enumerate()
+        .filter(|(_, page)| {
+            let part = &page["results"][0]["rowPart"];
+            part["part"].as_u64() > Some(1) && part["part"] == part["of"]
+        })
+        .collect::<Vec<_>>();
+    assert!(!finals.is_empty(), "a split row");
+    for (at, page) in finals {
+        assert_eq!(
+            page.get("next").is_some(),
+            at + 1 < pages.len(),
+            "the final part carries the row's next page: {page}"
+        );
+    }
     for page in &pages {
         let block = &page;
         assert!(block.get("page").is_none() && block.get("totalPages").is_none());
@@ -216,7 +238,11 @@ async fn a_whole_read_over_the_automatic_page_says_it_reads_on() {
         .flat_map(|page| page["results"].as_array().into_iter().flatten())
         .filter_map(|row| row["data"]["content"].as_str())
         .flat_map(str::lines)
-        .map(|line| line.split_once('\t').expect("numbered").1)
+        .map(|line| {
+            octocode_runtime_base::response::numbered::numbered_row(line)
+                .expect("numbered")
+                .text
+        })
         .collect::<Vec<_>>();
     assert_eq!(read, body.lines().collect::<Vec<_>>());
     runtime.close().await;
@@ -229,11 +255,11 @@ async fn a_batch_walks_every_row_on_one_handle_under_its_own_index() {
     workspace.write("b/two.txt", numbered(2, 12));
     workspace.write("c/three.txt", numbered(3, 50));
     let runtime = workspace.runtime(&[]);
-    let row = |path: &str| json!({"path":path,"matchString":["needle"],"limit":5});
+    let row = |path: &str| json!({"rgCommand": format!("rg -i needle {path}")});
     let pages = walk(
         &runtime,
         "localSearch",
-        json!({"queries":[row("a"),{"path":"a","bogus":true},row("b"),row("c")]}),
+        json!({"queries":[row("a"),{"rgCommand":"rg -i needle a","bogus":true},row("b"),row("c")],"responseChars":1200}),
     )
     .await;
     assert!(pages.len() > 2, "several hops: {}", pages.len());
@@ -263,20 +289,19 @@ async fn a_batch_that_fits_states_one_call_and_no_page_counters() {
     workspace.write("a/one.txt", numbered(1, 8));
     workspace.write("b/two.txt", numbered(2, 8));
     let runtime = workspace.runtime(&[]);
-    let row = |path: &str| json!({"path":path,"matchString":["needle"],"limit":5});
+    let row = |path: &str| json!({"rgCommand": format!("rg -i needle {path}")});
     let first = runtime
         .run(
             "fits".into(),
             "localSearch".into(),
-            json!({"queries":[row("a"),row("b")]}),
+            json!({"queries":[row("a"),row("b")],"responseChars":900}),
         )
         .await
         .expect("batch")
         .structured_content;
     // One call continues both rows; no row carries a walk or a page
-    // counter of its own, and no saved response is involved.
+    // counter of its own.
     assert!(first["next"]["input"]["cursor"].is_string(), "{first}");
-    assert!(first.get("expiresAt").is_none(), "{first}");
     let mut walks = Vec::new();
     row_walks(&first["results"], &mut walks);
     assert!(walks.is_empty(), "{first}");
@@ -293,15 +318,15 @@ async fn a_batch_that_fits_states_one_call_and_no_page_counters() {
 #[tokio::test]
 async fn a_batch_where_one_row_has_more_keeps_that_rows_own_lead() {
     let workspace = Workspace::new();
-    workspace.write("a/one.txt", numbered(1, 8));
-    workspace.write("b/two.txt", numbered(2, 2));
+    workspace.write("a/one.txt", numbered(1, 2));
+    workspace.write("b/two.txt", numbered(2, 30));
     let runtime = workspace.runtime(&[]);
-    let row = |path: &str| json!({"path":path,"matchString":["needle"],"limit":5});
+    let row = |path: &str| json!({"rgCommand": format!("rg -i needle {path}")});
     let first = runtime
         .run(
             "one-lead".into(),
             "localSearch".into(),
-            json!({"queries":[row("a"),row("b")]}),
+            json!({"queries":[row("a"),row("b")],"responseChars":900}),
         )
         .await
         .expect("batch")
@@ -319,7 +344,7 @@ async fn a_batch_where_one_row_has_more_keeps_that_rows_own_lead() {
         .structured_content;
     let rows = rest["results"].as_array().expect("rows");
     assert_eq!(rows.len(), 1, "only the unfinished row continues: {rest}");
-    assert_eq!(rows[0]["index"], 0, "{rest}");
+    assert_eq!(rows[0]["index"], 1, "{rest}");
     runtime.close().await;
 }
 
@@ -329,8 +354,8 @@ async fn one_handle_is_the_same_handle_on_both_reads_of_one_answer() {
     workspace.write("a/one.txt", numbered(1, 8));
     workspace.write("b/two.txt", numbered(2, 8));
     let runtime = workspace.runtime(&[]);
-    let row = |path: &str| json!({"path":path,"matchString":["needle"],"limit":5});
-    let input = json!({"queries":[row("a"),row("b")]});
+    let row = |path: &str| json!({"rgCommand": format!("rg -i needle {path}")});
+    let input = json!({"queries":[row("a"),row("b")],"responseChars":900});
     let mut handles = Vec::new();
     for call in 0..2 {
         let output = runtime
@@ -352,10 +377,10 @@ async fn an_evicted_page_of_a_batch_hop_keeps_its_rows_indices() {
     let workspace = Workspace::new();
     workspace.write("a/one.txt", numbered(1, 30));
     workspace.write("b/two.txt", numbered(2, 30));
-    let row = |path: &str| json!({"path":path,"matchString":["needle"],"limit":12});
+    let row = |path: &str| json!({"rgCommand": format!("rg -i needle {path}")});
     let pages_dir = workspace.home.join("tmp/response-pages");
     let mut queue = std::collections::VecDeque::from([
-        json!({"queries":[{"path":"a","bogus":true},row("a"),row("b")],"responseChars":900}),
+        json!({"queries":[{"rgCommand":"rg -i needle a","bogus":true},row("a"),row("b")],"responseChars":900}),
     ]);
     let mut seen = BTreeSet::new();
     let mut calls = 0;

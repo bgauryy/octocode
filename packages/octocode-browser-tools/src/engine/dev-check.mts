@@ -7,6 +7,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fail, optionValue, parse } from './cli-options.mjs';
 import { errorMessage } from './error-message.mjs';
+import { discoverListenerSession } from './browser-session.mjs';
+import { checkRunning } from './session-registry.mjs';
+import { devtoolsReachRefusal } from './attach-consent.mjs';
 
 const scripts = dirname(fileURLToPath(import.meta.url));
 const USAGE =
@@ -57,7 +60,18 @@ function options(argv: string[]) {
 }
 
 /** Launches or reuses the browser on `port`; null after printing why it is unusable. */
+/** Why a check without a tab selector stops on this port, and the route that works there. */
+const notIsolated = (port: string) =>
+  `[DEV_CHECK] A check without a tab selector runs only in an isolated Chrome this package launches; port ${port} serves another browser. Use another port, or check a tab of that browser: once the user agreed to open with port: ${port}, attach: true and acknowledge: true, pass connection.newTab (or target, targetUrl or group).\n`;
+
 async function isolatedBrowser(port: string, visible: boolean) {
+  // Consent to attach covers that browser's tabs, never an isolated launch on its port: name the
+  // route that works instead of open's attach retry, which this check cannot take.
+  const running = await checkRunning(port);
+  if (running && !(await discoverListenerSession(running, port)).session) {
+    process.stderr.write(notIsolated(port));
+    return null;
+  }
   const opened = await child(
     'open-browser.mjs',
     ['--port', port, ...(visible ? [] : ['--headless'])],
@@ -70,9 +84,7 @@ async function isolatedBrowser(port: string, visible: boolean) {
     return null;
   }
   if (browser.isolated !== true) {
-    process.stderr.write(
-      `[DEV_CHECK] Port ${port} serves a browser without an isolated session; use another port.\n`
-    );
+    process.stderr.write(notIsolated(port));
     return null;
   }
   return browser;
@@ -84,6 +96,12 @@ async function main(argv: string[]) {
     return 0;
   }
   const { opts, url, port, waitUntil, timeoutMs, idleMs } = options(argv);
+  // A page loaded from another browser's DevTools endpoint can drive that browser.
+  const reach = await devtoolsReachRefusal(url, port);
+  if (reach) {
+    process.stderr.write(`[DEV_CHECK] ${reach}\n`);
+    return 1;
+  }
   const browser = await isolatedBrowser(port, Boolean(opts['--visible']));
   if (!browser) return 1;
   const ceiling = timeoutMs ?? 30000;

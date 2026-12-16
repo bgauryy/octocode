@@ -43,8 +43,8 @@ const BY_GRAMMAR: &[(&str, Linker)] = &[
 pub fn read_grammar(
     file: &str,
     parser: &str,
-) -> Option<&'static octocode_engine::signatures::languages::LanguageEntry> {
-    use octocode_engine::signatures::languages;
+) -> Option<&'static octocode_syntax::signatures::languages::LanguageEntry> {
+    use octocode_syntax::signatures::languages;
     let extension = octocode_engine::text::extension_of(file, true, "");
     languages::find_entry(&extension).or_else(|| {
         let parser = parser.trim();

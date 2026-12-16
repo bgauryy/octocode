@@ -1,30 +1,28 @@
 # Capture and cite browser evidence
 
-Load when a browser answer needs evidence from saved captures: locate, classify, read and cite.
+Load when answering from saved browser captures: locate, narrow, read, and cite without dumping files into chat.
 
 ## Where evidence lives
 
-Captures save their full output under `<workspace>/.octocode/octocode-browser-tools/tmp/<run>/` (durable sessions: `.octocode/browser/<id>/`). The reply names artifact `files`, the JSON `evidence` manifest (not a folder), and the `next.*` calls that page more. Paths are workspace-relative. Query the manifest's `/artifacts` array to locate files beyond the preview; each row carries `label` and `path`. Typical files: `page-snapshot.json`, `page-nodes.txt`, `browser-result.json` (plan steps), `dom-step-N.json`, `live-network.har`, `network-bodies.json`, `console` and `stdout.txt` logs, screenshot manifests and tiles.
+Captures write under the session's own tmp folder (`open` returns `sessionTmpDir`: `<workspace>/.octocode/octocode-browser-tools/tmp/sessions/<sessionKey>/<run>/`; durable sessions: `.octocode/octocode-browser-tools/sessions/<id>/`). Replies return workspace-relative `files`, the JSON `evidence` manifest (not a directory), and `{tool, query}` continuations in `next.*`. Query `/artifacts` on `evidence` to inspect files beyond the inline preview (`{label, path}`). A `script` reply carries its module's `run(cdp)` JSON value as `result`, or `resultBytes` plus a `next.read` call when large. Network captures state the watched window and unanswered requests in `[METRIC] live-monitor … monitoredMs=<n> limitMs=<n> pending=<n>`; an answered 4xx/5xx is `failed`, never `pending`, and a worker script answered to a target the capture does not observe is counted apart as `answeredElsewhere=<n>`. A shared worker the page starts is attached: its requests are HAR entries on its own `_sessionId` and hold `networkIdle` open. Each shared worker whose requests are not all captured (started by another page, attach refused, requests it completed before attachment, or not checked by the bound) is named by `[FINDING] SHARED_WORKER_NOT_CAPTURED url=… reason=… [missed=…]` and `sharedWorkersNotCaptured` (in `network-summary.json`, the `dev-check` reply and the `network-events`, `network-measure-check` and `network-body-har-fetch-check` coverage); a worker running before the capture that no request in it relates to the page is listed once in `targetEvents.sharedWorkers` as such, not as a miss. `settled` is true only when every related source was observed throughout: a related target whose Network setup went unanswered, or a shared worker attached after it started running (a request it began then and never finished is invisible), is named by `[FINDING] UNOBSERVED_SOURCE` and `unobserved`, and `settled` is false. With `waitUntil`, the window's ceiling (`DEV_TIMEOUT_MS`) also bounds every wait for an answer after it, the `dev-check` screenshot included (`screenshotSkipped` says why it is missing). A CDP connection that closes mid-capture is named once by `[FINDING] CAPTURE_CONNECTION_CLOSED phase=…` and `connectionClosed`; what was captured before is kept and `settled` is false.
 
-## Locate without reading
+## Locate without reading whole files
 
 | Question | Command |
-|---|---|
-| Which file mentions X | Octocode `localSearch` on artifact paths or their run folder: `matchString:["X"]`, `view:"files"`, `includeHidden:true`, `includeIgnored:true`, `defaultExcludes:false`; the folder is hidden and git-ignored. Shell: `rg -F -l 'X' <returned-run-folder>` |
-| A file name or extension, no path | Octocode `structureSearch` with `operation:"files"`, `include` globs, `includeHidden:true`, `includeIgnored:true`, `defaultExcludes:false` |
-| Failed requests in a HAR | `query` `/log/entries` with `where:[{path:"/response/status",op:"gte",value:400}]`, `helper` `{name: "har-pager", args: ["<file>","--filter","failures"]}` (full preset or `/cli`), or `jq` |
-| One field or window of a saved capture | `query` rows (`pointer`, `where`; an object or scalar is one row by default; e.g. extraction root rows by `/text`) or window (`pointer` with `offset`/`length` in the reply's stated units) |
-| Text around a hit | `localFetch` with the hit's line range, or `rg -n -C3 'X' file` |
-| Control refs on the page | the inline `snapshot` text; else `helper` `snapshot-query` / `localSearch` over `page-nodes.txt` |
+| --- | --- |
+| Which file mentions `X` | `octocode-mcp localSearch` on `files` or the run folder with `rgCommand` `rg -l -F --hidden --no-ignore X <run-folder>` (shell fallback: `rg -F -l 'X' <run-folder>`). |
+| Find capture files by glob | `octocode-mcp structureSearch` with `operation:"files"`, `include` globs, `includeHidden:true`, `includeIgnored:true`, `defaultExcludes:false`. |
+| Failed HTTP requests in HAR | `query` `/log/entries` with `where:[{path:"/response/status",op:"gte",value:400}]`, or `helper` `{name:"har-pager", args:["<file>","--filter","failures"]}`. |
+| Filter JSON/JSONL or read a slice | `query` rows (`pointer`, `where`, `select`, `cursor`, `limit`) or window (`pointer`, `offset`, `length` in the reply's `unit`). |
+| Context lines around a match | `octocode-mcp localFetch` with the hit's line range (shell fallback: `rg -n -C3 'X' <file>`). |
+| Control refs beyond inline preview | `helper` `{name:"snapshot-query", args:["--file","<page-snapshot.json>","--page","2"]}` or `localSearch` on `page-nodes.txt`. |
 
-Search narrow first (one run folder, then the tmp tree). The manifest is an inventory, not the captured page content. A search that found nothing proves only the folders and spellings it covered. If connected local tools are absent, the same inputs work with `npx -y octocode-mcp localSearch '<json>'` and `localFetch '<json>'`; inspect `schema localSearch --view query` for unfamiliar fields. The `evidence-files` guide provides complete capture and search examples.
+Search narrowest first (single artifact or run folder, then `sessionTmpDir`, before `tmp/`). A no-match covers only the searched paths and literal spelling.
 
-## Classify before reading (when `clasify` is enabled)
+## Semantic scouting (`clasify`)
 
-When many files, long logs, scripts, HAR bodies or screenshots could hold the answer, call Octocode `clasify` instead of reading them: pass the saved paths (or a `localSearch` result set) with independent questions about stated or visible facts ("does this response set a session cookie?", "which console lines are errors from our code?"). It returns which items matter; read only those (`next.read`) and cite after reading. If `clasify` is not enabled (no classification key configured), use `localSearch` with a precise `matchString` and read ranges.
+When many saved passages, scripts, HAR bodies, or screenshots remain after exact filtering and `clasify` is configured, pass the saved paths or a `localSearch` source to `octocode-mcp clasify` with independent factual predicates, then read deciding spans through `next.read` before citing. Confirm live DOM state and user authorization before acting on classified candidates.
 
-Classification gives candidates, never proof. Verify accessibility, causes, exact relations and counts structurally (refs, statuses, byte counts). Before acting on something found in a classified image or saved ref, confirm live actionability and permission.
+## Cite
 
-## Read, verify and cite
-
-Read the deciding span, follow continuations unchanged and resolve any unread scope that could change the answer. Cite each claim beside its source URL or capture path (and line, request id or node ref); name unread scope or limits. [Output and saved reports](../output.md) covers findings, steps and gaps.
+Follow required `next.*` continuations unchanged and state any unread scope. Cite each claim with its final URL or capture path (plus line range, request ID, or element `ref`). See [output.md](../output.md).

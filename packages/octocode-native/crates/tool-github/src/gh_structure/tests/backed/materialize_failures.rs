@@ -2,9 +2,9 @@
 //! shape every partial answer has, and a filesystem failure is no
 //! configuration problem.
 use super::*;
+use crate::gh_shared::test_support::{default_context, one_shot_provider};
 use octocode_test_support::json_fixture;
 use octocode_test_support::mock_http::mount_json;
-use octocode_tools_shared::gh_shared::test_support::{default_context, one_shot_provider};
 use serde_json::{Value, json};
 use wiremock::MockServer;
 
@@ -83,7 +83,56 @@ async fn a_materialize_whose_reads_all_failed_is_partial_with_a_retry() {
     );
     let retry = &data["next"]["continueMaterialize"];
     assert_eq!(retry["tool"], "ghStructure", "{data}");
-    assert_eq!(retry["input"]["queries"][0]["materialize"], true, "{data}");
+    let row = &retry["input"]["queries"][0];
+    assert_eq!(row["materialize"], true, "{data}");
+    assert_eq!(row["materializeOffset"], 0, "{data}");
+    let query = serde_json::from_value(row.clone()).expect("retry query");
+    let retried = crate::gh_structure::execute(
+        &one_shot_provider(&server),
+        &query,
+        &default_context(),
+        &home.0,
+        None,
+    )
+    .await
+    .expect("retry")
+    .data;
+    assert_eq!(retried["isPartial"], true, "{retried}");
+    assert!(retried.pointer("/next/nextPage").is_none(), "{retried}");
+    assert_eq!(retried["location"]["skipped"], data["location"]["skipped"]);
+    assert!(
+        retried.pointer("/next/continueMaterialize").is_none(),
+        "{retried}"
+    );
+}
+
+#[tokio::test]
+async fn permanent_read_failures_keep_the_skipped_paths_without_a_replay() {
+    let server = MockServer::start().await;
+    mount_listing_of_files(&server).await;
+    for file in FILES {
+        mount_json(
+            &server,
+            format!("/api/v3/repos/a/b/contents/{}", file.replace('/', "%2F")),
+            404,
+            json!({"message": "Not Found"}),
+        )
+        .await;
+    }
+    let home = octocode_runtime_base::test_support::Fixture::new();
+    let data = materialize(&server, &home.0)
+        .await
+        .expect("materialize")
+        .data;
+    assert_eq!(data["isPartial"], true, "{data}");
+    let skipped = data["location"]["skipped"].as_array().expect("skipped");
+    for file in FILES {
+        assert!(skipped.contains(&json!(file)), "{data}");
+    }
+    assert!(
+        data.pointer("/next/continueMaterialize").is_none(),
+        "{data}"
+    );
 }
 
 /// A home the process may not write is a file-access failure of the

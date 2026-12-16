@@ -20,7 +20,7 @@ function run(lines, args = []) {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-test('a pass counts only the distinct options it introduced, and saturation is a last pass that adds none', () => {
+test('a pass counts novelty without deciding whether relevant perspectives are exhausted', () => {
   const first = [row('A1', 'incentives', 'Usage-based pricing'), row('A2', 'incentives', 'Seat licences'), row('A3', 'incentives', 'Free tier')];
   const second = [row('B1', 'inversion', 'Per-seat licence', { sameAs: 'A2' }), row('B2', 'inversion', 'No pricing change', { origin: 'user' })];
   const growing = poolOptions([...first, ...second]);
@@ -28,7 +28,8 @@ test('a pass counts only the distinct options it introduced, and saturation is a
   assert.equal(growing.distinct, growing.options - 1, 'one sameAs merges two rows into one option');
   assert.deepEqual(growing.passes.map((p) => [p.pass, p.new, p.repeats]), [['incentives', first.length, 0], ['inversion', 1, 1]]);
   for (const p of growing.passes) assert.equal(p.new + p.repeats, p.options);
-  assert.equal(growing.saturated, false);
+  assert.equal(growing.lastPassAddedNoOptions, false);
+  assert.equal('saturated' in growing, false, 'option counts cannot establish a stopping condition');
   const merged = growing.clusters.find((c) => c.id === 'A2');
   assert.deepEqual(merged.members, ['A2', 'B1']);
   assert.deepEqual(merged.passes, ['incentives', 'inversion']);
@@ -36,8 +37,10 @@ test('a pass counts only the distinct options it introduced, and saturation is a
   assert.deepEqual(Object.keys(growing.origins), ORIGINS);
 
   const done = poolOptions([...first, ...second, row('C1', 'base rates', 'Free tier again', { sameAs: 'A3' })]);
-  assert.equal(done.saturated, true, 'the last pass only repeated an earlier option');
-  assert.equal(poolOptions(first).saturated, false, 'one pass cannot show saturation');
+  assert.equal(done.lastPassAddedNoOptions, true, 'the last pass only repeated an earlier option');
+  const anotherLens = poolOptions([...first, ...second, row('C1', 'base rates', 'Free tier again', { sameAs: 'A3' }), row('D1', 'external constraints', 'Usage cap')]);
+  assert.equal(anotherLens.lastPassAddedNoOptions, false, 'a further relevant perspective can add an option after a duplicate-only pass');
+  assert.equal(poolOptions(first).lastPassAddedNoOptions, false);
 });
 
 test('a sameAs chain or a forward link still roots the cluster at its earliest row', () => {

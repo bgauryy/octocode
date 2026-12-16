@@ -1,14 +1,14 @@
 # Toolchain
 
-Load when choosing lint, format, typecheck, test, build, hooks or CI; the JavaScript lint lanes, the `typecheck` script, test tools and build tools are in [lint, typecheck, test and build](toolchain-lint-test.md). Versions as of 2026-11-25: run `check-versions.mjs` on the final set (`--help` lists the 11 registries and their range syntax). `apply-template.mjs --list` shows each template; `ci-js` writes one CI step per gate script the project has, for any JavaScript framework. Typical sets: a framework app `base ci-js dependabot`, plus `format-prettier` when the scaffold set up no formatter; a Node.js TypeScript service or library `base node-ts ci-js <lint-lane> dependabot`; another stack `base <stack> dependabot`.
+Load only to choose missing lint, format, typecheck, test, build, hooks or CI tooling. Preserve working starter conventions. [Tool selection](toolchain-lint-test.md) covers lint lanes and tests; [package managers](package-managers.md) covers dependency resolution. `apply-template.mjs --list` lists capabilities: choose gaps, not a mandatory template set. `ci-js` renders the project's explicit gate scripts.
 
 ## Gates per ecosystem
 
-`verify-project.mjs` derives these gates; CI runs the same commands. A gate the project lacks is `missing` with a `hint`: add it rather than skip it.
+Use the relevant ecosystem row; it is a candidate gate map. [Build quality](build-quality.md) owns applicability, coverage and runtime proof. Add missing required gates; explicitly record non-applicable ones and select the planned set with `--only`. Direct-source programs need no invented compile step. Local checks and CI use the same commands.
 
 | Stack (marker) | format | lint | typecheck | test | build | Template |
 |---|---|---|---|---|---|---|
-| JavaScript (`package.json`) | `format:check` script | `lint` script | `typecheck` script | `test` script | `build` script | `ci-js`; plain Node.js TypeScript adds `node-ts`; a lint lane when the scaffold has none |
+| JavaScript (`package.json`) | `format:check` script | `lint` script | `typecheck` when typed | `test` script | `build` when compiling/bundling | `ci-js`; `node-ts` only for TypeScript; a lint lane only when missing |
 | Deno (`deno.json`) | `deno fmt --check` | `deno lint` | `deno check` | `deno test -A` | `deno task build` | `deno` |
 | Rust (`Cargo.toml`) | `cargo fmt --check` | `cargo clippy -- -D warnings` | compile | `cargo nextest run` | `cargo build` | `rust` |
 | Python (`pyproject.toml`) | `ruff format --check` | `ruff check` | mypy, pyright or ty | pytest | `uv build` | `python` |

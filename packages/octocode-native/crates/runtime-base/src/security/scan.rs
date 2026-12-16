@@ -96,46 +96,10 @@ pub(super) fn withheld_lines(source: &str) -> String {
             };
             format!(
                 "{}{carriage}",
-                octocode_engine::security::SANITIZER_FAILURE_PLACEHOLDER
+                octocode_security::SANITIZER_FAILURE_PLACEHOLDER
             )
         })
         .collect()
-}
-
-/// [`ContentScan::sanitize`] of provider text: the redacted text, or the
-/// scanner's refusal message as a `Validation` provider error.
-pub fn sanitize_provider_text(
-    security: &(impl ContentScan + ?Sized),
-    text: &str,
-    path: &Path,
-) -> Result<String, octocode_github::ProviderError> {
-    security
-        .sanitize(text, path)
-        .map(|(text, _)| text)
-        .map_err(|(_, message)| {
-            octocode_github::ProviderError::new(
-                octocode_github::ProviderErrorKind::Validation,
-                message,
-            )
-        })
-}
-
-/// Every string leaf of provider `value` sanitized as [`sanitize_provider_text`]
-/// at `path`, through the one response walker ([`super::sanitize_json`]): a
-/// value redacted where its context shows is redacted wherever else the
-/// payload repeats it bare, so a secret named in a body that a row never
-/// shows still redacts its bare copy in a title. Returns how many values it
-/// replaced by placeholders.
-pub fn sanitize_provider_json(
-    security: &impl ContentScan,
-    value: &mut serde_json::Value,
-    path: &Path,
-) -> Result<usize, octocode_github::ProviderError> {
-    let before = super::placeholders_in(value);
-    super::sanitize_json(value, &mut |text, _| {
-        sanitize_provider_text(security, text, path)
-    })?;
-    Ok(super::placeholders_in(value).saturating_sub(before))
 }
 
 /// A test scan double that returns every text unchanged.

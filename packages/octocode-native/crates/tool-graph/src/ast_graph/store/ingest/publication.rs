@@ -1,5 +1,6 @@
 use super::super::super::graph::checkpoint;
 use super::*;
+use crate::ast_graph::durable;
 
 pub(super) struct Staged {
     path: PathBuf,
@@ -64,12 +65,10 @@ pub(super) fn cleanup(
             continue;
         }
         std::fs::remove_dir_all(path).map_err(failed)?;
-        sync_dir(home).map_err(failed)?;
+        durable::sync_dir(home).map_err(failed)?;
     }
     Ok(())
 }
-
-use octocode_io::atomic::sync_dir;
 
 impl Staged {
     pub(super) fn new(home: &Path) -> std::io::Result<Self> {
@@ -77,8 +76,8 @@ impl Staged {
         let path = octocode_io::atomic::unique_sibling(&home.join("tmp"), "graph")?;
         octocode_io::atomic::create_private_dir_all(&path)?;
         let staged = Self { path };
-        write_atomic(&staged.path.join(STAGE_MARKER), STAGE_IDENTITY, true)?;
-        sync_dir(home)?;
+        durable::write(&staged.path.join(STAGE_MARKER), STAGE_IDENTITY)?;
+        durable::sync_dir(home)?;
         Ok(staged)
     }
 
@@ -92,10 +91,18 @@ impl Staged {
         id: &str,
         manifest: &Value,
     ) -> std::io::Result<PathBuf> {
-        std::fs::File::open(self.graph())?.sync_all()?;
+        // The staged graph was synced as it was written
+        // (`write_for_publish`); a stage without one publishes nothing.
+        if !std::fs::symlink_metadata(self.graph())?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "staged graph is not a file",
+            ));
+        }
         let bytes = serde_json::to_vec_pretty(manifest).map_err(std::io::Error::other)?;
-        write_atomic(&self.path.join(MANIFEST_FILE), &bytes, true)?;
-        sync_dir(&self.path)?;
+        // Syncs the manifest and then the stage directory, which holds the
+        // graph's entry too.
+        durable::write(&self.path.join(MANIFEST_FILE), &bytes)?;
         let target = home.join(id);
         std::fs::rename(&self.path, &target)?;
         let committed = |error: std::io::Error| {
@@ -107,11 +114,11 @@ impl Staged {
                 ),
             )
         };
-        sync_dir(home).map_err(committed)?;
+        durable::sync_dir(home).map_err(committed)?;
         std::fs::remove_file(target.join(STAGE_MARKER)).map_err(committed)?;
-        sync_dir(&target).map_err(committed)?;
-        write_atomic(&home.join(LATEST_FILE), id.as_bytes(), true).map_err(committed)?;
-        sync_dir(home).map_err(committed)?;
+        durable::sync_dir(&target).map_err(committed)?;
+        // Syncs `latest` and then the home, the last commit point.
+        durable::write(&home.join(LATEST_FILE), id.as_bytes()).map_err(committed)?;
         Ok(target)
     }
 }
@@ -143,7 +150,7 @@ pub(super) fn finish_checkpoint(
     built: &super::super::super::types::BuiltGraph,
     receipt: &Value,
 ) -> Result<(), GraphOutput> {
-    if options.memory_only {
+    if options.memory_only || octocode_io::memo::is_cache_bypassed() {
         return Ok(());
     }
     let generation = built
@@ -185,7 +192,7 @@ pub(in crate::ast_graph::store) fn publish(
     manifest: &Value,
 ) -> std::io::Result<PathBuf> {
     let staged = Staged::new(home)?;
-    write_atomic(&staged.graph(), bytes, true)?;
+    durable::write(&staged.graph(), bytes)?;
     staged.publish(home, id, manifest)
 }
 

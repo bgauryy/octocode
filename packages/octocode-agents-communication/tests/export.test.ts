@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { JsonRecord } from './json-record.ts';
 import { once } from 'node:events';
-import { binary, tempWorkspace, only } from './helpers.ts';
+import { binary, tempWorkspace, only, root } from './helpers.ts';
 
 const digest = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
 function fixture(t: TestContext) {
@@ -40,7 +40,7 @@ test('export includes committed WAL and all workspaces, preserves source, verifi
   const sourceHash = digest(f.database), walHash = digest(`${f.database}-wal`);
   const destination = join(f.workspace, 'archive.sqlite'), result = f.export(destination);
   assert.equal(result.path, destination); assert.equal(result.source, f.database);
-  assert.equal(result.scope, 'all-workspaces'); assert.ok(result.schemaVersion > 7);
+  assert.equal(result.scope, 'all-workspaces'); assert.equal(result.schemaVersion, 1);
   assert.equal(result.includesWorkspaceDocuments, false); assert.match(result.documents, /Preserve referenced workspace/);
   assert.equal(result.sha256, digest(destination)); assert.equal(result.bytes, statSync(destination).size);
   assert.equal(result.integrity, 'ok'); assert.equal(typeof result.directorySynced, 'boolean');
@@ -72,6 +72,41 @@ test('export never overwrites existing destinations, the source, or symlinks', t
  assert.throws(() => f.export('relative.sqlite'), /absolute/);
  assert.throws(() => f.export(join(f.workspace, 'missing', 'archive.sqlite')));
  assert.equal(readdirSync(f.workspace).some(name => name.startsWith('.communication-export-')), false);
+});
+
+test('failed export reservation closes its source connection and preserves a colliding temporary file', t => {
+ const f = fixture(t);
+ const program = `
+  import assert from 'node:assert/strict';
+  import fs from 'node:fs';
+  import { basename } from 'node:path';
+  import { syncBuiltinESMExports } from 'node:module';
+  import { pathToFileURL } from 'node:url';
+  const [bundle, source, destination, collision] = process.argv.slice(1);
+  const { database, databaseExport } = await import(pathToFileURL(bundle));
+  database.schema();
+  let closed = 0, reserved;
+  const close = database.Database.prototype.close;
+  database.Database.prototype.close = function () { closed++; return close.call(this); };
+  const open = fs.openSync;
+  fs.openSync = function (path, flags, ...rest) {
+   if (flags === 'wx' && basename(path).startsWith('.communication-export-')) {
+    reserved = path;
+    if (collision === 'yes') fs.writeFileSync(path, 'keep the competing file');
+    throw Object.assign(new Error('reservation failed'), { code: collision === 'yes' ? 'EEXIST' : 'ENOSPC' });
+   }
+   return open.call(this, path, flags, ...rest);
+  };
+  syncBuiltinESMExports();
+  await assert.rejects(databaseExport.exportDatabase(source, destination), /reservation failed/);
+  assert.equal(closed, 1, 'the source connection must close after temporary-file creation fails');
+  assert.equal(fs.existsSync(destination), false);
+  if (collision === 'yes') assert.equal(fs.readFileSync(reserved, 'utf8'), 'keep the competing file');
+  else assert.equal(fs.existsSync(reserved), false);
+ `;
+ for (const collision of ['no', 'yes']) execFileSync(process.execPath,
+  ['--input-type=module', '-e', program, join(root, 'dist/runtime.js'), f.database, join(f.workspace, 'snapshot.sqlite'), collision],
+  { encoding: 'utf8', stdio: 'pipe', timeout: 10000 });
 });
 
 test('corrupted foreign keys fail export without publishing a completed artifact', t => {

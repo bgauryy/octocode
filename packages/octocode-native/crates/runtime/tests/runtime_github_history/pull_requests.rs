@@ -60,7 +60,7 @@ async fn squash_merge_commit_reads_its_pull_request_directly() {
     let linked = call(
         &runtime,
         "ghGetHistoryItem",
-        json!({"operation":"pullRequest","owner":"a","repo":"b","number":data["pullRequest"]}),
+        json!({"operation":"pullRequest","owner":"a","repo":"b","number":data["pullRequest"],"sections":["stats"]}),
     )
     .await
     .expect("message-named PR executes");
@@ -107,7 +107,8 @@ async fn gh_get_history_item_pull_request_without_content_passes_output_contract
                 "operation": "pullRequest",
                 "owner": "a",
                 "repo": "b",
-                "number": 7
+                "number": 7,
+                "sections": ["stats"]
             }"#,
         ),
     )
@@ -141,10 +142,10 @@ async fn gh_get_history_item_pull_request_without_content_passes_output_contract
     runtime.close().await;
 }
 
-/// A pull-request read of a number that is an issue offers the issue
-/// read instead of a generic not-found.
+/// A pull-request read of a number that is an issue reads the issue, and
+/// says so: no second call, and no not-found for a number that exists.
 #[tokio::test]
-async fn gh_pull_request_read_of_an_issue_number_offers_read_issue() {
+async fn gh_pull_request_read_of_an_issue_number_reads_the_issue() {
     let server = MockServer::builder().start().await;
     Mock::given(method("GET"))
         .and(path("/api/v3/repos/a/b/pulls/9"))
@@ -180,32 +181,21 @@ async fn gh_pull_request_read_of_an_issue_number_offers_read_issue() {
         ),
     )
     .await
-    .expect("error row");
+    .expect("issue row");
     let data = row_data(&outcome);
-    assert_eq!(row_status(&outcome), "error", "{data}");
-    let read = &crate::support::checks::find_related_call(data, "ghGetHistoryItem", |input| {
-        input["queries"][0]["operation"] == "issue"
-    })
-    .unwrap_or(&serde_json::Value::Null)["input"]["queries"][0];
-    assert_eq!(read["operation"], "issue", "{data}");
-    assert_eq!(read["number"], 9, "{data}");
-    let linked = support::checks::related_call(data, "ghGetHistoryItem", |input| {
-        input["queries"][0]["operation"] == "issue"
-    });
-    let issue = call(&runtime, "ghGetHistoryItem", linked["input"].clone())
-        .await
-        .expect("corrected issue read");
-    assert_eq!(row_data(&issue)["issues"][0]["number"], 9);
-    assert!(
-        data["error"].as_str().unwrap_or("").contains("issue"),
-        "{data}"
-    );
+    assert_eq!(row_status(&outcome), "success", "{data}");
+    assert_eq!(data["issues"][0]["number"], 9, "{data}");
+    assert_eq!(data["issues"][0]["title"], "A bug", "{data}");
+    assert!(data.get("pullRequests").is_none(), "{data}");
+    let said = data["warnings"][0].as_str().unwrap_or_default();
+    assert!(said.contains("#9 is an issue"), "{data}");
     runtime.close().await;
 }
 
 /// A PR summary previews the opening of its body as GitHub shows it (a
 /// template's HTML comment, hidden when rendered, spends none of it) and
-/// leads to the whole body, which keeps the comment verbatim.
+/// leads to the whole body as GitHub shows it: the comment left out there
+/// too, every rendered character kept.
 #[tokio::test]
 async fn pr_summary_previews_the_body() {
     let server = MockServer::builder().start().await;
@@ -233,7 +223,8 @@ async fn pr_summary_previews_the_body() {
                 "operation": "pullRequest",
                 "owner": "a",
                 "repo": "b",
-                "number": 7
+                "number": 7,
+                "sections": ["stats"]
             }"#,
         ),
     )
@@ -257,6 +248,15 @@ async fn pr_summary_previews_the_body() {
     let full = call(&runtime, "ghGetHistoryItem", read)
         .await
         .expect("whole body");
-    assert_eq!(row_data(&full)["pullRequests"][0]["body"], body);
+    let shown = row_data(&full)["pullRequests"][0]["body"]
+        .as_str()
+        .expect("body")
+        .to_owned();
+    assert!(!shown.contains("<!--"), "{shown}");
+    let rendered = body
+        .split_once("-->")
+        .map(|(_, rest)| rest.trim_start())
+        .expect("comment");
+    assert_eq!(shown.trim_start(), rendered);
     runtime.close().await;
 }

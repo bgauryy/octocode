@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   API_KEYS,
+  ENV_TOKEN_VARS,
   HOME_TRUSTED_ENV_KEYS,
   type ApiKeySpec,
 } from './config/contract.generated.js';
@@ -50,6 +51,30 @@ export interface KeyStatus extends Omit<ApiKeySpec, 'name'> {
 }
 
 const HOME_TRUSTED: ReadonlySet<string> = new Set(HOME_TRUSTED_ENV_KEYS);
+const TOKEN_VARS: ReadonlySet<string> = new Set(ENV_TOKEN_VARS);
+
+function rejectSymlink(target: string, label: string): void {
+  try {
+    if (fs.lstatSync(target).isSymbolicLink()) {
+      throw new Error(
+        `refusing to write through symlinked ${label}: ${target}`
+      );
+    }
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      return;
+    }
+    throw error;
+  }
+}
+
+function formatEnvValue(value: string): string {
+  if (!/^['"\s]|['"\s]$/.test(value)) return value;
+  if (!value.includes("'") && (value.startsWith('"') || value.endsWith('"'))) {
+    return `'${value}'`;
+  }
+  return `"${value}"`;
+}
 
 function context(options: KeyOptions) {
   const env = options.env ?? process.env;
@@ -75,13 +100,28 @@ export function getKey(name: string, options: KeyOptions = {}): KeyLookup {
   const fromProcess = env[name]?.trim() ? env[name] : undefined;
   if (fromProcess)
     return { name, value: fromProcess.trim(), source: 'process', files };
+  // A higher-priority source that sets any GitHub token variable shadows all
+  // lower-priority GitHub token variables.
+  if (
+    TOKEN_VARS.has(name) &&
+    ENV_TOKEN_VARS.some(tokenVar => Boolean(env[tokenVar]?.trim()))
+  ) {
+    return { name, files };
+  }
   // A present-but-blank classification key is the user's opt-out: no file refills it.
   if (name === CLASSIFICATION_KILL_SWITCH && env[name] !== undefined)
     return { name, files };
   // A protected key no file may set (PATH, proxies) comes only from the process.
   if (isProtectedKey(name) && !HOME_TRUSTED.has(name)) return { name, files };
-  const fromHome = fileEnv(files.home)[name];
+  const homeMap = fileEnv(files.home);
+  const fromHome = homeMap[name];
   if (fromHome) return { name, value: fromHome, source: 'home', files };
+  if (
+    TOKEN_VARS.has(name) &&
+    ENV_TOKEN_VARS.some(tokenVar => Boolean(homeMap[tokenVar]?.trim()))
+  ) {
+    return { name, files };
+  }
   // Home-only keys (endpoints, the classification key) never come from a repository.
   if (isProtectedKey(name) || sameFile(files.workspace, files.home))
     return { name, files };
@@ -132,14 +172,18 @@ export function setKey(
     throw new Error(
       `${name} is not a declared Octocode API key (${API_KEYS.map(key => key.name).join(', ')})`
     );
-  if (scope === 'workspace' && spec.dotenv === 'home')
+  if (scope === 'workspace' && spec.dotenv !== 'all')
     throw new Error(`${name} is home-only: a workspace .env cannot set it`);
   const clean = value.trim();
   if (!clean) throw new Error(`no value for ${name}`);
   if (/[\r\n]/.test(clean)) throw new Error(`${name} must be one line`);
   const files = keyFiles(options);
   const file = files[scope];
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const dir = path.dirname(file);
+  rejectSymlink(dir, 'directory');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  rejectSymlink(dir, 'directory');
+  rejectSymlink(file, '.env file');
   const names = new Set([name]);
   let existing = '';
   try {
@@ -153,10 +197,29 @@ export function setKey(
     return eq === -1 || !names.has(entry.slice(0, eq).trim());
   });
   while (kept.length && !kept.at(-1)?.trim()) kept.pop();
-  fs.writeFileSync(file, `${[...kept, `${name}=${clean}`].join('\n')}\n`, {
-    mode: 0o600,
-  });
-  fs.chmodSync(file, 0o600);
+  const formatted = formatEnvValue(clean);
+  const tmpFile = path.join(
+    dir,
+    `.env.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`
+  );
+  try {
+    fs.writeFileSync(
+      tmpFile,
+      `${[...kept, `${name}=${formatted}`].join('\n')}\n`,
+      {
+        mode: 0o600,
+        flag: 'wx',
+      }
+    );
+    fs.chmodSync(tmpFile, 0o600);
+    fs.renameSync(tmpFile, file);
+  } finally {
+    try {
+      fs.unlinkSync(tmpFile);
+    } catch {
+      // Already renamed or never created.
+    }
+  }
   const { source } = getKey(name, options);
   return { name, scope, file, ...(source ? { source } : {}) };
 }

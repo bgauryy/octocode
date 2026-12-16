@@ -24,7 +24,7 @@ fn files_holding(dir: &Path, marker: &str) -> Vec<String> {
             if path.is_dir() {
                 pending.push(path);
             } else if std::fs::read(&path).is_ok_and(|bytes| {
-                bytes
+                octocode_runtime_base::test_support::stored_bytes(bytes)
                     .windows(marker.len())
                     .any(|chunk| chunk == marker.as_bytes())
             }) {

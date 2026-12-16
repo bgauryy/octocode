@@ -51,7 +51,18 @@ fn row(source: Value) -> Value {
 }
 
 fn search(path: &str) -> Value {
-    json!({"tool":"localSearch","query":{"path":path,"matchString":["needle"]}})
+    json!({"tool":"localSearch","query":{"rgCommand": format!("rg -i needle {path}")}})
+}
+
+/// The provider requests a resources row states: the shared requests on its
+/// first packed resource, none on the others, so they sum to what was sent.
+fn resource_calls(out: &Value) -> u64 {
+    out["results"][0]["data"]["resources"]
+        .as_object()
+        .unwrap_or_else(|| panic!("a resources row: {out}"))
+        .values()
+        .filter_map(|resource| resource["usage"]["calls"].as_u64())
+        .sum()
 }
 
 /// Runs an emitted call unchanged.
@@ -87,9 +98,11 @@ fn assert_refused(data: &Value) -> u64 {
 /// a request of the model, nothing bounds the provider's own prompt, so a
 /// row needing more requests than it names first spends one on a request
 /// with no evidence that measures it; then `each` over several hits and a
-/// glob over several files cost less than their one named key could, and run. A search's hits share requests across files,
-/// so a search over several files is one request; listed resources and
-/// `each` items run as named.
+/// glob over several files cost less than their one named key could, and
+/// run. A search's hits share requests across files, so a search over
+/// several files is one request; resources judged in units share their
+/// requests too, so a glob or listed files cost what their text needs
+/// packed, stated once on the first; `each` items run as named.
 #[tokio::test]
 async fn without_max_requests_a_row_spends_only_what_it_names() {
     let server = provider().await;
@@ -132,7 +145,12 @@ async fn without_max_requests_a_row_spends_only_what_it_names() {
         out["results"][0]["data"].get("errorCode").is_none(),
         "within what its one key could spend: {out}"
     );
-    assert_eq!(sent(&server).await.len() - before, 3, "one per file");
+    let spent = sent(&server).await.len() - before;
+    assert_eq!(resource_calls(&out), spent as u64, "{out}");
+    assert!(
+        (1..3).contains(&spent),
+        "the files' units share requests: {out}"
+    );
 
     let before = sent(&server).await.len();
     let out = clasify(&runtime, vec![row(search("d"))]).await;
@@ -147,16 +165,24 @@ async fn without_max_requests_a_row_spends_only_what_it_names() {
     );
 
     let before = sent(&server).await.len();
-    let listed = resources(json!({
+    // Another question than the glob's, which read the same files: an
+    // identical evaluation is reused, never sent.
+    let mut listed = resources(json!({
         "a":{"tool":"localFetch","query":{"path":"d/a.txt"}},
         "b":{"tool":"localFetch","query":{"path":"d/b.txt"}},
     }));
+    listed["questions"] = json!({"q":noul("The entry names a stop.")});
     let out = clasify(&runtime, vec![listed]).await;
     assert!(
         out["results"][0]["data"].get("errorCode").is_none(),
         "{out}"
     );
-    assert_eq!(sent(&server).await.len() - before, 2, "one per named key");
+    let spent = sent(&server).await.len() - before;
+    assert_eq!(resource_calls(&out), spent as u64, "{out}");
+    assert!(
+        (1..2).contains(&spent),
+        "the named files share their request: {out}"
+    );
 
     let before = sent(&server).await.len();
     let items = json!({"operation":"evaluate","each":true,
@@ -227,10 +253,7 @@ async fn per_hit_on_a_text_source_is_refused_before_anything_is_sent() {
     let mut each = row(json!({"tool":"localFetch","query":{"path":"a.txt"}}));
     each["each"] = json!(true);
     each["maxRequests"] = json!(1);
-    let out = clasify(&runtime, vec![each]).await;
-    let data = &out["results"][0]["data"];
-    assert_eq!(data["errorCode"], "invalidClassificationContext", "{out}");
-    assert!(data.get("usage").is_none(), "{out}");
+    super::assert_source_rejected(&runtime, each, "each", "clasify.each-tool-hits").await;
     assert!(sent(&server).await.is_empty(), "nothing was sent");
     runtime.close().await;
 }

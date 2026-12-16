@@ -39,7 +39,7 @@ fn a_term_of_ordinary_code_passes_the_gate_and_finds_its_line() {
 fn a_term_holding_a_quoted_or_query_secret_is_refused() {
     for term in [
         "password: \"hunter2x!\"",
-        "/x?token=abc123xyz&page=2",
+        "/x?access_token=abc123xyz&page=2",
         "spring.datasource.password=${MYSQL_PASS:petclinic}",
     ] {
         assert!(!gate(term), "{term:?} was accepted");
@@ -49,7 +49,7 @@ fn a_term_holding_a_quoted_or_query_secret_is_refused() {
 #[test]
 fn a_url_query_value_is_hidden_in_a_row_and_its_neighbours_stay() {
     let rows = search_fixture(
-        &[("a.ts", "fetch(\"/x?token=abc123xyz&page=2\");\n")],
+        &[("a.ts", "fetch(\"/x?access_token=abc123xyz&page=2\");\n")],
         ls_query(json_fixture(r#"{"matchString": ["page=2"]}"#), None),
     );
     assert_eq!(rows["matchCount"], 1, "{rows}");

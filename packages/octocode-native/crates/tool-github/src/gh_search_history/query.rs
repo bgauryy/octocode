@@ -1,8 +1,12 @@
 //! Routing (search or REST list) and the GitHub search terms a query runs.
 use super::{GhSearchHistoryQuery, HistoryOperation, HistorySearch};
 use crate::gh_search_history::gh_search_history_query;
-use octocode_github::{ProviderError, ProviderErrorKind, validate_person_name};
-use octocode_tools_shared::gh_shared::query::SearchTerms;
+use crate::gh_shared::keywords::{self, Dash, Refusal};
+use crate::gh_shared::query::SearchTerms;
+use octocode_github::{
+    Deployment, ProviderError, ProviderErrorKind, qualifier_value, validate_person_name,
+};
+use octocode_runtime_base::id::ToolId;
 
 /// A keyword-less issue or pull-request search runs newest created first,
 /// the sort's documented default without keywords (and the REST list
@@ -76,6 +80,8 @@ pub(super) fn uses_search(q: &HistorySearch) -> bool {
         HistoryOperation::Commit => !gh_search_history_query::keywords(q).is_empty(),
         HistoryOperation::Issue => true,
         HistoryOperation::PullRequest => should_use_search_for_prs(q),
+        // Served by their own modules before any search is built.
+        HistoryOperation::WorkflowRun | HistoryOperation::Alert | HistoryOperation::Diff => false,
     }
 }
 
@@ -131,10 +137,25 @@ fn commit_terms(q: &HistorySearch, out: &mut SearchTerms) -> Result<(), Provider
     Ok(())
 }
 
+/// One `label:` term. Names joined by a comma (`bug,help wanted`) match
+/// either, each quoted by itself: quoted together they are one name no
+/// repository has. A comma followed by a space stands in the name.
+fn label_term(label: &str, out: &mut SearchTerms) {
+    let names: Vec<&str> = label.split(',').collect();
+    if names
+        .iter()
+        .any(|name| name.is_empty() || name.starts_with(char::is_whitespace))
+    {
+        return out.text("label", Some(label));
+    }
+    let names: Vec<String> = names.into_iter().map(qualifier_value).collect();
+    out.push(format!("label:{}", names.join(",")));
+}
+
 fn issue_terms(q: &HistorySearch, out: &mut SearchTerms) -> Result<(), ProviderError> {
     let f = q.filters();
-    if !f.match_kinds.is_empty() {
-        out.text("in", Some(&f.match_kinds.join(",")));
+    if let Some(fields) = matched_in(q) {
+        out.push(fields);
     }
     let pull_request = matches!(
         gh_search_history_query::operation(q),
@@ -174,20 +195,79 @@ fn issue_terms(q: &HistorySearch, out: &mut SearchTerms) -> Result<(), ProviderE
         out.push(linked.as_str());
     }
     for label in q.label() {
-        out.text("label", Some(label));
+        label_term(label, out);
     }
     Ok(())
 }
 
-/// The search terms a query runs.
-pub(super) fn build_query(q: &HistorySearch) -> Result<String, ProviderError> {
+/// One history search as GitHub is asked it.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Search {
+    pub(super) terms: String,
+    /// Read by GitHub's advanced issue search.
+    pub(super) advanced: bool,
+}
+
+/// The keywords in the one form that asks what they say: the classic search
+/// wherever it can, else the advanced issue search. Commit search has no
+/// advanced form, and an Enterprise Server may ignore the parameter and rank
+/// where it should filter, so both refuse with the searches that ask the
+/// same question. A `-word` is text (`-Zbuild-std`), as [`dash_note`] says.
+pub(super) fn keyword_form(q: &HistorySearch, deployment: Deployment) -> Result<Search, Refusal> {
+    let read = keywords::parse(&gh_search_history_query::keywords(q), Dash::Text)?;
+    if let Some(terms) = read.classic() {
+        return Ok(Search {
+            terms,
+            advanced: false,
+        });
+    }
+    let commits = gh_search_history_query::operation(q) == HistoryOperation::Commit;
+    if commits || deployment == Deployment::Server {
+        return Err(read.split(ToolId::GhSearchHistory));
+    }
+    Ok(Search {
+        terms: read.advanced(matched_in(q).as_deref()),
+        advanced: true,
+    })
+}
+
+/// The text fields keywords search (`in:title,body`).
+fn matched_in(q: &HistorySearch) -> Option<String> {
+    let fields = &q.filters().match_kinds;
+    (!fields.is_empty()).then(|| format!("in:{}", fields.join(",")))
+}
+
+/// What a keyword spelled `-word` beside others asked for: text, which the
+/// rows do not show.
+pub(super) fn dash_note(q: &HistorySearch) -> Option<String> {
+    let keywords = gh_search_history_query::keywords(q);
+    let dashed = keywords
+        .iter()
+        .filter(|_| keywords.len() > 1)
+        .find_map(|keyword| keywords::excluded(keyword.trim()).map(|word| (keyword, word)));
+    dashed.map(|(keyword, word)| {
+        format!("Keyword `{keyword}` matches as text; `NOT {word}` excludes it.")
+    })
+}
+
+/// The search a query runs.
+pub(super) fn build_query(
+    q: &HistorySearch,
+    deployment: Deployment,
+) -> Result<Search, ProviderError> {
     validate_history_scope(q)?;
-    let mut out = SearchTerms::new(gh_search_history_query::keywords(q));
+    let Search { terms, advanced } = keyword_form(q, deployment)
+        .map_err(|refusal| ProviderError::new(ProviderErrorKind::Validation, refusal.message))?;
+    let mut out = SearchTerms::of(terms);
     match gh_search_history_query::operation(q) {
         HistoryOperation::Commit => commit_terms(q, &mut out)?,
         HistoryOperation::PullRequest | HistoryOperation::Issue => {
             issue_terms(q, &mut out)?;
         }
+        HistoryOperation::WorkflowRun | HistoryOperation::Alert | HistoryOperation::Diff => {}
     }
-    Ok(out.finish())
+    Ok(Search {
+        terms: out.finish(),
+        advanced,
+    })
 }

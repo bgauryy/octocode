@@ -88,6 +88,18 @@ fn block_reads_through_the_enclosing_declaration() {
         vec![LineRange { start: 8, end: 11 }],
         "{r:?}"
     );
+    // The range's own lines are the read's selected lines, so the gutter
+    // marks them `:` and the lines block added `-` (decision 1).
+    assert_eq!(r.matched_lines, vec![8, 9], "{r:?}");
+    let exact = qj(
+        &p,
+        json_fixture(r#"{"ranges": [{"startLine": 3, "endLine": 5}], "block": true}"#),
+    );
+    let r = fetch(&exact, &paths);
+    assert!(
+        r.matched_lines.is_empty(),
+        "nothing widened: every row is selected: {r:?}"
+    );
     let matched = qj(
         &p,
         json_fixture(
@@ -339,7 +351,7 @@ fn block_reports_widened_declarations() {
     let body = serde_json::to_value(&result).expect("json");
     assert_eq!(
         body["blocks"],
-        json_fixture(r#"[{"symbolName": "first", "line": 3, "endLine": 5}]"#),
+        json_fixture(r#"[{"symbolName": "first", "kind": "function", "line": 3, "endLine": 5}]"#),
         "{body}"
     );
     let content = result.content.expect("content");

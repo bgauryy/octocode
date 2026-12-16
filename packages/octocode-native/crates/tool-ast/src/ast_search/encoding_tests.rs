@@ -1,6 +1,6 @@
-//! Sources astSearch cannot parse, named alone: text that is not Unicode
+//! Sources structureSearch cannot parse, named alone: text that is not Unicode
 //! and a file whose extension has no grammar in this build.
-use super::{AstSearchQuery, execute_ast};
+use super::{CodeShape, execute_ast};
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::execution::cancel::NeverCancel;
 use octocode_runtime_base::response::result::ToolError;
@@ -8,13 +8,12 @@ use octocode_runtime_base::test_support::{Fixture, simple_policy};
 use serde_json::{Value, json};
 
 fn run(root: &std::path::Path, query: Value) -> Result<Value, ToolError> {
-    let (paths, security) = simple_policy(root);
-    let query: AstSearchQuery = serde_json::from_value(query).expect("typed astSearch row");
+    let (paths, _) = simple_policy(root);
+    let query: CodeShape = serde_json::from_value(query).expect("typed structureSearch row");
     execute_ast(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         &query,
         &paths,
-        &security,
         &NeverCancel,
         None,
     )

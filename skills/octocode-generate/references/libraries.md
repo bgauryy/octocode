@@ -38,7 +38,7 @@ Better Auth is the default for self-hosted TypeScript auth; Auth.js is now part 
 
 ## AI
 
-AI SDK for streaming chat, tools and structured output in TypeScript; Mastra for agents, workflows and memory. Packages, scaffold commands and the MCP SDKs: [services](stacks-services.md#ai-apps-agents-and-mcp-servers).
+AI SDK for streaming chat, tools and structured output in TypeScript; Mastra for agents, workflows and memory. Packages, scaffold commands and the MCP SDKs: [services](stacks-services.md#libraries-ai-and-mcp).
 
 ## Operations
 

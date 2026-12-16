@@ -19,12 +19,11 @@ fn settled_match_memo_observes_empty_directories_and_ignore_edits() {
             std::fs::write(root.0.join(name), "nested/\n").expect("ignore rules");
             std::fs::write(nested.join("b.ts"), "target(\"new\");\n").expect("ignored source");
         }
-        let (paths, security) = simple_policy(&root.0);
+        let (paths, _) = simple_policy(&root.0);
         octocode_engine::stamp::settle_written_so_far();
         let first = run_row(
             &json!({"operation":"match","path":root.0,"rule":{"pattern":"target($A)"},"includeCaptures":true}),
             &paths,
-            &security,
         );
         assert_eq!(first["matchCount"], 2, "ignore={ignore_name:?}: {first}");
         let snapshot = octocode_runtime_base::test_support::pinned_snapshot(&first)
@@ -33,7 +32,7 @@ fn settled_match_memo_observes_empty_directories_and_ignore_edits() {
         // A repository scan is stored like any other: its rules are watched.
         assert!(SCANS.holds(snapshot), "stored: {ignore_name:?}");
         let next = first["next"]["nextPage"]["input"]["queries"][0].clone();
-        let unchanged = run_row(&next, &paths, &security);
+        let unchanged = run_row(&next, &paths);
         assert_eq!(
             unchanged["files"][0]["matches"][0]["value"],
             "target(\"two\")"
@@ -44,7 +43,7 @@ fn settled_match_memo_observes_empty_directories_and_ignore_edits() {
         } else {
             std::fs::write(nested.join("b.ts"), "target(\"new\");\n").expect("new nested source");
         }
-        let changed = run_row(&next, &paths, &security);
+        let changed = run_row(&next, &paths);
         assert_eq!(
             changed["errorCode"], "staleSnapshot",
             "ignore={ignore_name:?}: {changed}"
@@ -100,7 +99,7 @@ fn a_source_swapped_for_a_link_during_a_scan_is_never_followed() {
             checks: std::sync::atomic::AtomicUsize::new(0),
             swap: &swap,
         };
-        let (paths, security) = simple_policy(&root.0);
+        let (paths, _) = simple_policy(&root.0);
         let query = serde_json::from_value(
             json!({"operation":"match","path":root.0,"rule":{"pattern":"target($A)"},"includeCaptures":true}),
         )
@@ -109,7 +108,6 @@ fn a_source_swapped_for_a_link_during_a_scan_is_never_followed() {
             octocode_runtime_base::test_support::BUILD_IDENTITY,
             &query,
             &paths,
-            &security,
             &cancel,
             None,
         );
@@ -126,14 +124,12 @@ fn a_source_swapped_for_a_link_during_a_scan_is_never_followed() {
 fn run_row(
     row: &serde_json::Value,
     paths: &octocode_runtime_base::policy::path::PathPolicy,
-    security: &octocode_runtime_base::security::ContentSecurity,
 ) -> serde_json::Value {
     let query = serde_json::from_value(row.clone()).expect("canonical match");
     super::super::execute_ast(
         octocode_runtime_base::test_support::BUILD_IDENTITY,
         &query,
         paths,
-        security,
         &octocode_runtime_base::execution::cancel::NeverCancel,
         Some(1),
     )

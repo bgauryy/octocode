@@ -3,9 +3,9 @@
 //! fails the row in a few requests instead of after the fetch.
 use super::pin::Pin;
 use super::{GhCloneRepoQuery, GitError, Sparse};
+use crate::gh_shared::{RepoPath, ref_recovery};
 use octocode_contract_types::ErrorCode;
 use octocode_github::{GitHubProvider, RequestContext, TreeRequest};
-use octocode_tools_shared::gh_shared::{RepoPath, ref_recovery};
 
 /// What the commit's tree says of one requested path.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -30,18 +30,29 @@ pub(super) async fn require_a_path(
     };
     let (owner, repo) = (pin.owner.as_str(), pin.repo.as_str());
     let (commit, label) = (pin.commit.as_str(), pin.label.as_str());
-    let answers = futures_util::future::join_all(
-        sparse
-            .paths()
-            .iter()
-            .map(|path| presence(provider, owner, repo, commit, path, request)),
-    )
-    .await;
-    if answers.is_empty() || answers.iter().any(|answer| *answer != Presence::Absent) {
+    // Siblings share one pinned listing. Keep distinct parents concurrent.
+    let mut parents = std::collections::BTreeMap::<_, std::collections::BTreeSet<_>>::new();
+    for path in sparse.paths() {
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        parents.entry(parent).or_default().insert(name);
+    }
+    // One viable parent settles the precheck. Stop polling the
+    // other listings once the checkout can proceed.
+    use futures_util::StreamExt;
+    let mut checks = parents
+        .iter()
+        .map(|(parent, names)| presence(provider, owner, repo, commit, parent, names, request))
+        .collect::<futures_util::stream::FuturesUnordered<_>>();
+    if checks.is_empty() {
         return Ok(());
     }
+    while let Some(answer) = checks.next().await {
+        if answer != Presence::Absent {
+            return Ok(());
+        }
+    }
     let first = sparse.paths()[0].as_str();
-    let directory = octocode_tools_shared::gh_shared::locate_path_at(
+    let directory = crate::gh_shared::locate_path_at(
         provider,
         &RepoPath {
             owner,
@@ -87,16 +98,16 @@ pub(super) async fn require_a_path(
     })
 }
 
-/// Whether `path` is an entry of its parent folder's tree at `commit`.
+/// Whether the parent tree at `commit` contains any of the requested names.
 async fn presence(
     provider: &GitHubProvider,
     owner: &str,
     repo: &str,
     commit: &str,
-    path: &str,
+    parent: &str,
+    names: &std::collections::BTreeSet<&str>,
     request: &RequestContext,
 ) -> Presence {
-    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
     let reference = if parent.is_empty() {
         commit.to_owned()
     } else {
@@ -109,7 +120,14 @@ async fn presence(
         recursive: false,
     };
     match provider.transport.get_tree(&tree, request).await {
-        Ok(tree) if tree.tree.iter().any(|entry| entry.path == name) => Presence::Present,
+        Ok(tree)
+            if tree
+                .tree
+                .iter()
+                .any(|entry| names.contains(entry.path.as_str())) =>
+        {
+            Presence::Present
+        }
         Ok(tree) if tree.truncated => Presence::Unknown,
         Ok(_) => Presence::Absent,
         // A 404 or 422: the parent is no folder at the commit.

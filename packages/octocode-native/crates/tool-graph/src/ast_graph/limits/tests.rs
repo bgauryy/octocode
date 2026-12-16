@@ -17,6 +17,22 @@ fn limits_are_consistent() {
     assert!(LIMITS.table_items * NODE_ROW_BYTES <= budget);
     assert!(LIMITS.edges * EDGE_ROW_BYTES <= budget);
     assert_eq!(LIMITS.topology_bytes, budget);
+    assert!(LIMITS.memory_only_bytes <= LIMITS.spill_bytes);
+    assert!(
+        LIMITS.retained_bytes + LIMITS.memory_only_bytes <= LIMITS.build_bytes as u64,
+        "checkpoint retention must fit inside build budget"
+    );
+
+    // Small container (256 MiB host -> 32 MiB budget, 128 MiB build) and
+    // large workstation (64 GiB host -> 2 GiB budget, 32 GiB build) both scale
+    // proportionally without exceeding build or memory budgets.
+    let small = Limits::for_memory(32 << 20, 128 << 20);
+    assert!(small.retained_bytes + small.memory_only_bytes <= 128 << 20);
+    assert!(small.retained_bytes > 0 && small.memory_only_bytes > 0);
+    let large = Limits::for_memory(2 << 30, 32 << 30);
+    assert!(large.retained_bytes > small.retained_bytes);
+    assert!(large.memory_only_bytes > small.memory_only_bytes);
+    assert!(large.retained_bytes + large.memory_only_bytes <= 2 << 30);
 }
 
 #[test]

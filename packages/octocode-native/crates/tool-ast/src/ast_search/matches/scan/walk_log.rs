@@ -67,6 +67,11 @@ impl<'a> WalkLog<'a> {
     /// reports.
     pub(super) fn admit(&self, path: &Path, file_type: Option<FileType>) -> bool {
         let scope = self.scope;
+        // A file `extensions` leaves out is none of the scope's, as one
+        // `include` leaves out: neither counted nor disclosed.
+        if !scope.only.admits(path, file_type) {
+            return false;
+        }
         let met = file_type.is_some_and(|kind| kind.is_file()) && self.meet(path);
         // Only a directory or a file of the scanned grammar could have
         // matched, so only those leave absence unproven when the policy
@@ -141,8 +146,9 @@ impl<'a> WalkLog<'a> {
     /// Whether the scan reads the file `path`: a grammar's (under `parser`,
     /// the requested one's, or a `parserGlobs` entry's).
     pub(super) fn reads(&self, path: &Path) -> bool {
-        self.scope.parsers.extension(path).is_some()
-            || (super::parses(self.scope, path) && has_extension_in(path, &self.grammars))
+        self.scope.only.keeps(path)
+            && (self.scope.parsers.extension(path).is_some()
+                || (super::parses(self.scope, path) && has_extension_in(path, &self.grammars)))
     }
 
     /// Whether this is the first the log hears of the file `path`.

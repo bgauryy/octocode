@@ -1,10 +1,55 @@
 use super::*;
+use octocode_runtime_base::response::numbered::fixture_rows;
 use octocode_test_support::json_fixture;
 
 fn keys(data: &Value) -> Vec<String> {
     let mut units = page_units(data, &json!({}));
     distinct(&mut units);
     units.into_iter().map(|unit| unit.key).collect()
+}
+
+#[test]
+fn a_readers_guidance_never_becomes_paid_evidence() {
+    let mut data = json_fixture(
+        r#"{
+        "artifacts": [],
+        "hints": ["Try one term."],
+        "related": [{"tool":"artifactSearch"}],
+        "partialReasons": ["deadline"],
+        "warnings": ["Only one registry replied."],
+        "notices": ["Cached results."],
+        "timedNotices": [{"text":"Limited scope."}],
+        "terminalLimit": true
+    }"#,
+    );
+    assert!(page_unit_states(&data, &json!({})).is_empty());
+    let mut output = json!({"coverage":{"totalUnits":0,"answered":0}});
+    source_warnings(&mut output, "artifactSearch", &data, 0);
+    let warnings = output["warnings"].to_string();
+    for message in [
+        "Try one term.",
+        "Only one registry replied.",
+        "Cached results.",
+        "Limited scope.",
+        "deadline",
+        "terminal",
+    ] {
+        assert!(warnings.contains(message), "{warnings}");
+    }
+    assert_eq!(output["coverage"]["totalUnits"], 0);
+    let package = json!({"packageName":"serde","description":"a package"});
+    data["artifacts"] = json!([package]);
+    assert_eq!(keys(&data), ["serde"]);
+    assert_eq!(page_unit_states(&data, &json!({})), vec![package]);
+    let mut output = json!({"warnings":["Existing caveat."]});
+    source_warnings(&mut output, "artifactSearch", &data, 1);
+    assert_eq!(output["warnings"][0], "Existing caveat.");
+    assert!(
+        output["warnings"]
+            .to_string()
+            .contains("Only one registry replied.")
+    );
+    assert!(!output["warnings"].to_string().contains("Try one term."));
 }
 
 /// A search page: each hit of each file, named `path:line`; the file's
@@ -68,17 +113,22 @@ fn merged_context_windows_are_one_unit_per_hit_each_with_its_own_window() {
     let (before, after) = (2_u64, 1_u64);
     let listed = (2..=11_u64).collect::<Vec<_>>();
     let text = |line: u64| format!("    step({line});");
-    let value = listed
-        .iter()
-        .map(|&line| format!("{line}\t{}", text(line)))
-        .collect::<Vec<_>>()
-        .join("\n");
     let hits = [4_u64, 7, 10];
+    // Its hit lines are selected rows, the lines around them context rows.
+    let value = fixture_rows(
+        &listed
+            .iter()
+            .map(|&line| {
+                let mark = if hits.contains(&line) { "" } else { "-" };
+                format!("{line}{mark}\t{}", text(line))
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
     let data = json!({"files":[{"path":"src/walk.rs",
         "declarations":[{"symbolName":"walk","kind":"function","line":1,"endLine":12}],
         "matches":[{"line":4,"value":value,"matchedLines":hits,"enclosing":0}]}]});
-    let query = json!({"path":"src","matchString":["step"],
-        "contextLines":{"before":before,"after":after}});
+    let query = json!({"rgCommand": format!("rg -B {before} -A {after} step src")});
     let units = units_of(&data, &query);
     assert_eq!(
         units
@@ -155,7 +205,7 @@ fn a_hit_unit_marks_its_line_and_carries_its_enclosing_declaration() {
     let sent = sent_state(&units[0], Some("task")).expect("judged");
     assert_eq!(
         Some(&sent["question"]),
-        octocode_tools_shared::selection::section_question()
+        crate::selection::section_question()
     );
     assert_eq!(sent["content"], states[0]);
     let item = &item_units(&[json!("a")])[0];
@@ -174,13 +224,13 @@ fn a_declaring_hit_is_not_enclosed_by_the_declaration_it_declares() {
     let data = json!({"files":[{"path":"src/walk.rs",
         "declarations":[
             {"symbolName":"Walker","kind":"impl","line":1,"endLine":20},
-            "3\tmethod walk (end 12)",
+            fixture_rows("3-12\tmethod walk"),
             {"symbolName":"free","kind":"function","line":22,"endLine":30},
             {"symbolName":"next","kind":"function","line":24,"endLine":26}],
         "matches":[
             {"line":3,"value":"    fn walk(&self) {","enclosing":0,"declaration":1},
             {"line":5,"value":"        walk(next)","enclosing":1},
-            {"line":22,"value":"22\tfn free() {\n23\t\n24\tfn next() {}",
+            {"line":22,"value":fixture_rows("22\tfn free() {\n23-\t\n24\tfn next() {}"),
              "matchedLines":[22,24],"declaration":[2,3]}]}]});
     let units = units_of(
         &data,
@@ -209,8 +259,8 @@ fn a_declaring_hit_is_not_enclosed_by_the_declaration_it_declares() {
     );
 }
 
-/// A GitHub code row lists one entry per line and its hits in the row's
-/// `matchedLines`: the other entries are the hits' context, not units.
+/// A row that lists one entry per line and states which are hits in the
+/// row's `matchedLines`: the other entries are the hits' context, not units.
 #[test]
 fn listed_context_lines_are_windows_not_units() {
     let data = json_fixture(
@@ -245,22 +295,20 @@ fn listed_context_lines_are_windows_not_units() {
     );
 }
 
-/// A GitHub code row may list its lines as `"<line>\t<text>"` strings: they
-/// read as `{line, value}` entries do, hits and windows alike.
+/// A GitHub code row may list its lines as numbered strings (`"<line>:<text>"`
+/// a hit, `"<line>-<text>"` its context): they read as `{line, value}`
+/// entries do, hits and windows alike; the marks name the hits.
 #[test]
 fn numbered_line_strings_are_entries_too() {
-    let data = json_fixture(
-        r#"{
-            "files": [
-                {
-                    "path": "src/x.rs",
-                    "matchedLines": [14],
-                    "matches": ["13\ta", "14\tneedle", "15\tc"]
-                },
-                {"path": "src/y.rs", "matches": ["7\tneedle(x)\tkept"]}
-            ]
-        }"#,
-    );
+    let data = json!({
+        "files": [
+            {
+                "path": "src/x.rs",
+                "matches": (["13-\ta", "14\tneedle", "15-\tc"].map(fixture_rows))
+            },
+            {"path": "src/y.rs", "matches": [fixture_rows("7\tneedle(x)\tkept")]}
+        ]
+    });
     let query = json_fixture(
         r#"{
             "keywords": ["needle"],
@@ -285,6 +333,24 @@ fn numbered_line_strings_are_entries_too() {
     assert_eq!(
         state["target"]["text"], "needle(x)\tkept",
         "a tab in the text stays"
+    );
+    // A row that also states a listed hit in `matchedLines` names it once.
+    let cut = json!({"files": [{
+        "path": "src/x.rs",
+        "matchedLines": [14],
+        "matches": (["13-\ta", "14\tneedle", "15-\tc"].map(fixture_rows))
+    }]});
+    let units = units_of(&cut, &query);
+    assert_eq!(
+        units
+            .iter()
+            .map(|unit| unit.key.as_str())
+            .collect::<Vec<_>>(),
+        ["src/x.rs:14"]
+    );
+    assert_eq!(
+        units[0].state.as_ref().expect("judged")["lines"],
+        json_fixture(r#"[[13, "a"], [14, "needle"], [15, "c"]]"#)
     );
 }
 
@@ -351,22 +417,16 @@ fn a_match_extent_comes_from_the_row_not_the_query() {
     assert_eq!(target["lastLine"], 21);
     assert_eq!(target["text"], "fold(\n    init,");
 
-    let data = json_fixture(
-        r#"{
-            "files": [
-                {
-                    "path": "a.rs",
-                    "matches": [
-                        {
-                            "line": 21,
-                            "value": "20\tfold(\n21\tx\n22\tx",
-                            "matchedLines": [21, 22]
-                        }
-                    ]
-                }
-            ]
-        }"#,
-    );
+    let data = json!({
+        "files": [{
+            "path": "a.rs",
+            "matches": [{
+                "line": 21,
+                "value": fixture_rows("20-\tfold(\n21\tx\n22\tx"),
+                "matchedLines": [21, 22]
+            }]
+        }]
+    });
     let units = units_of(&data, &multiline);
     assert_eq!(
         units
@@ -512,6 +572,16 @@ fn content_items_are_units_by_index_and_a_blank_one_is_withheld() {
 #[test]
 fn a_gutter_is_leading_digits_and_a_separator() {
     assert_eq!(gutter("12\tlet x"), Some("12".to_owned()));
+    // Numbered rows of either mark.
+    let mut row = String::new();
+    octocode_runtime_base::response::numbered::push_row(
+        &mut row,
+        12,
+        octocode_runtime_base::response::numbered::Mark::Context,
+        "let x",
+    );
+    assert_eq!(gutter(&row), Some("12".to_owned()));
+    assert_eq!(gutter(&fixture_rows("12\tlet x")), Some("12".to_owned()));
     assert_eq!(gutter("7: λ"), Some("7".to_owned()));
     assert_eq!(gutter("12λ"), None);
     assert_eq!(gutter("λ12\t"), None);
@@ -535,8 +605,10 @@ fn only_file_readers_are_not_row_tools() {
     );
 }
 
+mod judged_window;
 mod preview;
-mod retry;
+pub(in crate::clasify) mod retry;
+mod reuse;
 mod source_progress;
 
 /// Each file holding a deciding hit gets one read of those hits' lines, two
@@ -547,19 +619,21 @@ fn deciding_hits_are_read_once_per_file_at_their_lines() {
     let mut output = json!({});
     let query = json!({"owner": "o", "repo": "r", "keywords": ["x"]});
     let data = json!({"commitSha": "abc123", "files": []});
+    let hit = |path: &str, line, last| reads::Span::hit(path, (line, last), None);
     let deciding = [
-        ("docs/b.md".to_owned(), 40, 40),
-        ("docs/a.md".to_owned(), 10, 10),
-        ("docs/b.md".to_owned(), 44, 45),
-        ("docs/b.md".to_owned(), 90, 90),
+        hit("docs/b.md", 40, 40),
+        hit("docs/a.md", 10, 10),
+        hit("docs/b.md", 44, 45),
+        hit("docs/b.md", 90, 90),
     ];
-    super::reads(
+    super::reads::reads(
         &mut output,
         ToolId::GhSearchCode,
         &query,
         &data,
         &deciding,
         true,
+        "read",
     );
     let read = &output["next"]["read"];
     assert_eq!(read["tool"], "ghGetFileContent", "{output}");
@@ -574,28 +648,45 @@ fn deciding_hits_are_read_once_per_file_at_their_lines() {
     );
     // A local search's file rereads its path; a listing has no file to read.
     let mut local = json!({});
-    super::reads(
+    super::reads::reads(
         &mut local,
         ToolId::LocalSearch,
         &json!({}),
         &json!({}),
         &deciding[1..2],
         true,
+        "read",
     );
     assert_eq!(
         local["next"]["read"]["input"]["queries"][0],
         json!({"path":"docs/a.md","ranges":[{"startLine":8,"endLine":12}]})
     );
     let mut listing = json!({});
-    super::reads(
+    super::reads::reads(
         &mut listing,
         ToolId::StructureSearch,
-        &json!({}),
+        &json!({"operation": "files"}),
         &json!({}),
         &deciding,
         true,
+        "read",
     );
     assert!(listing.get("next").is_none());
+    // A structureSearch match's file rereads its path at its lines.
+    let mut matched = json!({});
+    super::reads::reads(
+        &mut matched,
+        ToolId::StructureSearch,
+        &json!({"operation": "match"}),
+        &json!({}),
+        &deciding[1..2],
+        true,
+        "read",
+    );
+    assert_eq!(
+        matched["next"]["read"]["input"]["queries"][0],
+        json!({"path":"docs/a.md","ranges":[{"startLine":8,"endLine":12}]})
+    );
 }
 
 /// A one-owner repository page states `owner` once beside its rows: each
@@ -622,11 +713,11 @@ fn a_page_owner_names_its_repository_rows() {
 fn outline_strings_are_declarations_and_symbols_too() {
     let data = json!({"files": [{
         "path": "src/w.rs",
-        "declarations": ["10\tfn walk (end 40)", "20\t  fn inner (end 30)"],
+        "declarations": (["10-40\tfn walk", "20-30\t  fn inner"].map(fixture_rows)),
         "matches": [{"line": 25, "value": "needle()"}]
     }, {
         "path": "src/s.rs",
-        "symbols": ["3\tstruct S (end 9)", "12\tfn f (end 14)"]
+        "symbols": (["3-9\tstruct S", "12-14\tfn f"].map(fixture_rows))
     }]});
     let units = units_of(&data, &json!({}));
     let keys = units
@@ -647,11 +738,14 @@ fn outline_strings_are_declarations_and_symbols_too() {
 /// `units`; an answered cell is its answer, an error keeps its status.
 #[test]
 fn hits_sit_under_their_file_and_answered_cells_are_their_answers() {
-    let rows = super::super::rows::parse_rows(&[json!({
-        "operation": "evaluate",
-        "source": {"tool": "localSearch", "query": {"matchString": ["x"]}},
-        "questions": {"q": {"type": "noul", "instructions": "Is it?"}}
-    })]);
+    let rows = super::super::rows::parse_rows(
+        &[json!({
+            "operation": "evaluate",
+            "source": {"tool": "localSearch", "query": {"matchString": ["x"]}},
+            "questions": {"q": {"type": "noul", "instructions": "Is it?"}}
+        })],
+        None,
+    );
     let data = json!({"files": [
         {"path": "a.rs", "matches": [{"line": 3, "value": "x"}, {"line": 9, "value": "x"}]},
         {"path": "b.rs", "matches": [{"line": 1, "value": "x"}]}
@@ -713,13 +807,14 @@ fn a_github_page_states_its_repository_and_the_commit_its_files_share() {
     super::repository(&mut out, ToolId::GhSearchCode, &query, &mixed);
     assert!(out.get("commitSha").is_none(), "{out}");
     let mut read = json!({});
-    super::reads(
+    super::reads::reads(
         &mut read,
         ToolId::GhSearchCode,
         &query,
         &mixed,
-        &[("b.md".to_owned(), 5, 5)],
+        &[reads::Span::hit("b.md", (5, 5), None)],
         true,
+        "read",
     );
     assert_eq!(
         read["next"]["read"]["input"]["queries"][0]["ref"], "s2",
@@ -741,8 +836,8 @@ fn a_span_without_its_value_is_a_hit_whose_text_is_the_one_term() {
         "matches":[{"line":3,"column":9},{"line":7,"column":2,"value":"Needle"},
             {"line":12,"column":5}]}]});
     for query in [
-        json!({"path":"src","matchString":["needle"],"view":"matchOnly"}),
-        json!({"path":"src","matchString":"needle","view":"matchOnly"}),
+        json!({"rgCommand":"rg -o needle src"}),
+        json!({"rgCommand":"rg -o -e needle src"}),
     ] {
         let units = units_of(&data, &query);
         let keyed = units
@@ -762,7 +857,7 @@ fn a_span_without_its_value_is_a_hit_whose_text_is_the_one_term() {
             "{query}"
         );
     }
-    let several = json!({"path":"src","matchString":["needle","pin"],"view":"matchOnly"});
+    let several = json!({"rgCommand":"rg -o -e needle -e pin src"});
     let units = units_of(&data, &several);
     assert!(
         units.iter().all(|unit| unit
@@ -771,5 +866,102 @@ fn a_span_without_its_value_is_a_hit_whose_text_is_the_one_term() {
             .is_none_or(|state| state["target"]["text"] != json!("needle"))),
         "no term to read: {:?}",
         units.iter().map(|unit| &unit.state).collect::<Vec<_>>()
+    );
+}
+
+/// A tool that spells each row as one line (a repository's
+/// `"<repo> stars=5: <description>"`) lists units all the same: each line is
+/// one unit, named by the identifier it leads with, its owner the page's
+/// when the page states it once.
+#[test]
+fn rows_spelled_as_lines_are_units_named_by_their_lead() {
+    let data = json!({
+        "owner": "pillarjs",
+        "repositories": ["router stars=5: A router", "octo/express: Web", "send"]
+    });
+    let units = page_units(&data, &json!({}));
+    let keys = units
+        .iter()
+        .map(|unit| unit.key.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(keys, ["pillarjs/router", "octo/express", "pillarjs/send"]);
+    assert!(
+        units
+            .iter()
+            .all(|unit| unit.state.as_ref().is_some_and(Value::is_string))
+    );
+}
+
+#[test]
+fn scout_reads_split_at_the_reader_limit_and_keep_the_revision() {
+    let mut bands = reads::HitReads::default();
+    let limit = octocode_runtime_base::id::MAX_INPUT_ARRAY_ITEMS;
+    let hit = |line| reads::Span::hit("source.js", (line, line), None);
+    bands.record(hit(1), &json!({"q":{"noul":0.7}}), true);
+    for n in 1..=limit + 1 {
+        bands.record(
+            hit(u64::try_from(n).unwrap() * 10),
+            &json!({"q":{"noul":0.69}}),
+            true,
+        );
+    }
+    let mut output = json!({});
+    bands.attach(
+        &mut output,
+        ToolId::GhSearchCode,
+        &json!({"owner":"o","repo":"r"}),
+        &json!({"commitSha":"s1"}),
+        true,
+    );
+    for (key, count) in [("read", 1), ("readUnsettled", limit), ("readUnsettled2", 1)] {
+        let row = &output["next"][key]["input"]["queries"][0];
+        assert_eq!(row["ranges"].as_array().unwrap().len(), count);
+        assert_eq!(row["ref"], "s1");
+    }
+}
+
+/// A hunk's read opens the lines its header says it spans: its new side at
+/// the item's head commit, a removal's old side at the base (a commit's
+/// parent here), adjacent hunks of a file merged, each file its own read.
+#[test]
+fn a_hunk_read_opens_the_lines_its_header_spans() {
+    let unit = |path: &str, header: &str| json!({"of": "abc", "files": {"path": path, "patch": format!("{header} fn x()\n+a\n")}});
+    let hunks = [
+        unit("src/b.rs", "@@ -40,3 +41,4 @@"),
+        unit("src/a.rs", "@@ -1 +1 @@"),
+        unit("src/b.rs", "@@ -44,2 +45,0 @@"),
+        unit("src/b.rs", "@@ -50,1 +45,2 @@"),
+    ]
+    .iter()
+    .map(|state| reads::hunk_of(state).expect("a hunk"))
+    .collect::<Vec<_>>();
+    assert!(reads::hunk_of(&json!({"files": {"path": "a", "patch": "+a"}})).is_none());
+    let mut found = reads::HitReads::default();
+    let yes = json!({"q": {"noul": 0.9}});
+    for hunk in hunks {
+        found.record_hunk(hunk, &yes, true);
+    }
+    let mut output = json!({});
+    let data = json!({"commitSha": "head1", "parentCommitShas": ["base1"]});
+    let query = json!({"operation": "commit", "owner": "o", "repo": "r", "ref": "head1"});
+    found.attach(&mut output, ToolId::GhGetHistoryItem, &query, &data, true);
+    let row = |name: &str| output["next"][name]["input"]["queries"][0].clone();
+    assert_eq!(
+        row("read"),
+        json!({"owner":"o","repo":"r","path":"src/b.rs","ref":"head1",
+            "ranges":[{"startLine":41,"endLine":46}]}),
+        "{output}"
+    );
+    assert_eq!(
+        row("read2"),
+        json!({"owner":"o","repo":"r","path":"src/b.rs","ref":"base1",
+            "ranges":[{"startLine":44,"endLine":45}]}),
+        "{output}"
+    );
+    assert_eq!(
+        row("read3"),
+        json!({"owner":"o","repo":"r","path":"src/a.rs","ref":"head1",
+            "ranges":[{"startLine":1,"endLine":1}]}),
+        "{output}"
     );
 }

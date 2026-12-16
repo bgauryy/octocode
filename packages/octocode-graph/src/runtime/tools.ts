@@ -92,7 +92,7 @@ const outputSchemas = new Map<string, Promise<CollectionSchema>>();
 function outputSchema(tool: string) {
   let schema = outputSchemas.get(tool);
   if (!schema) {
-    schema = octocode(['schema', tool, '--view', 'output'])
+    schema = octocode(['schema', tool, '--view', 'output', '--json'])
       .then(answer => {
         // The output view is one JSON object: collectionPaths is checked here, collectionRefs where it is read.
         const view = answer as CollectionSchema;
@@ -110,6 +110,10 @@ function outputSchema(tool: string) {
   }
   return schema;
 }
+// Whether a collection path's step names this key: `*` any key, `*/` (written `*~1`) a folder group's, which ends in
+// `/` as no field name does.
+const stepTakes = (step: string, key: string | undefined) =>
+  step === '*' || step === key || (step === '*/' && !!key?.endsWith('/'));
 function collectionRoute(schema: CollectionSchema) {
   const paths = schema.collectionPaths.map(pointerSteps);
   const refs = (schema.collectionRefs ?? []).map(({ path, target }) => ({
@@ -118,7 +122,7 @@ function collectionRoute(schema: CollectionSchema) {
   }));
   const matches = (pattern: string[], parts: string[]) =>
     pattern.length <= parts.length &&
-    pattern.every((key, i) => key === '*' || key === parts[i]);
+    pattern.every((step, i) => stepTakes(step, parts[i]));
   return (path: string) => {
     let parts = pointerSteps(path);
     const seen = new Set<string>();
@@ -144,7 +148,8 @@ function collectionRoute(schema: CollectionSchema) {
 /** A part marker with the collection test of the tool's output schema. */
 type Marker = RowPart & { collection: (path: string) => boolean };
 
-// Later fragments repeat their identity, but carry only new evidence. The marker uses the
+// Later fragments repeat their identity, but carry only new evidence (evidence already delivered comes empty:
+// `""`, `[]`). The marker uses the
 // joined row's coordinates; each array on the way is narrowed to its continuing element.
 function mergePart(
   previous: unknown,
@@ -157,6 +162,8 @@ function mergePart(
     return mergeArray(previous, fragment, marker, path);
   if (fragment && typeof fragment === 'object')
     return mergeObject(previous, fragment, marker, path);
+  // Required evidence the first fragment delivered rides a later one in its empty form, so it validates.
+  if (fragment === '' && typeof previous === 'string') return previous;
   if (previous !== undefined && previous !== fragment)
     throw new Error(`Repeated response fragment context disagrees at ${path}`);
   return fragment;
@@ -286,6 +293,10 @@ function checkPartOrder(marker: RowPart, prior: SavedPart | undefined) {
     Number.isSafeInteger(of) &&
     part >= 1 &&
     part <= of;
+  if (counted && !prior && part > 1)
+    throw new Error(
+      `Response row starts at part ${part} of ${of}: its earlier parts were not read; start from the call without the cursor`
+    );
   const follows = prior
     ? part === prior.part + 1 && of === prior.of
     : part === 1;
@@ -377,6 +388,33 @@ function withShared(shared: unknown, own: unknown): unknown {
   return { ...own, ...Object.fromEntries(inherited) };
 }
 
+// Envelope fields a joined reply leaves out: each page's rows and continuation, and `shared`, whose fields
+// readResponse puts into every row they describe.
+const PAGE_FIELDS = new Set([
+  'results',
+  'next',
+  'expiresAt',
+  'replayed',
+  'shared',
+]);
+
+/**
+ * Joins one page's envelope into `joined`: an array (warnings, hints, related) gains each item no earlier page
+ * stated; any other field keeps the value the first page that states it gives.
+ */
+export function joinEnvelope(joined: Record<string, unknown>, page: ToolReply) {
+  for (const [key, value] of Object.entries(page)) {
+    if (PAGE_FIELDS.has(key)) continue;
+    const kept = joined[key];
+    if (Array.isArray(kept) && Array.isArray(value)) {
+      for (const item of value)
+        if (!kept.some(seen => isDeepStrictEqual(seen, item)))
+          kept.push(structuredClone(item));
+    } else if (!Object.hasOwn(joined, key))
+      joined[key] = structuredClone(value);
+  }
+}
+
 export interface ReadOptions {
   run?: RunTool;
   onPage?: (page: ToolReply, call: ToolCall) => void;
@@ -404,9 +442,9 @@ export async function readResponse(
     tool,
     collectionPaths ? { collectionPaths, collectionRefs } : undefined
   );
-  let call: ToolCall | null = { tool, input },
-    combined: ReadReply | undefined;
-  // The first page is always read; it sets the envelope.
+  // The joiner already copies each result.
+  const combined: ReadReply = { results: fragments.rows };
+  let call: ToolCall | null = { tool, input };
   do {
     const key = JSON.stringify(call);
     if (seen.has(key))
@@ -432,11 +470,7 @@ export async function readResponse(
     }
     if (!Array.isArray(page.results))
       throw new Error(`${call.tool} response is missing its results array`);
-    if (!combined) {
-      // The joiner already copies each result. Only the first page's envelope is needed here.
-      const { results, ...header } = page;
-      combined = { ...structuredClone(header), results: fragments.rows };
-    }
+    joinEnvelope(combined, page);
     for (const row of page.results) {
       // Shared fields only add to the row's own data object.
       const complete = await fragments.add(
@@ -449,7 +483,6 @@ export async function readResponse(
     call = nextResponseCall(page, call);
   } while (call);
   fragments.finish();
-  for (const key of ['next', 'expiresAt', 'replayed']) delete combined[key];
   return combined;
 }
 
@@ -467,6 +500,9 @@ export function continuations(page: ToolReply | undefined, tool?: string) {
 }
 
 export interface PagedOptions {
+  onResult?: ReadOptions['onResult'];
+  /** Streaming consumers may discard a page immediately after onPage. */
+  retainPages?: boolean;
   onPage?: (page: ReadReply, n: number, call: ToolCall) => void;
   run?: RunTool;
   collectionPaths?: string[];
@@ -479,12 +515,15 @@ export async function pagedTool(
   input: unknown,
   {
     onPage = () => {},
+    retainPages = true,
+    onResult,
     run = runTool,
     collectionPaths,
     collectionRefs,
   }: PagedOptions = {}
 ) {
   const pages: ReadReply[] = [];
+  let pageNumber = 0;
   const seen = new Set<string>();
   const queue: ToolCall[] = [{ tool, input }];
   while (queue.length) {
@@ -498,6 +537,7 @@ export async function pagedTool(
     seen.add(key);
     const page = await readResponse(call.tool, call.input, {
       run,
+      onResult,
       collectionPaths,
       collectionRefs,
     });
@@ -519,8 +559,8 @@ export async function pagedTool(
         { errorClass: detail.errorClass }
       );
     }
-    pages.push(page);
-    onPage(page, pages.length, call);
+    if (retainPages) pages.push(page);
+    onPage(page, ++pageNumber, call);
     queue.unshift(...continuations(page, call.tool));
   }
   return pages;
@@ -597,14 +637,15 @@ export function describeCall(args: string[]) {
   };
 }
 
-// Grouped rows (structure `{dir, files}`, LSP `{path, matches}`) count their members.
+// Grouped rows (a folder group `{"<folder>/": [entries]}`, structure `{dir, files}`, LSP `{path, matches}`) count
+// their members.
 const groupSize = (x: unknown) => {
   const group = isRecord(x) ? x : {};
-  return Array.isArray(group.files)
-    ? group.files.length
-    : Array.isArray(group.matches)
-      ? group.matches.length
-      : 1;
+  const folder = Object.keys(group).find(key => key.endsWith('/'));
+  const members = [folder && group[folder], group.files, group.matches].find(
+    Array.isArray
+  );
+  return members ? members.length : 1;
 };
 const ROW_FIELDS = ['files', 'symbols', 'matches', 'rows'];
 const rowCount = (d: ToolData) =>

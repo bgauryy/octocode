@@ -78,9 +78,14 @@ fn entries_hold_the_whole_words_of_each_text_kind() {
         // Undecodable bytes may be part of a word, on either side.
         (b"\xe9foo bar\xe9 baz".to_vec(), &["baz"]),
         (b"foo\xe2\x80".to_vec(), &[]),
-        // A word ends at a NUL, and nothing past it is text.
-        (b"foo\0bar".to_vec(), &["foo"]),
+        // A NUL in the first block makes the file binary: no text at all.
+        (b"foo\0bar".to_vec(), &[]),
         (b"\0foo".to_vec(), &[]),
+        // A word ends at a NUL past the first block, and nothing past it is text.
+        (
+            [b"foo ".as_slice(), "x ".repeat(5000).as_bytes(), b"\0bar"].concat(),
+            &["foo", "x"],
+        ),
         // A binary prefix holds no text at all.
         (b"\x01\x02\x03foo\0".to_vec(), &[]),
         // Without a NUL no text is judged binary.

@@ -117,7 +117,16 @@ async function annotate(cdp: CheckSession, config: Config) {
   return boxes.length;
 }
 
-export async function run(cdp: CheckSession, env: Env = process.env) {
+/**
+ * Takes the screenshot. With `deadline` (epoch ms, a caller's bound) the wait for
+ * document.readyState ends there; the caller's session (`cdp`, a bounded capture's) keeps each
+ * call within that bound and names a call it ends.
+ */
+export async function run(
+  cdp: CheckSession,
+  env: Env = process.env,
+  { deadline }: { deadline?: number } = {}
+) {
   const config = readConfig(env);
   const { full, selector, format, quality, scale, annotate: marks } = config;
   await cdp.send('Page.enable');
@@ -128,8 +137,12 @@ export async function run(cdp: CheckSession, env: Env = process.env) {
     let i = 0;
     i < 20 && (await evaluate('document.readyState')) !== 'complete';
     i++
-  )
-    await new Promise(r => setTimeout(r, 250));
+  ) {
+    const pause =
+      deadline === undefined ? 250 : Math.min(250, deadline - Date.now());
+    if (pause <= 0) break;
+    await new Promise(r => setTimeout(r, pause));
+  }
 
   let clip:
     | { x: number; y: number; width: number; height: number; scale: number }

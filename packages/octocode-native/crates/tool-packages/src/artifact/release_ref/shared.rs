@@ -31,10 +31,11 @@ impl ReleaseTags for SharedTags<'_> {
         owner: &'a str,
         repo: &'a str,
         tag: &'a str,
+        keep_absent: Option<std::time::Duration>,
     ) -> TagCommitFuture<'a> {
         Box::pin(self.share.tags.once(
             format!("{owner}/{repo}@{tag}"),
-            self.inner.tag_commit(owner, repo, tag),
+            self.inner.tag_commit(owner, repo, tag, keep_absent),
         ))
     }
 

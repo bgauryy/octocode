@@ -46,7 +46,9 @@ async fn branch_hits_are_verified_at_the_ref_and_labeled() {
         .expect("handler");
     assert_eq!(
         listing(handler),
-        json_fixture(r#"["1\tdef wrap_app(app):"]"#),
+        json!([octocode_runtime_base::response::numbered::fixture_rows(
+            "1\tdef wrap_app(app):"
+        )]),
         "{data}"
     );
     let routing = files
@@ -286,7 +288,9 @@ async fn every_row_of_a_default_branch_page_has_numbered_lines() {
     for (row, name) in files.iter().zip(names) {
         assert_eq!(
             listing(row),
-            json!([format!("1\tfn wrap_app() {{}} // {name}")]),
+            json!([octocode_runtime_base::response::numbered::fixture_rows(
+                &format!("1\tfn wrap_app() {{}} // {name}")
+            )]),
             "{row}"
         );
         assert!(row.get("fragments").is_none(), "{row}");
@@ -340,7 +344,9 @@ async fn every_row_of_a_ref_page_is_read_at_the_ref() {
     for (row, name) in files[..6].iter().zip(names) {
         assert_eq!(
             listing(row),
-            json!([format!("2\tfn wrap_app() {{}} // {name}")]),
+            json!([octocode_runtime_base::response::numbered::fixture_rows(
+                &format!("2\tfn wrap_app() {{}} // {name}")
+            )]),
             "{row}"
         );
     }
@@ -415,4 +421,68 @@ async fn the_index_warning_is_stated_on_every_ref_page() {
             .contains("default-branch index");
         assert!(warned, "page {page}: {}", out.data);
     }
+}
+
+/// An empty code search on a non-default `ref` with a directory `path` still
+/// offers runnable `ghStructure` (`viewRepo`) and `ghCloneRepo` (`cloneRef`)
+/// recovery leads so files existing only on that branch are reachable.
+#[tokio::test]
+async fn empty_non_default_ref_search_offers_tree_and_clone_leads() {
+    let server = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/search/code"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "total_count": 0,
+            "incomplete_results": false,
+            "items": []
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "full_name": "a/b",
+            "default_branch": "main",
+            "archived": false
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/contents/src"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"name": "only_on_dev.rs", "path": "src/only_on_dev.rs", "type": "file", "size": 12}
+        ])))
+        .mount(&server)
+        .await;
+    let out = run(
+        &server,
+        json_fixture(
+            r#"{
+                "owner": "a",
+                "repo": "b",
+                "keywords": ["only_on_dev"],
+                "ref": "dev",
+                "path": "src"
+            }"#,
+        ),
+    )
+    .await
+    .expect("empty ref search");
+    let data = &out.data;
+    assert_eq!(out.status, Some("empty"));
+    let tree =
+        octocode_runtime_base::test_support::checks::related_call(data, "ghStructure", |input| {
+            input["queries"][0]["operation"] == "tree"
+        });
+    assert_eq!(tree["input"]["queries"][0]["ref"], "dev", "{data}");
+    assert_eq!(tree["input"]["queries"][0]["path"], "src", "{data}");
+    let clone =
+        octocode_runtime_base::test_support::checks::related_call(data, "ghCloneRepo", |input| {
+            input["queries"][0]["ref"] == "dev"
+        });
+    assert_eq!(
+        clone["input"]["queries"][0]["paths"],
+        json!(["src"]),
+        "{data}"
+    );
 }

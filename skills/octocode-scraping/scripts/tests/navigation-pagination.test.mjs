@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { chunkTextByBytes } from '../lib/text.mjs';
 import { initCorpus, writePage } from '../lib/corpus.mjs';
-import { node, readSource, withDir } from './helpers.mjs';
+import { node, outIn, readSource, withDir } from './helpers.mjs';
 
 const scripts = fileURLToPath(new URL('../', import.meta.url));
 const invoke = (command, args) => { const result = spawnSync(command, args, { encoding: 'utf8' }); assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout); };
@@ -79,8 +79,8 @@ test('appending a session retains its earlier extracted links', () => {
   const dir=mkdtempSync(join(tmpdir(),'octo-scrape-append-'));
   try {
     const fixture=join(dir,'fixture.html');writeFileSync(fixture,'<h1>Guide</h1><a href="https://site.test/docs">Docs</a>');
-    const args=[join(scripts,'fetch.mjs'),'--url','https://site.test/first','--provider','direct','--mock-status','200','--mock-content-type','text/html','--mock-body-file',fixture,'--session','append-proof'];
-    // Fetch anchors output under the cwd's .octocode; use a private cwd.
+    const args=[join(scripts,'fetch.mjs'),'--url','https://site.test/first','--provider','direct','--mock-status','200','--mock-content-type','text/html','--mock-body-file',fixture,'--session','append-proof',...outIn(dir)];
+    // Fetch anchors output under the cwd's .octocode; use a private cwd and its own --out.
     const call=argv=>{const result=spawnSync(process.execPath,argv,{cwd:dir,encoding:'utf8'});assert.equal(result.status,0,result.stdout+result.stderr);return JSON.parse(result.stdout);};
     const first=call(args); const before=readFileSync(`${first.sessionDir}/extracts/links.jsonl`,'utf8').trim().split('\n');
     const next=[...args];next[next.indexOf('--url')+1]='https://site.test/second';call([...next,'--append']);

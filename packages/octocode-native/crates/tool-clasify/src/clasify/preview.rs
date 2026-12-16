@@ -4,6 +4,12 @@
 use super::*;
 use serde_json::Map;
 
+/// Keep caller-supplied fields visible. Only the requested detail view
+/// pulls a reader's evidence back into the agent's context.
+fn selection_key(row: &Row) -> &'static str {
+    if row.details { "captured" } else { "scope" }
+}
+
 pub(super) fn row(
     evaluator: &Evaluator,
     row: &Row,
@@ -31,8 +37,13 @@ pub(super) fn row(
         preview["requestsCeiling"] = json!(1 + evaluator.retry_room());
         return RowOutcome::Preview(json!({"preview":preview}));
     }
+    if let Err(error) = uncited_asset(row, reader, context) {
+        return evaluate::rejected(error, None);
+    }
     let mut selection = declared_selection(row, evaluator);
     let mut price = None;
+    // What the price leaves out, said as the row's warnings.
+    let mut notes: Vec<String> = Vec::new();
     if let Input::Judge(target) = &row.input
         && row.assets.is_none()
         && !row.per_item
@@ -48,7 +59,7 @@ pub(super) fn row(
         match evaluate::preview_text(row, target, reader, context) {
             Ok(Some(prepared)) => {
                 if matches!(target, Target::Source(_)) {
-                    selection.insert("captured".into(), prepared.sent(row).into_owned());
+                    selection.insert(selection_key(row).into(), prepared.preview_selection(row));
                 }
                 let plan = prepared.plan(evaluator, row);
                 price = Some(
@@ -80,7 +91,6 @@ pub(super) fn row(
                 tool,
                 octocode_runtime_base::id::ToolId::LocalSearch
                     | octocode_runtime_base::id::ToolId::StructureSearch
-                    | octocode_runtime_base::id::ToolId::AstSearch
             )
         })
     {
@@ -89,36 +99,93 @@ pub(super) fn row(
         // live walk does, and shows the units each request would send. Tools
         // that call out (GitHub, registries) and lspSearch, which starts
         // language servers, stay selectors.
-        match octocode_tools_shared::source_capture::read_rows(
+        // A preview prices what the run would read whole: it sends nothing.
+        match crate::source_capture::read_rows(
             tool,
             &source["query"],
             None,
+            &|_| Ok(()),
             reader,
             context,
         ) {
             Ok((data, _)) => {
-                let units = units::page_unit_states(&data, &source["query"]);
-                selection.insert("units".into(), json!(units.len()));
-                selection.insert("captured".into(), Value::Array(units));
-                price = Some(units::preview_price(
+                price = Some(units::preview_page(
                     evaluator,
                     row,
                     &data,
                     &source["query"],
+                    &mut selection,
                 ));
+                let units = selection["units"].as_u64().unwrap_or(0);
+                notes.extend(hits_notice(row.questions.len(), &data));
+                notes.extend(first_page_notice(tool, &data, units, row.max_requests));
             }
             Err(error) => return evaluate::rejected(error, None),
         }
+    } else if let Input::Judge(target) = &row.input
+        && row.collapse
+        && row.assets.is_none()
+        && match target {
+            Target::Content(Value::String(_)) => true,
+            Target::Source(s) => s["tool"] == "localFetch" && s["query"].get("ranges").is_none(),
+            _ => false,
+        }
+    {
+        match evaluate::preview_local_state(target, reader, context) {
+            Ok(Some(state)) => {
+                let text = state["text"]
+                    .as_str()
+                    .or_else(|| state.as_str())
+                    .unwrap_or_default();
+                let kinds = super::kinds::kinds(text);
+                if kinds.is_empty() {
+                    return evaluate::rejected(units::empty_kinds_error(), None);
+                }
+                selection.insert("units".into(), json!(kinds.len()));
+                if row.details && matches!(target, Target::Source(_)) {
+                    let states = kinds.iter().map(|kind| kind.state.clone()).collect();
+                    selection.insert("captured".into(), Value::Array(states));
+                }
+                price = Some(units::preview_kinds_price(evaluator, row, kinds));
+            }
+            Ok(None) => {}
+            Err(error) => return evaluate::rejected(error, None),
+        }
+    } else if let Input::Resources(resources) = &row.input
+        && row.assets.is_none()
+        && let Some(named) = resources.as_object()
+        && !named.is_empty()
+        && named.values().all(|entry| entry["tool"] == "localFetch")
+    {
+        price = preview_local_resources(evaluator, row, named, reader, context, &mut selection);
     }
     let mut selection = Value::Object(selection);
     // URL queries, userinfo and image encodings never appear in the preview.
     safe_display(&mut selection);
-    reader.security().sanitize_data(&mut selection);
-    let markers = octocode_runtime_base::security::placeholders_in(&selection);
     preview["selection"] = selection;
-    preview["redaction"] = json!(format!(
-        "Screened selection contains {markers} redaction markers. Source selectors without captured text are unresolved. PNG/JPEG pixels can be sent without text redaction."
-    ));
+    // Only single-target text and literal item plans prove resolution.
+    // A priced resource collection may still contain unread or binary entries.
+    let notice = match &row.input {
+        Input::Judge(target) if price.is_some() && row.assets.is_none() => {
+            if matches!(target, Target::Source(_)) && !row.details {
+                "Known secret formats are redacted. Preview with view=details to inspect local text."
+            } else {
+                "Known secret formats are redacted."
+            }
+        }
+        _ => {
+            "Known secret formats are redacted. Preview with view=details to inspect local text. Selectors without scope, units or captured data remain unresolved. Image pixels are not text-redacted."
+        }
+    };
+    preview["redaction"] = json!(notice);
+    // What the preview cannot price is a disclosure of the row, as any other
+    // row's `warnings`; `redaction` says only how selected text is handled.
+    let unpriced = price.is_none()
+        && row.assets.is_none()
+        && matches!(
+            &row.input,
+            Input::Judge(Target::Source(_)) | Input::Resources(_)
+        );
     // The first round and its bound are the live row's own plan, read from
     // text captured here; a source still to be fetched has none.
     if let Some(price) = price {
@@ -126,13 +193,171 @@ pub(super) fn row(
         if let Some(tokens) = price.tokens {
             preview["inputTokensAtMost"] = json!(tokens);
         }
-        if let Some(ceiling) = row.max_requests.or(price.ceiling) {
+        // Admission already applied the cap. For a rejected first round it
+        // returns the price of next.confirm, just as the live refusal does.
+        if let Some(ceiling) = price.ceiling.or(row.max_requests) {
             preview["requestsCeiling"] = json!(ceiling);
         }
     } else if let Some(ceiling) = row.max_requests {
         preview["requestsCeiling"] = json!(ceiling);
     }
-    RowOutcome::Preview(json!({"preview":preview}))
+    let mut row_data = json!({"preview":preview});
+    if unpriced {
+        notes.insert(0, unpriced_notice(row.max_requests));
+    }
+    if !notes.is_empty() {
+        row_data["warnings"] = json!(notes);
+    }
+    RowOutcome::Preview(row_data)
+}
+
+/// What a preview of a search's hits asked `questions` questions says of
+/// its price: each hit's window rides inside every question that asks of it
+/// (so one question's evidence never bleeds into another's answer), so the
+/// windows bill once per question, not once per request. `None` for one
+/// question.
+pub(super) fn hit_windows_notice(questions: usize) -> Option<String> {
+    (questions > 1).then(|| {
+        format!(
+            "Each hit's window is sent inside every question that asks of it, so these {questions} questions bill each window {questions} times; the price above counts it so. Ask only the questions the answer needs."
+        )
+    })
+}
+
+/// [`hit_windows_notice`] for a preview priced from the tool page `data`.
+/// Only a page that lists hits (a search row's `matches`, the rows the units
+/// reader judges by target, [`units::preview_page`]) carries windows that
+/// ride in each question; a listing's or tree's whole units share one state.
+fn hits_notice(questions: usize, data: &Value) -> Option<String> {
+    let lists_hits = data.as_object().is_some_and(|fields| {
+        fields
+            .values()
+            .filter_map(Value::as_array)
+            .flatten()
+            .any(|row| {
+                row["matches"]
+                    .as_array()
+                    .is_some_and(|matches| !matches.is_empty())
+            })
+    });
+    lists_hits.then(|| hit_windows_notice(questions)).flatten()
+}
+
+/// What a preview priced from `tool`'s first page `data` (`units` units)
+/// says when the tool has rows past it: the price is that page's alone, and
+/// each later page is judged and billed when the live reply's next walks
+/// it; `maxRequests` is what bounds the whole walk. `None` for a page with
+/// nothing past it, whose price is the whole row's.
+pub(super) fn first_page_notice(
+    tool: octocode_runtime_base::id::ToolId,
+    data: &Value,
+    units: u64,
+    max_requests: Option<u64>,
+) -> Option<String> {
+    if !units::has_next_page(data) {
+        return None;
+    }
+    let name = tool.as_str();
+    let remain = units::rows_remaining(name, data);
+    let counted = octocode_engine::text::counted(units, "unit", "units");
+    let bound = match max_requests {
+        Some(max) => format!("maxRequests holds the whole walk to at most {max} requests"),
+        None => "set maxRequests to hold the whole walk to a fixed number of requests".to_owned(),
+    };
+    Some(format!(
+        "First page only: requestsPlanned and inputTokensAtMost price {name}'s first page ({counted}); {remain}, and each later page is judged and billed again when the live reply's next walks it; {bound}."
+    ))
+}
+
+/// What a preview says of a source it does not read: its text exists only when
+/// the call runs, so its size, and with it the requests it needs, are not
+/// known now. The one input that bounds the spend regardless is `maxRequests`.
+fn unpriced_notice(max_requests: Option<u64>) -> String {
+    let bound = match max_requests {
+        Some(max) => format!("maxRequests holds the row to at most {max} requests"),
+        None => "set maxRequests to hold the row to a fixed number of requests".to_owned(),
+    };
+    format!(
+        "No price: the source is fetched or read only when the call runs, so its size and the requests it needs are unknown now; {bound}."
+    )
+}
+
+/// The live row's refusal of an image asset its state and questions never
+/// name ([`crate::source_capture::assets::cited`]), wherever preview knows that
+/// state without calling out: written `content`, or a local file's text (an
+/// image file names no asset). A remote source's text stays unread, so its
+/// assets remain unresolved selectors.
+fn uncited_asset(
+    row: &Row,
+    reader: &dyn SourceReader,
+    context: &ExecutionContext,
+) -> Result<(), ClassificationError> {
+    let (Some(assets), Input::Judge(target)) = (&row.assets, &row.input) else {
+        return Ok(());
+    };
+    let (state, field) = match target {
+        Target::Content(content) if !row.per_item => (content.clone(), Some("content")),
+        Target::Source(source) if source["tool"] == "localFetch" && !row.collapse => (
+            evaluate::preview_local_state(target, reader, context)?.unwrap_or(Value::Null),
+            None,
+        ),
+        _ => return Ok(()),
+    };
+    crate::source_capture::assets::cited(assets, &state, field, &row.questions).map(drop)
+}
+
+fn preview_local_resources(
+    evaluator: &Evaluator,
+    row: &Row,
+    named: &Map<String, Value>,
+    reader: &dyn SourceReader,
+    context: &ExecutionContext,
+    selection: &mut Map<String, Value>,
+) -> Option<super::reply::Price> {
+    let expanded = crate::source_capture::glob::expand(named, reader, context);
+    let mut captured = Map::new();
+    let mut prepared = Vec::new();
+    for (key, entry) in expanded.resources {
+        let Ok(source) = entry else {
+            continue;
+        };
+        if let Ok(Some(one)) = evaluate::preview_text(row, &Target::Source(source), reader, context)
+        {
+            captured.insert(key, one.preview_selection(row));
+            prepared.push(one);
+        }
+    }
+    if !captured.is_empty() {
+        selection.insert(selection_key(row).into(), Value::Object(captured));
+    }
+    let named_len = u64::try_from(named.len()).unwrap_or(u64::MAX);
+    resources_price(
+        evaluator,
+        row,
+        &prepared.iter().collect::<Vec<_>>(),
+        named_len,
+    )
+}
+
+/// The price of a resources row over the `prepared` resources it read, of
+/// the `named` resource keys it names (`None`: none read): the run's own
+/// admission ([`evaluate::admit_resources`]), so the resources judged in
+/// units are priced packed, as the run sends them.
+pub(super) fn resources_price(
+    evaluator: &Evaluator,
+    row: &Row,
+    prepared: &[&evaluate::Prepared],
+    named: u64,
+) -> Option<super::reply::Price> {
+    if prepared.is_empty() {
+        return None;
+    }
+    Some(
+        match evaluate::admit_resources(evaluator, row, prepared, named).0 {
+            Ok(admitted) => admitted.price,
+            Err(over) => over.price,
+        },
+    )
 }
 
 /// The fields that select or supply evidence to the classification provider.
@@ -152,8 +377,13 @@ fn declared_selection(row: &Row, evaluator: &Evaluator) -> Map<String, Value> {
         "model",
         "longContext",
     ] {
-        if let Some(value) = row.query.get(key) {
-            selection.insert(key.to_owned(), value.clone());
+        // The goal is the call's, read by every row's judge.
+        let value = match key {
+            "mainGoal" => row.goal.clone().map(Value::String),
+            key => row.query.get(key).cloned(),
+        };
+        if let Some(value) = value {
+            selection.insert(key.to_owned(), value);
         }
     }
     selection
@@ -202,7 +432,7 @@ fn reader_destinations(
 ) -> Result<Vec<Value>, ClassificationError> {
     let github = &reader.config().resolved.github.api_url;
     if let Some(raw) = source["url"].as_str() {
-        let url = octocode_tools_shared::source_capture::url::parse(raw)?;
+        let url = crate::source_capture::url::parse(raw)?;
         return Ok(vec![
             json!({"provider":"source website","origin":url.origin().ascii_serialization(),"sends":["requested URL path and query"],"when":"source capture"}),
             json!({"provider":"source website","sends":["redirect URL path and query"],"when":"source responds with a redirect to another permitted HTTPS origin"}),
@@ -261,3 +491,6 @@ fn safe_display(value: &mut Value) {
         _ => {}
     }
 }
+
+#[cfg(test)]
+mod tests;

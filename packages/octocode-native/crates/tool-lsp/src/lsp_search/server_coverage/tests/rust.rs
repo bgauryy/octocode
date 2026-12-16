@@ -4,7 +4,7 @@ use octocode_test_support::json_fixture;
 
 /// The headless defaults with every feature on (`cargo.features: "all"`).
 fn all_features() -> Value {
-    let mut options = octocode_engine::lsp::config::rust_analyzer_headless_options();
+    let mut options = octocode_lsp::config::rust_analyzer_headless_options();
     options["cargo"]["features"] = json!("all");
     options
 }
@@ -365,7 +365,7 @@ async fn a_module_gated_at_its_declaration_is_counted() {
     let mut row =
         json_fixture(r#"{"operation": "references", "matches": [{"path": "pkg/src/lib.rs"}]}"#);
     let package = root.join("pkg").to_string_lossy().into_owned();
-    let config = configured_rust(octocode_engine::lsp::config::rust_analyzer_headless_options());
+    let config = configured_rust(octocode_lsp::config::rust_analyzer_headless_options());
     super::super::annotate(
         &mut row,
         &q,

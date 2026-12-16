@@ -20,14 +20,14 @@ impl SourceLines {
             .map_or(self.total, |line| line - 1)
     }
 
-    /// The source line of every line of a gutter-numbered view (`N\t…`);
-    /// `None` when a line carries no number or the numbers do not ascend.
+    /// The source line of every line of a gutter-numbered view (`N:…`);
+    /// `None` when a line carries no plain number or the numbers do not
+    /// ascend.
     pub(in crate::source_view) fn of_gutter(view: &str, total: usize) -> Option<Self> {
         let mut lines = Vec::new();
         for record in view.split_inclusive('\n') {
-            let (number, _) =
-                record.split_once(octocode_runtime_base::response::numbered::SEPARATOR)?;
-            let line = number.parse::<usize>().ok()?;
+            let line = octocode_runtime_base::response::numbered::plain_line(record)
+                .and_then(|line| usize::try_from(line).ok())?;
             if lines.last().is_some_and(|last| *last >= line) || line > total {
                 return None;
             }
@@ -52,9 +52,8 @@ impl SourceLines {
             let wanted = if record == octocode_runtime_base::response::numbered::GAP {
                 OMISSION_LINE
             } else {
-                let (number, _) =
-                    record.split_once(octocode_runtime_base::response::numbered::SEPARATOR)?;
-                number.parse::<usize>().ok()?
+                octocode_runtime_base::response::numbered::plain_line(record)
+                    .and_then(|line| usize::try_from(line).ok())?
             };
             let at = next
                 + selected

@@ -32,13 +32,17 @@ async fn content_reads(server: &MockServer, file: &str) -> usize {
         .count()
 }
 
-/// The source lines a read page shows, in the order `N\t<line>` states them.
+/// The source lines a read page shows, in the order its rows state them.
 fn numbered_lines(content: &str) -> Vec<(usize, String)> {
     content
         .lines()
         .map(|line| {
-            let (number, text) = line.split_once('\t').expect("numbered line");
-            (number.parse().expect("line number"), text.to_owned())
+            let row = octocode_runtime_base::response::numbered::numbered_row(line)
+                .expect("numbered line");
+            (
+                usize::try_from(row.line).expect("line number"),
+                row.text.to_owned(),
+            )
         })
         .collect()
 }
@@ -53,8 +57,11 @@ pub(super) fn any_file_holds(root: &std::path::Path, needle: &[u8]) -> bool {
         if path.is_dir() {
             return any_file_holds(&path, needle);
         }
-        std::fs::read(&path)
-            .is_ok_and(|bytes| bytes.windows(needle.len()).any(|window| window == needle))
+        std::fs::read(&path).is_ok_and(|bytes| {
+            octocode_runtime_base::test_support::stored_bytes(bytes)
+                .windows(needle.len())
+                .any(|window| window == needle)
+        })
     })
 }
 

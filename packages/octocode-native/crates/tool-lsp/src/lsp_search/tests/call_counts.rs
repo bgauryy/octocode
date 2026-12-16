@@ -23,6 +23,13 @@ fn typescript_builtin_lib_declarations_are_recognized_only_under_typescript_lib(
         "file:///repo/node_modules/typescript/lib/typescript.d.ts"
     )));
     assert!(!is_builtin_lib_declaration(&serde_json::json!({})));
+    // Rust's standard library, as a toolchain's source holds it.
+    assert!(is_builtin_lib_declaration(&at(
+        "file:///home/u/.rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib/src/rust/library/alloc/src/vec/mod.rs"
+    )));
+    assert!(!is_builtin_lib_declaration(&at(
+        "file:///home/u/.cargo/registry/src/index/serde-1.0.0/src/lib.rs"
+    )));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -289,7 +296,7 @@ async fn a_function_local_import_is_not_a_call_site() {
     let file = root.join("lib.rs");
     std::fs::write(&file, SOURCE).expect("source");
     let server = ReferenceCallers {
-        uri: octocode_engine::lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri"),
+        uri: octocode_lsp::uri::path_to_uri(&file.to_string_lossy()).expect("uri"),
         source: SOURCE,
         owners: &[("calls", 0..5), ("imports_only", 5..9), ("grouped", 9..16)],
     };

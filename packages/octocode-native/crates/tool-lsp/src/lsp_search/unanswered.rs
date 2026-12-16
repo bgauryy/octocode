@@ -2,7 +2,7 @@
 //! not in it, and, where a server has no signal of its own, which of those it
 //! never loaded.
 use super::*;
-use octocode_engine::lsp::client::SnippetReadPolicy;
+use octocode_lsp::client::SnippetReadPolicy;
 
 /// What one page's check reads.
 pub(super) struct Request<'a> {

@@ -42,7 +42,7 @@ fn subtypes_fall_back_to_a_labelled_heritage_scan_when_implementation_fails() {
     crate::lsp_search::tests::write_executable(&script, &server);
     let paths = octocode_runtime_base::test_support::workspace_policy(&root);
     let path = root.join("b.ts").to_string_lossy().into_owned();
-    let uri = octocode_engine::lsp::uri::path_to_uri(&path).expect("uri");
+    let uri = octocode_lsp::uri::path_to_uri(&path).expect("uri");
     tokio::runtime::Runtime::new().expect("rt").block_on(async {
         let client = NativeLspClient::new(config(&root, &script, None));
         client.start().await.expect("server starts");
@@ -161,7 +161,7 @@ fn implementation_row(
     crate::lsp_search::tests::write_executable(&script, &server);
     let paths = octocode_runtime_base::test_support::workspace_policy(&root);
     let path = root.join(file).to_string_lossy().into_owned();
-    let uri = octocode_engine::lsp::uri::path_to_uri(&path).expect("uri");
+    let uri = octocode_lsp::uri::path_to_uri(&path).expect("uri");
     tokio::runtime::Runtime::new().expect("rt").block_on(async {
         let client = NativeLspClient::new(config(&root, &script, None));
         client.start().await.expect("server starts");

@@ -1,38 +1,46 @@
 ---
 name: octocode-generate
-description: "Load this skill first when asked to build, make, scaffold, bootstrap or generate a new app, service, library or project on any platform: web, mobile, desktop, API, CLI or AI agent. Not for changing an existing app."
+description: "Load before proposing a first release, minimal user journey or implementation for a new app, CLI, library or service from scratch. Include early product advice without an existing codebase."
 ---
 
 # Octocode Generate
 
-Build what the user means, the way each tool works today. Scaffolders, boilerplates and SDKs change monthly: every command, flag and version comes from a lookup made in this run, never from memory. The scripts ([detect](scripts/detect-workspace.mjs), [versions](scripts/check-versions.mjs), [templates](scripts/apply-template.mjs), [verify](scripts/verify-project.mjs)) run as `node <skill-folder>/scripts/<name>.mjs` (Node 20+, JSON output, `--help`). Use a script for the step it covers; when the framework's own command does that step, run that command instead. A change to an existing app rather than a new project belongs to the `octocode-engineer` skill.
+For advice only, give a user journey and acceptance check, then stop before probing the workspace or creating files. For a word cap, aim for half and count the full reply.
 
-```mermaid
-flowchart LR
-  A[Ask: what, where, mocks] --> C[context/] --> D[Research and design.md] --> P[plan.md] --> V{User approves?}
-  V -- changes --> D
-  V -- yes --> B[Build with creational CLI] --> G[Prove gates] --> H[Hand over]
-```
+For existing apps use `octocode-engineer`. Reuse evidence until inputs change.
 
-The project goes in `<target>`, a new folder asked for in step 1 (default `<workspace>/<slug>`, where `<workspace>` is the folder you work from). Its documents live beside it in `<workspace>/.octocode/octocode-generate/<slug>/`: `context/` (the user's mocks, screenshots, specs, links and your research notes), `design.md` and `plan.md`. Keep them outside `<target>`: scaffolders refuse a folder that is not empty.
+Use a new or empty `<target>` (default `<workspace>/<slug>`). Plan outside it at `<workspace>/.octocode/octocode-generate/<slug>/` in `PRD.md`; split `design.md` or `plan.md` only for independent review or on request.
+
+For planning only, stop at a `Proposed` plan with unresolved decisions. Mark provisional commands and pins; unrun application checks do not fail it.
 
 ## Flow
 
-1. **Ask.** Ask the [intake](references/intake.md) questions through the host's question tool (AskUserQuestion or its equivalent): what the user is building, for whom, where it runs, its core features, the target folder, and mocks or references. Defaults per kind of project: [presets](references/presets.md). Save what they give to `context/`. Run `detect-workspace.mjs <target>`: an existing repository's conventions win.
-2. **Research.** Use GitHub through Octocode and the web ([research](references/research.md)) to find the current creational CLI or boilerplate, the closest official example and the SDK usage. Choose from the catalogs: [web and monorepos](references/stacks-web.md), [mobile, desktop and games](references/stacks-apps.md), [services, CLIs, libraries and AI](references/stacks-services.md), [creational CLIs](references/boilerplates.md), [leading boilerplates](references/boilerplate-catalog.md). Features come from [libraries](references/libraries.md) and [frontend libraries](references/libraries-frontend.md); hosted services (analytics, monitoring, payments, auth, email) from [integrations](references/integrations.md), and databases and platforms (Firebase, Wix, Base44) from [backends](references/integrations-backends.md); tooling from [toolchain](references/toolchain.md), [lint and test tools](references/toolchain-lint-test.md) and [package managers](references/package-managers.md).
-3. **Design.** Write `design.md` from the [design template](assets/design.md): product, flows, screens, visual style taken from the mocks, data model, architecture and API, each row citing its source.
-4. **Plan.** Write `plan.md` from the [plan template](assets/plan.md): stack and runner-up per costly choice, the exact commands, integrations and env vars, minimal tests, evidence. Check dependencies with `check-versions.mjs [--project <target>] <specs>`: npm, `crates:`, `pypi:`, `go:`, `maven:`, `nuget:`, `rubygems:`, `packagist:`, `pub:`, `hex:` and `jsr:` in their own range syntax, with a ready pin each. Add `missingPeers` when the package manager is Yarn; the package manager's dry run settles transitive peers.
-5. **Approve.** Show both documents' paths with a short summary and ask the [approval question](references/intake.md#approve). Revise and ask again until approved. Nothing that runs third-party code or writes project files happens before this approval.
-6. **Build.** Create with the approved creational CLI or boilerplate, non-interactively. Fill gaps by hand or with `apply-template.mjs <target> <templates> --pm <pm>`: dry run first, it never overwrites, `--list` shows the templates, and [toolchain](references/toolchain.md#gates-per-ecosystem) names the set per stack. Install the exact resolved versions. Build each feature from `design.md` with a small test.
-7. **Prove.** Format once, then `verify-project.mjs <target>`, which derives gates for 12 ecosystems (`--gate <gate>=<command>` sets a gate's command for anything else). Fix failures at their cause. When a fix leaves the same failure and no new evidence, ask the user. For a web app or API, start the dev command in the background, wait for its ready line, request the URL, then stop it by PID; for a mobile or desktop app, the platform build (`npx expo export`, `flutter build`) is the proof.
-8. **Hand over.** Write the README run section and an `AGENTS.md` with the dev and gate commands, mark both documents `Built`, then report.
+1. **Understand.** Establish outcome, audience, platform, constraints and target. Run `detect-workspace.mjs <target> --no-probe`; probe versions when needed within scope. Use [intake](references/intake.md) for consequential missing answers or authorization.
+2. **Validate.** Use [requirements](references/requirements.md), the [PRD template](assets/prd.md) and `octocode-rfc-generator` when installed. Define feature IDs, observable acceptance and scope before technology; resolve blockers while continuing independent research.
+3. **Select the base.** Use [starter selection](references/boilerplates.md) and [research](references/research.md). Inspect a fixed base or compare choices; record source/ref, coverage, adaptations and effects.
+4. **Design.** Map feature → action → outcome → recovery, lifecycle paths and data/interface boundaries. For graphical UI read [design](references/design.md) and, for unresolved choices, [design resources](references/design-resources.md). Terminal interfaces use the branch below.
+5. **Plan.** Order the first journey, commands, versions, integration and checks in the PRD. Use [toolchain](references/toolchain.md) for missing tools and [build quality](references/build-quality.md) for gates. Resolve dependencies with `check-versions.mjs`; complete tasks and RFC trace before building. Use the [separate plan template](assets/plan.md) when needed.
+6. **Authorize.** A build request authorizes in-scope work; use [intake](references/intake.md#approve) only for unauthorized consequential effects or decisions. Prepare outcome, base, design and commands first.
+7. **Build.** Create from the pinned base, inspect files and establish baseline checks. Fill gaps with `apply-template.mjs <target> <templates> --pm <pm>` (dry run before `--write`). Build journey and recovery; inspect a representative UI screen before expanding.
+8. **Prove.** Inspect planned gate scope, format, run `verify-project.mjs <target>` with planned overrides/selections, then exercise the artifact and PRD checks. Fix causes and rerun affected checks. Stop owned processes by PID; report blockers when retries yield no new evidence.
+9. **Hand over.** Provide checked commands, artifact paths, acceptance evidence and failed/unverified scope. Mark the accepted PRD `Implemented` only after required checks pass; separate design/plan files then become `Built`.
 
-Write only the tests the [test rule](references/toolchain-lint-test.md#test) names. Keep the user oriented: one line when each step starts, and on failure, what broke, why and the next step.
+## Read only the applicable branch
 
-| Safeguard | Rule |
+| Decision still needed | Resource |
 |---|---|
-| Effects | Never commit, push, deploy or create cloud resources or repositories unasked; `git init` only in a new, empty folder. |
-| Secrets | `.env` stays git-ignored; `.env.example` documents every variable; keys never appear in code or the plan; `context/` stays local. |
-| Scaffolder extras | Agent files (`AGENTS.md`, skills, `.claude/settings.json`), telemetry, git init or install hooks that a CLI or boilerplate adds go in the plan, with the opt-out flag passed unless the user wants them. |
+| Open stack or starter | [Presets](references/presets.md); matching catalog: [web/monorepos](references/stacks-web.md), [native/games](references/stacks-apps.md), [services/libraries/AI](references/stacks-services.md), [Rust services](references/stacks-rust.md), [CLI/TUI](references/stacks-terminal.md); [boilerplates](references/boilerplate-catalog.md) when bundled features help |
+| Unresolved product/architecture alternatives | [Find applicable best practices](references/best-practices.md) using the research routes from step 3 |
+| Feature exceeds platform | [Libraries](references/libraries.md), [frontend](references/libraries-frontend.md); for required services, [integrations](references/integrations.md) or [backends](references/integrations-backends.md) |
+| Web delivery or asynchronous data | [Navigation, SEO and performance](references/web-quality.md); [state, reactivity and caching](references/state-and-caching.md) |
+| Service/worker or terminal behavior | [Backend lifecycle and contracts](references/backend-quality.md); [CLI/TUI interaction and recovery](references/terminal-quality.md) |
+| Missing lint/test/build tools or package manager | [Tool selection and test rule](references/toolchain-lint-test.md); [package managers](references/package-managers.md) |
+| Local wiring, consumers or failure | [Octocode quality loop](references/octocode-quality.md) |
 
-Return the context folder path, what was created, the gate results, each decision with its evidence, next steps (dev command, env to fill) and anything not run. Done when the user approved the design and plan and every gate passes, or the failing gate and its blocker are reported.
+## Tools and boundaries
+
+Helpers: [detect](scripts/detect-workspace.mjs), [versions](scripts/check-versions.mjs), [templates](scripts/apply-template.mjs), [verify](scripts/verify-project.mjs). Run `node <skill-folder>/scripts/<name>.mjs` (Node 20+, JSON; `--help` lists inputs, effects and exit codes). Prefer framework-owned commands. Verify external flags and versions at the selected release; catalog snapshots are not current pins.
+
+Never commit, push, publish, deploy or create cloud resources/repositories unasked. Keep secrets out of code/documents; git-ignore `.env`, document variables in `.env.example`, and keep context local. Record scaffold hooks, telemetry and agent/git extras before execution; opt out unless wanted. Scratch goes under `<workspace>/.octocode/tmp/octocode-generate/`; remove only what you created.
+
+On resume reconcile authorization, results and files; never recreate into a populated target. Reopen affected decisions only. Report progress, blockers, checked outcomes, unverified scope and next action.

@@ -33,6 +33,8 @@ struct Read {
     /// Whether the last reply read carried a `next`.
     more: bool,
     continued: usize,
+    /// The key of the last match read, which a continuing part extends.
+    last: String,
 }
 
 /// Joins one response page's rows into `read`: a part whose `rowPart.text`
@@ -44,9 +46,19 @@ fn join(read: &mut Read, row: &Value, mcp: bool) {
     for file in row["data"]["files"].as_array().into_iter().flatten() {
         let path = file["path"].as_str().expect("file path");
         for hit in file["matches"].as_array().into_iter().flatten() {
-            let key = format!("{path} {}", hit["line"]);
-            let value = hit["value"].as_str().expect("match value");
+            // A hit is its line-first string (`"<line>:<value> (<tags>)"`):
+            // a split one joins as text, read back once whole ([`walk`]).
+            let value = hit.as_str().expect("a hit string");
+            let key = if continues {
+                String::new()
+            } else {
+                let line = octocode_runtime_base::response::numbered::numbered_row(value)
+                    .expect("a hit string opens with its line")
+                    .line;
+                format!("{path} {line}")
+            };
             if std::mem::take(&mut continues) {
+                let key = read.last.clone();
                 read.values
                     .get_mut(&key)
                     .unwrap_or_else(|| panic!("mcp={mcp}: {key} continues nothing"))
@@ -54,6 +66,7 @@ fn join(read: &mut Read, row: &Value, mcp: bool) {
             } else {
                 let first = read.values.insert(key.clone(), value.to_owned());
                 assert!(first.is_none(), "mcp={mcp}: {key} read twice");
+                read.last = key;
             }
         }
     }
@@ -97,6 +110,12 @@ async fn walk(runtime: &ToolRuntime, mcp: bool, first: Value, chars: u64) -> Rea
             Some(next) => input = next["input"].clone(),
             None => break,
         }
+    }
+    // Each joined hit string read back whole: its value is the match's text.
+    for joined in read.values.values_mut() {
+        let row = octocode_runtime_base::response::symbol_outline::hit_row(joined)
+            .unwrap_or_else(|| panic!("mcp={mcp}: a whole hit string: {joined}"));
+        *joined = row["value"].as_str().expect("match value").to_owned();
     }
     read
 }

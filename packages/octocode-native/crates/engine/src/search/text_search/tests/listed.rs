@@ -111,7 +111,10 @@ fn a_listed_pass_counts_what_the_walk_finds_for_each_alternate() {
 #[test]
 fn two_alternates_share_one_read_and_a_file_past_the_heap_is_streamed_for_each() {
     let root = TmpDir::new();
-    root.write("a.txt", "alpha\n");
+    // Past the first block, so the sparse tail added below is a cut text
+    // file's, not a binary header's.
+    let filler = "filler line\n".repeat(crate::text::SNIFF_BYTES / 12 + 1);
+    root.write("a.txt", format!("alpha\n{filler}"));
     let files = listed_files(&root);
     let case = probe(&root, "ALPHA", |o| o.case = CaseRule::Insensitive);
     let regex = probe(&root, "al.ha", |_| {});
@@ -163,8 +166,6 @@ fn what_a_list_cannot_answer_is_refused_and_a_bad_pattern_fails() {
     for options in [
         with(|o| o.syntax = PatternSyntax::Pcre2),
         with(|o| o.output = SearchOutput::Lines),
-        with(|o| o.file_contains_all = Some(vec!["x".to_owned()])),
-        with(|o| o.file_contains_none = Some(vec!["x".to_owned()])),
     ] {
         assert!(!listable(&options));
         assert!(count_listed(&[&options], &[], &|| false).is_err());

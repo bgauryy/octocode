@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { flat } from '../ax-snapshot.mjs';
 import type { Payload } from '../cdp-connection.mjs';
+import { out } from './evidence-io.mjs';
 
 /** What snapshot resources need from a connection: its target and, under the runner, the resource map. */
 type SnapshotSession = {
@@ -37,8 +38,7 @@ export function writePageNodes(
     [`e${i + 1}`, n.role, flat(n.fullName), flat(n.frame)].join('\t')
   );
   writeFileSync(path, `${lines.join('\n')}\n`, { mode: 0o600 });
-  // oxlint-disable-next-line eslint/no-console -- stdout is the check's artifact protocol
-  console.log(`[ARTIFACT] PAGE_NODES ${path}`);
+  out(`[ARTIFACT] PAGE_NODES ${path}`);
 }
 
 export function recordTargetSnapshot(

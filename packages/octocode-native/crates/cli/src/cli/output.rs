@@ -1,4 +1,4 @@
-use super::{OutputMode, stdout_is_terminal};
+use super::stdout_is_terminal;
 use octocode_native::runtime::error::tool_error_result;
 use octocode_native::runtime::{ErrorClass, RuntimeError};
 use octocode_runtime_base::id::ToolId;
@@ -22,8 +22,8 @@ pub(super) struct Printed {
     /// Whether `body` is the serialized JSON (printed indented on a
     /// terminal) rather than a view's lines.
     pub(super) json: bool,
-    /// A failed call's text when its body is the JSON envelope, for a person
-    /// watching stderr ([`OutputMode::tells_stderr`]).
+    /// A failed call's text when its body is the JSON envelope: the MCP
+    /// stdio bridge's `stderr` beside it.
     pub(super) error_text: Option<String>,
     /// Text-mode notes for stderr (counts, pages, leads) beside line output.
     pub(super) notes: Option<String>,
@@ -44,23 +44,28 @@ impl Printed {
     pub(super) fn finish(
         tool: &str,
         result: Result<ToolOutcome, RuntimeError>,
-        json_out: bool,
+        mode: impl Into<super::OutputMode>,
         query: &Value,
         cwd: Option<&std::path::Path>,
     ) -> Self {
+        let mode = mode.into();
+        let json_out = mode.json;
         match result {
-            Ok(outcome) => {
-                let structured = &outcome.structured_content;
+            Ok(mut outcome) => {
+                let exit = exit_code(outcome.exit_class());
+                if mode.lean && outcome.failure.is_none() && !outcome.is_error() {
+                    super::lean::project(
+                        tool,
+                        query,
+                        outcome.continued.as_ref(),
+                        &mut outcome.structured_content,
+                    );
+                }
                 let query = outcome.continued.as_ref().unwrap_or(query);
-                let mut printed = Self::reply(
-                    tool,
-                    structured,
-                    exit_code(outcome.exit_class()),
-                    json_out,
-                    query,
-                    cwd,
-                    || wire_json(structured),
-                );
+                let structured = &outcome.structured_content;
+                let mut printed = Self::reply(tool, structured, exit, json_out, query, cwd, || {
+                    wire_json(structured)
+                });
                 if printed.json {
                     printed.continued.clone_from(&outcome.continued);
                 }
@@ -170,10 +175,9 @@ impl Printed {
         })
     }
 
-    /// Print the body in the call's output `mode`, and a JSON error's text
-    /// on stderr when [`OutputMode::tells_stderr`]; a failed write (other
-    /// than a closed pipe) is exit 5.
-    pub(super) fn print(&self, mode: OutputMode) -> u8 {
+    /// Print the body as the call asked (JSON or its view); a failed write
+    /// (other than a closed pipe) is exit 5.
+    pub(super) fn print(&self) -> u8 {
         let printed = if self.json {
             write_serialized_json(&self.body)
         } else {
@@ -188,11 +192,6 @@ impl Printed {
             }
             printed
         };
-        if let Some(text) = self.error_text.as_deref()
-            && mode.tells_stderr()
-        {
-            eprintln!("{text}");
-        }
         if printed == 0 { self.exit } else { printed }
     }
 }
@@ -212,6 +211,15 @@ pub(super) fn exit_code(class: ExitClass) -> u8 {
 pub(in super::super) fn write_text(text: &str) -> u8 {
     let text = text.strip_suffix('\n').unwrap_or(text);
     match writeln!(io::stdout().lock(), "{text}") {
+        Ok(()) => 0,
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
+        Err(_) => 5,
+    }
+}
+
+pub(in super::super) fn write_err(text: &str) -> u8 {
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    match writeln!(io::stderr().lock(), "{text}") {
         Ok(()) => 0,
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
         Err(_) => 5,

@@ -173,8 +173,10 @@ export const lockRefusedSchema = define("lockRefused", z.strictObject({
   }),
   owner: z.strictObject({
     id: z.string(),
+    agentId: z.string(),
     name: z.string(),
     vendor: z.string(),
+    task: z.string(),
     expiresAt: z.int(),
   }),
   retryAfterMs: z.int(),

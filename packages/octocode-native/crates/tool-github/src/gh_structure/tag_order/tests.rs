@@ -127,3 +127,14 @@ fn lone_number_tags_order_among_themselves() {
         ["v10", "v2", "v1", "beta"]
     );
 }
+
+#[test]
+fn ranking_moves_the_original_tag_strings() {
+    let mut tags = ["v1.0.0", "v2.0.0", "v1.0.0"].map(str::to_owned);
+    let [first, newest, duplicate] = tags.each_ref().map(|tag| tag.as_ptr());
+    newest_first(&mut tags, "repo");
+    assert_eq!(
+        tags.each_ref().map(|tag| tag.as_ptr()),
+        [newest, first, duplicate]
+    );
+}

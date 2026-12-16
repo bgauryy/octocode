@@ -60,22 +60,30 @@ fn has_outline(path: &str) -> bool {
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
-            octocode_engine::signatures::languages::find_entry(&extension.to_ascii_lowercase())
+            octocode_syntax::signatures::languages::find_entry(&extension.to_ascii_lowercase())
                 .is_some()
         })
 }
 
 /// The runnable repair of a `ranges` read whose every range starts past the
-/// file end: the same read of the file's last window, as wide as the widest
-/// requested range, at the read commit. `None` when any range reaches into
-/// the file (that read is served, clamped) or the file has no line.
+/// end of `text`: the same read of the file's last window, as wide as the
+/// widest requested range and no wider than its last page, at the read
+/// commit. `None` when any range reaches into the file (that read is
+/// served, clamped) or the file has no line.
 pub(super) fn last_window_repair(
     query: &GhGetFileContentQuery,
     local: &LocalFetchQuery,
-    total_lines: usize,
+    text: &str,
     sha: &str,
 ) -> Option<Value> {
-    let (start, end) = local_fetch_query::last_window_span(local, total_lines)?;
+    use octocode_tools_shared::source_view::pagination;
+    let total_lines = text.lines().count();
+    let page_lines = pagination::tail_page_lines(
+        text.as_bytes(),
+        total_lines,
+        pagination::line_page_bytes(None),
+    );
+    let (start, end) = local_fetch_query::last_window_span(local, total_lines, page_lines)?;
     let mut row = query_row(query, &[]);
     row["ref"] = json!(sha);
     row["ranges"] = json!([{"startLine":start,"endLine":end}]);
@@ -101,6 +109,8 @@ fn github_row(
     );
     query.insert("ref".into(), Value::String(resolved_ref.to_owned()));
     query.remove("snapshot");
+    // The read states the view it ran in (the runtime stated the minify
+    // setting's on a row that left it out), so its continuations carry it.
     Value::Object(query)
 }
 
@@ -133,7 +143,15 @@ pub(super) fn rewrite_continuations(
         let call = if continuation["kind"] == "continue" {
             Continuation::continued_input(ToolId::GhGetFileContent, json!({"queries": rows}))
         } else {
-            Continuation::related_input(ToolId::GhGetFileContent, json!({"queries": rows}))
+            let related =
+                Continuation::related_input(ToolId::GhGetFileContent, json!({"queries": rows}));
+            // A read the row needs stays needed: the response stage keeps
+            // only those on an evidence row.
+            if continuation[octocode_runtime_base::response::result::REQUIRED_KEY] == true {
+                related.required()
+            } else {
+                related
+            }
         };
         *continuation = call.build();
     }

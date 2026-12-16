@@ -36,6 +36,10 @@ work-products.bin
 *.rcgu.o
 packages/octocode-native/.cargo/config.local.toml
 .bsp/
+# The Scala language server's own state: Metals writes it into the workspace it opens.
+.metals/
+.bloop/
+.scala-build/
 # Platform packages track only their manifest and README; binaries and any
 # other build output staged there are built per platform, never committed.
 packages/*/npm/*/*
@@ -63,6 +67,7 @@ context
 .claude
 .pi
 AUDIT.md
+!/skills/octocode-agentic/references/audit.md
 
 # Development/benchmark artifacts
 autoresearch.*

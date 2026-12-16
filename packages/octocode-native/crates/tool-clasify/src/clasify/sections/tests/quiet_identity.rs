@@ -3,14 +3,14 @@
 //! when the identity changed; this pins the plan's own check, which holds for
 //! any assessment token that reaches [`run`].
 use super::*;
+use crate::judgment::Evaluator;
 use octocode_runtime_base::config::ConfigOutput;
 use octocode_runtime_base::execution::availability::ToolAvailability;
 use octocode_runtime_base::execution::{ExecutionError, RuntimeLimits};
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::policy::path::PathPolicy;
-use octocode_runtime_base::response::outcome::DomainResult;
+use octocode_runtime_base::security::Sanitized;
 use octocode_runtime_base::security::{CheckedQuery, ContentSecurity};
-use octocode_tools_shared::judgment::Evaluator;
 use std::path::{Path, PathBuf};
 
 /// A reader whose live GitHub identity is `identity`. A quiet replay reads
@@ -29,7 +29,7 @@ impl Identity {
                 None,
                 "http://127.0.0.1:9".into(),
                 "jev-1.13.0".into(),
-                &octocode_runtime_base::providers::classification::jev::JEV,
+                octocode_providers::classification::provider(),
                 Some(Duration::from_secs(5)),
                 0,
                 1,
@@ -45,28 +45,28 @@ impl Identity {
 
 impl SourceReader for Identity {
     fn paths(&self) -> &PathPolicy {
-        unreachable!("a quiet replay reads no path")
+        panic!("a quiet replay reads no path")
     }
     fn read_paths(&self) -> &PathPolicy {
-        unreachable!("a quiet replay reads no path")
+        panic!("a quiet replay reads no path")
     }
     fn security(&self) -> &ContentSecurity {
-        unreachable!("a quiet replay scans nothing")
+        panic!("a quiet replay scans nothing")
     }
     fn config(&self) -> &ConfigOutput {
-        unreachable!("a quiet replay reads no config")
+        panic!("a quiet replay reads no config")
     }
     fn limits(&self) -> &RuntimeLimits {
-        unreachable!("a quiet replay reads no limits")
+        panic!("a quiet replay reads no limits")
     }
     fn home(&self) -> &Path {
-        unreachable!("a quiet replay reads no home")
+        panic!("a quiet replay reads no home")
     }
     fn handle(&self) -> &tokio::runtime::Handle {
         self.tokio.handle()
     }
     fn availability(&self) -> &ToolAvailability {
-        unreachable!("a quiet replay checks no availability")
+        panic!("a quiet replay checks no availability")
     }
     fn evaluator(&self) -> &Evaluator {
         &self.evaluator
@@ -75,21 +75,21 @@ impl SourceReader for Identity {
         &self,
         _tool: ToolId,
     ) -> &'static dyn octocode_runtime_base::response::output::ToolOutput {
-        unreachable!("this fake finishes no tool output")
+        panic!("this fake finishes no tool output")
     }
     fn execute(
         &self,
         _: ToolId,
         _: &CheckedQuery,
         _: &ExecutionContext,
-    ) -> Result<DomainResult, ExecutionError> {
-        unreachable!("a quiet replay runs no row")
+    ) -> Result<(Sanitized, Option<String>), ExecutionError> {
+        panic!("a quiet replay runs no row")
     }
     fn artifact_preview_destinations(
         &self,
         _: &octocode_contract_types::ArtifactSearchQuery,
     ) -> Result<Vec<Value>, ClassificationError> {
-        unreachable!("a quiet replay previews no source")
+        panic!("a quiet replay previews no source")
     }
     fn retained_github_identity(
         &self,
@@ -113,14 +113,14 @@ impl SourceReader for Identity {
         }
     }
     fn text_capture_limit(&self) -> usize {
-        unreachable!("a quiet replay captures nothing")
+        panic!("a quiet replay captures nothing")
     }
     fn capture_local_text(
         &self,
         _: &Value,
         _: &ExecutionContext,
     ) -> Result<(String, PathBuf, String), ClassificationError> {
-        unreachable!("a quiet replay captures nothing")
+        panic!("a quiet replay captures nothing")
     }
     fn capture_github_content(
         &self,
@@ -128,7 +128,7 @@ impl SourceReader for Identity {
         _: &ExecutionContext,
         _: usize,
     ) -> Result<octocode_github::ContentResponse, ClassificationError> {
-        unreachable!("a quiet replay captures nothing")
+        panic!("a quiet replay captures nothing")
     }
 }
 

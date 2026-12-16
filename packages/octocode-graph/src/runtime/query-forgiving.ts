@@ -1,8 +1,10 @@
 // Agents type queries the way they think them: `callers of runQuery`, `who calls x`, `cycles a.ts`, `top pr`,
-// `path from a to b`, a misspelled op or name, or the whole query in quotes. Each such input is read as one exact
-// query, and the answer says how (`readAs`), so the canonical form stays the only form an agent learns. Nothing is
-// read two ways: an input that fits several readings, or a misspelled name with several near matches, gets the
-// candidates as re-runnable queries instead.
+// `rank files by pagerank, top 5`, `path from a to b`, a misspelled op, phrase or name, punctuation from the sentence
+// around a word, or the whole query in quotes. Each such input is read as one exact query, and the answer says how
+// (`readAs`), so the canonical form stays the only form an agent learns. Nothing is read two ways: an input that fits
+// several readings, or a misspelled name with several near matches, gets the candidates as re-runnable queries
+// instead.
+import { METRICS as METRIC_NAMES } from './query-ops.ts';
 
 /** Ops a word stands for. Only words that cannot mean anything else. */
 const SYNONYMS: Record<string, string> = {
@@ -32,7 +34,10 @@ const SYNONYMS: Record<string, string> = {
   callee: 'callees',
 };
 
-/** Metric nicknames for `top`. */
+/**
+ * Metric nicknames for `top`, read only where `top` takes its metric (readTop): several are plain words too (`in`,
+ * `out`, `between`). A metric's full name (query-ops.ts METRICS) is read as itself.
+ */
 const METRICS: Record<string, string> = {
   pr: 'pagerank',
   page_rank: 'pagerank',
@@ -49,11 +54,58 @@ const METRICS: Record<string, string> = {
   'k-core': 'core',
 };
 
+/** Two-word questions that name an op: `who calls x`, `what imports x`, `who uses x`. */
+const SUBJECTS = ['who', 'what'];
+const VERBS: Record<string, string> = {
+  calls: 'callers',
+  imports: 'dependents',
+  uses: 'dependents',
+};
+
 /** Words that only connect an op to its argument: `callers of x`, `impact for x`, `path from a to b`. */
 const FILLER = new Set(['of', 'for', 'on', 'in', 'from', 'to']);
 // Ops whose arguments are free text or keywords (a metric, a form): their words are never filler.
 const FREE_TEXT = new Set(['search', 'trace', 'top', 'critical']);
 // `path a b --avoid <dirs>` keeps its list as written.
+
+/** The forms `critical` takes, and the words read as them. */
+const CRITICAL: Record<string, string> = {
+  functions: 'functions',
+  points: 'points',
+  path: 'path',
+  function: 'functions',
+  point: 'points',
+  paths: 'path',
+};
+
+/** A count an op takes: a number or `all`. */
+const isCount = (w: string) => /^\d+$/.test(w) || w.toLowerCase() === 'all';
+
+/** Every word a reading below compares, besides the ops: the ones punctuation must not hide. */
+const WORDS = [
+  ...Object.keys(SYNONYMS),
+  ...SUBJECTS,
+  ...Object.keys(VERBS),
+  ...FILLER,
+  'by',
+  ...Object.keys(METRIC_NAMES),
+  ...Object.keys(METRICS),
+  ...Object.keys(CRITICAL),
+];
+
+// Punctuation a word carries from the sentence around it: an opening bracket or quote before it; a sentence mark, a
+// bracket or a quote after it (`pagerank,`, `5.`, `(top)`, `runQuery()`).
+const OPENING = /[\p{Ps}\p{Pi}\p{Pf}"'`]/u;
+const CLOSING = /[\p{Ps}\p{Pe}\p{Pi}\p{Pf}"'`,.;:!?\u2026]/u;
+
+/** The word without the punctuation around it; the word itself when nothing else is left (`?`, `.`). */
+export function bare(word: string) {
+  let start = 0,
+    end = word.length;
+  while (start < end && OPENING.test(word[start])) start++;
+  while (end > start && CLOSING.test(word[end - 1])) end--;
+  return start < end ? word.slice(start, end) : word;
+}
 
 // Damerau–Levenshtein distance (adjacent transpositions count once), capped: above `max` the exact value is moot.
 export function editDistance(a: string, b: string, max = Infinity) {
@@ -105,6 +157,106 @@ export interface Reading {
   notes: string[];
   /** Several readings fit: re-runnable queries, nothing answered. */
   candidates?: string[];
+  /** Why several readings fit, when it is not a word near several ops. */
+  reason?: string;
+}
+
+// The word itself when it is one of `names`, else the names within tolerance of it.
+const wordAs = (word: string, names: string[]) =>
+  names.includes(word.toLowerCase())
+    ? [word.toLowerCase()]
+    : nearest(word, names).best;
+
+// The ops a two-word question names (`who calls`, `whoo calls`, `what usse`), and whether both words were exact.
+function phraseOps(tokens: string[]) {
+  if (tokens.length < 3) return { ops: [] as string[], exact: false };
+  const verbs = wordAs(tokens[1], Object.keys(VERBS));
+  return {
+    ops: wordAs(tokens[0], SUBJECTS).length
+      ? [...new Set(verbs.map(v => VERBS[v]))]
+      : [],
+    exact:
+      SUBJECTS.includes(tokens[0].toLowerCase()) &&
+      Object.hasOwn(VERBS, tokens[1].toLowerCase()),
+  };
+}
+
+// `top <metric> [n|all]` from a ranking phrase: a metric's full name and the count wherever they stand (`rank files
+// by pagerank top 5`). A metric word is read only where it can mean nothing else. A nickname is short and often a
+// plain word (`in`, `out`, `between`), so it counts only where `top` takes its metric: the first word (`top in 3`) or
+// the word after `by` (`top 5 by pr`); elsewhere it is the word it also is (`top 5 files in src`). Any metric word a
+// connecting word introduces is a place (`top 5 files in core`). Options stay as written, with the value `--group`
+// takes (parseArgs in query-api.ts); other words drop. A query already in that form is not rewritten; one with no
+// metric is left for `top` to refuse with the metric list.
+function readTop(tokens: string[]): Reading {
+  const options: string[] = [];
+  const words: string[] = [];
+  for (let i = 1; i < tokens.length; i++) {
+    if (!tokens[i].startsWith('-')) words.push(tokens[i]);
+    else {
+      options.push(tokens[i]);
+      if (tokens[i] === '--group' && i + 1 < tokens.length)
+        options.push(tokens[++i]);
+    }
+  }
+  const full = (w: string) => Object.hasOwn(METRIC_NAMES, w.toLowerCase());
+  if (
+    words.length &&
+    full(words[0]) &&
+    words.slice(1).every(isCount) &&
+    words.length <= 2
+  )
+    return { tokens, notes: [] };
+  // The metric each word names, by its place: none after a connecting word (`in core` is a place), a full name
+  // anywhere else, a nickname only first or after `by`.
+  const metricOf = (w: string, i: number) => {
+    const before = i ? words[i - 1].toLowerCase() : null;
+    if (before !== null && FILLER.has(before)) return null;
+    if (full(w)) return w.toLowerCase();
+    return (before === null || before === 'by') &&
+      Object.hasOwn(METRICS, w.toLowerCase())
+      ? METRICS[w.toLowerCase()]
+      : null;
+  };
+  const found = words.flatMap((w, i) => {
+    const metric = metricOf(w, i);
+    return metric === null ? [] : [{ i, w, metric }];
+  });
+  const named = found.map(f => f.w);
+  const metrics = [...new Set(found.map(f => f.metric))];
+  if (!metrics.length) return { tokens, notes: [] };
+  const counts = [...new Set(words.filter(isCount))];
+  const readings = metrics.flatMap(metric =>
+    (counts.length ? counts : [null]).map(n => [
+      tokens[0],
+      metric,
+      ...(n === null ? [] : [n]),
+      ...options,
+    ])
+  );
+  if (readings.length > 1)
+    return {
+      tokens,
+      notes: [],
+      candidates: readings.map(r => r.join(' ')),
+      reason: `top ranks by one metric and one count; this query names ${[...new Set([...named, ...counts])].join(', ')}`,
+    };
+  const [metricWord] = named;
+  const dropped = words.filter(
+    (w, i) => !found.some(f => f.i === i) && !counts.includes(w)
+  );
+  const notes = [
+    full(metricWord)
+      ? words[0] === metricWord
+        ? null
+        : `"${metricWord}" read as the metric`
+      : `"${metricWord}" read as ${metrics[0]}`,
+    counts.length && words[1] !== counts[0]
+      ? `"${counts[0]}" read as the count`
+      : null,
+    dropped.length ? `dropped ${dropped.map(t => `"${t}"`).join(', ')}` : null,
+  ].filter(n => n !== null);
+  return { tokens: readings[0], notes };
 }
 
 /** One exact query for what an agent typed; `ops` are the canonical op names. */
@@ -116,36 +268,51 @@ export function readQuery(input: string[], ops: readonly string[]): Reading {
     tokens = tokens[0].trim().split(/\s+/);
     notes.push('the quoted query read as words');
   }
+  // Punctuation never hides a word a reading knows: an op, a phrase or connecting word, a metric, a form, a
+  // misspelling of one, or a count (`pagerank,`, `5.`, `(top)`) is read bare by every reading below. Any other word
+  // keeps it: a name as written is looked up first (`empty?`), and runQuery reads it bare only when that is unknown.
+  const known = [...ops, ...WORDS];
+  const punctuated = tokens.filter(t => {
+    const word = bare(t);
+    return (
+      word !== t &&
+      (isCount(word) ||
+        known.includes(word.toLowerCase()) ||
+        nearest(word, known).best.length > 0)
+    );
+  });
+  if (punctuated.length) {
+    tokens = tokens.map(t => (punctuated.includes(t) ? bare(t) : t));
+    notes.push(
+      `dropped punctuation from ${punctuated.map(t => `"${t}"`).join(', ')}`
+    );
+  }
   if (!tokens.length) return { tokens, notes };
   let op = tokens[0].toLowerCase();
-  // `who calls x`, `what calls x`, `who imports x`.
-  if ((op === 'who' || op === 'what') && tokens.length > 2) {
-    const verb = tokens[1].toLowerCase();
-    const as =
-      verb === 'calls'
-        ? 'callers'
-        : verb === 'imports' || verb === 'uses'
-          ? 'dependents'
-          : null;
-    if (as) {
-      notes.push(`"${tokens[0]} ${tokens[1]}" read as ${as}`);
-      tokens = [as, ...tokens.slice(2)];
-      op = as;
-    }
-  }
   if (!ops.includes(op)) {
-    const synonym = Object.hasOwn(SYNONYMS, op) ? SYNONYMS[op] : undefined;
-    const typo = synonym ? null : nearest(op, ops);
-    const as = synonym ?? (typo?.best.length === 1 ? typo.best[0] : null);
-    if (as) {
-      notes.push(`"${tokens[0]}" read as ${as}`);
-      tokens = [as, ...tokens.slice(1)];
+    // A question (`who calls x`, misspelled or not) and a misspelled op are each a reading; an exact question wins.
+    const phrase = phraseOps(tokens);
+    const readings = Object.hasOwn(SYNONYMS, op)
+      ? [{ as: SYNONYMS[op], words: 1 }]
+      : [
+          ...phrase.ops.map(as => ({ as, words: 2 })),
+          ...(phrase.exact ? [] : nearest(op, ops).best).map(as => ({
+            as,
+            words: 1,
+          })),
+        ];
+    if (readings.length === 1) {
+      const [{ as, words }] = readings;
+      notes.push(`"${tokens.slice(0, words).join(' ')}" read as ${as}`);
+      tokens = [as, ...tokens.slice(words)];
       op = as;
-    } else if (typo && typo.best.length > 1)
+    } else if (readings.length > 1)
       return {
         tokens,
         notes,
-        candidates: typo.best.map(o => [o, ...tokens.slice(1)].join(' ')),
+        candidates: readings.map(({ as, words }) =>
+          [as, ...tokens.slice(words)].join(' ')
+        ),
       };
   }
   if (!FREE_TEXT.has(op)) {
@@ -167,22 +334,20 @@ export function readQuery(input: string[], ops: readonly string[]): Reading {
       tokens = [tokens[0], ...kept];
     }
   }
-  if (
-    op === 'top' &&
-    tokens[1] &&
-    Object.hasOwn(METRICS, tokens[1].toLowerCase())
-  ) {
-    const metric = METRICS[tokens[1].toLowerCase()];
-    notes.push(`"${tokens[1]}" read as ${metric}`);
-    tokens = [tokens[0], metric, ...tokens.slice(2)];
+  if (op === 'top') {
+    const ranking = readTop(tokens);
+    if (ranking.candidates) return { ...ranking, notes };
+    tokens = ranking.tokens;
+    notes.push(...ranking.notes);
   }
   if (op === 'critical' && tokens[1]) {
-    const form = nearest(tokens[1], ['functions', 'points', 'path']);
-    const as = ['function', 'point', 'paths'].includes(tokens[1].toLowerCase())
-      ? { function: 'functions', point: 'points', paths: 'path' }[
-          tokens[1].toLowerCase()
-        ]
-      : form.best.length === 1 && form.best[0] !== tokens[1].toLowerCase()
+    const word = tokens[1].toLowerCase();
+    const form = nearest(word, Object.values(CRITICAL));
+    const as = Object.hasOwn(CRITICAL, word)
+      ? CRITICAL[word] === word
+        ? null
+        : CRITICAL[word]
+      : form.best.length === 1
         ? form.best[0]
         : null;
     if (as) {

@@ -128,6 +128,18 @@ fn arguments(page: &str, profile: &Path) -> Vec<OsString> {
     arguments
 }
 
+fn private_temp_dir() -> Option<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("octocode-config-view-");
+    // A temp directory otherwise takes the umask, and this one holds the session link.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir().ok()
+}
+
 /// The session link, in a file only this user can read: a command line is visible
 /// to every user on the machine, and this link holds the one-use credential.
 fn launch_page(profile: &Path, url: &str) -> Option<String> {
@@ -135,13 +147,36 @@ fn launch_page(profile: &Path, url: &str) -> Option<String> {
     let page = format!(
         "<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=\"0;url={url}\">"
     );
-    std::fs::write(&path, page).ok()?;
+    octocode_io::atomic::write_atomic(&path, page.as_bytes(), false).ok()?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).ok()?;
     }
     url::Url::from_file_path(&path).ok().map(String::from)
+}
+
+/// Private local HTML redirect page (`0o700` dir + `0o600` file) used when no
+/// Chromium-family kiosk browser is available, keeping `#<bootstrap>` off the
+/// default browser opener's process `argv`.
+pub(super) struct FallbackLaunchPage {
+    _dir: tempfile::TempDir,
+    page_url: String,
+}
+
+impl FallbackLaunchPage {
+    pub(super) fn create(url: &str) -> Option<Self> {
+        let dir = private_temp_dir()?;
+        let page_url = launch_page(dir.path(), url)?;
+        Some(Self {
+            _dir: dir,
+            page_url,
+        })
+    }
+
+    pub(super) fn target(&self) -> &str {
+        &self.page_url
+    }
 }
 
 /// A kiosk window on its own profile, closed and deleted when the session ends.
@@ -158,17 +193,16 @@ impl IsolatedWindow {
 
     fn open_first(browsers: Vec<PathBuf>, url: &str) -> Option<Self> {
         browsers.into_iter().find_map(|browser| {
-            let mut builder = tempfile::Builder::new();
-            builder.prefix("octocode-config-view-");
-            // A temp directory otherwise takes the umask, and this one holds the session link.
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                builder.permissions(std::fs::Permissions::from_mode(0o700));
-            }
-            let profile = builder.tempdir().ok()?;
+            let profile = private_temp_dir()?;
             let page = launch_page(profile.path(), url)?;
-            let mut command = Command::new(&browser);
+            #[cfg_attr(
+                octocode_clippy_ratchet,
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "isolated kiosk browser: env_clear with KEPT_ENV allowlist, kill_on_drop, and loopback-only host resolver"
+                )
+            )]
+            let mut command = Command::from(octocode_engine::process::command(&browser));
             command
                 .args(arguments(&page, profile.path()))
                 .env_clear()

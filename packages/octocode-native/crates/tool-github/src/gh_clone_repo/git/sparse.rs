@@ -1,6 +1,6 @@
 //! `sparse-checkout set` arguments: cone mode for directories, exact anchored patterns once any path is a file.
 use crate::gh_clone_repo::{GitContext, GitError};
-use octocode_tools_shared::gh_git::step::{run, scoped, step_timeout};
+use crate::gh_git::step::{run, scoped, step_timeout};
 use std::ffi::OsString;
 use std::path::Path;
 

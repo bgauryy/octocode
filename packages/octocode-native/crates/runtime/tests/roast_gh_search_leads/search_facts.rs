@@ -1,5 +1,5 @@
 //! What a search page states about itself: coverage only where it
-//! qualifies an absence or a partial answer, and whether a PR or issue
+//! qualifies an empty or a partial answer, and whether a PR or issue
 //! search total is exact.
 use crate::support::{Workspace, call, row_data};
 use octocode_test_support::json_fixture;
@@ -63,16 +63,37 @@ async fn a_hit_page_states_no_coverage() {
     assert!(data["coverage"].get("state").is_none(), "{data}");
 }
 
+/// GitHub's index proves no absence: an empty page states partial
+/// coverage with the index's reason, alone (no `isPartial`, no
+/// `partialReasons`), and lists the repository's root to check it.
 #[tokio::test]
-async fn an_empty_page_states_complete_coverage() {
+async fn an_empty_page_states_unproven_absence_and_lists_the_root() {
     let data = code(&code_server(0, false, vec![]).await).await;
-    assert_eq!(data["coverage"]["state"], "complete", "{data}");
+    assert_eq!(data["coverage"]["state"], "partial", "{data}");
+    assert_eq!(
+        data["coverage"]["reason"],
+        octocode_tool_github::test_support::INDEX_RETURNED_NOTHING,
+        "{data}"
+    );
+    assert!(data.get("isPartial").is_none(), "{data}");
+    assert!(data.get("partialReasons").is_none(), "{data}");
+    let listing = crate::support::checks::related_call(&data, "ghStructure", |_| true);
+    assert_eq!(
+        listing["input"]["queries"][0],
+        json!({"operation": "tree", "owner": "o", "repo": "r", "path": ""}),
+        "{data}"
+    );
 }
 
 #[tokio::test]
 async fn a_partial_page_states_why() {
     let data = code(&code_server(1, true, vec![hit()]).await).await;
-    assert!(data.get("partialReasons").is_some(), "{data}");
+    assert!(
+        data["partialReasons"]
+            .as_array()
+            .is_some_and(|reasons| !reasons.is_empty()),
+        "{data}"
+    );
 }
 
 async fn history(total: u64, incomplete: bool, per_page_rows: usize) -> Value {

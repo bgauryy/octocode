@@ -1,6 +1,7 @@
 // Report contract checks for a saved report under .octocode/<skill>/: the rules come from that
 // skill's output.md (installed beside this script's skill folder); prose is not parsed as a schema.
 import fs from 'node:fs';
+import { mdKit } from './markdown.mjs';
 import path from 'node:path';
 import { KINDS, PRIMARY, SCRIPT_SKILL_DIR, toPosix } from './workspace.mjs';
 
@@ -9,6 +10,9 @@ export function contractFor(skill) {
   if (contractCache.has(skill)) return contractCache.get(skill);
   const candidates = [path.join(path.dirname(SCRIPT_SKILL_DIR), skill, 'output.md')];
   if (path.basename(SCRIPT_SKILL_DIR) === skill) candidates.unshift(path.join(SCRIPT_SKILL_DIR, 'output.md'));
+  // Source checkout only. Staged installs have the package skill beside the caller.
+  if (skill === 'octocode-browser-tools' && fs.existsSync(path.join(SCRIPT_SKILL_DIR, '../common/build.mjs')))
+    candidates.push(path.join(SCRIPT_SKILL_DIR, '../../packages', skill, 'skills', skill, 'output.md'));
   const file = candidates.find((c) => fs.existsSync(c));
   let contract = null;
   if (file) {
@@ -40,7 +44,7 @@ export const localDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).p
 export function supportingFile(full, meta, workspace) {
   const rel = toPosix(path.relative(path.join(workspace, '.octocode'), full)).split('/');
   // Only the folder's top-level README.md, RFC.md, or index.md is its entry point; nested ones are supporting files.
-  if (rel.length < 3 || rel[0] === '..' || !KINDS[rel[0]] || (rel.length === 3 && PRIMARY.includes(rel[2].toLowerCase()))) return null;
+  if (rel.length < 3 || rel[0] === '..' || !Object.hasOwn(KINDS, rel[0]) || (rel.length === 3 && PRIMARY.includes(rel[2].toLowerCase()))) return null;
   const top = path.join(workspace, '.octocode', rel[0], rel[1]);
   const hasPrimary = fs.existsSync(top) && fs.readdirSync(top).some((x) => PRIMARY.includes(x.toLowerCase()));
   if (hasPrimary) return { folder: rel[1], hasPrimary };
@@ -69,11 +73,13 @@ function dateWarnings(full, rel, meta, workspace) {
 
 function headerWarnings(meta, workspace) {
   const warnings = [];
-  if (!meta.status) warnings.push('the header has no status');
-  if (!meta.question) warnings.push('the header has no question');
+  if (!String(meta.status ?? '').trim()) warnings.push('the header has no status');
+  if (!String(meta.question ?? '').trim()) warnings.push('the header has no question');
   if (meta.next && /^(none|n\/a|-)\.?$/i.test(String(meta.next).trim())) warnings.push('`next` says none; drop the key when nothing is pending');
   for (const key of ['captures', 'session']) {
-    if (meta[key] && !fs.existsSync(path.resolve(workspace, String(meta[key])))) warnings.push(`\`${key}: ${meta[key]}\` does not exist; point it at the folder that holds the files`);
+    if (!meta[key]) continue;
+    const stat = fs.statSync(path.resolve(workspace, String(meta[key])), {throwIfNoEntry:false});
+    if (!stat?.isDirectory()) warnings.push(`\`${key}: ${meta[key]}\` ${stat ? 'is not a directory' : 'does not exist'}; point it at the folder that holds the files`);
   }
   return warnings;
 }
@@ -87,14 +93,47 @@ function orderWarnings(required, h2) {
   return [`required sections are out of order: ${list(found)}; the contract order is ${list(present)}`];
 }
 
+// The Markdown parser emits complete top-level blocks. A heading quoted in a
+// transcript, example, comment or code fence cannot satisfy a report contract.
+function contentWarnings(blocks, contract) {
+  const warnings = [], sections = [];
+  const plain = html => html.replace(/<[^>]*>/g, '').trim();
+  let title = false, lead = false, current;
+  for (const block of blocks) {
+    const heading = block.match(/^<h([1-6])>/);
+    if (heading) {
+      const label = plain(block);
+      if (heading[1] === '1') title ||= Boolean(label);
+      if (heading[1] === '2') {
+        current = { name: label, filled: false };
+        sections.push(current);
+      }
+      continue;
+    }
+    if (!plain(block) && !block.includes('<img ')) continue;
+    if (current) current.filled = true;
+    else if (title && plain(block)) lead = true;
+  }
+  if (!title) warnings.push('missing a nonempty # title');
+  if (!lead && !sections.some(s => s.filled && /^(answer|summary|finding)$/i.test(s.name)))
+    warnings.push('give the answer below the title or in an Answer, Summary or Finding section');
+  const required = new Set([...contract.required, ...contract.anyOf.flat()].map(h => h.toLowerCase()));
+  for (const section of sections)
+    if (!section.filled && required.has(section.name.toLowerCase())) warnings.push(`empty section ## ${section.name}`);
+  return { warnings, h2: sections.map(s => s.name.toLowerCase()) };
+}
+
 // `check`: a skill without a reachable contract is a violation, since --check must not pass what it never checked.
-function contractWarnings(skill, meta, body, check = false) {
+function contractWarnings(skill, meta, body, check, blocks) {
   const contract = contractFor(skill);
   if (!contract) return check ? [`no report contract for ${skill}: its output.md is not installed beside this script; run ${skill}/scripts/render-report.mjs --check`] : [];
-  const warnings = [];
+  if (!blocks) {
+    blocks = [];
+    mdKit().parse(body, block => blocks.push(block));
+  }
+  const { warnings, h2 } = contentWarnings(blocks, contract);
   if (meta.status && contract.statuses.length && !contract.statuses.some((w) => w.toLowerCase() === String(meta.status).toLowerCase()))
     warnings.push(`status "${meta.status}" is not one of ${contract.statuses.join(', ')}`);
-  const h2 = outline(body).headings.filter(h=>h.level===2).map(h=>h.text.toLowerCase());
   const heads = new Set(h2);
   for (const h of contract.required) if (!heads.has(h.toLowerCase())) warnings.push(`missing the required section ## ${h}`);
   for (const g of contract.anyOf) if (!g.some((h) => heads.has(h.toLowerCase()))) warnings.push(`missing a required section: ${g.map((h) => `## ${h}`).join(' or ')}`);
@@ -103,23 +142,22 @@ function contractWarnings(skill, meta, body, check = false) {
 
 // `check` (render-report --check) treats every file as a report: one no contract can check is a violation, and a
 // report saved outside <workspace>/.octocode/ is checked against `owner`, the skill whose script runs.
-export function checkReport(full, meta, body, workspace, { check = false, owner = '' } = {}) {
-  const support = supportingFile(full, meta, workspace);
+export function checkReport(full, meta, body, workspace, { check = false, owner = '', blocks, support = supportingFile(full, meta, workspace) } = {}) {
   if (support) return support.hasPrimary ? [] : [`${support.folder}/: a report folder needs README.md (or RFC.md) as its entry point`];
   const rel = toPosix(path.relative(path.join(workspace, '.octocode'), full)).split('/');
   // A skill report written into scratch space (.octocode/tmp/<skill>/, or a tmp/ folder inside a skill's output
   // folder) never reaches the catalog: reports go in .octocode/<skill>/. tmp/showcase holds the rendered sample set
   // and is exempt.
-  const scratch = rel[0] === 'tmp' ? rel[1] !== 'showcase' : rel[1] === 'tmp';
+  const scratch = rel[0] === 'tmp' ? rel[1] !== 'showcase' : Object.hasOwn(KINDS, rel[0]) && rel[1] === 'tmp';
   if (scratch && meta.status && meta.question)
     return [`${rel.join('/')}: this has a report header but sits in a tmp/ folder, which the catalog skips; save it as .octocode/<skill>/<YYYY-MM-DD>-<slug>.md`];
   const skill = reportSkill(full, workspace, check ? owner : '');
   const fromWorkspace = toPosix(path.relative(workspace, full));
   const shown = fromWorkspace.startsWith('../') ? toPosix(full) : fromWorkspace;
   if (!skill) return check ? [`${shown}: no report skill owns this file; save it as .octocode/<skill>/<YYYY-MM-DD>-<slug>.md, or check it with the owning skill's scripts/render-report.mjs`] : [];
-  if (rel[0] === '..') return [...headerWarnings(meta, workspace), ...contractWarnings(skill, meta, body, check)].map((w) => `${shown}: ${w}`);
+  if (rel[0] === '..') return [...headerWarnings(meta, workspace), ...contractWarnings(skill, meta, body, check, blocks)].map((w) => `${shown}: ${w}`);
   const name = rel.length === 2 ? rel[1] : `${rel[1]}/${rel.slice(2).join('/')}`;
-  const warnings = [...layoutWarnings(full, rel), ...dateWarnings(full, rel, meta, workspace), ...headerWarnings(meta, workspace), ...contractWarnings(skill, meta, body, check)];
+  const warnings = [...layoutWarnings(full, rel), ...dateWarnings(full, rel, meta, workspace), ...headerWarnings(meta, workspace), ...contractWarnings(skill, meta, body, check, blocks)];
   return warnings.map((w) => `${name}: ${w}`);
 }
 

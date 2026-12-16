@@ -426,7 +426,8 @@ async fn a_graph_outside_the_workspace_names_rows_from_its_absolute_root() {
         ),
     ]);
     let receipt = build(&runtime, &outside.workspace).await;
-    assert_eq!(receipt["root"], json!(outside.workspace), "{receipt}");
+    // The build's root is the absolute path the request sent: not restated.
+    assert!(receipt.get("root").is_none(), "{receipt}");
     let data = query(
         &runtime,
         json!({"operation":"dependents","path":outside.workspace,"target":"src/util/helper.ts"}),
@@ -514,12 +515,20 @@ async fn a_package_root_at_the_workspace_root_is_named_as_such() {
         "{warning}"
     );
     let lead = related_builds(&receipt)[0];
+    // The lead names the workspace root: its path is the default, ".".
+    assert!(
+        lead["input"]["queries"][0]
+            .get("path")
+            .is_none_or(|path| path == "."),
+        "{lead}"
+    );
     let built = call(&runtime, "graphBuild", lead["input"].clone())
         .await
         .expect("the lead runs as given");
-    assert_eq!(
-        row_data(&built)["root"],
-        ".",
+    // The build of the workspace root is the request's own path: its
+    // receipt does not restate it.
+    assert!(
+        row_data(&built).get("root").is_none(),
         "it builds the workspace root: {lead}"
     );
     runtime.close().await;
@@ -610,7 +619,7 @@ async fn rows_of_a_file_with_a_hidden_value_keep_their_shown_ranges() {
     let fetched = call(
         &runtime,
         "localFetch",
-        json!({"path": workspace.workspace.join("a.js")}),
+        json!({"path": workspace.workspace.join("a.js"), "view": "content"}),
     )
     .await
     .expect("localFetch");
@@ -618,7 +627,10 @@ async fn rows_of_a_file_with_a_hidden_value_keep_their_shown_ranges() {
         .as_str()
         .expect("content")
         .lines()
-        .map(|line| line.split_once('\t').map_or(line, |(_, text)| text))
+        .map(|line| {
+            octocode_runtime_base::response::numbered::numbered_row(line)
+                .map_or(line, |row| row.text)
+        })
         .collect::<Vec<_>>()
         .join("\n");
     let calls = rows["rows"]
@@ -646,6 +658,50 @@ async fn rows_of_a_file_with_a_hidden_value_keep_their_shown_ranges() {
         ranges.len(),
         3,
         "two calls on one line stay two places: {rows}"
+    );
+    runtime.close().await;
+}
+
+/// A value every row of a page shares (its kind, edge, depth) is stated once
+/// on the answer, and a row without it has the answer's; a confidence every
+/// row shares is the request's floor (high by default), which the reply
+/// states as the request's.
+#[tokio::test]
+async fn values_every_graph_row_shares_are_stated_once() {
+    let workspace = Workspace::new();
+    workspace.write(
+        "app/a.ts",
+        "export function target() { return 1; }\nexport function one() { return target(); }\nexport function two() { return target(); }\n",
+    );
+    let scan = workspace.workspace.join("app");
+    let runtime = workspace.runtime(&[]);
+    build(&runtime, &scan).await;
+    let data = query(
+        &runtime,
+        json!({"operation":"callers","path":scan,"target":"app/a.ts#target"}),
+    )
+    .await;
+    let rows = data["rows"].as_array().expect("caller rows");
+    assert_eq!(rows.len(), 2, "{data}");
+    for (field, shared) in [
+        ("kind", json!("function")),
+        ("edge", json!("calls")),
+        ("depth", json!(1)),
+    ] {
+        assert_eq!(data[field], shared, "{field}: {data}");
+        for row in rows {
+            assert!(row.get(field).is_none(), "{field} on a row: {data}");
+        }
+    }
+    for row in rows {
+        assert!(
+            row.get("confidence").is_none(),
+            "confidence on a row: {data}"
+        );
+    }
+    assert!(
+        data.get("confidence").is_none_or(|stated| stated == "high"),
+        "{data}"
     );
     runtime.close().await;
 }

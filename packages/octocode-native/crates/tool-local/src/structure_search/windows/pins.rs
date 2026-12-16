@@ -45,7 +45,7 @@ impl ListingDigest {
 /// resume, on its first page. A later page's snapshot pins that page's own cut.
 pub(in crate::structure_search) fn pinned<Q: Listing>(q: &Q) -> Option<&str> {
     q.snapshot()
-        .filter(|_| q.page() == 1 && (q.scan_offset() > 0 || q.walk_offset() > 0))
+        .filter(|_| q.row_offset() == 0 && (q.scan_offset() > 0 || q.walk_offset() > 0))
 }
 
 /// What a walked window's digests pin.

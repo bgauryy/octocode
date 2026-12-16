@@ -95,3 +95,157 @@ fn shrink_returns_bytes_to_the_budget() {
     assert_eq!((held.bytes(), budget.used()), (4, 4));
     assert!(held.grow(6));
 }
+
+#[test]
+fn shared_charge_holds_one_copy_in_used_and_pins_reserved_only_while_borrowed() {
+    use super::super::Memo;
+
+    struct Payload {
+        charge: SharedCharge,
+    }
+
+    fn limit() -> usize {
+        100
+    }
+    static BUDGET: MemoryBudget = MemoryBudget::new(limit);
+    let memo = Memo::<&str, Payload>::new(&BUDGET);
+
+    let charge = BUDGET.reserve_shared(70).expect("70 fits in 100");
+    assert_eq!(charge.bytes(), 70);
+    assert!(
+        !charge.is_pinned(),
+        "idle SharedCharge leaves reserved == 0"
+    );
+    assert_eq!((BUDGET.used(), BUDGET.reserved()), (70, 0));
+
+    let payload = Arc::new(Payload { charge });
+    let reader_a = SharedCharge::pin(&payload, |p| &p.charge);
+    assert!(reader_a.charge().is_pinned());
+    assert_eq!((BUDGET.used(), BUDGET.reserved()), (70, 70));
+
+    let reader_b = reader_a.clone();
+    assert_eq!(
+        (BUDGET.used(), BUDGET.reserved()),
+        (70, 70),
+        "second concurrent reader does not double-pin reserved"
+    );
+
+    let (_, kept) = memo.insert("snap-1", Arc::clone(&payload), 5, None);
+    assert!(kept, "70 + 5 <= 100 retains >50% snapshot without 2x spike");
+    drop(payload);
+    assert_eq!((BUDGET.used(), BUDGET.reserved()), (75, 70));
+
+    // Active reader prevents eviction of the 70B SharedCharge.
+    assert!(
+        BUDGET.reserve(40).is_none(),
+        "70 pinned + 40 > 100 refuses over-commit while reader is active"
+    );
+
+    drop(reader_a);
+    assert!(reader_b.charge().is_pinned(), "still pinned by reader_b");
+    assert_eq!(BUDGET.reserved(), 70);
+
+    drop(reader_b);
+    assert_eq!(
+        (BUDGET.used(), BUDGET.reserved()),
+        (75, 0),
+        "last reader drop unpins reserved while memo retains 1x used"
+    );
+
+    // Once idle, a new 70B reservation evicts snap-1 and drops its SharedCharge cleanly.
+    let next = BUDGET
+        .reserve_shared(70)
+        .expect("idle SharedCharge-backed memo entry evicts to make room");
+    assert!(memo.get("snap-1").is_none());
+    assert_eq!((BUDGET.used(), BUDGET.reserved()), (70, 0));
+    drop(next);
+    assert_eq!((BUDGET.used(), BUDGET.reserved()), (0, 0));
+}
+
+#[test]
+fn into_pinned_shared_keeps_reserved_continuous_from_birth_and_try_pin_refuses_overcommit() {
+    use super::super::Memo;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Payload {
+        charge: SharedCharge,
+    }
+
+    fn limit() -> usize {
+        100
+    }
+    static BUDGET: MemoryBudget = MemoryBudget::new(limit);
+    let snapshots = Memo::<&str, Payload>::new(&BUDGET);
+    let sibling = Memo::<&str, u8>::new(&BUDGET);
+
+    // `into_pinned_shared` keeps `reserved == 60` continuously from birth.
+    let reservation = BUDGET.reserve(60).expect("60 fits in 100");
+    assert_eq!((BUDGET.used(), BUDGET.reserved()), (60, 60));
+    let pinned = reservation.into_pinned_shared(|charge| Payload { charge }, |p| &p.charge);
+    assert_eq!((BUDGET.used(), BUDGET.reserved()), (60, 60));
+    assert!(pinned.charge().is_pinned());
+    let (_, kept) = snapshots.insert("snap", Arc::clone(pinned.arc()), 5, None);
+    assert!(kept);
+    let (_, sibling_kept) = sibling.insert("hot", 1, 20, None);
+    assert!(sibling_kept);
+    drop(pinned);
+    assert_eq!((BUDGET.used(), BUDGET.reserved()), (85, 0));
+
+    // Deterministic check: when a reservation already claims 50B of headroom
+    // (evicting the idle 65B `snap` first or leaving `sibling` intact when
+    // testing against a live `Arc`), `try_pin` refuses `0 -> 1` past `limit()`.
+    let idle = BUDGET.reserve_shared(60).expect("evicts old snap");
+    let owner = Arc::new(Payload { charge: idle });
+    let (_, kept) = snapshots.insert("snap-race", Arc::clone(&owner), 5, None);
+    assert!(kept);
+    let (_, sibling_kept) = sibling.insert("survivor", 1, 20, None);
+    assert!(sibling_kept);
+    drop(owner);
+
+    // Concurrent stress: `try_pin` vs `Reservation::grow` never pushes
+    // `reserved > limit()` or `used > limit()` under contention.
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let snapshots_ref = &snapshots;
+        let sibling_ref = &sibling;
+        let stop_ref = &stop;
+        let reader = scope.spawn(move || {
+            for _ in 0..10_000 {
+                let guard = snapshots_ref.get_try_with("snap-race", |val, (), _| {
+                    SharedCharge::try_pin(val, |p| &p.charge)
+                });
+                assert!(BUDGET.reserved() <= limit());
+                drop(guard);
+            }
+            stop_ref.store(true, Ordering::Release);
+        });
+        let grower = scope.spawn(move || {
+            while !stop_ref.load(Ordering::Acquire) {
+                let mut res = BUDGET.reserve(0).expect("empty");
+                if res.grow(55) {
+                    assert!(BUDGET.reserved() <= limit());
+                    assert!(BUDGET.used() <= limit());
+                    // Insert into sibling while `res` holds 55B: if `try_pin`
+                    // had overcommitted `reserved` past 100, `reclaim` here
+                    // would loop and wipe `survivor` even after `snap-race` went!
+                    sibling_ref.insert("probe", 2, 10, None);
+                    assert!(
+                        sibling_ref.get("probe").is_some(),
+                        "probe within remaining headroom must not self-evict"
+                    );
+                }
+                drop(res);
+                if snapshots_ref.get("snap-race").is_none()
+                    && let Some(charge) = BUDGET.reserve_shared(60)
+                {
+                    snapshots_ref.insert("snap-race", Arc::new(Payload { charge }), 5, None);
+                }
+            }
+        });
+        reader.join().unwrap();
+        grower.join().unwrap();
+    });
+    snapshots.clear();
+    sibling.clear();
+    assert_eq!((BUDGET.used(), BUDGET.reserved()), (0, 0));
+}

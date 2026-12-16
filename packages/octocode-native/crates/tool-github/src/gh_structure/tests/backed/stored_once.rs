@@ -2,12 +2,12 @@
 //! provider answer keeps it again, and a repeat materialize reads it from the
 //! snapshot, not from GitHub.
 use super::*;
+use crate::gh_shared::test_support::{default_context, mock_endpoint};
 use octocode_github::{
     GitHubBudget, GitHubProvider, GitHubTransport, RetryPolicy, SavedAnswer, SavedAnswers,
 };
 use octocode_test_support::json_fixture;
 use octocode_test_support::mock_http::mount_json;
-use octocode_tools_shared::gh_shared::test_support::{default_context, mock_endpoint};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use wiremock::MockServer;
@@ -15,7 +15,7 @@ use wiremock::MockServer;
 /// The persistent runtime's answer store, counting the body bytes each kept
 /// answer holds by the request it answers.
 struct Counted {
-    inner: octocode_runtime_base::providers::saved_answers::KeptAnswers,
+    inner: octocode_providers::saved_answers::KeptAnswers,
     kept: Mutex<Vec<(String, usize)>>,
 }
 
@@ -107,7 +107,7 @@ async fn a_materialized_body_is_stored_once_and_a_repeat_reads_the_snapshot() {
     let server = MockServer::builder().start().await;
     mount_repository(&server).await;
     let answers = Arc::new(Counted {
-        inner: octocode_runtime_base::providers::saved_answers::KeptAnswers::new(None),
+        inner: octocode_providers::saved_answers::KeptAnswers::new(None),
         kept: Mutex::default(),
     });
     let provider = keeping_provider(&server, Arc::clone(&answers));

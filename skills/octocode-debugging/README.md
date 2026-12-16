@@ -26,7 +26,7 @@ For how code works or why it changed, use `octocode-research`. For a merge verdi
 ## Install
 
 ```sh
-npx -y octocode-mcp skill install octocode-debugging --platform codex --project-dir .
+npx -y @octocodeai/octocode-mcp skill install octocode-debugging --platform codex --project-dir .
 ```
 
 - `--platform` accepts `pi`, `cursor`, `claude`, `codex`, `opencode`, `copilot`, `gemini` or `all`.

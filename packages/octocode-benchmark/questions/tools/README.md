@@ -9,8 +9,7 @@ an easier one or claim that an invalid request proves the positive path works.
 |---|---|---|
 | localSearch | [localSearch.md](localSearch.md) | rg with matching literal/regex, scope and count semantics |
 | localFetch | [localFetch.md](localFetch.md) | Exact ranges; ast-grep-derived declaration range plus source read |
-| structureSearch | [structureSearch.md](structureSearch.md) | fd/stat/wc with the same scope and ordering |
-| astSearch | [astSearch.md](astSearch.md) | ast-grep structural/relational rules |
+| structureSearch | [structureSearch.md](structureSearch.md) | fd/stat/wc with the same scope and ordering (`tree`, `files`); ast-grep structural/relational rules (`match`, `syntaxTree`, `symbols`) |
 | lspSearch | [lspSearch.md](lspSearch.md) | Same server through direct LSP; rg only as a spelling baseline |
 | graphBuild | [graphBuild.md](graphBuild.md) | An explicitly scoped source oracle |
 | graphQuery | [graphQuery.md](graphQuery.md) | Projection of source-confirmed edges |

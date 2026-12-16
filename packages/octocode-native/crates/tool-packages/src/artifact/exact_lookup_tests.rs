@@ -95,7 +95,7 @@ async fn exact_lookups_parse_one_row_per_registry() {
             ArtifactType::Crates => crates::crates(&q, &state, &client).await,
             ArtifactType::Packagist => packagist::packagist(&q, &state, &client).await,
             ArtifactType::Rubygems => rubygems::rubygems(&q, &state, &client).await,
-            other => unreachable!("no exact-lookup case for {other:?}"),
+            other => panic!("no exact-lookup case for {other:?}"),
         }
         .unwrap_or_else(|error| panic!("{name}: {error:?}"));
         assert_eq!(page.artifacts.len(), 1, "{name}");
@@ -147,7 +147,7 @@ async fn packagist_resolves_an_exact_version() {
         let page = packagist_at(&http, spelled).await.expect("release");
         let item = &page.artifacts[0];
         assert_eq!(item.version.as_deref(), Some("v4.4.0"), "{spelled}");
-        assert_eq!(item.published_at.as_deref(), Some("2019-11-21"));
+        assert_eq!(item.published_at.as_deref(), Some("2019-11-21T00:00:00Z"));
         assert_eq!(item.description.as_deref(), Some("kept"), "inherited");
     }
     let error = packagist_at(&http, "9.9.9").await.expect_err("absent");
@@ -204,7 +204,7 @@ async fn rubygems_resolves_an_exact_version() {
     let page = rubygems_at(&http, "2.2.3").await.expect("release");
     let item = &page.artifacts[0];
     assert_eq!(item.version.as_deref(), Some("2.2.3"));
-    assert_eq!(item.published_at.as_deref(), Some("2020-06-15"));
+    assert_eq!(item.published_at.as_deref(), Some("2020-06-15T22:25:14Z"));
     assert_eq!(item.dependencies, Some(vec!["dep >= 0".to_owned()]));
     assert_eq!(http.targets(), [exact]);
     let listed = RouteHttp::new().json(

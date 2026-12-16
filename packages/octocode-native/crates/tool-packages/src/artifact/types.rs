@@ -78,6 +78,9 @@ pub struct ArtifactItem {
     /// npm discovery: downloads in the last month.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub downloads_monthly: Option<u64>,
+    /// crates.io: downloads in the last 90 days.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recent_downloads: Option<u64>,
     /// Commit or tag this version was published from; it pins the
     /// `viewReleaseSource` lead. `verification` says how it was checked.
     #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
@@ -267,6 +270,7 @@ impl ArtifactItem {
             requires_python: None,
             rust_version: None,
             downloads_monthly: None,
+            recent_downloads: None,
             source_ref: None,
             verification: None,
             source_attested: false,
@@ -370,6 +374,12 @@ pub struct ArtifactError {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
+    /// Internal transport facts, published only through the shared row envelope.
+    /// `u32` (136 years) keeps the error small, as `yanked`'s boxed slice does.
+    #[serde(skip)]
+    pub retry_after_seconds: Option<u32>,
+    #[serde(skip)]
+    pub retryable: Option<bool>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hints: Vec<String>,
     /// The repair lead (`next`) of the failure, when one call fixes it.
@@ -391,7 +401,7 @@ pub struct ArtifactError {
     /// The versions of `nearest` the registry marks yanked: published, and
     /// no release to move to.
     #[serde(skip)]
-    pub yanked: Vec<String>,
+    pub yanked: Box<[String]>,
     /// A package the registry does not know: what it counts of the names one
     /// edit away ([`super::lookalike`]); the tool's repair lead reads them.
     /// Boxed: an error stays small on every path that returns one.
@@ -402,8 +412,8 @@ pub struct ArtifactError {
 /// The recovery of a version a known package does not publish.
 const VERSION_NOT_FOUND_HINT: &str = "Version not found: check the registry and manifest/lockfile version; discover published versions before choosing another version.";
 /// The recovery of a version a known package does not publish, when the
-/// repair already reads its nearest published versions.
-const NEAREST_VERSIONS_HINT: &str = "Correct version: the package resolves.";
+/// error names its nearest published versions and the repair resolves one.
+const NEAREST_VERSIONS_HINT: &str = "Set version to a published one; repair resolves the nearest.";
 
 impl ArtifactError {
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
@@ -411,12 +421,14 @@ impl ArtifactError {
             code,
             message: message.into(),
             status: None,
+            retry_after_seconds: None,
+            retryable: None,
             hints: vec![],
             calls: None,
             nearest: vec![],
             searchable_name: false,
             missing_version: false,
-            yanked: vec![],
+            yanked: Box::default(),
             near: None,
         }
     }
@@ -444,6 +456,11 @@ impl ArtifactError {
     pub(crate) fn point_at_version(&mut self) {
         self.drop_version_hint();
         self.hints.push(NEAREST_VERSIONS_HINT.to_owned());
+    }
+
+    pub(crate) fn permanent(mut self) -> Self {
+        self.retryable = Some(false);
+        self
     }
 
     pub fn with_status(mut self, status: u16) -> Self {

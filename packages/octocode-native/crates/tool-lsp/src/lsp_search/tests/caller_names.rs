@@ -73,3 +73,61 @@ fn a_caller_selected_at_its_call_site_is_named_at_its_declaration() {
     let kept = name_callers(renamed, &std::collections::HashMap::new());
     assert_eq!(kept[1].node["selectionRange"], at(3, 23, 27));
 }
+
+/// A module caller's sites are named from our own parse of its file: no
+/// server request, so the answer is the same whatever the server has open.
+/// A file we do not parse is left for the server.
+#[tokio::test(flavor = "current_thread")]
+async fn a_module_caller_is_named_by_the_test_that_holds_the_call() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let root = dir.path().canonicalize().expect("canonical root");
+    let module = |name: &str, sites: &[u64]| {
+        let end = serde_json::json!({"line": 9, "character": 0});
+        let range = serde_json::json!({"start": {"line": 0, "character": 0}, "end": end});
+        HierarchyEdge {
+            node: serde_json::json!({"name": name, "kind": 2,
+                "uri": format!("file://{}", root.join(name).display()),
+                "range": range, "selectionRange": range}),
+            parent: None,
+            level: 1,
+            sites: sites
+                .iter()
+                .map(|line| serde_json::json!({"start": {"line": line, "character": 4}, "end": {"line": line, "character": 7}}))
+                .collect(),
+        }
+    };
+    std::fs::write(
+        root.join("add.test.ts"),
+        "describe('adding', () => {\n  it('adds two numbers', () => {\n    add(1, 2);\n  });\n  it('adds negatives', () => {\n    add(-1, -2);\n  });\n});\nif (x) add(3, 4);\n",
+    )
+    .expect("source");
+    std::fs::write(root.join("notes.unknown"), "add\n").expect("source");
+    let edges = vec![
+        module("add.test.ts", &[2, 5, 8]),
+        module("notes.unknown", &[0]),
+    ];
+    let policy = octocode_runtime_base::test_support::workspace_policy(&root);
+    let mut sources = crate::lsp_search::source::SourceCache::new(&policy);
+    let mut facts = FileFacts::default();
+    let (outlines, unparsed) = parsed_outlines(&edges, &mut facts, &mut sources).await;
+    assert_eq!(unparsed.len(), 1, "{unparsed:?}");
+    assert!(unparsed[0].ends_with("notes.unknown"), "{unparsed:?}");
+    let named = name_callers(edges, &outlines)
+        .iter()
+        .map(|edge| {
+            (
+                edge.node["name"].as_str().unwrap_or_default().to_owned(),
+                edge.sites.len(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        named,
+        [
+            ("adds two numbers".to_owned(), 1),
+            ("adds negatives".to_owned(), 1),
+            ("add.test.ts".to_owned(), 1),
+            ("notes.unknown".to_owned(), 1),
+        ]
+    );
+}

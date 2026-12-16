@@ -156,10 +156,10 @@ async fn match_context_past_the_hunk_reads_the_head_text() {
     let file = &data["pullRequests"][0]["files"][0];
     let text = file["patch"].as_str().expect("patch");
     assert!(
-        text.starts_with("@@ -50,7 +50,7 @@ fn f\n44\t line 44\n"),
+        text.starts_with("@@ -50,7 +50,7 @@ fn f\n44  line 44\n"),
         "{text}"
     );
-    assert!(text.ends_with("63\t line 63\n"), "{text}");
+    assert!(text.ends_with("63  line 63\n"), "{text}");
     assert!(file.get("contextClipped").is_none(), "{data}");
     assert!(
         data.get("next")
@@ -228,7 +228,7 @@ async fn every_file_on_the_page_reads_its_head_text() {
         assert!(
             file["patch"]
                 .as_str()
-                .is_some_and(|text| text.ends_with("63\t line 63\n")),
+                .is_some_and(|text| text.ends_with("63  line 63\n")),
             "{file}"
         );
     }
@@ -289,7 +289,7 @@ async fn a_head_file_past_one_megabyte_is_read_through_its_blob() {
     let file = &data["pullRequests"][0]["files"][0];
     let text = file["patch"].as_str().expect("patch");
     assert!(
-        text.starts_with("@@ -50,7 +50,7 @@ fn f\n44\t line 44\n"),
+        text.starts_with("@@ -50,7 +50,7 @@ fn f\n44  line 44\n"),
         "{text}"
     );
     assert!(file.get("contextClipped").is_none(), "{data}");

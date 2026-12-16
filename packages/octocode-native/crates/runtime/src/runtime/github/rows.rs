@@ -3,7 +3,7 @@ use octocode_contract_types::ErrorCode;
 use octocode_github::{ProviderError, RateLimit};
 use octocode_runtime_base::response::outcome::{DomainResult, Upstream};
 use octocode_runtime_base::response::result::ToolData;
-use octocode_tools_shared::gh_shared::{GhFailure, provider_hint};
+use octocode_tool_github::gh_shared::{GhFailure, provider_hint};
 use serde_json::{Value, json};
 
 use octocode_runtime_base::response::rows::ANONYMOUS_RATE_LIMIT_HINT;
@@ -30,8 +30,8 @@ pub(super) fn provider_row(
     // response, not once per failed row.
     let (notices, hints): (Vec<_>, Vec<_>) = hints.into_iter().partition(|hint| {
         [
-            octocode_tools_shared::gh_shared::REPOSITORY_SEARCH_HINT,
-            octocode_tools_shared::gh_shared::OWNER_SPELLING_HINT,
+            octocode_tool_github::gh_shared::REPOSITORY_SEARCH_HINT,
+            octocode_tool_github::gh_shared::OWNER_SPELLING_HINT,
         ]
         .contains(&hint.as_str())
     });
@@ -118,8 +118,7 @@ pub(in crate::runtime) fn provider_error(error: ProviderError) -> DomainResult {
 /// A history failure row; the wording comes from the history tools
 /// (`search` marks ghSearchHistory).
 pub(super) fn history_error(error: ProviderError, search: bool) -> DomainResult {
-    let (message, hint) =
-        octocode_tools_shared::gh_shared::history::history_failure(&error, search);
+    let (message, hint) = octocode_tool_github::gh_shared::history::history_failure(&error, search);
     let hints = hint.map(str::to_owned).into_iter().collect();
     provider_row(&error, message, hints, None)
 }

@@ -9,7 +9,7 @@
 //! The key holds what decides the row: the query without its `mainGoal` and
 //! `reasoning`, the anchor file, the read policy, the scope fingerprint
 //! (every family and project file, by stamp), and the server's
-//! [answer state](octocode_engine::lsp::client::NativeLspClient::answer_state):
+//! [answer state](octocode_lsp::client::NativeLspClient::answer_state):
 //! the same client, holding the same document text, with no work begun since.
 //! Nothing is kept from a request cut short (its deadline passed or it was
 //! cancelled), from a server still at work, from a row that pages on, or
@@ -17,23 +17,21 @@
 use super::page::Target;
 use super::scope::{Scope, Walked};
 use super::{LspSearchQuery, Op, lsp_search_query};
-use octocode_engine::lsp::client::NativeLspClient;
+use octocode_lsp::client::NativeLspClient;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
 use octocode_runtime_base::response::paging::PartialReason;
 use serde_json::Value;
 use std::sync::Arc;
 
-/// A kept row and the files its server text is about beyond the ones it
-/// names ([`super::server_text::is_about`]), which its judgment reads again.
+/// A kept row.
 struct Kept {
     row: Value,
-    about: Vec<String>,
 }
 
 /// Kept rows against the one process budget, by key and read policy.
 static ANSWERS: octocode_tools_shared::page_memo::PageMemo<Arc<Kept>> =
-    octocode_tools_shared::page_memo::PageMemo::new();
+    octocode_tools_shared::page_memo::PageMemo::reusable();
 
 /// Partial reasons a later identical request may not repeat: the server
 /// still loading or unwell, or a request that failed. Work cut by the
@@ -95,11 +93,7 @@ impl AnswerKey {
             return None;
         }
         let (fingerprint, _) = walked?.fingerprint.as_ref()?;
-        let mut asked = lsp_search_query::to_row(query);
-        if let Some(fields) = asked.as_object_mut() {
-            fields.remove("mainGoal");
-            fields.remove("reasoning");
-        }
+        let asked = lsp_search_query::to_row(query);
         let asked = serde_json::json!([
             asked,
             target.path,
@@ -109,7 +103,7 @@ impl AnswerKey {
             fingerprint,
         ]);
         Some(Self {
-            asked: octocode_engine::digest::sha256(asked.to_string().as_bytes()),
+            asked: hex::encode(octocode_engine::digest::json_sha256(&asked)?),
             policy: paths.identity(),
         })
     }
@@ -123,15 +117,12 @@ impl AnswerKey {
         ))
     }
 
-    /// The kept row of this request, its judged files noted again.
+    /// The kept row of this request.
     pub(super) fn kept(&self, client: &NativeLspClient) -> Option<Value> {
         let key = self.with_state(client)?;
         let kept = ANSWERS.get(&key, &self.policy, Arc::clone)?;
         #[cfg(test)]
         HITS.with(|hits| hits.set(hits.get() + 1));
-        for file in &kept.about {
-            super::server_text::is_about(file.clone());
-        }
         Some(kept.row.clone())
     }
 
@@ -153,18 +144,22 @@ impl AnswerKey {
         let Some(key) = self.with_state(client) else {
             return;
         };
-        let about = super::server_text::noted();
-        let bytes = row.to_string().len() + about.iter().map(String::len).sum::<usize>();
-        ANSWERS.put(
-            key,
-            self.policy,
-            bytes,
-            Arc::new(Kept {
-                row: row.clone(),
-                about,
-            }),
-        );
+        store_kept(&ANSWERS, key, self.policy, row);
     }
+}
+
+fn kept_bytes(row: &Value) -> usize {
+    std::mem::size_of::<Kept>().saturating_add(octocode_engine::json_size::heap_bytes(row))
+}
+
+fn store_kept(
+    memo: &octocode_tools_shared::page_memo::PageMemo<Arc<Kept>>,
+    key: String,
+    policy: String,
+    row: &Value,
+) {
+    let bytes = kept_bytes(row);
+    memo.put(key, policy, bytes, Arc::new(Kept { row: row.clone() }));
 }
 
 /// Whether `row` may serve an identical repeat: a settled, single-page
@@ -215,24 +210,4 @@ pub(super) fn hits() -> usize {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::keeps;
-    use serde_json::json;
-
-    #[test]
-    fn only_settled_single_page_rows_are_kept() {
-        assert!(keeps(
-            &json!({"files": [], "partialReasons": ["cfgGatedFiles"]})
-        ));
-        assert!(!keeps(&json!({"status": "error"})));
-        assert!(!keeps(&json!({"pagination": {"hasMore": true}})));
-        assert!(!keeps(&json!({"next": {"nextImporterWindow": {}}})));
-        assert!(!keeps(
-            &json!({"partialReasons": ["languageServerIndexing"]})
-        ));
-        assert!(!keeps(
-            &json!({"coverage": {"reason": "importerRequestFailed"}})
-        ));
-        assert!(keeps(&json!({"next": {}})));
-    }
-}
+mod tests;

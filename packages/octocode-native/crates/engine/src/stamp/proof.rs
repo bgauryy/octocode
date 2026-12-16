@@ -352,13 +352,15 @@ impl Proof {
         Checked { holds, stamps_read }
     }
 
-    /// About how many bytes this proof holds.
+    /// Heap bytes this proof holds (including spare `Vec` and `PathBuf` capacity).
     #[must_use]
     pub fn weight(&self) -> usize {
-        self.seen
-            .iter()
-            .map(|(path, _)| path.as_os_str().len() + std::mem::size_of::<(PathBuf, Seen)>())
-            .sum()
+        self.seen.capacity() * std::mem::size_of::<(PathBuf, Seen)>()
+            + self
+                .seen
+                .iter()
+                .map(|(path, _)| path.capacity())
+                .sum::<usize>()
     }
 }
 

@@ -4,7 +4,7 @@ Load when a claim turns on a repository (mechanism, failures, adoption, changes,
 
 ## GitHub
 
-Repositories hold the primary artifact a web claim is about: the code that implements a mechanism, the issues where it failed, the release that changed it. Use Octocode tools when the host lists them; otherwise the same tools run from the `octocode-mcp` CLI (`octocode-mcp <tool> '{"queries":[…]}'`, fields in `octocode-mcp schema <tool> --view query`, or `npx -y octocode-mcp` when it is not installed), and `gh` covers issues, pull requests, releases and the API. Both need GitHub sign-in: `octocode-mcp auth status`, `gh auth status`. For a repository or package beyond one claim, the `octocode-research` skill owns the full tool routing.
+Repositories hold the primary artifact a web claim is about: the code that implements a mechanism, the issues where it failed, the release that changed it. Use Octocode tools when the host lists them; otherwise the same tools run from the `octocode-mcp` CLI (`octocode-mcp <tool> '{"queries":[…]}'`, fields in `octocode-mcp schema <tool> --view query`, or `npx -y @octocodeai/octocode-mcp` when it is not installed), and `gh` covers issues, pull requests, releases and the API. Both need GitHub sign-in: `octocode-mcp auth status`, `gh auth status`. For a repository or package beyond one claim, use `octocode-research` when installed for the full tool routing; otherwise follow the source routes below.
 
 | The claim turns on | Read on GitHub | Octocode tool | `gh` |
 |---|---|---|---|
@@ -22,13 +22,13 @@ Repositories hold the primary artifact a web claim is about: the code that imple
 
 ## Combine and deepen
 
-The web and GitHub answer different halves of a claim: the web holds studies, benchmarks, experience reports and comparisons; GitHub holds the artifact they describe. Each round of [step 7](../SKILL.md#steps) crosses them:
+The web and GitHub answer different halves of a claim: the web holds studies, benchmarks, experience reports and comparisons; GitHub holds the artifact they describe. Check each against the other when relevant.
 
 | A round found | Next round |
 |---|---|
 | A web claim about a project, version or benchmark | Read that repository: the code behind the mechanism, issues matching the failure, the release that changed it |
 | A GitHub issue, regression or limit in code | A web query for its postmortem, benchmark or "migrating away from" story, and whether a release fixed it |
-| A claim cited secondhand | The study or source it cites ([primary](verification.md#validated-sources)) |
+| A claim cited secondhand | The study or source it cites ([primary](source-verification.md#validated-sources)) |
 | Support only | The rival's best case and the failure query, on both surfaces |
 
-All rounds write to the same ledgers with the plan's claim ids, so `research-tree.mjs --verified` shows what each round changed. Stop a claim when a round changes neither its state nor its status, or it meets the [proof bar](proof-bar.md#contradict-and-prove); otherwise name the gap.
+Keep claim IDs stable across rounds. If a round leaves the decision unchanged, try another method only when it could resolve a gap. Stop at the [evidence bar](proof-bar.md#challenge-and-corroborate) or a named boundary. Blocked claims remain unresolved.

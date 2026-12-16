@@ -371,9 +371,21 @@ fn each_preset_lists_its_set_under_every_permutation() {
         };
         // The selectors the declaration states, over the tool contract.
         type Selector = fn(ToolId) -> bool;
-        let selectors: [(&str, Selector); 3] = [
+        let selectors: [(&str, Selector); 5] = [
             ("full", |_| true),
             ("local", |id| id.family() == ToolFamily::Local),
+            ("githubcode", |id| {
+                matches!(
+                    id,
+                    ToolId::GhSearchCode | ToolId::GhStructure | ToolId::GhGetFileContent
+                )
+            }),
+            ("githubhistory", |id| {
+                matches!(
+                    id,
+                    ToolId::GhSearchHistory | ToolId::GhGetHistoryItem | ToolId::GhGetFileContent
+                )
+            }),
             ("github", |id| {
                 id.section() == ToolSection::External && id.family() == ToolFamily::GitHub
             }),
@@ -416,7 +428,15 @@ fn the_default_preset_changes_nothing_and_the_cli_ignores_presets() {
         let unset = availability(&env, RuntimeSurface::Mcp);
         let default = availability(&with_preset(&env, "default"), RuntimeSurface::Mcp);
         let cli = availability(&env, RuntimeSurface::Cli);
-        let cli_presets = ["default", "full", "local", "github"].map(|preset| {
+        let cli_presets = [
+            "default",
+            "full",
+            "local",
+            "github",
+            "githubcode",
+            "githubhistory",
+        ]
+        .map(|preset| {
             (
                 preset,
                 availability(&with_preset(&env, preset), RuntimeSurface::Cli),

@@ -334,13 +334,17 @@ fn top_level_clauses(spec: &str) -> Vec<&str> {
             '{' => depth += 1,
             '}' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
-                clauses.push(&spec[start..at]);
+                if let Some(clause) = spec.get(start..at) {
+                    clauses.push(clause);
+                }
                 start = at + 1;
             }
             _ => {}
         }
     }
-    clauses.push(&spec[start..]);
+    if let Some(tail) = spec.get(start..) {
+        clauses.push(tail);
+    }
     clauses
 }
 

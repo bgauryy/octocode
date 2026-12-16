@@ -1,33 +1,4 @@
 use super::*;
-use crate::cache::disk::now_unix;
-
-/// An entry file of the retired layout (a JSON envelope) is never read, and
-/// the next prune removes it; a v4 entry beside it stays.
-#[test]
-fn retired_json_entries_are_removed_by_the_next_prune() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::<String>::new(CacheConfig::derived(), Some(dir.path().into()));
-    let retired = dir.path().join(format!("{}.json", "a".repeat(64)));
-    fs::write(
-        &retired,
-        serde_json::to_vec(&serde_json::json!({
-            "class": "immutable", "storedAtUnix": now_unix(), "value": "old"
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    store.put_confirmed(key("kept", "x"), "new".into(), 3, CacheClass::Immutable);
-    store.disk.as_ref().unwrap().prune(u64::MAX);
-    assert!(!retired.exists(), "the retired layout is discarded");
-    assert_eq!(entry_files(dir.path()).len(), 1);
-    let reader = Store::<String>::new(CacheConfig::derived(), Some(dir.path().into()));
-    assert_eq!(
-        reader
-            .get(&key("kept", "x"))
-            .map(|hit| (*hit.value).clone()),
-        Some("new".to_owned())
-    );
-}
 
 #[test]
 fn retained_entries_expire_only_by_their_declared_lifetime() {

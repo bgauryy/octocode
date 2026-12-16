@@ -16,7 +16,7 @@ struct Kept {
 }
 
 /// Answers by file, name and question, against the one process budget.
-static USES: PageMemo<Kept> = PageMemo::new();
+static USES: PageMemo<Kept> = PageMemo::reusable();
 
 /// The key already says what an answer depends on.
 const ANY_POLICY: &str = "";

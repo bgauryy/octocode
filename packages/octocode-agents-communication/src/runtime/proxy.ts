@@ -248,7 +248,15 @@ function usageSource(vendor: string, event: JsonObject, message: JsonObject, par
 }
 
 function usageKey(vendorSession: string, usage: JsonObject, scope: RecordUsageInput['scope'], event: JsonObject, message: JsonObject): string {
-  const keydata = scope === 'cumulative' ? [vendorSession, usage] : (event.uuid ?? null) !== null || (message.timestamp ?? null) !== null ? [vendorSession, event.uuid ?? null, message.timestamp ?? null] : [vendorSession, randomUUID()];
+  const eventId = event.uuid ?? message.id ?? null;
+  const timestamp = message.timestamp ?? null;
+  const keydata = scope === 'cumulative'
+    ? [vendorSession, usage]
+    : eventId !== null
+      ? [vendorSession, eventId, timestamp]
+      : timestamp !== null
+        ? [vendorSession, timestamp, usage]
+        : [vendorSession, randomUUID()];
   return createHash('sha256').update(encode(keydata)).digest('hex');
 }
 
@@ -266,7 +274,11 @@ export function persistUsage(store: Pick<DeliveryStore, 'recordUsage'>, identity
   const value = objectOrEmpty(objectOrEmpty(params.tokenUsage).last).inputTokens;
   if (counted(value)) record.contextTokens = value;
   if (vendor === 'pi' && PI_CONTEXT_FIELDS.every(key => counted(source[key]))) record.contextTokens = PI_CONTEXT_FIELDS.reduce((sum, key) => sum + (source[key] as number), 0);
-  store.recordUsage(identity, record);
+  try {
+    store.recordUsage(identity, record);
+  } catch (error) {
+    process.stderr.write(`Communication worker usage: ${(error as Error).message}\n`);
+  }
 }
 
 function rpcToolRecords(event: JsonObject): JsonObject[] {

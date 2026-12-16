@@ -39,6 +39,7 @@ async fn materialize_never_writes_a_provider_path_outside_its_root() {
         assert!(writer.write(&entry, read()).await.expect("write"));
     }
     assert!(!outside.exists());
+    assert!(!writer.skips.retryable, "invalid paths cannot be retried");
     assert_eq!(writer.written, 1);
     assert_eq!(
         std::fs::read(root.join("ok/kept.txt")).expect("kept"),
@@ -64,8 +65,7 @@ fn materialize_skips_name_each_path_once_and_warn_with_counts() {
             ("b.dat".into(), "binary".into()),
             ("c".into(), "unsupported entry".into()),
         ],
-        binary: Vec::new(),
-        withheld: Vec::new(),
+        ..MaterializeSkips::default()
     };
     let warnings = skips.warnings();
     assert_eq!(warnings.len(), 2, "{warnings:?}");
@@ -103,19 +103,21 @@ fn materialization_page_boundary_and_pages_past_the_former_ceiling_continue() {
             "location": {"path": "/t"}
         }"#,
     );
-    let page = |current| ListingPage {
-        current,
-        per_page: 1,
-        total_entries: current + 1,
-        total_pages: current + 1,
-        entries: &[],
+    // The page from `start` showing one row of a listing one row longer.
+    let shown = [file("a.rs", 1)];
+    let page = |start| ListingPage {
+        start,
+        total_entries: start + 2,
+        entries: &shown,
+        before: 0,
+        next_walk: None,
     };
     let resume = Some(MaterializeResume { offset: 7 });
     attach_continuations(
         &mut value,
         &query,
         &scope_of(&query),
-        &page(1),
+        &page(0),
         false,
         resume,
     )
@@ -127,10 +129,13 @@ fn materialization_page_boundary_and_pages_past_the_former_ceiling_continue() {
         json_fixture(r#"["materializeIncomplete"]"#)
     );
     let resumed = &value["calls"]["continueMaterialize"]["input"]["queries"][0];
-    assert!(resumed.get("page").is_none(), "{resumed}");
+    assert!(resumed.get("rowOffset").is_none(), "{resumed}");
     assert_eq!(resumed["materializeOffset"], 7);
     assert_eq!(resumed["ref"], "a".repeat(40));
-    assert_eq!(value["calls"]["nextPage"]["input"]["queries"][0]["page"], 2);
+    assert_eq!(
+        value["calls"]["nextPage"]["input"]["queries"][0]["rowOffset"],
+        1
+    );
     for materialize in [false, true] {
         let query = tree(materialize);
         let scope = scope_of(&query);
@@ -139,7 +144,7 @@ fn materialization_page_boundary_and_pages_past_the_former_ceiling_continue() {
             .expect("continuation");
         assert!(value.get("terminalLimit").is_none(), "{value}");
         let next = &value["calls"]["nextPage"]["input"]["queries"][0];
-        assert_eq!(next["page"], 1001);
+        assert_eq!(next["rowOffset"], 1001);
         assert!(
             next.get("materialize").is_none(),
             "listing pages write nothing: {next}"
@@ -159,7 +164,7 @@ fn test_listing() -> Listing<'static> {
     Listing {
         owner: "a",
         repo: "b",
-        branch: "main",
+        commit_sha: "main",
         root: "",
         max_depth: 3,
     }
@@ -278,13 +283,8 @@ fn a_git_tree_symlink_is_listed_as_a_link() {
     assert!(traversal.omitted.is_empty());
     let targets = LinkTargets::from([("docs".to_owned(), "README.md".to_owned())]);
     assert_eq!(
-        build_structure(&traversal.entries, &targets),
-        vec![json_fixture(
-            r#"{
-                "dir": ".",
-                "files": ["README.md (1)", "docs (link -> README.md)"]
-            }"#
-        )]
+        build_structure(&traversal.entries, &targets, &FolderCounts::new()),
+        vec![json!("README.md (1)"), json!("docs (link -> README.md)")]
     );
     assert_eq!(summary(&traversal.entries)["fileCount"], 2);
 }
@@ -329,49 +329,51 @@ fn lists_symlinks_and_skips_submodules() {
     assert_eq!(entry_kind(&entry("symlink")), Some(EntryKind::Link));
     assert!(entry_kind(&entry("submodule")).is_none());
 }
-/// The `dir` of a row is repo-relative, the same base as `path`.
+/// Rows are named by repository path, as every listing names them: an
+/// entry at the root is its name, a directory a group whose `dir` is its
+/// repository path, a lone entry its repository path; nothing is named from
+/// the row's `path`, so the rows read the same whatever directory is listed.
 #[test]
-fn structure_dirs_are_repo_relative() {
-    let rows = build_structure(
-        &[
-            TreeEntry {
-                path: "src/lib.rs".into(),
-                kind: EntryKind::File,
-                size: Some(1),
-                oid: None,
-            },
-            TreeEntry {
-                path: "src/nested".into(),
-                kind: EntryKind::Dir,
-                size: None,
-                oid: None,
-            },
-            TreeEntry {
-                path: "src/nested/a.rs".into(),
-                kind: EntryKind::File,
-                size: Some(1),
-                oid: None,
-            },
-        ],
+fn structure_rows_are_named_by_repository_path() {
+    let entries = [
+        file("src/lib.rs", 1),
+        TreeEntry {
+            path: "src/nested".into(),
+            kind: EntryKind::Dir,
+            size: None,
+            oid: None,
+        },
+        file("src/nested/a.rs", 1),
+        file("src/nested/b.rs", 2),
+        file("src/deep/c.rs", 3),
+    ];
+    let rows = json!(build_structure(
+        &entries,
         &LinkTargets::new(),
-    );
+        &FolderCounts::new(),
+    ));
     assert_eq!(
         rows,
-        vec![
-            json_fixture(r#"{"dir": "src", "files": ["lib.rs (1)", "nested/"]}"#),
-            json!("src/nested/a.rs (1)"),
-        ]
+        json!([
+            {"dir": "src", "files": ["lib.rs (1)", "nested/"]},
+            "src/deep/c.rs (3)",
+            {"dir": "src/nested", "files": ["a.rs (1)", "b.rs (2)"]},
+        ])
     );
-    let root = build_structure(
-        &[TreeEntry {
-            path: "README.md".into(),
-            kind: EntryKind::File,
-            size: Some(1),
-            oid: None,
-        }],
-        &LinkTargets::new(),
-    );
-    assert_eq!(root, vec![json!("README.md (1)")]);
+    for root in ["", "src"] {
+        let data = json!({"path": root, "files": rows});
+        let mut listed = listed_paths(&data);
+        listed.sort();
+        let mut expected = [
+            "src/deep/c.rs (3)",
+            "src/lib.rs (1)",
+            "src/nested/",
+            "src/nested/a.rs (1)",
+            "src/nested/b.rs (2)",
+        ];
+        expected.sort_unstable();
+        assert_eq!(listed, expected, "{data}");
+    }
 }
 
 /// Every entry a page's `files` rows list, as its repo-relative path with
@@ -379,14 +381,18 @@ fn structure_dirs_are_repo_relative() {
 /// flat row is that already, a `{dir, files}` group names each entry under
 /// its `dir`. What a reader rebuilds from either form.
 fn listed_paths(data: &Value) -> Vec<String> {
+    use octocode_runtime_base::response::groups::path_of;
+    // Rows are named by repository path, whatever the listed `path`.
+    let base = ".";
     data["files"]
         .as_array()
         .into_iter()
         .flatten()
         .flat_map(|row| match row {
-            Value::String(path) => vec![path.clone()],
+            Value::String(path) => vec![path_of(base, path)],
             group => {
-                let dir = group["dir"].as_str().expect("a group's dir");
+                let dir = path_of(base, group["dir"].as_str().expect("a group's dir"));
+                let dir = dir.as_str();
                 let entries = group["files"].as_array().expect("a group's files");
                 assert!(entries.len() > 1, "a group of one entry: {group}");
                 entries
@@ -412,6 +418,39 @@ fn file(path: &str, size: u64) -> TreeEntry {
     }
 }
 
+#[test]
+fn unsized_file_with_parentheses_keeps_its_literal_name() {
+    let tree = serde_json::from_value(json!({"sha":"commit","tree":[
+        {"path":"x","type":"blob","size":3},
+        {"path":"x (3)","type":"blob"},
+        {"path":"y (link)","type":"blob"},
+        {"path":"β (draft)","type":"blob"},
+        {"path":"plain","type":"blob"}
+    ]}))
+    .expect("tree");
+    let traversal = traverse::traversal_from_git_tree(tree, &test_listing());
+    let rows = build_structure(
+        &traversal.entries,
+        &LinkTargets::new(),
+        &FolderCounts::new(),
+    );
+    let names: Vec<_> = rows
+        .iter()
+        .map(|row| octocode_runtime_base::response::groups::entry_name(row.as_str().unwrap()))
+        .collect();
+    assert_eq!(names, ["plain", "x", "x (3)", "y (link)", "β (draft)"]);
+    assert_eq!(rows[0], "plain");
+    assert_eq!(rows[1], "x (3)");
+    assert!(summary(&traversal.entries).get("bytes").is_none());
+}
+
+#[test]
+fn summary_preserves_counts_when_file_bytes_overflow() {
+    let entries = [file("a", u64::MAX), file("b", 1)];
+    assert_eq!(summary(&entries), json!({"fileCount":2,"dirCount":0}));
+    assert_eq!(summary(&entries[..1])["bytes"], u64::MAX);
+}
+
 /// One file in each of several directories is flat rows: no row is a group,
 /// each row is the file's repo-relative path with its size, and the listing
 /// is shorter than its grouped form by every group header it does not write.
@@ -421,7 +460,7 @@ fn one_entry_per_directory_lists_flat() {
         .map(|n| file(&format!("packages/p{n}/package.json"), 10 + n))
         .chain([file("package.json", 3)])
         .collect::<Vec<_>>();
-    let rows = build_structure(&entries, &LinkTargets::new());
+    let rows = build_structure(&entries, &LinkTargets::new(), &FolderCounts::new());
     assert_eq!(rows.len(), entries.len());
     assert!(rows.iter().all(Value::is_string), "{rows:?}");
     let mut expected = entries
@@ -471,9 +510,15 @@ fn a_directory_with_several_entries_stays_grouped_among_flat_rows() {
         "c/sub/",
         "d/link (link -> a/one.rs)",
     ]);
-    assert_eq!(json!(build_structure(&entries, &targets)), expected);
+    assert_eq!(
+        json!(build_structure(&entries, &targets, &FolderCounts::new())),
+        expected
+    );
     // A rank lists runs: a run of one is flat, a longer run a group.
-    assert_eq!(json!(ranked_structure(&entries, &targets)), expected);
+    assert_eq!(
+        json!(ranked_structure(&entries, &targets, &FolderCounts::new())),
+        expected
+    );
 }
 
 mod provider_tests;
@@ -545,7 +590,7 @@ fn a_walk_that_missed_entries_counts_them() {
         r#"{"operation": "tree", "owner": "a", "repo": "b"}"#,
     ))
     .expect("tree query");
-    let page = ListingPage::of(&query, &traversal.entries);
+    let page = ListingPage::of(&query, &traversal.entries, 0);
     let mut value = json!({});
     disclose_limits(&traversal, &page, &mut value);
     assert_eq!(
@@ -563,4 +608,100 @@ fn a_walk_that_missed_entries_counts_them() {
         json!(["partialTreeFailures"]),
         "{value}"
     );
+}
+
+/// A nested listing reuses the provider's path and SHA. Descendants past
+/// the depth contribute to real counts without retaining their blob IDs.
+#[test]
+fn tree_walk_moves_owned_paths_and_counts_below_the_depth_without_blob_ids() {
+    let tree: octocode_github::TreeResponse = serde_json::from_str(
+        r#"{
+        "sha":"commit","tree":[
+            {"path":"pkg","type":"tree"},
+            {"path":"pkg/a","type":"blob","sha":"visible"},
+            {"path":"pkg/src","type":"tree","sha":"dir"},
+            {"path":"pkg/src/nested","type":"tree"},
+            {"path":"pkg/src/nested/b","type":"blob","sha":"deep"},
+            {"path":"pkg-other/c","type":"blob"}
+        ]}"#,
+    )
+    .expect("tree");
+    let path = tree.tree[1].path.as_ptr();
+    let sha = tree.tree[1].sha.as_ref().expect("oid").as_ptr();
+    let listing = Listing {
+        root: "pkg",
+        max_depth: 1,
+        ..test_listing()
+    };
+    let mut traversal = traverse::traversal_from_git_tree(tree, &listing);
+    assert_eq!(traversal.entries.len(), 2);
+    assert_eq!(traversal.entries[0].path.as_ptr(), path);
+    assert_eq!(
+        traversal.entries[0].oid.as_ref().expect("oid").as_ptr(),
+        sha
+    );
+    assert_eq!(traversal.deeper.len(), 2);
+    assert!(traversal.deeper.iter().all(|entry| entry.oid.is_none()));
+    traversal.whole.insert("pkg".into());
+    let counts = folder_counts(&traversal.entries, &traversal);
+    assert_eq!(counts["pkg/src"], 2);
+    let query: GhStructureQueryTree = serde_json::from_str(
+        r#"{"operation":"tree","owner":"a","repo":"b","path":"pkg","exclude":["*.md"]}"#,
+    )
+    .expect("query");
+    Scope::of(&query).expect("scope").select(&mut traversal);
+    assert!(traversal.deeper.is_empty());
+    assert_eq!(
+        traversal.real_counts.as_ref().expect("real counts").len(),
+        1
+    );
+    assert_eq!(folder_counts(&traversal.entries, &traversal), counts);
+}
+
+#[test]
+fn ranked_directory_runs_stay_separate_and_sorted_siblings_merge() {
+    let entries = [
+        file("src/a (x)", 5),
+        file("root", 4),
+        file("src/c", 3),
+        file("src/b", 2),
+    ];
+    let targets = LinkTargets::new();
+    let counts = FolderCounts::new();
+    assert_eq!(
+        json!(ranked_structure(&entries, &targets, &counts)),
+        json!(["src/a (x) (5)","root (4)",{"dir":"src","files":["c (3)","b (2)"]}])
+    );
+    assert_eq!(
+        json!(build_structure(&entries, &targets, &counts)),
+        json!(["root (4)",{"dir":"src","files":["a (x) (5)","b (2)","c (3)"]}])
+    );
+}
+
+#[test]
+fn ambiguous_link_targets_keep_the_full_path_and_rank() {
+    let mut link = file("src/ref", 7);
+    link.kind = EntryKind::Link;
+    let entries = [file("src/a", 1), link, file("src/z", 3)];
+    for target in ["docs (draft)/v (2)", "(draft)"] {
+        let targets = LinkTargets::from([("src/ref".into(), target.into())]);
+        let expected = json!(["src/a (1)",{"path":"src/ref","symlinkTarget":target},"src/z (3)"]);
+        let counts = FolderCounts::new();
+        assert_eq!(
+            json!(build_structure(&entries, &targets, &counts)),
+            expected
+        );
+        assert_eq!(
+            json!(ranked_structure(&entries, &targets, &counts)),
+            expected
+        );
+    }
+}
+
+#[test]
+fn an_unsized_singleton_cannot_take_fields_from_its_parent() {
+    let mut entry = file("docs (draft)/foo)", 0);
+    entry.size = None;
+    let rows = build_structure(&[entry], &LinkTargets::new(), &FolderCounts::new());
+    assert_eq!(rows, vec![json!("docs (draft)/foo) (size unknown)")]);
 }

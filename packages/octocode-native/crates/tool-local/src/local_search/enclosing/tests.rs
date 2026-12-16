@@ -40,8 +40,10 @@ fn hits_name_their_innermost_declaration_and_definitions_the_one_around() {
 
 /// A hit declares the declaration whose name its matched bytes cover or
 /// reach into, wherever the match starts: the name alone, part of it, the
-/// head up to it, the whole line. A match that ends before the name, a
-/// local binding, a use and a line outside every name declare nothing.
+/// head up to it, the whole line; a match inside the head that ends before
+/// the name (`fn`, `pub fn`, `export function`) declares it too. A match
+/// after the name, a local binding, a use and a line outside every name
+/// declare nothing.
 #[test]
 fn a_hit_covering_a_name_declares_it() {
     let outline = Outline::of(SOURCE, "enclosing-test/a.rs").expect("rust outline");
@@ -64,10 +66,12 @@ fn a_hit_covering_a_name_declares_it() {
         "fn try_read_output",
         "fn try_read_output(&self) {",
         "fn try",
+        "fn",
+        "fn ",
     ] {
         assert_eq!(declared(3, needle), method, "{needle}");
     }
-    for needle in ["fn", "fn ", "self", "(&self)"] {
+    for needle in ["self", "(&self)"] {
         assert_eq!(declared(3, needle), None, "{needle}");
     }
     assert_eq!(
@@ -88,7 +92,14 @@ fn a_hit_covering_a_name_declares_it() {
     )
     .expect("u32");
     assert!(outline.declared(3, name, 0).is_some());
-    assert!(outline.declared(3, 0, 0).is_none());
+    // Before the head starts: no declaration's.
+    let ts = "export function make(): number {\n  return 1;\n}\n";
+    let outline = Outline::of(ts, "enclosing-test/a.ts").expect("ts outline");
+    let head = outline
+        .declared(1, 0, 6)
+        .and_then(|index| outline.label(index))
+        .map(|d| d.symbol_name);
+    assert_eq!(head.as_deref(), Some("make"), "export declares make");
 }
 
 #[test]
@@ -165,7 +176,15 @@ fn rows(outline: &Outline) -> Vec<Row> {
     outline
         .declarations
         .iter()
-        .map(|d| (d.kind.clone(), d.name.clone(), d.line, d.from.0, d.end))
+        .map(|d| {
+            (
+                d.kind.as_str().to_owned(),
+                d.name.as_str().to_owned(),
+                d.line,
+                d.from.0,
+                d.end,
+            )
+        })
         .collect()
 }
 
@@ -262,7 +281,7 @@ fn symbols_are_bare_identifiers_or_named_by_a_declaration_head() {
         assert_eq!(searched_symbol(head), Some(name), "{head}");
         assert!(declaration_search(head), "{head}");
     }
-    // Every keyword the relevance ranking reads as a declaration counts.
+    // Every declaration keyword counts, beyond the common ones above.
     for text in ["mod walk", "object Cache", "val limit", "macro_rules! row"] {
         assert!(declaration_search(text), "{text}");
     }
@@ -304,10 +323,10 @@ fn files_over_the_enclosing_cap_are_not_outlined() {
     let path = std::path::Path::new("big.rs");
     let line = "fn f() {}\n";
     let at_cap = line.repeat(ENCLOSING_MAX_BYTES / line.len());
-    assert!(outline_of(at_cap.as_bytes(), path, &security).is_some());
+    assert!(outline_of(at_cap.as_bytes(), path, &security, None).is_some());
     let over = format!("{at_cap}{line}{line}");
     assert!(over.len() > ENCLOSING_MAX_BYTES);
-    assert!(outline_of(over.as_bytes(), path, &security).is_none());
+    assert!(outline_of(over.as_bytes(), path, &security, None).is_none());
 }
 
 /// A hit inside a method names the method and lists the declarations
@@ -338,4 +357,23 @@ fn a_hits_declaration_follows_the_declarations_holding_it() {
     .expect("python outline");
     let held = python.chain(python.owner(3, 0).expect("owner"));
     assert_eq!(names(&held), ["A", "m"]);
+}
+
+/// An outline reads each name line once at most, and none that opens several
+/// declarations: a minified bundle opens thousands on one line of a megabyte.
+#[test]
+fn an_outline_reads_no_crowded_line_for_its_names() {
+    let read = |source: &str| {
+        let before = super::NAME_LINES_READ.with(std::cell::Cell::get);
+        let outline = Outline::of(source, "names-read/a.js").expect("outline");
+        (
+            outline.declarations.len(),
+            super::NAME_LINES_READ.with(std::cell::Cell::get) - before,
+        )
+    };
+    let functions = (0..200).map(|at| format!("function name_{at}(){{return {at}}}"));
+    let bundle = functions.clone().collect::<String>();
+    assert_eq!(read(&bundle), (200, 0), "all on one line");
+    let lines = functions.map(|text| text + "\n").collect::<String>();
+    assert_eq!(read(&lines), (200, 200), "one a line");
 }

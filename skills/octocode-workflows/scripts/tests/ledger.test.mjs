@@ -120,6 +120,39 @@ test('--dedupe removes rediscovered queued rows and leaves rows with check resul
   assert.equal(merge.json.written, false);
 });
 
+test('--dedupe preserves queued checks with new obligations or evidence in either format', t => {
+  const write = workspace(t);
+  const rows = [
+    ['api', 'read', 'run 1', 'verified', 'schema', ''],
+    ['api', 'write', '', 'queued', 'schema', ''],
+    ['api', 'read', '', 'queued', 'schema; config', ''],
+    ['api', 'read', 'sample', 'queued', 'schema', ''],
+    ['api', 'read', '', 'queued', 'schema', 'review missing callback'],
+  ];
+  const keys = splitCells(HEADER.split('\n')[0]).map(cell => cell.text);
+  const jsonl = rows.map(row => JSON.stringify(Object.fromEntries(keys.map((key, i) => [key, row[i]])))).join('\n');
+  for (const [name, contents] of [['coverage.md', table(rows)], ['coverage.jsonl', jsonl]]) {
+    const file = write(name, contents);
+    const result = run([file, '--dedupe', '--write']);
+    assert.equal(result.status, 1);
+    assert.deepEqual(result.json.duplicates[0].removed, []);
+    assert.equal(readFileSync(file, 'utf8'), contents);
+    assert.equal(run([file, '--claim', 'full']).status, 1);
+  }
+});
+
+test('--claim full requires reconciling duplicate verified identities even without --dedupe', t => {
+  const file = workspace(t)('coverage.md', table([
+    ['api · empty', 'test', 'run A', 'verified', '', ''],
+    ['`api` ·  empty', 'test', 'run B', 'verified', '', ''],
+  ]));
+  const { status, json } = run([file, '--claim', 'full']);
+  assert.equal(status, 1);
+  assert.equal(json.fullClaimAllowed, false);
+  assert.equal(json.blockingRows[0].reason, 'duplicate');
+  assert.equal(run([file]).status, 0, 'a plain inventory still reports both rows');
+});
+
 test('--claim full holds only when every row is verified with its check and evidence', t => {
   const write = workspace(t);
   const full = write('full.md', table([['api', 'test', 'log', 'verified', '', ''], ['cli', 'snapshot', 'log', 'verified', 'api', '']]));

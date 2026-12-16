@@ -77,9 +77,9 @@ export function client(kit, MERMAID_URL, PANZOOM_URL, views) {
     kit, $, $$, esc, slugify, reEsc, decode, plain, files, byPath, library, siteTitle, href, resolvePath, editorUrl, toast, copy, show,
     MERMAID_URL, PANZOOM_URL, setPendingTerm: (term) => { pendingTerm = term; },
   };
-  const { diagramLabel, renderDiagrams, openDiagram, closeModal, fitDiagram, modal, expanded } = views.diagramView(ctx);
+  const { diagramLabel, renderDiagrams, openDiagram, closeModal, fitDiagram, modal, expanded } = views.diagramView?.(ctx) ?? { modal: $('#modal') };
   const { renderLibrary, decorate, sources } = views.documentView({ ...ctx, diagramLabel });
-  const { disposeWidgets, renderWidgets } = views.widgetView(ctx);
+  const { disposeWidgets, renderWidgets } = views.widgetView?.(ctx) ?? {};
   const { q, results } = views.searchView(ctx);
 
   function highlightTerm(root, term) {
@@ -130,7 +130,7 @@ export function client(kit, MERMAID_URL, PANZOOM_URL, views) {
     document.body.classList.remove('menu');
     const art = $('#page');
     if (!p) {
-      if (art.dataset.path !== '') { disposeWidgets(); art.dataset.path = ''; renderLibrary(); renderNav(null); spy(); scrollTo(0, 0); }
+      if (art.dataset.path !== '') { disposeWidgets?.(); art.dataset.path = ''; renderLibrary(); renderNav(null); spy(); scrollTo(0, 0); }
       document.title = siteTitle;
       return;
     }
@@ -138,7 +138,7 @@ export function client(kit, MERMAID_URL, PANZOOM_URL, views) {
     if (!f) { toast(`Not found: ${p}`); location.hash = '#/'; return; }
     if (art.dataset.path !== p) {
       art.dataset.path = p;
-      disposeWidgets();
+      disposeWidgets?.();
       art.innerHTML = kit.parse(f.body);
       $$('img', art).forEach(img => {
         const raw = img.getAttribute('src');
@@ -155,8 +155,8 @@ export function client(kit, MERMAID_URL, PANZOOM_URL, views) {
       spy();
       document.title = library ? `${f.title} – ${siteTitle}` : f.title;
       if (!slug) scrollTo(0, 0);
-      renderDiagrams(art);
-      renderWidgets(art);
+      renderDiagrams?.(art);
+      renderWidgets?.(art);
     }
     if (slug) {
       const el = document.getElementById(slug);
@@ -286,7 +286,7 @@ export function client(kit, MERMAID_URL, PANZOOM_URL, views) {
   };
   $('#verify-render').addEventListener('click', () => { $$('img', $('#page')).forEach(img=>{img.loading='eager';}); updateCheck(); checkDialog.showModal(); checkTimer=setInterval(updateCheck,500); });
   $('#render-check-close').addEventListener('click', () => checkDialog.close());
-  checkDialog.addEventListener('close',()=>{clearInterval(checkTimer);$('#verify-render').focus();});
+  checkDialog.addEventListener('close',()=>{clearInterval(checkTimer); if (document.activeElement === document.body) $('#verify-render').focus();});
   // oxlint-disable-next-line no-underscore-dangle -- page global that browser automation reads; renaming breaks callers
   window.__octocodeReport = { files, parse: kit.parse, slugify, renderStatus };
   void show();

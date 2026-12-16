@@ -4,11 +4,34 @@ use super::{EntryKind, PathPolicy, projected_canonical_root};
 use crate::policy::{PolicyError, PolicyErrorCode};
 use octocode_engine::text::lexical;
 
+/// What a missing relative path's message adds: the base relative paths
+/// resolve against ([`PathPolicy::resolved_against`]).
+pub const RESOLVED_AGAINST_WORKSPACE: &str = " (resolved against the workspace root)";
+
+/// What a denial outside every root says first, as its class (`refused`)
+/// does: the path policy refuses the path, and no retry of it reads it.
+pub(super) const OUTSIDE_REFUSED: &str =
+    "the path policy refuses it, so tell the user: no retry of this path reads it";
+
 /// Most allowed folders of one parent a denial names one by one; more are named
 /// as their parent with a count.
 const SIBLINGS_LISTED: usize = 3;
 
 impl PathPolicy {
+    /// What a missing relative `input` was resolved against, as a message
+    /// adds it: ` (resolved against the workspace root)`, so a path named
+    /// from another base (a listed directory, a row's `root`) reads as such;
+    /// the message names no absolute path. An absolute or home path names its
+    /// own base: nothing.
+    pub fn resolved_against(&self, input: &Path) -> String {
+        let home = input.to_string_lossy().starts_with('~');
+        if self.workspace_root.is_some() && input.is_relative() && !home {
+            RESOLVED_AGAINST_WORKSPACE.to_owned()
+        } else {
+            String::new()
+        }
+    }
+
     /// A denied path for public messages: workspace-relative when the
     /// expanded path lies in the workspace, otherwise the caller's literal
     /// input. Expansion joins relative input to the workspace root, so
@@ -26,16 +49,17 @@ impl PathPolicy {
             // The caller's own spelling, with any credential-shaped name
             // replaced as a listing shows it.
             let typed = input.to_string_lossy().into_owned();
-            octocode_engine::security::sanitizer::sanitize_leaf(&typed)
+            octocode_security::sanitizer::sanitize_leaf(&typed)
                 .ok()
                 .flatten()
                 .unwrap_or(typed)
         }
     }
 
-    /// The denial of a path outside every root: what works instead, with the
-    /// path built from the rejected one when a tail of it exists in the
-    /// workspace.
+    /// The denial of a path outside every root: refused, as its class
+    /// (`refused`) says ([`OUTSIDE_REFUSED`]); then, for a caller who meant a
+    /// workspace path, how to name one, built from the rejected path when a
+    /// tail of it exists in the workspace: another request, not a retry.
     pub(super) fn outside_roots(&self, input: &Path, absolute: &Path) -> String {
         let correction = if self.workspace_root.is_none() {
             String::new()
@@ -44,10 +68,12 @@ impl PathPolicy {
                 || "structureSearch path \".\" lists the root".to_owned(),
                 |tail| format!("\"{tail}\" exists there"),
             );
-            format!(" Use a path relative to the workspace root, or absolute inside it: {example}.")
+            format!(
+                " A path meant inside the workspace is relative to its root, or absolute inside it: {example}."
+            )
         };
         format!(
-            "Path '{}' is outside allowed directories.{correction}{}",
+            "Path '{}' is outside allowed directories: {OUTSIDE_REFUSED}.{correction}{}",
             self.display_requested(input, absolute),
             self.describe_roots()
         )
@@ -192,7 +218,14 @@ impl PathPolicy {
             .flatten()
             .map(|meant| repeated_folder_note(&meant))
             .unwrap_or_default();
-        PolicyError::new(code, format!("{prefix}: {shown}{cause}{meant}")).with_path(shown)
+        // A plain missing path names its base; one whose parent is a file
+        // was found up to that file, so its cause says enough.
+        let base = if code == PolicyErrorCode::NotFound && cause.is_empty() {
+            self.resolved_against(input)
+        } else {
+            String::new()
+        };
+        PolicyError::new(code, format!("{prefix}: {shown}{base}{cause}{meant}")).with_path(shown)
     }
 
     /// The existing file `resolved` means when it repeats a run of its own
@@ -241,13 +274,6 @@ pub fn repeated_folder_note(meant: &str) -> String {
     format!(
         ". {meant} exists: send a row's path as the row states it, never joined onto another folder"
     )
-}
-
-/// What a row warns when it read `named` for the missing `requested`, which
-/// repeats a run of its folders ([`PathPolicy::validate_meant`]): the one
-/// wording every local tool states for a path it read as another.
-pub fn repeated_folder_warning(named: &str, requested: &str) -> String {
-    format!("read path as {named}: {requested} repeats a folder and does not exist.")
 }
 
 /// Whether the OS refused the path for too many link hops. Errno numbers

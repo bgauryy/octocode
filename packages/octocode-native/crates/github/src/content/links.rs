@@ -6,7 +6,7 @@
 //! target path), and the target's bytes are asked for only by the target's
 //! name, once the caller's rules allow that name.
 use super::file::{Links, RAW_MEDIA_TYPE};
-use super::payload::{resolve_link_target, symlink_chain_refused, symlink_refused};
+use super::payload::{is_a_directory, resolve_link_target, symlink_chain_refused, symlink_refused};
 use super::{ContentRequest, GitHubProvider};
 use crate::{ProviderError, ProviderErrorKind, RequestContext, RequestSpec};
 use reqwest::header::{ACCEPT, HeaderValue};
@@ -56,6 +56,9 @@ enum OnPath {
     Link(Link),
     /// Every directory of the path is a directory and the path is listed.
     Listed,
+    /// The path itself is listed as a directory: a file read of it is
+    /// refused as GitHub's contents read would refuse it, with nothing sent.
+    Directory,
     /// The commit has no such path: the read answers GitHub's not-found.
     Absent,
     /// No tree of any directory of the path answered (404 or 422 up to the
@@ -216,14 +219,18 @@ impl GitHubProvider {
                     {
                         return Ok(Checked::Withheld(target.clone()));
                     }
+                    let unlisted = match found {
+                        // The tree already typed the path: the contents read
+                        // would answer the same refusal (its listing JSON).
+                        OnPath::Directory => return Err(is_a_directory(&at.path)),
+                        OnPath::Absent => Some(Unlisted::Absent),
+                        OnPath::Unchecked => Some(Unlisted::Unchecked),
+                        OnPath::Listed | OnPath::Link(_) => None,
+                    };
                     return Ok(Checked::Read {
                         request: at,
                         followed,
-                        unlisted: match found {
-                            OnPath::Absent => Some(Unlisted::Absent),
-                            OnPath::Unchecked => Some(Unlisted::Unchecked),
-                            OnPath::Listed | OnPath::Link(_) => None,
-                        },
+                        unlisted,
                     });
                 }
             };
@@ -433,6 +440,7 @@ fn walk_level(
                 ),
             ));
         }
+        Some(entry) if !deeper && entry.is_directory() => OnPath::Directory,
         Some(_) if !deeper => OnPath::Listed,
         // A file or submodule where a directory is named, or no entry.
         _ => OnPath::Absent,
@@ -463,6 +471,7 @@ fn walk_tree(dir: &str, tree: &LinkTree, path: &str) -> OnPath {
                 };
                 return link_at(child, entry).unwrap_or(OnPath::Unchecked);
             }
+            Some(entry) if last && entry.is_directory() => return OnPath::Directory,
             Some(_) if last => return OnPath::Listed,
             Some(entry) if entry.is_directory() => {}
             _ => return OnPath::Absent,

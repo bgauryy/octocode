@@ -66,6 +66,40 @@ pub(super) fn match_spans(
     Ok(found)
 }
 
+/// Whether a read's patterns match `served` as they match `source`: the two
+/// texts hold the same lines, one for one, and on each line the patterns
+/// select the same texts in the same order. A minified view of a match read
+/// is served only when this holds: a match it would drop, respace or create
+/// is not the source's evidence. A scan cut short by its budget compares
+/// nothing and answers `false`.
+pub(crate) fn same_matches(q: &LocalFetchQuery, source: &str, served: &str) -> bool {
+    // Spans are in source order. Count intervening newlines once and borrow
+    // each hit, releasing the first scan's span budget before the second.
+    fn per_line<'a>(
+        q: &LocalFetchQuery,
+        patterns: &[&str],
+        text: &'a str,
+    ) -> Option<Vec<(usize, &'a str)>> {
+        let found = match_spans(q, text, &[], patterns).ok()?;
+        if found.truncated {
+            return None;
+        }
+        let mut hits = Vec::with_capacity(found.spans.len());
+        let (mut previous, mut line) = (0, 1);
+        for &(start, end) in &found.spans {
+            line += memchr::memchr_iter(b'\n', text.as_bytes().get(previous..start)?).count();
+            hits.push((line, text.get(start..end)?));
+            previous = start;
+        }
+        Some(hits)
+    }
+    let patterns = local_fetch_query::match_strings(q);
+    let Some(expected) = per_line(q, &patterns, source) else {
+        return false;
+    };
+    per_line(q, &patterns, served).is_some_and(|actual| expected == actual)
+}
+
 /// Copy `spans` onto `found`'s, holding the copy through `found`'s own
 /// reservation before it is allocated (the source copy is still alive, so
 /// both are counted). The hold is what the vector allocates: exactly the room
@@ -221,7 +255,7 @@ impl HeldSpans {
     }
 }
 
-/// `regex:"rust"` spans: the Rust regex engine `localSearch` runs, so a
+/// `regexEngine:"rust"` spans: the Rust regex engine `localSearch` runs, so a
 /// pattern has one verdict and one reason in both tools, whatever the
 /// source's size.
 fn rust_ranges(
@@ -249,12 +283,12 @@ fn rust_ranges(
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    /// `regex:"rust"` scans ([`rust_ranges`]) this thread ran, for tests
+    /// `regexEngine:"rust"` scans ([`rust_ranges`]) this thread ran, for tests
     /// that count them.
     pub static RUST_REGEX_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// `regex:"pcre2"` spans through the engine's deadline-bounded PCRE2 scan,
+/// `regexEngine:"pcre2"` spans through the engine's deadline-bounded PCRE2 scan,
 /// with the read's error prefixes (`invalidPattern`, `executionFailed`).
 fn pcre2_ranges(
     pattern: &str,
@@ -273,7 +307,7 @@ fn pcre2_ranges(
     )
     .map(HeldSpans::into_spans)
     .map_err(|error| match error {
-        Pcre2RangesError::InvalidPattern(message) => {
+        Pcre2RangesError::InvalidPattern(message) | Pcre2RangesError::PatternLimit(message) => {
             ExtractionError::new(ErrorCode::InvalidPattern, message)
         }
         Pcre2RangesError::Unavailable(message) => {

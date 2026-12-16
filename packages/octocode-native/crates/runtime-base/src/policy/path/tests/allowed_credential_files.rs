@@ -1,4 +1,4 @@
-//! `security.credentialFiles: allow`: what it lifts and what no setting lifts.
+//! Credential files are denied on absolute paths and resolved targets.
 use super::*;
 
 struct Layout {
@@ -9,7 +9,7 @@ struct Layout {
     os_home: PathBuf,
 }
 
-fn layout(allow: bool) -> Layout {
+fn layout() -> Layout {
     let dir = fixture();
     let root = dir.canonicalize().expect("real");
     let os_home = root.join("user");
@@ -21,7 +21,6 @@ fn layout(allow: bool) -> Layout {
         workspace_root: Some(workspace.clone()),
         additional_roots: vec![octocode_home.clone(), os_home.clone()],
         home_dir: Some(os_home.clone()),
-        allow_credential_files: allow,
         octocode_home: Some(octocode_home.clone()),
         ..Default::default()
     })
@@ -41,10 +40,9 @@ fn file(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-/// Every spelling the policy folds lifts together: the setting builds on the
-/// discovery rules, it does not bypass them.
+/// All spellings use the same unconditional discovery rules.
 #[test]
-fn allow_lifts_credential_names_in_the_workspace_in_every_spelling() {
+fn credential_names_are_withheld_in_every_spelling() {
     let names = [
         ".env",
         ".env.local",
@@ -54,19 +52,16 @@ fn allow_lifts_credential_names_in_the_workspace_in_every_spelling() {
         ".ENV",
         "id_rsa.old",
     ];
-    let allowed = layout(true);
-    let withheld = layout(false);
+    let allowed = layout();
     for name in names {
         let path = file(&allowed.workspace.join("src").join(name));
-        assert!(allowed.policy.validate_read(&path).is_ok(), "{name}");
-        let path = file(&withheld.workspace.join("src").join(name));
-        assert!(withheld.policy.validate_read(&path).is_err(), "{name}");
+        assert!(allowed.policy.validate_read(&path).is_err(), "{name}");
     }
 }
 
 #[test]
-fn allow_never_lifts_sensitive_directories() {
-    let layout = layout(true);
+fn denylist_blocks_sensitive_directories() {
+    let layout = layout();
     for name in [".ssh/config", ".aws/credentials", ".git/config", ".gnupg/x"] {
         let path = file(&layout.workspace.join(name));
         assert!(layout.policy.validate_read(&path).is_err(), "{name}");
@@ -76,8 +71,8 @@ fn allow_never_lifts_sensitive_directories() {
 /// Octocode's own stored login and the user's home dotfiles stay withheld,
 /// directly and through a workspace symlink.
 #[test]
-fn allow_never_lifts_octocode_credentials_or_home_dotfiles() {
-    let layout = layout(true);
+fn denylist_blocks_octocode_credentials_or_home_dotfiles() {
+    let layout = layout();
     let stored = file(&layout.octocode_home.join("credentials.json"));
     let key = file(&layout.octocode_home.join(".key"));
     let netrc = file(&layout.os_home.join(".netrc"));
@@ -92,14 +87,14 @@ fn allow_never_lifts_octocode_credentials_or_home_dotfiles() {
     }
     // A project below the home is not "directly in" it.
     let project = file(&layout.os_home.join("other/credentials.json"));
-    assert!(layout.policy.validate_read(&project).is_ok());
+    assert!(layout.policy.validate_read(&project).is_err());
 }
 
 /// A symlinked or differently cased home names the same home, and its dot
 /// directories hold tool logins. A project below the home stays a project.
 #[test]
-fn allow_keeps_home_dot_directories_and_any_spelling_of_the_home() {
-    let layout = layout(true);
+fn denylist_covers_home_dot_directories_and_any_spelling_of_the_home() {
+    let layout = layout();
     for name in [".claude/.credentials.json", ".codex/auth.json", ".npmrc"] {
         let path = file(&layout.os_home.join(name));
         assert!(layout.policy.validate_read(&path).is_err(), "{name}");
@@ -112,46 +107,31 @@ fn allow_keeps_home_dot_directories_and_any_spelling_of_the_home() {
         let policy = PathPolicy::new(PathPolicyConfig {
             workspace_root: Some(layout.os_home.clone()),
             home_dir: Some(link),
-            allow_credential_files: true,
             ..Default::default()
         })
         .expect("policy");
         let npmrc = layout.os_home.join(".npmrc");
         assert!(policy.validate_read(&npmrc).is_err());
         let project = file(&layout.os_home.join("code/.env"));
-        assert!(policy.validate_read(&project).is_ok());
+        assert!(policy.validate_read(&project).is_err());
     }
     let upper = PathPolicy::new(PathPolicyConfig {
         workspace_root: Some(layout.os_home.clone()),
         home_dir: Some(PathBuf::from(
             layout.os_home.to_string_lossy().to_uppercase(),
         )),
-        allow_credential_files: true,
         ..Default::default()
     })
     .expect("policy");
     assert!(upper.validate_read(layout.os_home.join(".npmrc")).is_err());
 }
 
-/// What leaves a local read uses the strict policy, and a write never targets
-/// a credential name.
-#[test]
-fn the_egress_policy_withholds_whatever_the_setting() {
-    let layout = layout(true);
-    let path = file(&layout.workspace.join(".env"));
-    assert!(layout.policy.validate_read(&path).is_ok());
-    let egress = layout.policy.withholding_credentials();
-    assert!(egress.validate_read(&path).is_err());
-    assert!(!egress.allows_credential_files());
-}
-
-/// A discovery walk agrees with a direct read: the name-only shortcut must not
-/// decide while the setting makes the answer depend on the location.
+/// Discovery and direct reads agree on credential names and directories.
 #[test]
 fn a_walk_admits_what_a_read_admits() {
-    let layout = layout(true);
+    let layout = layout();
     let path = file(&layout.workspace.join("src/.env"));
-    assert!(!layout.policy.withholds(&path, EntryKind::File));
+    assert!(layout.policy.withholds(&path, EntryKind::File));
     let stored = file(&layout.octocode_home.join("credentials.json"));
     assert!(layout.policy.withholds(&stored, EntryKind::File));
     assert!(
@@ -159,4 +139,26 @@ fn a_walk_admits_what_a_read_admits() {
             .policy
             .withholds(&layout.workspace.join(".ssh"), EntryKind::Dir)
     );
+}
+
+#[test]
+fn sensitive_absolute_paths_never_open() {
+    let layout = layout();
+    for name in [
+        ".env",
+        ".env.example",
+        ".env.local.bak",
+        "app.env",
+        "credentials.json",
+        "id_rsa",
+    ] {
+        let path = file(&layout.workspace.join(name));
+        assert!(path.is_absolute());
+        assert!(
+            layout.policy.validate_read(&path).is_err(),
+            "{}",
+            path.display()
+        );
+        assert!(layout.policy.withholds_repository_file(name), "{name}");
+    }
 }

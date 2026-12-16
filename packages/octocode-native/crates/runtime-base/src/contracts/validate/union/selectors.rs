@@ -50,6 +50,27 @@ pub(super) fn sibling_switch(
     Some(Value::Object(set))
 }
 
+/// Each set of selector values that admits `field`: the selectors one form
+/// needs changed, each with the literals it takes (`{"view":["content"]}`).
+pub(super) fn sibling_switches(
+    root: &Value,
+    declaring: &[&Value],
+    value: &Value,
+    field: &str,
+) -> Value {
+    unabsorbed(selector_changes(root, declaring, value, field))
+        .into_iter()
+        .filter(|selectors| !selectors.is_empty())
+        .map(|selectors| {
+            let set: serde_json::Map<String, Value> = selectors
+                .into_iter()
+                .map(|(name, literals)| (name.to_owned(), literals.into_iter().cloned().collect()))
+                .collect();
+            Value::Object(set)
+        })
+        .collect()
+}
+
 /// Per declaring form, the selectors whose literals the value's own does
 /// not meet, each with the literals that would.
 fn selector_changes<'a>(
@@ -186,7 +207,10 @@ pub(super) fn selector_literals<'a>(root: &'a Value, schema: &'a Value) -> Optio
         .map(|values| values.iter().collect())
 }
 
-pub(super) fn render_selector<V: std::borrow::Borrow<Value>>(name: &str, literals: &[V]) -> String {
+pub(in crate::contracts::validate) fn render_selector<V: std::borrow::Borrow<Value>>(
+    name: &str,
+    literals: &[V],
+) -> String {
     match literals {
         [literal] => format!("{name}:{}", render_literal(literal.borrow())),
         _ => format!(
@@ -408,6 +432,11 @@ pub(super) fn annotate_missing_selector(
         let mut admitting: Vec<&Value> = Vec::new();
         let mut ruling_out: Vec<&str> = Vec::new();
         let mut rejecting = false;
+        // Each selector value with the sent fields some form of it declares:
+        // a field rules a value out only when no form of that value takes it
+        // (structureSearch `path`: the syntaxTree snippet form lacks it, its
+        // file form takes it).
+        let mut taken: Vec<(&Value, Vec<&str>)> = Vec::new();
         for branch in branches.iter().map(|branch| branch_object(root, branch)) {
             let Some(properties) = branch.get("properties").and_then(Value::as_object) else {
                 continue;
@@ -418,6 +447,19 @@ pub(super) fn annotate_missing_selector(
             else {
                 continue;
             };
+            for literal in literals.iter().copied() {
+                let declared = sent
+                    .keys()
+                    .filter(|name| declares(properties, name))
+                    .map(String::as_str);
+                match taken
+                    .iter_mut()
+                    .find(|(known, _)| equivalent(known, literal))
+                {
+                    Some((_, names)) => names.extend(declared),
+                    None => taken.push((literal, declared.collect())),
+                }
+            }
             let undeclared = sent
                 .keys()
                 .filter(|name| !declares(properties, name))
@@ -439,6 +481,14 @@ pub(super) fn annotate_missing_selector(
         }
         if admitting.is_empty() || !rejecting {
             continue;
+        }
+        let deciding = sent
+            .keys()
+            .map(String::as_str)
+            .filter(|name| taken.iter().any(|(_, names)| !names.contains(name)))
+            .collect::<Vec<_>>();
+        if !deciding.is_empty() {
+            ruling_out = deciding;
         }
         let verb = if ruling_out.len() == 1 {
             "requires"

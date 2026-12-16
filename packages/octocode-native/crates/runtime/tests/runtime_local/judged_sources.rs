@@ -1,13 +1,32 @@
-//! One redaction decision per source, served by every tool: a known secret
-//! (a token, or a well-known key's value on its line or the next) is hidden
-//! in every response that shows text of its source, and no tool hides more
-//! than a read of the same lines.
+//! One redaction decision per source, served by every redacting tool: a
+//! known secret (a token, or a well-known key's value on its line or the
+//! next) is hidden in every response that shows text of its source, and no
+//! tool hides more than a read of the same lines. structureSearch code shape
+//! and lspSearch serve the source as written: their rows are the file's
+//! own text, a secret included (docs/SECURITY.md "Source as written").
 //! All secrets are fake.
 
 use crate::support::{Workspace, call, query_path};
 use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+
+/// The flag that selects a localSearch view in an `rg` command line.
+fn view_flag(view: &str) -> &'static str {
+    match view {
+        "content" => "",
+        "matchOnly" => "-o",
+        "files" => "-l",
+        "countLines" => "-c",
+        "countMatches" => "--count-matches",
+        other => panic!("{other}"),
+    }
+}
+
+/// One localSearch row: `rg <flags> '<pattern>' '<path>'`.
+fn search(path: &std::path::Path, flags: &str, pattern: &str) -> Value {
+    json!({"rgCommand": format!("rg {flags} '{pattern}' '{}'", path.display())})
+}
 
 const TS: &str = r#"export const config = {
   awsSecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYzQ8vT3kLm2",
@@ -75,21 +94,30 @@ process.stdin.on('data', chunk => {
 });
 "#;
 
-/// The lines of a numbered text (`<line>\t<text>`), by line.
+/// The lines of a numbered text (`<line>:<text>`), by line, with the empty
+/// lines a window leaves out between its records (`support::window_lines`).
 fn numbered(text: &str) -> BTreeMap<u64, String> {
-    text.lines()
-        .filter_map(|record| {
-            let (number, line) = record.split_once('\t')?;
-            Some((number.trim().parse().ok()?, line.to_owned()))
-        })
+    let records = text.lines().filter(|record| {
+        *record == "--"
+            || octocode_runtime_base::response::numbered::numbered_row(record.trim_start())
+                .is_some()
+    });
+    crate::support::window_lines(records, None)
+        .into_iter()
+        .map(|(number, line)| (u64::try_from(number).expect("line number"), line))
         .collect()
 }
 
 /// Every `(line, text)` a response holds under `key` in an object that
 /// states its `line`.
 fn rows(value: &Value, key: &str, out: &mut Vec<(u64, String)>) {
+    // A hit string states its row: read it back as the object it is.
+    row_objects(&crate::support::hit_objects(value), key, out);
+}
+
+fn row_objects(value: &Value, key: &str, out: &mut Vec<(u64, String)>) {
     match value {
-        Value::Array(items) => items.iter().for_each(|item| rows(item, key, out)),
+        Value::Array(items) => items.iter().for_each(|item| row_objects(item, key, out)),
         Value::Object(fields) => {
             if let (Some(line), Some(text)) = (
                 fields.get("line").and_then(Value::as_u64),
@@ -97,7 +125,9 @@ fn rows(value: &Value, key: &str, out: &mut Vec<(u64, String)>) {
             ) {
                 out.push((line, text.to_owned()));
             }
-            fields.values().for_each(|field| rows(field, key, out));
+            fields
+                .values()
+                .for_each(|field| row_objects(field, key, out));
         }
         _ => {}
     }
@@ -108,8 +138,13 @@ fn redacted(text: &str) -> bool {
     text.contains("[REDACTED")
 }
 
+/// The lines of `text` as written, by 1-based line.
+fn written_lines(text: &str) -> BTreeMap<u64, String> {
+    (1..).zip(text.lines().map(str::to_owned)).collect()
+}
+
 #[tokio::test]
-async fn every_tool_serves_a_source_as_its_whole_file_judgment() {
+async fn every_tool_serves_a_source_as_its_whole_file_judgment_or_as_written() {
     let workspace = Workspace::new();
     let root = workspace
         .write("fx/s.ts", TS)
@@ -151,7 +186,11 @@ async fn every_tool_serves_a_source_as_its_whole_file_judgment() {
     let mut read = BTreeMap::new();
     let mut responses = Vec::new();
     for name in ["s.ts", "s.py", "g.rs", "code.ts"] {
-        let (call, output) = run("localFetch", query_path(&file(name), json!({}))).await;
+        let (call, output) = run(
+            "localFetch",
+            query_path(&file(name), json!({"view": "content"})),
+        )
+        .await;
         let content = output["results"][0]["data"]["content"]
             .as_str()
             .unwrap_or_else(|| panic!("{call}: {output}"));
@@ -192,22 +231,22 @@ async fn every_tool_serves_a_source_as_its_whole_file_judgment() {
             "countLines",
             "countMatches",
         ] {
-            let query = json!({"matchString": needle, "view": view});
-            responses.push(run("localSearch", query_path(&file(name), query)).await);
+            let query = search(&file(name), view_flag(view), needle);
+            responses.push(run("localSearch", query).await);
         }
-        let context = json!({"matchString": needle, "contextLines": {"before": 1, "after": 1}});
-        responses.push(run("localSearch", query_path(&file(name), context)).await);
+        let context = search(&file(name), "-B 1 -A 1", needle);
+        responses.push(run("localSearch", context).await);
     }
     // A hit's row is the read's line: on a line whose value a read hides
     // (found by a pattern that holds whatever is masked there; the read's own
     // placeholder is text it wrote, which no search matches) and on ordinary
     // code.
     for (name, query) in [
-        ("s.ts", json!({"matchString": ".+", "regexEngine": "rust"})),
-        ("s.py", json!({"matchString": ".+", "regexEngine": "rust"})),
-        ("code.ts", json!({"matchString": "Token"})),
+        ("s.ts", search(&file("s.ts"), "", ".+")),
+        ("s.py", search(&file("s.py"), "", ".+")),
+        ("code.ts", search(&file("code.ts"), "", "Token")),
     ] {
-        let (call, output) = run("localSearch", query_path(&file(name), query)).await;
+        let (call, output) = run("localSearch", query).await;
         let mut hits = Vec::new();
         rows(&output, "value", &mut hits);
         assert!(!hits.is_empty(), "{call}: {output}");
@@ -224,7 +263,14 @@ async fn every_tool_serves_a_source_as_its_whole_file_judgment() {
         }
     }
 
-    // astSearch: node text, captures, names, the tree.
+    // structureSearch code shape and lspSearch: the source as written.
+    let raw: BTreeMap<&str, BTreeMap<u64, String>> =
+        [("s.ts", TS), ("s.py", PY), ("g.rs", RS), ("code.ts", CODE)]
+            .into_iter()
+            .map(|(name, text)| (name, written_lines(text)))
+            .collect();
+    let mut written = Vec::new();
+    // structureSearch: node text, captures, names, the tree.
     for name in ["s.ts", "s.py", "g.rs", "code.ts"] {
         let kind = if name.ends_with(".rs") {
             "string_literal"
@@ -237,7 +283,7 @@ async fn every_tool_serves_a_source_as_its_whole_file_judgment() {
             json_fixture(r#"{"operation": "symbols"}"#),
             json_fixture(r#"{"operation": "syntaxTree"}"#),
         ] {
-            responses.push(run("astSearch", query_path(&file(name), query)).await);
+            written.push(run("structureSearch", query_path(&file(name), query)).await);
         }
     }
     for (name, rule) in [
@@ -249,22 +295,22 @@ async fn every_tool_serves_a_source_as_its_whole_file_judgment() {
         ("code.ts", json_fixture(r#"{"kind": "pair"}"#)),
     ] {
         let query = json!({"operation": "match", "rule": rule, "includeCaptures": true});
-        let (call, output) = run("astSearch", query_path(&file(name), query)).await;
+        let (call, output) = run("structureSearch", query_path(&file(name), query)).await;
         let mut nodes = Vec::new();
         rows(&output, "value", &mut nodes);
         rows(&output, "text", &mut nodes);
         assert!(!nodes.is_empty(), "{call}: {output}");
         for (line, value) in nodes {
-            // A node is a slice of the read: each of its lines is part of
-            // the read's line, with the read's placeholders and no other.
+            // A node is a slice of the file as written: each of its lines is
+            // part of the file's line.
             for (at, piece) in (line..).zip(value.split('\n')) {
-                let whole = &read[name][&at];
+                let whole = &raw[name][&at];
                 if !whole.contains(piece) {
                     differs.push(format!("{call}\n  line {line} shows {piece:?}"));
                 }
             }
         }
-        responses.push((call, output));
+        written.push((call, output));
     }
 
     // lspSearch: a multi-line declaration quoted at the server's range.
@@ -284,16 +330,16 @@ async fn every_tool_serves_a_source_as_its_whole_file_judgment() {
                 _ => {}
             }
         }
-        contents(&output, &mut quoted);
+        contents(&crate::support::hit_objects(&output), &mut quoted);
         assert!(!quoted.is_empty(), "{call}: {output}");
         for content in quoted {
             for (line, text) in numbered(&content) {
-                if text != read["s.ts"][&line] {
+                if text != raw["s.ts"][&line] {
                     differs.push(format!("{call}\n  line {line} shows {text:?}"));
                 }
             }
         }
-        responses.push((call, output));
+        written.push((call, output));
     }
 
     // The graph: facts stored at build time are the judged source's.
@@ -322,7 +368,23 @@ async fn every_tool_serves_a_source_as_its_whole_file_judgment() {
         ));
     }
 
-    // No planted value in any response of any tool.
+    // The source as written: a planted value comes back, and no placeholder.
+    for (call, output) in &written {
+        if redacted(&output.to_string()) {
+            differs.push(format!("{call}\n  hides text: {output}"));
+        }
+    }
+    for (name, value) in PLANTED {
+        if !written
+            .iter()
+            .any(|(call, output)| call.contains(name) && output.to_string().contains(value))
+        {
+            differs.push(format!(
+                "no code-shape or lspSearch row of {name} shows {value}"
+            ));
+        }
+    }
+    // No planted value in any response of a redacting tool.
     let mut leaks = Vec::new();
     for (call, output) in &responses {
         let text = output.to_string();
@@ -520,10 +582,10 @@ fn multiline_placeholders(text: &str) -> Vec<&str> {
 
 /// Sources whose redaction spans lines (a key block in a template literal, a
 /// triple-quoted string and a raw string; a named value continued over
-/// lines), each declaration at every position of its file: a declaration
-/// name is the source's identifier, a range of a read shows what the whole
-/// read shows of those lines, and an AST piece shows its lines as the read
-/// does, each hidden value under the read's own placeholder.
+/// lines), each declaration at every position of its file: a range of a read
+/// shows what the whole read shows of those lines, a declaration name is the
+/// source's identifier, and a structureSearch node shows its lines as
+/// written, each value the read hides included.
 #[tokio::test]
 async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
     let workspace = Workspace::new();
@@ -577,7 +639,8 @@ async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
             layouts += 1;
 
             // The reference: the whole read.
-            let (call, output) = run("localFetch", query_path(&file, json!({}))).await;
+            let (call, output) =
+                run("localFetch", query_path(&file, json!({"view": "content"}))).await;
             let read = numbered(
                 output["results"][0]["data"]["content"]
                     .as_str()
@@ -618,8 +681,11 @@ async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
                 if ranges.is_empty() {
                     continue;
                 }
-                let (call, output) =
-                    run("localFetch", query_path(&file, json!({"ranges": ranges}))).await;
+                let (call, output) = run(
+                    "localFetch",
+                    query_path(&file, json!({"view": "content", "ranges": ranges})),
+                )
+                .await;
                 let content = output["results"][0]["data"]["content"]
                     .as_str()
                     .unwrap_or_else(|| panic!("{call}: {output}"));
@@ -642,22 +708,14 @@ async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
             // pattern that holds whatever is masked there, shows the read's
             // line, in the kind the read states.
             if !hidden.is_empty() {
-                let (call, output) = run(
-                    "localSearch",
-                    query_path(&file, json_fixture(r#"{"matchString": "REDACTED-"}"#)),
-                )
-                .await;
+                let (call, output) = run("localSearch", search(&file, "", "REDACTED-")).await;
                 let mut hits = Vec::new();
                 rows(&output, "value", &mut hits);
                 if !hits.is_empty() {
                     differs.push(format!("{call}\n  a placeholder hit: {output}"));
                 }
                 responses.push((call, output));
-                let (call, output) = run(
-                    "localSearch",
-                    query_path(&file, json!({"matchString": ".+", "regexEngine": "rust"})),
-                )
-                .await;
+                let (call, output) = run("localSearch", search(&file, "", ".+")).await;
                 let mut hits = Vec::new();
                 rows(&output, "value", &mut hits);
                 if !hits.iter().any(|(_, shown)| redacted(shown)) {
@@ -675,11 +733,7 @@ async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
             }
             for value in &hidden {
                 let needle = &value[4..12];
-                let (call, output) = run(
-                    "localSearch",
-                    query_path(&file, json!({"matchString": needle})),
-                )
-                .await;
+                let (call, output) = run("localSearch", search(&file, "-F", needle)).await;
                 let mut hits = Vec::new();
                 rows(&output, "value", &mut hits);
                 if !hits.is_empty() {
@@ -694,18 +748,9 @@ async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
                     }
                 }
                 responses.push((call, output));
-                for extra in [
-                    json_fixture(r#"{"view": "matchOnly"}"#),
-                    json_fixture(r#"{"view": "matchOnly", "unique": "list"}"#),
-                    json_fixture(r#"{"view": "matchOnly", "unique": "count"}"#),
-                    json_fixture(r#"{"contextLines": {"before": 1, "after": 1}}"#),
-                ] {
-                    let mut query = json!({"matchString": needle});
-                    query
-                        .as_object_mut()
-                        .expect("query")
-                        .extend(extra.as_object().cloned().unwrap_or_default());
-                    let (call, output) = run("localSearch", query_path(&file, query)).await;
+                for flags in ["-F -o", "-F -B 1 -A 1"] {
+                    let query = search(&file, flags, needle);
+                    let (call, output) = run("localSearch", query).await;
                     let text = output.to_string();
                     // A kind's placeholder; the warning's own `[REDACTED…]` is prose.
                     for placeholder in multiline_placeholders(&text)
@@ -724,7 +769,7 @@ async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
 
             // Declaration names are the source's identifiers.
             let (call, output) = run(
-                "astSearch",
+                "structureSearch",
                 query_path(&file, json_fixture(r#"{"operation": "symbols"}"#)),
             )
             .await;
@@ -742,12 +787,10 @@ async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
                     differs.push(format!("{call}\n  names a declaration {name:?}"));
                 }
             }
-            responses.push((call, output));
+            let mut as_written = vec![(call, output)];
 
-            // AST pieces: each line of a node is part of the read's line. A
-            // node that starts inside a value hidden from an earlier line on
-            // shows that value's placeholder, where the read shows the
-            // placeholder on the earlier line.
+            // Code-shape nodes: each line of a node is part of the line as
+            // written.
             let mut queries: Vec<Value> = kinds
                 .iter()
                 .map(|kind| json!({"operation": "match", "rule": {"kind": kind}, "includeCaptures": true}))
@@ -755,39 +798,19 @@ async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
             queries.push(json!({"operation": "match", "rule": {"pattern": binding}, "includeCaptures": true}));
             queries.push(json!({"operation": "match", "rule": {"pattern": binding}}));
             for query in queries {
-                let (call, output) = run("astSearch", query_path(&file, query)).await;
+                let (call, output) = run("structureSearch", query_path(&file, query)).await;
                 let mut nodes = Vec::new();
                 rows(&output, "value", &mut nodes);
                 rows(&output, "text", &mut nodes);
                 for (line, value) in nodes {
                     let value = value.strip_suffix(" …").unwrap_or(&value);
                     for (at, shown) in (line..).zip(value.split('\n')) {
-                        let Some(whole_line) = read.get(&at) else {
-                            differs
-                                .push(format!("{call}\n  line {at} is past the file: {shown:?}"));
-                            continue;
-                        };
-                        if whole_line.contains(shown) {
-                            continue;
-                        }
-                        let placeholders = multiline_placeholders(shown);
-                        let continued = at == line
-                            && !placeholders.is_empty()
-                            && placeholders
-                                .iter()
-                                .all(|placeholder| kinds_read.contains(placeholder))
-                            && placeholders
-                                .iter()
-                                .fold(shown.to_owned(), |rest, placeholder| {
-                                    rest.replacen(placeholder, "\n", 1)
-                                })
-                                .split('\n')
-                                .all(|kept| {
-                                    usize::try_from(at).is_ok_and(|at| raw[at - 1].contains(kept))
-                                });
-                        if !continued {
+                        let written = usize::try_from(at)
+                            .ok()
+                            .and_then(|at| raw.get(at.checked_sub(1)?));
+                        if !written.is_some_and(|written| written.contains(shown)) {
                             differs.push(format!(
-                                "{call}\n  line {at} shows {shown:?}, the read {whole_line:?}"
+                                "{call}\n  line {at} shows {shown:?}, the file {written:?}"
                             ));
                         }
                     }
@@ -815,7 +838,20 @@ async fn multiline_redactions_keep_names_and_one_placeholder_per_value() {
                         differs.push(format!("{call}\n  captures the name {name:?}"));
                     }
                 }
-                responses.push((call, output));
+                as_written.push((call, output));
+            }
+            for (call, output) in &as_written {
+                if redacted(&output.to_string()) {
+                    differs.push(format!("{call}\n  hides text: {output}"));
+                }
+            }
+            for value in &hidden {
+                if !as_written
+                    .iter()
+                    .any(|(_, output)| output.to_string().contains(value.as_str()))
+                {
+                    differs.push(format!("no structureSearch row of {file:?} shows {value}"));
+                }
             }
 
             for (call, output) in &responses {
@@ -1026,21 +1062,12 @@ process.stdin.on('data', chunk => {
 });
 "#;
 
-/// The one placeholder a text shows, `[REDACTED…]`.
-fn lsp_text_placeholder(text: &str) -> &str {
-    let from = text
-        .find("[REDACTED")
-        .unwrap_or_else(|| panic!("a placeholder in {text}"));
-    let len = text[from..].find(']').expect("a closed placeholder");
-    &text[from..=from + len]
-}
-
 /// What a language server writes about a file (a hover, a diagnostic
-/// message) shows that file's values as a read of it does: the key that
-/// names a value a secret is in the source, not in the server's text. A
-/// value of a file no location names is withheld, with the reason.
+/// message) comes back as the server wrote it, a secret-shaped value
+/// included: lspSearch serves source text as written (docs/SECURITY.md
+/// "Source as written"). A read of the same file still hides the value.
 #[tokio::test]
-async fn lsp_server_text_shows_a_value_as_a_read_of_its_file_does() {
+async fn lsp_server_text_comes_back_as_the_server_wrote_it() {
     const CFG_VALUE: &str = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYZr0ub4dorX";
     const X_VALUE: &str = "Tr0ub4dorXK9zQwTr0ub4dorXK9zQwTr0ub4dorX";
     let workspace = Workspace::new();
@@ -1080,8 +1107,7 @@ async fn lsp_server_text_shows_a_value_as_a_read_of_its_file_does() {
             output
         }
     };
-    // The reference: the placeholder a read of each file shows for its value.
-    let mut read = BTreeMap::new();
+    // A read of each file hides its value.
     for (name, value) in [("cfg.ts", CFG_VALUE), ("x.ts", X_VALUE)] {
         let output = run("localFetch", name, json!({})).await;
         let content = output["results"][0]["data"]["content"]
@@ -1089,56 +1115,79 @@ async fn lsp_server_text_shows_a_value_as_a_read_of_its_file_does() {
             .unwrap_or_else(|| panic!("{name}: {output}"))
             .to_owned();
         assert!(!content.contains(value), "{name} reads {value}: {content}");
-        read.insert(name, lsp_text_placeholder(&content).to_owned());
+        assert!(content.contains("[REDACTED"), "{name}: {content}");
     }
     let hover = json_fixture(r#"{"operation": "hover", "symbolName": "pw", "line": 2}"#);
-
-    // A hover of a value its definition's file declares.
-    let named = run("lspSearch", "use.ts", hover.clone()).await;
-    let text = named["results"][0]["data"]["hover"]["contents"]["value"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{named}"));
-    assert!(!named.to_string().contains(CFG_VALUE), "{named}");
-    assert_eq!(
-        text,
-        format!("```typescript\nconst pw: \"{}\"\n```", read["cfg.ts"]),
-        "{named}"
-    );
-
-    // A hover of a value no location names a file for: withheld, and said so.
-    let unnamed = run("lspSearch", "far.ts", hover).await;
-    assert!(!unnamed.to_string().contains(CFG_VALUE), "{unnamed}");
-    assert_eq!(
-        unnamed["results"][0]["data"]["hover"]["contents"]["value"],
-        "```typescript\nconst pw: \"[REDACTED]\"\n```",
-        "{unnamed}"
-    );
-    assert_eq!(
-        unnamed["results"][0]["data"]["redacted"],
-        json!(true),
-        "{unnamed}"
-    );
-
-    // A diagnostic that quotes its file's value, and one the file shows.
+    // A hover of a value its definition's file declares, and of one no
+    // location names a file for: both as the server wrote them.
+    for name in ["use.ts", "far.ts"] {
+        let output = run("lspSearch", name, hover.clone()).await;
+        assert_eq!(
+            output["results"][0]["data"]["hover"]["contents"]["value"],
+            format!("```typescript\nconst pw: \"{CFG_VALUE}\"\n```"),
+            "{name}: {output}"
+        );
+        assert!(
+            !output.to_string().contains("[REDACTED"),
+            "{name}: {output}"
+        );
+    }
+    // A diagnostic that quotes its file's value.
     let diagnostics = run(
         "lspSearch",
         "x.ts",
         json_fixture(r#"{"operation": "diagnostic"}"#),
     )
     .await;
-    let shown = diagnostics.to_string();
-    assert!(!shown.contains(X_VALUE), "{diagnostics}");
     let message = diagnostics["results"][0]["data"]["matches"][0]["message"]
         .as_str()
         .unwrap_or_else(|| panic!("{diagnostics}"));
     assert_eq!(
         message,
         format!(
-            "Argument of type '\"wrong-Value-9f86d081\"' is not assignable to parameter of type '\"{}\"'.",
-            read["x.ts"]
+            "Argument of type '\"wrong-Value-9f86d081\"' is not assignable to parameter of type '\"{X_VALUE}\"'."
         ),
         "{diagnostics}"
     );
+}
+
+/// An error row echoes the caller's input, not a file's text: an lspSearch
+/// row for a path that does not exist passes the output gate as every
+/// tool's error row does, so a token-shaped segment of that path is hidden
+/// and the row states `redacted`, as localFetch and structureSearch state
+/// the same echo. The token is fake.
+#[tokio::test]
+async fn an_lsp_error_row_passes_the_output_gate_as_every_tools_does() {
+    let token = format!("ghp_{}", "Zx9Yw8Vu7Ts6Rq5Po4Nm3Lk2Jh1Gf0EdCbA1");
+    let workspace = Workspace::new();
+    let file = workspace.write("lsp-error/a.ts", "export const a = 1;\n");
+    let missing = file
+        .parent()
+        .expect("dir")
+        .join(format!("missing/{token}/a.ts"));
+    let runtime = workspace.runtime(&[]);
+    for (tool, query) in [
+        ("localFetch", json!({})),
+        ("structureSearch", json!({"operation": "symbols"})),
+        ("lspSearch", json!({"operation": "documentSymbols"})),
+        (
+            "lspSearch",
+            json!({"operation": "definition", "symbolName": "a"}),
+        ),
+    ] {
+        let output = call(&runtime, tool, query_path(&missing, query.clone()))
+            .await
+            .unwrap_or_else(|error| panic!("{tool} {query}: {error:?}"))
+            .structured_content
+            .into_value();
+        let data = &output["results"][0]["data"];
+        assert_eq!(data["errorCode"], "notFound", "{tool} {query}: {output}");
+        assert!(
+            !output.to_string().contains(&token),
+            "{tool} {query} echoes the token: {output}"
+        );
+        assert_eq!(data["redacted"], true, "{tool} {query}: {output}");
+    }
 }
 
 /// A source past the whole-file ceiling, with a token in a literal, a URL and
@@ -1149,7 +1198,7 @@ fn over_ceiling_source(tail: &str) -> String {
             "const {name} = \"ghp_{tail}\";\nconst {name}Url = \"https://ci:ghp_{tail}@github.com/o/r\";\nconst {name}Tpl = `token ghp_{tail}`;\n"
         )
     };
-    let ceiling = octocode_engine::security::MAX_CONTENT_SIZE;
+    let ceiling = octocode_security::MAX_CONTENT_SIZE;
     let mut text = pieces("early");
     let mut line = 0;
     while text.len() < ceiling + ceiling / 64 {
@@ -1168,7 +1217,7 @@ async fn over_ceiling_source_rows_are_the_reads_lines() {
     const TAIL: &str = "H7Kq2Lm9Zp4Vw8Rt1Yb6Nc3Hd5Jf0GsAeUoI";
     let workspace = Workspace::new();
     let source = over_ceiling_source(TAIL);
-    assert!(source.len() > octocode_engine::security::MAX_CONTENT_SIZE);
+    assert!(source.len() > octocode_security::MAX_CONTENT_SIZE);
     let total = source.lines().count() as u64;
     let path = workspace.write("big/over.ts", &source);
     let runtime = workspace.runtime(&[]);
@@ -1176,7 +1225,12 @@ async fn over_ceiling_source_rows_are_the_reads_lines() {
         let runtime = &runtime;
         let path = &path;
         async move {
-            let outcome = call(runtime, tool, query_path(path, query.clone()))
+            let query = if query.get("rgCommand").is_some() {
+                query
+            } else {
+                query_path(path, query)
+            };
+            let outcome = call(runtime, tool, query.clone())
                 .await
                 .unwrap_or_else(|error| panic!("{tool} {query}: {error:?}"));
             let output = outcome.structured_content.into_value();
@@ -1200,27 +1254,14 @@ async fn over_ceiling_source_rows_are_the_reads_lines() {
     for line in [1, 2, 3, total - 2, total - 1, total] {
         assert!(redacted(&read[&line]), "line {line}: {:?}", read[&line]);
     }
-    for query in [
-        json_fixture(r#"{"matchString": "early|late", "regexEngine": "rust"}"#),
-        json_fixture(
-            r#"{
-                "matchString": "Url",
-                "contextLines": {"before": 2, "after": 1}
-            }"#,
-        ),
+    for (query, context) in [
+        (search(&path, "-i", "early|late"), false),
+        (search(&path, "-i -B 2 -A 1", "Url"), true),
     ] {
         let output = run("localSearch", query.clone()).await;
         let mut hits = Vec::new();
         rows(&output, "value", &mut hits);
-        assert_eq!(
-            hits.len(),
-            if query["contextLines"].is_null() {
-                6
-            } else {
-                2
-            },
-            "{output}"
-        );
+        assert_eq!(hits.len(), if context { 2 } else { 6 }, "{output}");
         for (line, value) in hits {
             let shown = numbered(&value);
             if shown.is_empty() {
@@ -1234,8 +1275,7 @@ async fn over_ceiling_source_rows_are_the_reads_lines() {
     // A piece of the token is text the read withholds: no span; a literal
     // the read shows redacted is a span of the read's text.
     for (needle, hidden) in [("[\"`][^\"`]*[\"`]", false), ("H7Kq2Lm9Zp4V", true)] {
-        let query =
-            json!({"matchString": needle, "regexEngine": "rust", "view": "matchOnly", "limit": 40});
+        let query = search(&path, "-o", needle);
         let output = run("localSearch", query).await;
         let mut spans = Vec::new();
         rows(&output, "value", &mut spans);
@@ -1283,14 +1323,13 @@ fn numbers(value: &Value, key: &str, out: &mut Vec<u64>) {
     }
 }
 
-/// D1 and D4 (bin16 retest): astSearch states every digest, byte range,
-/// length and coordinate of a source with a hidden value over the text a
-/// read shows, as localFetch and localSearch do: no output carries the raw
-/// file's digest or a length or range that tells the hidden value's, and a
-/// `regex` or `range` rule reads the shown text. The value's neighbours stay
-/// as written.
+/// D1 and D4: structureSearch states every digest, byte range, length and
+/// coordinate of a source over the source as written, a secret-shaped value
+/// (fake) included: a provenance digest is the file's own, every length and
+/// range is the file's, and a `regex` rule reads the value's own length. A
+/// read of the same file still hides the value.
 #[tokio::test]
-async fn ast_search_states_every_digest_and_coordinate_over_the_shown_text() {
+async fn ast_search_states_every_digest_and_coordinate_over_the_source_as_written() {
     use sha2::Digest as _;
     let workspace = Workspace::new();
     let path = workspace.write("fx/weakpw.py", WEAK);
@@ -1316,11 +1355,10 @@ async fn ast_search_states_every_digest_and_coordinate_over_the_shown_text() {
         shown_line.starts_with("AWS_SECRET_ACCESS_KEY = \"[REDACTED-"),
         "{shown_line}"
     );
-    let shown: String = format!("import os\n{shown_line}\nprint(os)\n");
+    let written_line = WEAK.lines().nth(1).expect("value line");
     let raw_digest = hex::encode(sha2::Sha256::digest(WEAK.as_bytes()));
-    let shown_digest = hex::encode(sha2::Sha256::digest(shown.as_bytes()));
-    // Where the hidden value's string ends, as the read shows it.
-    let quote = shown_line.rfind('"').expect("closing quote");
+    // Where the value's string ends, as written.
+    let quote = written_line.rfind('"').expect("closing quote");
     let mut responses = Vec::new();
     for query in [
         json_fixture(
@@ -1335,40 +1373,45 @@ async fn ast_search_states_every_digest_and_coordinate_over_the_shown_text() {
         json_fixture(r#"{"operation": "syntaxTree", "includeProvenance": true}"#),
         json_fixture(r#"{"operation": "syntaxTree"}"#),
     ] {
-        responses.push((query.clone(), run("astSearch", query).await));
+        responses.push((query.clone(), run("structureSearch", query).await));
     }
     for (query, data) in &responses {
         let mut texts = Vec::new();
         strings(data, &mut texts);
-        for text in &texts {
-            assert!(!text.contains("Summer2024"), "{query}: {data}");
-            assert_ne!(text, &raw_digest, "{query}: raw digest in {data}");
-        }
-        // Every byte length is the shown text's, never the raw file's.
+        assert!(
+            texts.iter().all(|text| !text.contains("[REDACTED")),
+            "{query}: {data}"
+        );
+        // Every byte length is the file's.
         let mut lengths = Vec::new();
         numbers(data, "byteLength", &mut lengths);
         assert!(
-            lengths.iter().all(|length| *length == shown.len() as u64),
+            lengths.iter().all(|length| *length == WEAK.len() as u64),
             "{query}: {lengths:?} {data}"
         );
-        // Every byte range ends within the shown text.
+        // Every byte range ends within the file.
         let mut ends = Vec::new();
         numbers(data, "endByte", &mut ends);
         assert!(
-            ends.iter().all(|end| *end <= shown.len() as u64),
+            ends.iter().all(|end| *end <= WEAK.len() as u64),
             "{query}: {ends:?}"
         );
         if query["includeProvenance"] == true {
-            assert!(texts.contains(&shown_digest), "{query}: {data}");
+            assert!(texts.contains(&raw_digest), "{query}: {data}");
         }
     }
-    // The string node ends where the read's closing quote does.
-    let matched = &responses[0].1["files"][0]["matches"][0];
+    // The string node is the value's string as written, ending at its quote.
+    let matched = &crate::support::hit_object(&responses[0].1["files"][0]["matches"][0]);
     assert_eq!(matched["line"], 2, "{matched}");
     assert_eq!(
         matched["value"],
-        shown_line["AWS_SECRET_ACCESS_KEY = ".len()..],
+        written_line["AWS_SECRET_ACCESS_KEY = ".len()..],
         "{matched}"
+    );
+    assert!(
+        responses[0].1.to_string().contains("Summer2024"),
+        "{}",
+        responses[0].1
     );
     let end = matched["endColumn"].as_u64().or_else(|| {
         matched["column"]
@@ -1376,18 +1419,25 @@ async fn ast_search_states_every_digest_and_coordinate_over_the_shown_text() {
             .map(|c| c + matched["value"].as_str().map_or(0, |v| v.len() as u64))
     });
     assert_eq!(end, Some(quote as u64 + 2), "{matched}");
-    // syntaxTree: the string's content spans the placeholder, not the value.
+    // syntaxTree: the string's content spans the value as written.
     let tree = responses[3].1.to_string();
     let content_end = quote + 1;
     assert!(
-        tree.contains(&format!("string_content 2:26-2:{content_end}")),
+        tree.contains(&format!("string_content 2:26-{content_end} ")),
         "{tree}"
     );
-    // A regex over the string's length reads the shown text's length.
-    let inner = shown_line[..quote].len() - "AWS_SECRET_ACCESS_KEY = \"".len();
-    for (length, hits) in [(40, 0), (inner, 1)] {
+    // A regex over the string's length reads the value's own length.
+    let inner = written_line[..quote].len() - "AWS_SECRET_ACCESS_KEY = \"".len();
+    let placeholder = shown_line[..shown_line.rfind('"').expect("quote")].len()
+        - "AWS_SECRET_ACCESS_KEY = \"".len();
+    assert_ne!(inner, placeholder);
+    for (length, hits) in [(placeholder, 0), (inner, 1)] {
         let rule = json!({"kind": "string", "regex": format!("^.[^\"]{{{length}}}.$")});
-        let data = run("astSearch", json!({"operation": "match", "rule": rule})).await;
+        let data = run(
+            "structureSearch",
+            json!({"operation": "match", "rule": rule}),
+        )
+        .await;
         assert_eq!(
             data["matchCount"].as_u64().unwrap_or(0),
             hits,
@@ -1396,12 +1446,13 @@ async fn ast_search_states_every_digest_and_coordinate_over_the_shown_text() {
     }
     // The lines around the value read as written.
     let data = run(
-        "astSearch",
+        "structureSearch",
         json_fixture(r#"{"operation": "match", "rule": {"kind": "call"}}"#),
     )
     .await;
     assert_eq!(
-        data["files"][0]["matches"][0]["value"], "print(os)",
+        crate::support::hit_object(&data["files"][0]["matches"][0])["value"],
+        "print(os)",
         "{data}"
     );
 }

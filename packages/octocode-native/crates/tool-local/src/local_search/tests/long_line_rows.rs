@@ -2,7 +2,7 @@
 //! states its column, and its value is the line's own text there. It offers
 //! the complete line as a separate read.
 use super::*;
-use octocode_engine::security::LONG_LINE_BYTES;
+use octocode_security::LONG_LINE_BYTES;
 use octocode_test_support::json_fixture;
 
 #[test]
@@ -53,6 +53,8 @@ fn window_rows_offer_one_read_per_file_with_one_range_per_clipped_line() {
     )
     .expect("fixture");
     fs::write(root.path().join("src/two.txt"), &line).expect("fixture");
+    // A file with only complete hits belongs in the answer, never the read.
+    fs::write(root.path().join("src/whole.txt"), "ordinary NEEDLE").expect("fixture");
     fs::write(root.path().join("outside.txt"), &line).expect("fixture");
     let (policy, security) = policy_for(root.path());
     let request = ls_query(
@@ -63,6 +65,14 @@ fn window_rows_offer_one_read_per_file_with_one_range_per_clipped_line() {
         .expect("search")
         .to_row()
         .expect("row");
+    assert!(
+        row["files"]
+            .as_array()
+            .expect("files")
+            .iter()
+            .any(|file| file["path"] == "src/whole.txt"),
+        "{row}"
+    );
     let hits = row["files"][0]["matches"].as_array().expect("hits");
     assert!(hits[0].get("column").is_none(), "{row}");
     assert!(
@@ -89,8 +99,8 @@ fn window_rows_offer_one_read_per_file_with_one_range_per_clipped_line() {
     assert_eq!(
         read["input"]["queries"],
         serde_json::json!([
-            {"path":"src/one.txt","ranges":[{"startLine":2,"endLine":2},{"startLine":4,"endLine":4}]},
-            {"path":"src/two.txt","ranges":[{"startLine":1,"endLine":1}]},
+            {"path":"src/one.txt","view":"content","ranges":[{"startLine":2,"endLine":2},{"startLine":4,"endLine":4}]},
+            {"path":"src/two.txt","view":"content","ranges":[{"startLine":1,"endLine":1}]},
         ]),
         "{read}"
     );
@@ -135,4 +145,49 @@ fn a_windowed_hit_names_its_path_once_on_its_row() {
             "{path}: a warning restates the path: {row}"
         );
     }
+}
+
+/// A hit shown as a part of its long line holds none of the context lines the
+/// command asked for: the row says so, and the read it leads to holds them.
+#[test]
+fn a_windowed_hit_leads_to_the_context_lines_asked_around_it() {
+    let long = "x".repeat(9_000);
+    let text = format!("one\ntwo\n{long} needle {long}\nfour\nfive\n");
+    let files = [("a.js", text.as_str())];
+    let search = |context: serde_json::Value| {
+        search_fixture(
+            &files,
+            ls_query(
+                serde_json::json!({"matchString": ["needle"], "contextLines": context}),
+                None,
+            ),
+        )
+    };
+    let reads = |row: &serde_json::Value| {
+        octocode_runtime_base::test_support::checks::leads(row)
+            .into_iter()
+            .find(|call| call.tool == "localFetch")
+            .map(|call| call.query["queries"][0]["ranges"][0].clone())
+            .expect("the line's read")
+    };
+    let around = search(serde_json::json!({"before": 2, "after": 1}));
+    assert_eq!(
+        reads(&around),
+        serde_json::json!({"startLine": 1, "endLine": 4}),
+        "{around}"
+    );
+    assert!(
+        around["warnings"].to_string().contains("context lines"),
+        "{around}"
+    );
+    let alone = search(serde_json::json!({"before": 0, "after": 0}));
+    assert_eq!(
+        reads(&alone),
+        serde_json::json!({"startLine": 3, "endLine": 3}),
+        "{alone}"
+    );
+    assert!(
+        !alone["warnings"].to_string().contains("context lines"),
+        "{alone}"
+    );
 }

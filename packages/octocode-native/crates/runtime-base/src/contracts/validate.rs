@@ -1,3 +1,4 @@
+mod answers;
 #[cfg(test)]
 mod canonical_tests;
 #[cfg(test)]
@@ -17,22 +18,34 @@ mod repair;
 mod repair_tests;
 mod sample;
 mod schema;
+mod switches;
 mod union;
+mod written_range;
 
+#[cfg(test)]
+pub(crate) use answers::checked_by;
+pub(crate) use answers::{Keeping, refused};
 pub use issues::levenshtein;
 use issues::{internal, issue, query_label, schema_issue, sibling_requirement};
-#[cfg(test)]
-pub(crate) use messages::FOREIGN_WORDS;
+pub(crate) use messages::{FOREIGN_WORDS, named_repository};
 pub use messages::{format_input_error, tool_error};
 pub use output::validate_output;
-pub(crate) use output::validate_output_in_place;
-pub(crate) use repair::{lenient_value, literal_reading, queries as repair_queries};
-pub(crate) use schema::tool_query_pair;
+pub use output::validate_output_in_place;
+pub(crate) use repair::{
+    lenient_value, literal_reading, one_item, ordered_pair, queries as repair_queries,
+};
+/// A value a schema accepts, for tests that send every field of a contract.
+#[cfg(test)]
+pub(crate) use sample::sample;
+pub(crate) use sample::{flag_named, schemas_at};
 use schema::validate_input_schema;
+pub(crate) use schema::{pattern_matches, tool_query_pair};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt::{Display, Formatter};
+pub(crate) use switches::takes;
 
+use super::text_query::{self, Caller};
 use crate::id::ToolId;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,32 +107,22 @@ fn contract_tool(tool_name: &str) -> Result<(ToolId, &'static Value), ContractVa
 /// Validates the canonical input, applying schema defaults and integer number
 /// representations before typed decoding.
 pub fn validate(tool_name: &str, input: Value) -> Result<Value, ContractValidationError> {
-    validate_from(tool_name, input, false)
+    validate_from(tool_name, input, Caller::Internal)
 }
 
 /// [`validate`] of a complete request restored from the issued-cursor store.
 #[cfg(any(test, feature = "test-support"))]
 pub fn validate_saved(tool_name: &str, input: Value) -> Result<Value, ContractValidationError> {
-    validate_from(tool_name, input, true)
+    validate_from(tool_name, input, Caller::Saved)
 }
 
 fn validate_from(
     tool_name: &str,
     input: Value,
-    saved: bool,
+    caller: Caller,
 ) -> Result<Value, ContractValidationError> {
-    let (input, batch) = validate_batch(tool_name, input, saved)?;
-    let mut issues: Vec<_> = batch
-        .rows
-        .into_iter()
-        .flatten()
-        .chain(batch.envelope)
-        .collect();
-    if !issues.is_empty() {
-        issues.dedup();
-        return Err(ContractValidationError { issues });
-    }
-    Ok(input)
+    let (input, batch) = validate_batch(tool_name, input, caller)?;
+    batch.verdict().map(|()| input)
 }
 
 /// One validation pass's issues: each row's own (paths `queries.<i>.…`, in
@@ -129,14 +132,38 @@ pub(crate) struct BatchIssues {
     pub envelope: Vec<ValidationIssue>,
 }
 
+impl BatchIssues {
+    /// Every row's issues, then the envelope's.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &ValidationIssue> {
+        self.rows.iter().flatten().chain(&self.envelope)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.iter().next().is_none()
+    }
+
+    /// The refusal these issues make, each repeated one stated once.
+    fn verdict(&self) -> Result<(), ContractValidationError> {
+        if self.is_empty() {
+            return Ok(());
+        }
+        let mut issues: Vec<_> = self.iter().cloned().collect();
+        issues.dedup();
+        Err(ContractValidationError { issues })
+    }
+}
+
 /// [`validate`] in one pass that keeps each row's issues apart, so a batch
 /// isolates its invalid rows without validating any row twice. `Err` is a
 /// failure of the contract itself (an unknown tool, a broken rule).
 pub(crate) fn validate_batch(
     tool_name: &str,
     mut input: Value,
-    saved: bool,
+    caller: Caller,
 ) -> Result<(Value, BatchIssues), ContractValidationError> {
+    #[cfg(test)]
+    answers::record_checked(tool_name, &input);
+    let saved = caller == Caller::Saved;
     let (id, tool) = contract_tool(tool_name)?;
     let plan = RowPlan::of(id, tool);
     let mut rows = Vec::new();
@@ -166,6 +193,14 @@ pub(crate) fn validate_batch(
                     continue;
                 }
             }
+            // A text-query tool's row is checked as the query its text reads as.
+            let read = match text_query::read_row(id, query, caller, &path) {
+                Ok(read) => read,
+                Err(issue) => {
+                    rows.push(vec![*issue]);
+                    continue;
+                }
+            };
             let mut parsed =
                 validate_input_schema(&tool["querySchema"], &tool["querySchema"], query, &mut path);
             if parsed.is_ok()
@@ -179,6 +214,9 @@ pub(crate) fn validate_batch(
                 }
                 let mut issues = error.issues;
                 mark_envelope_fields(id, tool, &mut issues);
+                if let text_query::Read::Decoded(field) = read {
+                    text_query::as_written(id, field, &path, &mut issues);
+                }
                 rows.push(issues);
                 continue;
             }
@@ -303,23 +341,32 @@ fn mark_envelope_fields(id: ToolId, tool: &Value, issues: &mut [ValidationIssue]
 /// query. Strips the internal `queries.0.` path prefix from error messages so
 /// callers see `field` rather than `queries.0.field`.
 pub fn validate_query(tool_name: &str, query: Value) -> Result<Value, ContractValidationError> {
-    validate_row(tool_name, query, false)
+    validate_row(tool_name, query, Caller::Internal)
+}
+
+/// [`validate_query`] of a row a caller wrote inside another tool's request
+/// (a clasify `source.query`): checked as that tool's direct call checks it.
+pub(crate) fn validate_written_query(
+    tool_name: &str,
+    query: Value,
+) -> Result<Value, ContractValidationError> {
+    validate_row(tool_name, query, Caller::Agent)
 }
 
 pub(super) fn validate_saved_query(
     tool_name: &str,
     query: Value,
 ) -> Result<Value, ContractValidationError> {
-    validate_row(tool_name, query, true)
+    validate_row(tool_name, query, Caller::Saved)
 }
 
 fn validate_row(
     tool_name: &str,
     query: Value,
-    saved: bool,
+    caller: Caller,
 ) -> Result<Value, ContractValidationError> {
     let wrapped = serde_json::json!({ "queries": [query] });
-    let mut validated = validate_from(tool_name, wrapped, saved).map_err(strip_queries_prefix)?;
+    let mut validated = validate_from(tool_name, wrapped, caller).map_err(strip_queries_prefix)?;
     validated["queries"]
         .as_array_mut()
         .and_then(|arr| arr.first_mut())

@@ -1,11 +1,11 @@
-//! Structural rule plumbing shared by the AST tools: which grammars a scope
+//! Structural rule plumbing shared by structureSearch code-shape rows and the graph: which grammars a scope
 //! holds, the compile probe, grammar inference, one invalid-pattern error,
 //! and the language globs a graph-facts scan takes.
 
 use octocode_contract_types::ErrorCode;
 use std::collections::{BTreeMap, BTreeSet};
 
-use octocode_engine::signatures::languages;
+use octocode_syntax::signatures::languages;
 
 /// A contract `parserGlobs` map as parser id → root-relative globs.
 pub fn parser_globs(
@@ -41,7 +41,7 @@ pub fn language_globs(
 /// `languageGlobs` compiled against a scan root, by the rules the graph-facts
 /// scan applies: each rule's parser extension and matcher.
 #[derive(Default)]
-pub struct GlobParsers(Vec<octocode_engine::fact_scan::ParserOverride>);
+pub struct GlobParsers(Vec<octocode_syntax::fact_scan::ParserOverride>);
 
 impl GlobParsers {
     /// No map compiles to no rules. A malformed glob is `invalidGlob`; a key
@@ -49,9 +49,9 @@ impl GlobParsers {
     pub fn compile(
         root: &std::path::Path,
         map: Option<&BTreeMap<String, Vec<String>>>,
-    ) -> Result<Self, octocode_engine::fact_scan::GraphScanError> {
+    ) -> Result<Self, octocode_engine::error::GraphScanError> {
         let rules = map.map(language_globs);
-        octocode_engine::fact_scan::parser_overrides(root, rules.as_deref()).map(Self)
+        octocode_syntax::fact_scan::parser_overrides(root, rules.as_deref()).map(Self)
     }
 
     /// The parser extension the rules select for `path`; none when no rule
@@ -69,16 +69,16 @@ impl GlobParsers {
 }
 
 /// A diagnostic that says the query does not compile in the file's grammar.
-pub fn is_compile_failure(diagnostic: &octocode_engine::structural::StructuralDiagnostic) -> bool {
+pub fn is_compile_failure(diagnostic: &octocode_syntax::structural::StructuralDiagnostic) -> bool {
     matches!(
         diagnostic.code.as_str(),
-        octocode_engine::structural::COMPILE_FAILED | octocode_engine::structural::RULE_INVALID
+        octocode_syntax::structural::COMPILE_FAILED | octocode_syntax::structural::RULE_INVALID
     )
 }
 
 /// Recovery for `invalidPattern`, in both tools: the code covers a
 /// pattern that parses as no node and a rule object that does not decode.
-pub const INVALID_PATTERN_HINT: &str = "Make each pattern one parseable node and each rule a rule object; astSearch operation:\"syntaxTree\" shows the shape.";
+pub const INVALID_PATTERN_HINT: &str = "Make each pattern one parseable node and each rule a rule object; structureSearch operation:\"syntaxTree\" shows the shape.";
 
 /// Recovery of an engine structural diagnostic. The engine names no tool or
 /// contract field, so a diagnostic whose repair is another tool or a field
@@ -86,16 +86,14 @@ pub const INVALID_PATTERN_HINT: &str = "Make each pattern one parseable node and
 pub fn diagnostic_recovery(code: &str, engine: Option<&str>) -> Option<String> {
     let text = match code {
         "structural.language.unsupported" => {
-            "Set parser to the grammar the file is written in, or search its text with localSearch."
+            "Set parser only for source written in a supported grammar. Otherwise search the text."
         }
-        "structural.file.tooLarge" => {
-            "Search its text with localSearch, or read line ranges with localFetch."
-        }
+        "structural.file.tooLarge" => "Search the text or read line ranges.",
         "structural.content.tooLarge" => {
-            "Target a smaller file; for this one, read bounded ranges with localFetch or search text with localSearch."
+            "Target a smaller file or search the text in bounded ranges."
         }
         "syntaxTree.budget.deadline" => {
-            "Nodes past this stop are not listed on any page; query them with a match pattern or read their lines with localFetch."
+            "Later pages omit these nodes. Use a match pattern or read their lines."
         }
         _ => return engine.map(str::to_owned),
     };
@@ -105,7 +103,7 @@ pub fn diagnostic_recovery(code: &str, engine: Option<&str>) -> Option<String> {
 /// One engine diagnostic as a row entry: `path` only when it names a file
 /// other than the row's own, and `recovery` only when there is one.
 pub fn diagnostic_row(
-    d: &octocode_engine::structural::StructuralDiagnostic,
+    d: &octocode_syntax::structural::StructuralDiagnostic,
     path: Option<&str>,
 ) -> serde_json::Value {
     let mut row = serde_json::json!({"code":d.code,"severity":d.severity,"stage":d.stage,"message":d.message});
@@ -179,7 +177,7 @@ pub fn compile_check(
 ) -> Result<(), RuleError> {
     let mut first_error = None;
     for extension in extensions {
-        let result = octocode_engine::structural::search_detailed(
+        let result = octocode_syntax::structural::search_detailed(
             "",
             &format!("pattern.{extension}"),
             None,
@@ -356,7 +354,7 @@ pub fn rank_grammars(seen: BTreeMap<String, usize>) -> Vec<(String, BTreeSet<Str
 }
 
 /// The one message for a `language` no structural grammar answers to
-/// (astSearch, error code `languageUnsupported`).
+/// (structureSearch, error code `languageUnsupported`).
 pub fn unsupported_language_message(language: &str) -> String {
     format!(
         "language \"{language}\" is not a supported structural grammar. Use a language name, id, or extension such as \"typescript\", \"rust\", or \"py\"."

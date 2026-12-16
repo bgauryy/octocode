@@ -31,3 +31,20 @@ fn a_retryable_partial_security_row_offers_next_retry() {
     );
     assert!(complete.data.get("next").is_none(), "{}", complete.data);
 }
+
+#[test]
+fn registry_retry_preserves_the_wait_and_respects_permanent_refusals() {
+    use octocode_contract_types::ErrorCode;
+    let query = serde_json::json!({"operation":"resolve","ecosystem":"npm","packageName":"zod","version":"3.22.4"});
+    let run = |error| registry_row(ToolId::ArtifactSearch, &query, Err(error)).data;
+    let mut throttle = ArtifactError::new(ErrorCode::RateLimited, "slow down").with_status(429);
+    throttle.retry_after_seconds = Some(120);
+    let row = run(throttle);
+    assert_eq!(row["rateLimit"]["retryAfterSeconds"], 120);
+    assert_eq!(row["next"]["retry"]["tool"], "artifactSearch");
+    let mut permanent = ArtifactError::new(ErrorCode::ProviderError, "body limit");
+    permanent.retryable = Some(false);
+    let row = run(permanent);
+    assert_eq!(row["retryable"], false);
+    assert!(row.get("next").is_none());
+}

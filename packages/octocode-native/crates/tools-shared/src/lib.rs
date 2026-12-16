@@ -1,6 +1,16 @@
-//! The code every tool family shares: walks, selection and judgment, source
-//! reading and capture, GitHub query helpers and the leads rows carry. No
-//! module here names a tool.
+//! The code every tool family shares, organized into four domains without
+//! naming any tool:
+//!
+//! - **Walk & Scope**: [`clone_scope`], [`empty_walk`], [`import_resolution`],
+//!   [`test_code`], [`workspace_walk`], plus the root walk builders
+//!   ([`pruned_walk`], [`pruned_walk_under`], [`pruned_walk_in`],
+//!   [`package_walk`], [`display_name`]).
+//! - **Source & Redaction**: [`ast_rule`], [`declarations`], [`judged_rows`],
+//!   [`line_spans`], [`source`], [`source_view`].
+//! - **Row & Page Shaping**: [`match_keys`], [`page_memo`], [`same_line`],
+//!   [`structure_rows`], [mod@variant_field].
+//! - **Recovery Leads & Process**: [`bounded_process`], [`leads`],
+//!   [`root_read`], [`workers`].
 
 // Numeric conversions are explicit (`try_from` with a stated outcome): a
 // lossy `as` cast fails CI (`-D warnings`). Tests may cast fixture values.
@@ -16,36 +26,62 @@
 // owner, never stray stdout/stderr prints; deliberate sites carry `#[expect]`.
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
-pub mod ast_rule;
-pub mod bounded_process;
-pub mod declarations;
-pub mod editor_lock;
+// ── Walk & Scope ─────────────────────────────────────────────────────────────
+
+// Sparse-checkout scope and out-of-scope diagnostics for `ghCloneRepo` trees.
+pub mod clone_scope;
+// Skip-cause accounting and recovery flag hints when a local walk is empty.
 pub mod empty_walk;
-pub mod gh_git;
-pub mod gh_shared;
+// Project import placement (`tsconfig`, workspaces, Python roots, C includes).
 pub mod import_resolution;
+// Shared test-code classification (paths, Rust test mounts, `#[cfg(test)]`).
+pub mod test_code;
+/// Watch-proven workspace directory snapshot shared across local tools.
+pub mod workspace_walk;
+
+// ── Source & Redaction ───────────────────────────────────────────────────────
+
+/// Structural AST rule parsing shared by code-shape search and graph scans.
+pub mod ast_rule;
+// Single-file declaration extraction cached by text digest.
+pub mod declarations;
+// Whole-file secret-redaction judgment from which row snippets are sliced.
 pub mod judged_rows;
-pub mod judgment;
-pub mod large_source;
-pub mod leads;
+/// 1-based line-span arithmetic and window bounds.
 pub mod line_spans;
+/// Bounded regular-file source reads and UTF-8 decoding.
+pub mod source;
+/// Shared `content`, `compact`, and `symbols` renderer over fetched source text.
+pub mod source_view;
+
+// ── Row & Page Shaping ───────────────────────────────────────────────────────
+
+/// Structured JSON/TOML key-path attribution for matched lines.
 pub mod match_keys;
-pub mod match_list;
+// Retained continuation-page memoization keyed by issued cursor state.
 pub mod page_memo;
+// Column-disambiguation tracking for repeated line and text hits.
+pub mod same_line;
+// Split between filesystem-listing (`tree`, `files`) and code-shape queries.
+pub mod structure_rows;
+// Shared-field accessors across generated per-operation query enums.
+pub mod variant_field;
+
+// ── Recovery Leads & Process ─────────────────────────────────────────────────
+
+// Deadline-, output-, and environment-bounded subprocess execution.
+pub mod bounded_process;
+/// Typed executable follow-up and recovery tool-call builders.
+pub mod leads;
+/// Entry-point file ranking for directory-listing follow-up reads.
+pub mod root_read;
+// Request-fair per-query worker fan-out sizing.
+pub mod workers;
+
 #[cfg(test)]
 mod process_fixture;
-pub mod root_read;
-pub mod same_line;
-pub mod selection;
-pub mod source;
-pub mod source_capture;
-pub mod source_sections;
-pub mod source_view;
-pub mod test_code;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
-pub mod variant_field;
-pub mod workers;
 
 /// The final component of `path` (lossy UTF-8), or "" when it has none.
 pub fn display_name(path: &std::path::Path) -> String {
@@ -106,8 +142,12 @@ pub fn pruned_walk_in(
     ),
     keep: impl Fn(&ignore::DirEntry) -> bool + Send + Sync + 'static,
 ) -> ignore::WalkBuilder {
-    let prune =
-        octocode_runtime_base::policy::prune::OwnWalk::with_defaults(root, defaults, extra, global);
+    let prune = octocode_runtime_base::policy::prune::OwnWalk::with_defaults(
+        root,
+        defaults,
+        extra,
+        global.clone(),
+    );
     let (mut walk, global) =
         octocode_engine::search::walk::walk_builder_under(root, policy, global, None);
     walk.filter_entry(move |entry| {

@@ -25,7 +25,7 @@ fn follow(root: &std::path::Path, first: Vec<String>, query: Value, budget: Dura
         if out["errorCode"] == "staleSnapshot" {
             let restart = &out["related"][0]["input"]["queries"][0];
             assert!(restart.is_object(), "{out}");
-            for cursor in ["walkOffset", "scanOffset", "snapshot", "page"] {
+            for cursor in ["walkOffset", "scanOffset", "snapshot", "rowOffset"] {
                 assert!(restart.get(cursor).is_none(), "{cursor}: {out}");
             }
             return Ended::Stale;

@@ -1,12 +1,16 @@
 use super::http::{JSON, RegistryClient};
 use super::util::{
-    commit_sha, date_prefix, endpoint, object_for, parse_url, required, rows, string, total,
+    commit_sha, endpoint, object_for, parse_url, release_time, required, rows, string, total,
 };
 use super::{ArtifactError, ArtifactProviderPage, ArtifactProviderState, TerminalLimit};
 use crate::artifact::query::artifact_search_query;
+use futures_util::stream::{self, StreamExt};
 use octocode_contract_types::{ArtifactSearchQuery, ArtifactType, ErrorCode};
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
+
+/// Bounded concurrency for NuGet registration leaf-page GETs.
+const LEAF_PAGE_CONCURRENCY: usize = 8;
 
 mod entries;
 mod service;
@@ -179,18 +183,26 @@ async fn exact(
     });
     let release = match version {
         Some(wanted) => {
-            // An exact version: the registration page whose bounds hold it.
+            // An exact version: the registration page whose bounds hold it,
+            // fetched concurrently with at most 8 pages in flight while
+            // inspecting results in deterministic newest-first page order.
+            let matching: Vec<&Map<String, Value>> = pages
+                .iter()
+                .copied()
+                .filter(|page| {
+                    compare_versions(&bound(page, "lower"), wanted)
+                        .is_ok_and(|order| order != Ordering::Greater)
+                        && compare_versions(wanted, &bound(page, "upper"))
+                            .is_ok_and(|order| order != Ordering::Greater)
+                })
+                .collect();
             let mut seen = Vec::new();
             let mut found = None;
-            for page in &pages {
-                let holds = compare_versions(&bound(page, "lower"), wanted)
-                    .is_ok_and(|order| order != Ordering::Greater)
-                    && compare_versions(wanted, &bound(page, "upper"))
-                        .is_ok_and(|order| order != Ordering::Greater);
-                if !holds {
-                    continue;
-                }
-                for leaf in page_items(page, client).await? {
+            let mut leaf_pages = stream::iter(matching)
+                .map(|page| page_items(page, client))
+                .buffered(LEAF_PAGE_CONCURRENCY);
+            while let Some(leaves) = leaf_pages.next().await {
+                for leaf in leaves? {
                     let candidate = catalog(&leaf)?;
                     let listed = required(candidate.get("version"), ArtifactType::Nuget)?;
                     if compare_versions(&listed, wanted)? == Ordering::Equal {
@@ -226,7 +238,7 @@ async fn exact(
     };
     let mut artifact = item(&release)?;
     artifact.published_at =
-        date_prefix(release.get("published")).filter(|day| !day.starts_with(UNLISTED_YEAR));
+        release_time(release.get("published")).filter(|day| !day.starts_with(UNLISTED_YEAR));
     artifact.dependencies = Some(declared_dependencies(&release));
     safety_facts(&mut artifact, &release);
     artifact.only_prerelease =
@@ -319,31 +331,31 @@ async fn latest(
 ) -> Result<Map<String, Value>, ArtifactError> {
     let mut stable: Option<Map<String, Value>> = None;
     let mut prerelease: Option<Map<String, Value>> = None;
-    // Every page until the first stable release: the registration index
-    // lists them all, so no page count decides what "latest" is.
-    for page in pages {
-        for leaf in page_items(page, client).await? {
-            let candidate = catalog(&leaf)?;
-            if candidate.get("listed") == Some(&Value::Bool(false)) {
-                continue;
-            }
-            let version = required(candidate.get("version"), ArtifactType::Nuget)?;
-            let slot = if is_prerelease(&version) {
-                &mut prerelease
-            } else {
-                &mut stable
-            };
-            let newer = match slot.as_ref() {
-                None => true,
-                Some(current) => {
-                    let current = required(current.get("version"), ArtifactType::Nuget)?;
-                    compare_versions(&version, &current)? == Ordering::Greater
-                }
-            };
-            if newer {
-                *slot = Some(candidate.clone());
-            }
+    // Inspect inline prefix pages first so single-page / newest-inline indices
+    // never issue speculative leaf-page GETs when a listed stable version is
+    // already present inline.
+    let mut at = 0usize;
+    while at < pages.len() && pages[at].contains_key("items") {
+        let leaves = rows(
+            pages[at]
+                .get("items")
+                .ok_or_else(|| super::util::invalid(ArtifactType::Nuget))?,
+            ArtifactType::Nuget,
+        )?;
+        consider_latest_leaves(leaves, &mut stable, &mut prerelease)?;
+        at += 1;
+        if stable.is_some() {
+            return stable.ok_or_else(|| super::util::invalid(ArtifactType::Nuget));
         }
+    }
+    // Every remaining page until the first stable release: fetched concurrently
+    // with at most 8 leaf GETs in flight while inspecting results in exact
+    // newest-first page order.
+    let mut leaf_pages = stream::iter(&pages[at..])
+        .map(|page| page_items(page, client))
+        .buffered(LEAF_PAGE_CONCURRENCY);
+    while let Some(leaves) = leaf_pages.next().await {
+        consider_latest_leaves(&leaves?, &mut stable, &mut prerelease)?;
         if stable.is_some() {
             break;
         }
@@ -351,6 +363,36 @@ async fn latest(
     stable
         .or(prerelease)
         .ok_or_else(|| super::util::invalid(ArtifactType::Nuget))
+}
+
+fn consider_latest_leaves(
+    leaves: &[Value],
+    stable: &mut Option<Map<String, Value>>,
+    prerelease: &mut Option<Map<String, Value>>,
+) -> Result<(), ArtifactError> {
+    for leaf in leaves {
+        let candidate = catalog(leaf)?;
+        if candidate.get("listed") == Some(&Value::Bool(false)) {
+            continue;
+        }
+        let version = required(candidate.get("version"), ArtifactType::Nuget)?;
+        let slot = if is_prerelease(&version) {
+            &mut *prerelease
+        } else {
+            &mut *stable
+        };
+        let newer = match slot.as_ref() {
+            None => true,
+            Some(current) => {
+                let current = required(current.get("version"), ArtifactType::Nuget)?;
+                compare_versions(&version, &current)? == Ordering::Greater
+            }
+        };
+        if newer {
+            *slot = Some(candidate.clone());
+        }
+    }
+    Ok(())
 }
 
 /// `<repository url="…" commit="…">` from the package's nuspec in the flat

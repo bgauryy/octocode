@@ -1,6 +1,6 @@
 //! `materialize`: write a listing's whole selection under the Octocode home.
 use super::*;
-use octocode_tools_shared::gh_git::blobs::BlobSource;
+use crate::gh_git::blobs::BlobSource;
 use std::path::{Path, PathBuf};
 
 mod blobs;
@@ -41,12 +41,13 @@ pub(super) async fn materialize_page(
     else {
         return Ok(None);
     };
-    // A read that failed leaves text unwritten: repeating the materialize
-    // from this call's own offset reads it again (what the snapshot already
-    // holds is not read twice).
+    // Always advance unfinished walks. A fresh request can also offer one
+    // replay for transient reads. Its explicit offset (even zero) keeps
+    // another failure from issuing the same cursor indefinitely.
+    let replay = outcome.retryable && query.materialize_offset.is_none();
     let resume = outcome
         .next_offset
-        .or_else(|| outcome.retryable.then_some(offset))
+        .or_else(|| replay.then_some(offset))
         .map(|offset| MaterializeResume { offset });
     // Folders at the listing's depth are listed, not written: `location.skipped`
     // names each (`<path>/`), so a local search below them is not mistaken
@@ -61,7 +62,11 @@ pub(super) async fn materialize_page(
             .as_object_mut()
             .map(|location| location.entry("skipped").or_insert_with(|| json!([])));
         if let Some(Value::Array(skipped)) = skipped {
-            skipped.extend(unwritten.iter().map(|folder| json!(format!("{folder}/"))));
+            skipped.extend(
+                unwritten
+                    .iter()
+                    .map(|folder| json!(format!("{}/", relative(folder, &scope.path)))),
+            );
         }
     }
     // The checkout is complete when this listing wrote everything it can name
@@ -115,7 +120,7 @@ pub(super) fn expand_depth(
             )?),
             ..query.clone()
         },
-        &["page", "materializeOffset"],
+        &["rowOffset", "materializeOffset"],
     );
     let deepest = max_listing_depth();
     next["maxDepth"] = json!(deepest);
@@ -133,7 +138,7 @@ pub(super) struct MaterializeResume {
 }
 
 /// A materialized checkout that misses files the listing names leaves the
-/// row partial until `next.continueMaterialize` writes the rest.
+/// row partial even when there is no further work to offer.
 pub(super) fn mark_materialize_partial(value: &mut Value) {
     if value.get("location").is_none() {
         return;
@@ -168,6 +173,7 @@ pub(super) fn state_checkout_partial_once(value: &mut Value) {
     }
 }
 
+#[derive(Debug)]
 pub(super) struct MaterializeOutcome {
     pub(super) location: Value,
     pub(super) next_offset: Option<usize>,
@@ -192,7 +198,7 @@ pub(super) struct Snapshot<'a> {
 /// a layout change never shares a path with another writer's files. A `v4`
 /// snapshot may hold a link's target bytes under the link's name (its walk
 /// read a link the Contents API types `file`), so none is read again.
-pub(super) const MATERIALIZE_LAYOUT: [&str; 3] = ["tmp", "materialize", "v5"];
+pub(super) const MATERIALIZE_LAYOUT: [&str; 3] = ["tmp", "materialize", "trees"];
 
 /// How deep each snapshot sits under [`materialize_root`]:
 /// `owner/repo/commit`.
@@ -292,14 +298,22 @@ pub(super) async fn materialize_tree(
     let mut warnings = writer.skips.warnings();
     warnings.extend(writer.stopped.take());
     if !writer.skips.is_empty() {
-        location["skipped"] = json!(writer.skips.paths());
+        // Named from the listed directory, as the listing names its entries.
+        location["skipped"] = json!(
+            writer
+                .skips
+                .paths()
+                .iter()
+                .map(|path| relative(path, listed))
+                .collect::<Vec<_>>()
+        );
     }
     Ok(Some(MaterializeOutcome {
         location,
         next_offset: has_more.then_some(writer.cursor),
         warnings,
         gap: writer.skips.leaves_a_gap(),
-        retryable: !writer.skips.unreadable.is_empty(),
+        retryable: writer.skips.retryable,
     }))
 }
 
@@ -331,7 +345,7 @@ async fn acquire_wave(
                 return Some(Acquired::Oversized);
             }
             // A file this snapshot already holds is not read again.
-            if octocode_tools_shared::gh_shared::is_repo_relative(&entry.path)
+            if crate::gh_shared::is_repo_relative(&entry.path)
                 && let Some(identity) = store.kept(snapshot.root, &entry.path).await
             {
                 return Some(Acquired::Kept(identity));
@@ -385,7 +399,7 @@ fn git_read(
         resolved_ref: commit.to_owned(),
         blob: Some(oid.to_owned()),
     };
-    octocode_tools_shared::gh_shared::text::admit_read(&read)?;
+    crate::gh_shared::text::admit_read(&read)?;
     Ok(read)
 }
 
@@ -410,7 +424,7 @@ async fn rest_read(
         )
         .await
         .and_then(|read| {
-            octocode_tools_shared::gh_shared::text::admit_read(&read)?;
+            crate::gh_shared::text::admit_read(&read)?;
             Ok(read)
         });
     Acquired::Read(read)

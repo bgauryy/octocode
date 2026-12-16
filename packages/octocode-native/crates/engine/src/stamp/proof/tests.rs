@@ -213,3 +213,16 @@ fn a_capture_with_taken_stamps_stats_only_the_rest() {
     std::fs::write(&file, "y").expect("edit");
     assert!(!proof.holds(), "the taken file is watched");
 }
+
+#[test]
+fn weight_accounts_spare_vec_and_path_capacity() {
+    let mut proof = Proof::default();
+    let mut p = PathBuf::with_capacity(256);
+    p.push("src/lib.rs");
+    proof.presence(p);
+    assert!(
+        proof.weight() >= 256 + std::mem::size_of::<(PathBuf, Seen)>(),
+        "Proof::weight must account spare PathBuf and Vec capacity: got {}",
+        proof.weight()
+    );
+}

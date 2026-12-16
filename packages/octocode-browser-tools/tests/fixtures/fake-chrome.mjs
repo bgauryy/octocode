@@ -14,6 +14,8 @@ const flag = name =>
     .find(arg => arg.startsWith(`--${name}=`))
     ?.slice(name.length + 3);
 const port = Number(flag('remote-debugging-port'));
+// Chrome names each launch with a new browser id; --browser-id plays a restart on the same port.
+const browserId = flag('browser-id') ?? 'fake';
 const tabs = [];
 const log = [];
 const server = createServer((req, res) => {
@@ -55,7 +57,7 @@ const server = createServer((req, res) => {
   res.end(
     JSON.stringify({
       Browser: 'FakeChrome/1.0',
-      webSocketDebuggerUrl: `ws://localhost:${port}/devtools/browser/fake`,
+      webSocketDebuggerUrl: `ws://localhost:${port}/devtools/browser/${browserId}`,
     })
   );
 });

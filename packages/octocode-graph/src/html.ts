@@ -9,14 +9,18 @@ import { createGzip } from 'node:zlib';
 import { writeNewFile } from './output.ts';
 import { buildSearchIndex, readSearchIndex } from './runtime/search-sidecar.ts';
 
-// Gzip and base64 a file, or text: a file's bytes as they are, the event log as readEvents rebuilds it (its
-// `rows` events store references to the chunk results, which the page cannot read).
-async function* encoded(source: string | { text: string }) {
+// Gzip and base64 a file, text, or line stream: a file's bytes as they are, the event log streamed as readEvents
+// rebuilds it (its `rows` events store references to the chunk results, which the page cannot read).
+async function* encoded(
+  source: string | { text: string } | { lines: Iterable<string> }
+) {
   let carry = Buffer.alloc(0);
   const input =
     typeof source === 'string'
       ? createReadStream(source)
-      : Readable.from([source.text]);
+      : 'lines' in source
+        ? Readable.from(source.lines)
+        : Readable.from([source.text]);
   for await (const bytes of input.compose(createGzip())) {
     const combined = Buffer.concat([carry, bytes]);
     const length = combined.length - (combined.length % 3);
@@ -41,11 +45,13 @@ export async function exportHtml(run: string, output: string) {
   ]);
   let html = template;
   for (const [tag, file] of template.matchAll(
-    /<link rel="stylesheet" href="([\w.-]+\.css)">/g
+    /<link\s+rel="stylesheet"\s+href="([\w.-]+\.css)"\s*\/?\s*>/gi
   )) {
     const css = await asset(file);
     html = html.replace(tag, () => `<style>${css}</style>`);
   }
+  if (/<link\b[^>]*\bstylesheet\b/i.test(html))
+    throw new Error('Cannot export standalone HTML with external stylesheets');
   html = html.replace(/<section id="(?:chat|wiki)"[^>]*><\/section>/g, '');
   const [before, after] = html.split(
     '<script type="module" src="live.js"></script>'
@@ -79,11 +85,11 @@ export async function exportHtml(run: string, output: string) {
   async function* document() {
     yield before;
     yield `<script id="saved-root" type="application/json">${JSON.stringify(replayRoot ?? null).replaceAll('<', '\\u003c')}</script>`;
-    const log = readEvents(run)
-      .map(e => JSON.stringify(e))
-      .join('\n');
+    const eventLines = function* () {
+      for (const e of readEvents(run)) yield `${JSON.stringify(e)}\n`;
+    };
     for (const [id, source] of [
-      ['saved-events', { text: `${log}\n` }],
+      ['saved-events', { lines: eventLines() }],
       ['saved-data', join(run, 'data.json')],
       ['saved-search', { text: JSON.stringify(search) }],
     ] as const) {

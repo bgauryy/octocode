@@ -2,7 +2,7 @@
 //! the byte walk that shows a line's matches first, and the line page that
 //! fills up with the first bytes of the long line it stops at.
 use super::{LineBudget, Page};
-use crate::source_view::extraction::{LineOffsets, OMISSION_LINE, line_count};
+use crate::source_view::extraction::line_count;
 use crate::source_view::types::Pagination;
 use octocode_contract_types::ReadProgressUnit;
 
@@ -15,71 +15,27 @@ use octocode_contract_types::ReadProgressUnit;
 #[derive(Clone, Copy)]
 pub(in crate::source_view) struct LongLines<'a> {
     pub(in crate::source_view) match_windows: &'a [(usize, usize)],
-    /// Where the view's bytes sit in its source, for a selection of it: the
-    /// byte spans a page names are the source's.
-    pub(in crate::source_view) placement: Option<&'a Placement<'a>>,
 }
 
 impl<'a> LongLines<'a> {
     /// The policy of a raw view of a source held whole (a streamed window's
     /// line may reach past the window, and a transformed view is not the
     /// source's bytes).
-    pub(in crate::source_view) fn of(
-        ext: &'a crate::source_view::extraction::Extraction,
-        placement: Option<&'a Placement<'a>>,
-    ) -> Self {
+    pub(in crate::source_view) fn of(ext: &'a crate::source_view::extraction::Extraction) -> Self {
         Self {
             match_windows: &ext.match_windows,
-            placement,
         }
-    }
-}
-
-/// Where the bytes of a selection view (the lines of a match or range read,
-/// joined with omission markers) sit in the source they were selected from,
-/// so a byte page of it names source bytes as a plain read of the same file
-/// does: one file, one byte count.
-pub(in crate::source_view) struct Placement<'a> {
-    view: LineOffsets,
-    /// Each view line's 1-based source line ([`OMISSION_LINE`]: a marker).
-    selected: &'a [usize],
-    source: &'a LineOffsets,
-    /// The source's size in bytes.
-    pub(in crate::source_view) total: usize,
-}
-
-impl<'a> Placement<'a> {
-    pub(in crate::source_view) fn new(
-        view: &str,
-        selected: &'a [usize],
-        source: &'a LineOffsets,
-        total: usize,
-    ) -> Self {
-        Self {
-            view: LineOffsets::new(view),
-            selected,
-            source,
-            total,
-        }
-    }
-
-    /// The source byte view byte `at` is; `None` inside an omission marker.
-    pub(in crate::source_view) fn source_byte(&self, at: usize) -> Option<usize> {
-        let line = self.view.line_at(at);
-        let source_line = *self.selected.get(line)?;
-        (source_line != OMISSION_LINE)
-            .then(|| self.source.start(source_line - 1) + (at - self.view.start(line)))
     }
 }
 
 /// The byte walk of one line too long for one byte page that holds matches:
-/// each match's window first, in source order, then every other byte of the
-/// line, in source order. A page states its offset: a page of the rest is one
-/// contiguous run of the line, and a page of windows is a run that may go on
-/// with the next windows whole, each behind a [`gap_marker`] naming the bytes
-/// it skips, so the pages are the line exactly once and the reader places
-/// each. Where a page starts decides what it is, so any byte of the line
-/// continues the same walk.
+/// each match's window, in source order; the rest of the line is the
+/// optional whole-line read of the page that shows the last window. A page
+/// states its offset: a page of windows is a run that may go on with the
+/// next windows whole, each behind a marker naming the bytes it skips, so
+/// each window is on one page and the reader places each. Where a page
+/// starts decides what it is: a cursor into the rest (its whole-line order:
+/// windows, then every other byte) pages it as one contiguous run.
 ///
 /// Windows closer than the row around a page
 /// ([`octocode_runtime_base::response::page_windows::ROW_SKELETON_CHARS`]) are one run: the
@@ -88,11 +44,9 @@ impl<'a> Placement<'a> {
 /// first match, and a line with a few shows them on one page.
 pub(super) struct MatchFirst {
     /// The line's bytes in the view, its line break included, and its match
-    /// windows.
+    /// windows: the gap markers name the view's bytes, as the page's offsets
+    /// do.
     walk: LineWalk,
-    /// The source byte the line starts at, for a selection view: the gap
-    /// markers name source bytes, as the page's placed offset does.
-    source_start: Option<usize>,
 }
 
 /// The order of [`MatchFirst`]'s byte walk of one line, as byte positions
@@ -101,7 +55,7 @@ pub(super) struct MatchFirst {
 /// streamed one (`tools::large_source`) walks the line's own bytes with the
 /// same steps, so both serve one contract.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct LineWalk {
+pub struct LineWalk {
     /// The line's bytes, its line break included.
     line: std::ops::Range<usize>,
     /// The line's match windows: sorted, disjoint, inside the line, every
@@ -113,7 +67,7 @@ pub(crate) struct LineWalk {
 /// that last one when closer than the row around a page
 /// ([`octocode_runtime_base::response::page_windows::ROW_SKELETON_CHARS`]): the bytes between
 /// them cost less shown with them than marked and paged apart.
-pub(crate) fn join_window(windows: &mut Vec<(usize, usize)>, (from, to): (usize, usize)) {
+pub fn join_window(windows: &mut Vec<(usize, usize)>, (from, to): (usize, usize)) {
     match windows.last_mut() {
         Some(before)
             if from.saturating_sub(before.1)
@@ -128,7 +82,7 @@ pub(crate) fn join_window(windows: &mut Vec<(usize, usize)>, (from, to): (usize,
 impl LineWalk {
     /// The walk of the bytes `line` with the match `windows` (sorted,
     /// disjoint, inside the line, clean cuts), near ones joined.
-    pub(crate) fn new(
+    pub fn new(
         line: std::ops::Range<usize>,
         windows: impl IntoIterator<Item = (usize, usize)>,
     ) -> Self {
@@ -143,19 +97,19 @@ impl LineWalk {
     }
 
     /// The line's match windows, near ones joined.
-    pub(crate) fn windows(&self) -> &[(usize, usize)] {
+    pub fn windows(&self) -> &[(usize, usize)] {
         &self.windows
     }
 
     /// The first byte the walk shows: its first match window's.
-    pub(crate) fn first(&self) -> usize {
+    pub fn first(&self) -> usize {
         self.windows
             .first()
             .map_or(self.line.start, |window| window.0)
     }
 
     /// The match window holding byte `at`, by its index.
-    pub(crate) fn window_at(&self, at: usize) -> Option<usize> {
+    pub fn window_at(&self, at: usize) -> Option<usize> {
         let index = self.windows.partition_point(|window| window.1 <= at);
         self.windows
             .get(index)
@@ -166,7 +120,7 @@ impl LineWalk {
     /// The byte the walk shows after the windows before index `taken`: the
     /// next window's first, else the first byte no window holds; `None` when
     /// the line has none left.
-    pub(crate) fn after_windows(&self, taken: usize) -> Option<usize> {
+    pub fn after_windows(&self, taken: usize) -> Option<usize> {
         self.windows
             .get(taken)
             .map(|window| window.0)
@@ -189,7 +143,7 @@ impl LineWalk {
     /// Where the run of the walk holding byte `at` ends (a match window, or
     /// the bytes between two), and the byte the walk shows after it (`None`:
     /// the line is done).
-    pub(crate) fn run(&self, at: usize) -> (usize, Option<usize>) {
+    pub fn run(&self, at: usize) -> (usize, Option<usize>) {
         let next = self.windows.partition_point(|window| window.1 <= at);
         match self.windows.get(next) {
             Some(&(start, end)) if start <= at => (end, self.after_windows(next + 1)),
@@ -226,17 +180,7 @@ impl MatchFirst {
         }
         Some(Self {
             walk: LineWalk::new(start..end, own.iter().copied()),
-            source_start: long_lines
-                .placement
-                .and_then(|placement| placement.source_byte(start)),
         })
-    }
-
-    /// View byte `at` of the line as the bytes a page names: the source's
-    /// for a selection view, else the view's.
-    fn named(&self, at: usize) -> usize {
-        self.source_start
-            .map_or(at, |start| start + (at - self.walk.line.start))
     }
 
     /// The first byte the walk shows: its first match window's.
@@ -246,11 +190,12 @@ impl MatchFirst {
 
     /// The byte page at `at`: to the end of its run, or as far as `room`
     /// holds. A page that ends a match window goes on with the windows after
-    /// it that `room` still holds whole, each behind a [`gap_marker`] naming
-    /// the bytes it skips (they come with the rest of the line), so one page
-    /// shows as many hits as fit; its length counts the bytes it shows. After
-    /// the line's last byte, or after a first page that holds every window of
-    /// the line (the rest is the line's optional read), line paging resumes.
+    /// it that `room` still holds whole, each behind an [`unshown_marker`]
+    /// naming the bytes it skips, so one page shows as many hits as fit; its
+    /// length counts the bytes it shows. After the line's last byte, or after
+    /// the page that shows the line's last window (the rest of the line
+    /// answers nothing asked: it is the line's optional read, not pages every
+    /// reader must take before the view's next lines), line paging resumes.
     pub(super) fn page(&self, content: &str, at: usize, room: usize) -> Page {
         let (run_end, after) = self.walk.run(at);
         let end = octocode_runtime_base::response::cut::window_end(content, at, room).min(run_end);
@@ -265,15 +210,15 @@ impl MatchFirst {
         // The windows after the first one this page holds, each with the
         // bytes it skips to reach it.
         let mut joined: Vec<((usize, usize), &str)> = Vec::new();
-        let mut every_window = false;
+        let held = self.walk.window_at(at);
         if end == run_end
-            && let Some(held) = self.walk.window_at(at)
+            && let Some(held) = held
         {
             let mut left =
                 room.saturating_sub(octocode_runtime_base::response::cut::escaped_len(&text));
             let mut taken = held + 1;
             for &(from, to) in windows.get(taken..).unwrap_or_default() {
-                let marker = gap_marker(self.named(last), self.named(from));
+                let marker = gap_marker(last, from);
                 let window = content.get(from..to).unwrap_or_default();
                 let cost = octocode_runtime_base::response::cut::escaped_len(&marker)
                     + octocode_runtime_base::response::cut::escaped_len(window);
@@ -281,24 +226,20 @@ impl MatchFirst {
                     break;
                 }
                 left -= cost;
-                joined.push(((self.named(last), self.named(from)), window));
+                joined.push(((last, from), window));
                 shown += to - from;
                 (last, taken) = (to, taken + 1);
             }
             next = self.walk.after_windows(taken);
-            every_window = held == 0 && taken == windows.len();
         }
-        // The first page of the walk holds every match window of the line:
-        // the rest of that line answers nothing asked, so it is an optional
-        // read of the whole line, not pages every reader must take before the
-        // view's next lines (which hold the next matches).
-        let rest_of_line = every_window && at == self.walk.first() && next.is_some();
+        // A page of the windows whose walk goes on past the line's last
+        // window: the rest of that line answers nothing asked, so it is an
+        // optional read of the whole line, never pages of this read, and the
+        // view's next lines (which hold the next matches) follow at once.
+        let rest_of_line =
+            held.is_some() && next.is_some_and(|byte| self.walk.window_at(byte).is_none());
         for ((from, to), window) in joined {
-            if rest_of_line {
-                text.push_str(&unshown_marker(from, to));
-            } else {
-                text.push_str(&gap_marker(from, to));
-            }
+            text.push_str(&unshown_marker(from, to));
             text.push_str(window);
         }
         if rest_of_line {
@@ -323,6 +264,7 @@ impl MatchFirst {
                 next_offset,
                 resume_line,
                 placed: None,
+                in_bytes: None,
             },
             view_lines: (line, line),
             out_of_range: false,
@@ -336,13 +278,14 @@ impl MatchFirst {
 /// bytes `start..end` between them (the source's, for a selection view; as
 /// the page's offset names them), which the line's later pages show.
 /// It sits on a line of its own, so the windows around it stay verbatim.
-pub(crate) fn gap_marker(start: usize, end: usize) -> String {
+pub fn gap_marker(start: usize, end: usize) -> String {
     format!("\n... [bytes {start}-{end} on later pages] ...\n")
 }
 
-/// [`gap_marker`] on a page whose line's rest is an optional read: the bytes
-/// between two windows are not on a later page of this read. Never longer
-/// than the gap marker the page was sized with.
+/// The marker between two match windows a byte page shows together: the
+/// bytes between them are the line's rest, an optional read, not on a later
+/// page of this read. Never longer than the [`gap_marker`] the page was
+/// sized with.
 fn unshown_marker(start: usize, end: usize) -> String {
     format!("\n... [bytes {start}-{end} not shown] ...\n")
 }
@@ -395,15 +338,15 @@ pub(super) fn filled_page(
     (first, taken): (usize, usize),
     budget: LineBudget,
     long_lines: Option<LongLines<'_>>,
+    gaps: super::Gaps<'_>,
 ) -> Option<Page> {
     long_lines?;
     let room = budget.line.min(budget.fill);
-    // Each line the page shows, and the long line it ends with, renders
-    // behind its gutter.
-    let gutters = (taken + 1).saturating_mul(budget.gutter);
-    let left = room.checked_sub(
-        octocode_runtime_base::response::cut::escaped_len(content.get(lines.clone())?) + gutters,
-    )?;
+    // Each line the page shows publishes as it renders, and the long line it
+    // ends with behind its gutter.
+    let shown = budget.rendered_lines(gaps, first, content.get(lines.clone())?)
+        + budget.gutter(gaps, first + taken);
+    let left = room.checked_sub(shown)?;
     if left == 0
         || MatchFirst::of(
             content,
@@ -434,6 +377,7 @@ pub(super) fn filled_page(
             next_offset: Some(end),
             resume_line: None,
             placed: None,
+            in_bytes: None,
         },
         view_lines: (first + 1, first + taken + 1),
         out_of_range: false,

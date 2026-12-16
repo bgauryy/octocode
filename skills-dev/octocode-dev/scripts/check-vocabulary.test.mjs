@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { checkVocabulary, loadVocabulary, nativeHintFiles, readExceptions } from './check-vocabulary.mjs';
+import { checkVocabulary, installFindings, loadVocabulary, nativeHintFiles, readExceptions } from './check-vocabulary.mjs';
 import { contractVocabulary, proseFindings, rustFindings, rustStringLiterals } from './lib/contract-vocabulary.mjs';
 
 const vocabulary = loadVocabulary();
@@ -70,6 +70,20 @@ test('the check reports each finding once, at the shared source rather than its 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('an install command without the package scope is flagged, in fenced code too', () => {
+  // Three skill READMEs ran `npx -y octocode-mcp`, which installs the v19 package.
+  const text = [
+    'Run `npx octocode-mcp auth login`.',
+    '```sh',
+    'npx -y octocode-mcp skill install octocode-engineer',
+    'npx -y @octocodeai/octocode-mcp skill install octocode-engineer',
+    'npx -y octocode-mcp@19.1.0',
+    'octocode-mcp auth status',
+    '```',
+  ].join('\n');
+  assert.deepEqual(installFindings(text).map(finding => finding.line), [1, 3]);
 });
 
 test('the vocabulary check runs inside docs:verify', () => {

@@ -102,3 +102,44 @@ fn a_pull_server_without_a_push_is_pulled() {
     let row = first_references("pull");
     assert_eq!(error_counts(&row), (Some("errors"), Some(1)), "{row}");
 }
+
+/// Rust can answer a first hover while its diagnostic pull is still computing.
+/// The same pull must surface a late error, not lose it at the normal one-second
+/// limit for an already open file.
+#[test]
+fn first_rust_hover_keeps_a_late_diagnostic_error() {
+    if !require_node() {
+        return;
+    }
+    let answers = r#"
+      switch (msg.method) {
+        case 'initialize':
+          return { capabilities: { textDocumentSync: 1, hoverProvider: true,
+            diagnosticProvider: { interFileDependencies: true, workspaceDiagnostics: false } } };
+        case 'textDocument/hover':
+          return { contents: { kind: 'markdown', value: 'fn helper()' } };
+        case 'textDocument/diagnostic':
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1200);
+          return { kind: 'full', items: [
+            { range: at(1, 4, 7), severity: 1, message: 'unresolved name' }
+          ] };
+        default:
+          return null;
+      }
+    "#;
+    let (_dir, root, _opened, execution) = repository_fixture(
+        &[("src/lib.rs", "fn helper() {\n    missing();\n}\n")],
+        answers,
+        (&[".rs"], "rust"),
+    );
+    let row = run_once(
+        &root,
+        &execution,
+        serde_json::json!({
+            "operation": "hover", "path": root.join("src/lib.rs").to_string_lossy(),
+            "symbolName": "helper", "line": 1,
+        }),
+    );
+    assert_eq!(error_counts(&row), (Some("errors"), Some(1)), "{row}");
+    assert_eq!(row["hover"]["contents"]["value"], "fn helper()", "{row}");
+}

@@ -285,10 +285,10 @@ async fn each_caller_keeps_its_body_limit_after_a_successful_or_failed_fill() {
     }
 }
 
-/// Identical searches asked together share the answer GitHub gave the first,
-/// though `no-cache` forbids keeping it for later: they were asked at once,
-/// so it is their answer too (a batch with a duplicate search row sends one).
-/// A later search asks again.
+/// Identical searches asked together share the answer GitHub gave the first
+/// (a batch with a duplicate search row sends one): they were asked at once,
+/// so it is their answer too, not a reuse in time. A later search past the
+/// search window asks again.
 #[tokio::test]
 async fn identical_no_cache_searches_asked_together_share_one_answer() {
     let server = MockServer::start().await;
@@ -301,7 +301,7 @@ async fn identical_no_cache_searches_asked_together_share_one_answer() {
         )
         .mount(&server)
         .await;
-    let (transport, endpoint, _) = keeping(&server);
+    let (transport, endpoint, memory) = keeping(&server);
     let spec = RequestSpec::get(endpoint.rest(&["search", "repositories"]).unwrap());
     let contexts = (0..3).map(|_| request("same-token")).collect::<Vec<_>>();
     let pages = futures_util::future::join_all(
@@ -323,6 +323,10 @@ async fn identical_no_cache_searches_asked_together_share_one_answer() {
         1,
         "asked together, sent once"
     );
+    for context in &contexts {
+        assert_eq!(context.reused_since(), None, "asked now, not reused");
+    }
+    memory.age_all(crate::transport::SEARCH_REUSE_WINDOW);
     transport
         .execute(spec, &request("same-token"))
         .await
@@ -363,4 +367,26 @@ async fn identical_pull_request_graphql_reads_asked_together_send_once() {
         );
     }
     assert_eq!(requests(&server).await.len(), 1);
+}
+
+#[tokio::test]
+async fn live_issue_state_shares_only_concurrent_reads() {
+    let server = MockServer::start().await;
+    Mock::given(path("/api/graphql"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string(r#"{"data":{"viewer":{"login":"a"}}}"#),
+        )
+        .mount(&server)
+        .await;
+    let (transport, _, _) = keeping(&server);
+    let contexts = [request("a"), request("a"), request("b")];
+    let read = |context| {
+        transport.execute_live_graphql("query {viewer{login}}", serde_json::Value::Null, context)
+    };
+    for page in futures_util::future::join_all(contexts.iter().map(read)).await {
+        assert_eq!(page.unwrap().data.unwrap()["viewer"]["login"], "a");
+    }
+    assert_eq!(requests(&server).await.len(), 2);
+    read(&contexts[0]).await.unwrap();
+    assert_eq!(requests(&server).await.len(), 3);
 }

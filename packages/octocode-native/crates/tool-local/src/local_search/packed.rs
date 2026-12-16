@@ -12,30 +12,32 @@
 //!   inflates and decodes all of it and cuts its page again. Classification,
 //!   and list pages keep this shape: a classification filters rows before
 //!   its cut, and a list page shows no rows.
-//! - **Seekable** ([`FrameWriter`]): one frame per page entry of the
-//!   page's streamed cut, in page order, with an index of where each frame
-//!   sits and which entries make each page ([`PageIndex`]). Consecutive
-//!   frames share a deflate stream of about [`STREAM_RAW_BYTES`] raw bytes
-//!   (a large frame takes one alone). A continuation inflates only the
-//!   streams of its own page's frames and decodes only those frames.
+//! - **Seekable** ([`FrameWriter`]): each file's rows in rank order, in
+//!   frames of about a page, with an index of where each frame's rows start
+//!   ([`PageIndex`]). Consecutive frames share a deflate stream of about
+//!   [`STREAM_RAW_BYTES`] raw bytes (a large frame takes one alone). A
+//!   continuation at any row offset inflates only the streams of the frames
+//!   its page needs, from the one holding that row on, and cuts its page at
+//!   its own call's budget.
 //!
-//! ## Page-entry frame
+//! ## Frame
 //!
-//! One frame holds one file entry of one page, raw bytes in the packed
+//! One frame holds a rank range of one file's rows, raw bytes in the packed
 //! encoding ([`write`](mod@write): LEB128 numbers, length-prefixed values):
 //!
 //! 1. the file as [`write::Writer::file`] writes it (path, counts, source
-//!    stamps, line count and digest), holding only the entry's rows, in rank order;
-//!    deferred values' duplicate classes are numbered per file across all
-//!    of its frames;
-//! 2. the entry's facts ([`super::page_view::EntryFacts`]): the file's row
-//!    total, the entry's rank range and the neighbouring context windows;
-//! 3. the entry's rows whose value redaction changed (indexes into the
-//!    entry), and whether the file had a key-block scan.
+//!    stamps, line count and digest), holding only the frame's rows, in
+//!    rank order; deferred values' duplicate classes are numbered per file
+//!    across all of its frames;
+//! 2. the frame's facts ([`super::page_view::EntryFacts`]): the file's row
+//!    total and the frame's rank range (a page derives its own facts from
+//!    the rows it reads);
+//! 3. the frame's rows whose value redaction changed (indexes into the
+//!    frame), and whether the file had a key-block scan.
 //!
-//! A frame never splits a value, so a long line is many frames of one file
-//! and Unicode is never cut. The frame layout is local to localSearch; a
-//! tool that pages a cursor snapshot the same way can reuse it.
+//! A frame never splits a value, so Unicode is never cut. The frame layout
+//! is local to localSearch; a tool that pages a cursor snapshot the same way
+//! can reuse it.
 //!
 //! The encoding itself is written by [`write`](mod@write) and read back by [`read`].
 
@@ -48,15 +50,14 @@ use std::io::{Read, Write};
 pub(super) use write::Identity;
 use write::Writer;
 
-/// Which page entries a seekable scan's pages are made of, and the totals
-/// a page reports, so a continuation cuts nothing again. Only the default
-/// (streamed) layout is seekable; a list view is kept whole.
+/// Where each frame's rows start among a seekable scan's rows, and the
+/// totals a page reports, so a continuation at any row offset finds its
+/// first frame without decoding the ones before. Only the default (content
+/// and matchOnly) layout is seekable; a list view is kept whole.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PageIndex {
-    /// Page `p` is the frames `pages[p - 1]`.
-    pub(super) pages: Vec<std::ops::Range<u32>>,
-    /// Page `p` starts at row `starts[p - 1]` of every file's rows.
-    pub(super) starts: Vec<u32>,
+    /// Frame `f` starts at row `starts[f]` of every file's rows.
+    pub(super) starts: Box<[u32]>,
     /// Files the scan matched.
     pub(super) total_files: u32,
     /// Rows of every file.
@@ -65,15 +66,13 @@ pub(super) struct PageIndex {
 
 impl PageIndex {
     fn weight(&self) -> usize {
-        std::mem::size_of::<Self>()
-            + self.pages.len() * std::mem::size_of::<std::ops::Range<u32>>()
-            + self.starts.len() * std::mem::size_of::<u32>()
+        std::mem::size_of::<Self>() + self.starts.len() * std::mem::size_of::<u32>()
     }
 }
 
-/// One page entry as a frame holds it.
+/// One frame: a rank range of one file's rows.
 pub(super) struct Entry {
-    /// The file with the entry's rows only.
+    /// The file with the frame's rows only.
     pub(super) file: TextSearchFile,
     pub(super) facts: super::page_view::EntryFacts,
     /// Rows of the entry whose value redaction changed.
@@ -111,7 +110,10 @@ pub(super) struct FrameWriter {
     ends: Vec<FrameEnd>,
     files: usize,
     /// Each file's deferred-value classes, shared by its frames.
-    classes: std::collections::HashMap<usize, std::collections::HashMap<[u8; 32], u64>>,
+    classes: rustc_hash::FxHashMap<
+        usize,
+        std::collections::HashMap<[u8; 32], u64, foldhash::fast::FixedState>,
+    >,
 }
 
 impl FrameWriter {
@@ -122,16 +124,11 @@ impl FrameWriter {
             out: Writer::new(Vec::new(), max_raw),
             ends: Vec::new(),
             files,
-            classes: std::collections::HashMap::new(),
+            classes: rustc_hash::FxHashMap::default(),
         }
     }
 
-    /// Frames written so far.
-    pub(super) fn len(&self) -> u32 {
-        octocode_engine::num::saturating_u32(self.ends.len())
-    }
-
-    /// One entry of file `index` (`file`, showing `rows`), its facts and
+    /// The frame of file `index` (`file`, holding `rows`), its facts and
     /// flags; `None` past the bound or once `cancelled`.
     pub(super) fn entry(
         &mut self,
@@ -189,7 +186,7 @@ impl Encoded {
         })
     }
 
-    /// Whether a continuation reads this scan by page.
+    /// Whether a continuation reads this scan by frame.
     pub(super) fn seekable(&self) -> bool {
         self.seek.is_some()
     }
@@ -244,7 +241,11 @@ impl Encoded {
     ) -> Option<Packed> {
         let (ends, seek) = match self.seek {
             Some((ends, index)) => {
-                let files = ends.iter().map(|frame| frame.file).collect::<Vec<_>>();
+                let files = ends
+                    .iter()
+                    .map(|frame| frame.file)
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice();
                 (
                     ends.iter().map(|frame| frame.end).collect(),
                     Some((files, index)),
@@ -362,11 +363,17 @@ impl Deflating {
     }
 
     /// The deflated bytes, their streams and the frames they hold.
-    fn finish(mut self, max_packed: usize) -> Option<(Vec<u8>, Vec<Stream>, Vec<Frame>)> {
+    fn finish(mut self, max_packed: usize) -> Option<PackedParts> {
         self.close(max_packed)?;
-        Some((self.bytes, self.streams, self.frames))
+        Some((
+            self.bytes.into_boxed_slice(),
+            self.streams.into_boxed_slice(),
+            self.frames.into_boxed_slice(),
+        ))
     }
 }
+
+type PackedParts = (Box<[u8]>, Box<[Stream]>, Box<[Frame]>);
 
 /// Where one deflate stream sits in [`Packed::bytes`], and its raw length.
 #[derive(Clone, Copy, Debug)]
@@ -388,16 +395,16 @@ struct Frame {
 /// A scan deflated by [`Encoded::deflate_checked`].
 pub(super) struct Packed {
     /// The deflated streams, one after another.
-    bytes: Vec<u8>,
-    streams: Vec<Stream>,
+    bytes: Box<[u8]>,
+    streams: Box<[Stream]>,
     /// Each frame's place in `streams`.
-    frames: Vec<Frame>,
+    frames: Box<[Frame]>,
     /// Bytes every frame takes unpacked.
     raw_len: usize,
     files: usize,
     stats: TextSearchStats,
-    /// A seekable scan's file of each frame, and its pages.
-    seek: Option<(Vec<u32>, PageIndex)>,
+    /// A seekable scan's file of each frame, and its frame index.
+    seek: Option<(Box<[u32]>, PageIndex)>,
 }
 
 impl Packed {
@@ -425,9 +432,15 @@ impl Packed {
         decode(&raw, self.files, &self.stats, cancelled)
     }
 
-    /// A seekable scan's pages.
+    /// A seekable scan's frame index.
     pub(super) fn index(&self) -> Option<&PageIndex> {
         self.seek.as_ref().map(|(_, index)| index)
+    }
+
+    /// A seekable scan's file (by its place in the scan's order) of each
+    /// frame.
+    pub(super) fn frame_files(&self) -> Option<&[u32]> {
+        self.seek.as_ref().map(|(files, _)| &**files)
     }
 
     pub(super) fn stats(&self) -> &TextSearchStats {
@@ -440,8 +453,9 @@ impl Packed {
         self.entries(at..at + 1, cancelled)?.pop()
     }
 
-    /// Frames `range` of a seekable scan (one page's), each stream they sit
-    /// in inflated once.
+    /// Frames `range` of a seekable scan, each stream they sit in inflated
+    /// once.
+    #[cfg(test)]
     pub(super) fn entries(
         &self,
         range: std::ops::Range<u32>,
@@ -467,6 +481,38 @@ impl Packed {
             entries.push(entry);
         }
         Some(entries)
+    }
+
+    /// Frames of a seekable scan from `at` on, in order, each handed to
+    /// `take` until it answers `false` or the frames end; each stream they
+    /// sit in is inflated once. `None` when a frame is not exactly its
+    /// encoding, or `cancelled`.
+    pub(super) fn entries_from(
+        &self,
+        at: u32,
+        cancelled: &dyn Fn() -> bool,
+        take: &mut dyn FnMut(Entry) -> bool,
+    ) -> Option<()> {
+        self.seek.as_ref()?;
+        let mut inflated: Option<(u32, Vec<u8>)> = None;
+        for frame in self.frames.iter().skip(at as usize) {
+            if inflated
+                .as_ref()
+                .is_none_or(|(stream, _)| *stream != frame.stream)
+            {
+                let stream = *self.streams.get(frame.stream as usize)?;
+                inflated = Some((frame.stream, self.inflate(stream, cancelled)?));
+            }
+            let (_, raw) = inflated.as_ref()?;
+            let raw = raw.get(frame.start..frame.start.checked_add(frame.raw)?)?;
+            let mut reader = Reader::new(raw);
+            let entry = reader.entry(cancelled)?;
+            reader.finished().then_some(())?;
+            if !take(entry) {
+                break;
+            }
+        }
+        Some(())
     }
 
     fn inflate(&self, stream: Stream, cancelled: &dyn Fn() -> bool) -> Option<Vec<u8>> {

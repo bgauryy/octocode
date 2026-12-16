@@ -23,11 +23,13 @@ test('Pi inbox pages maximum escaped messages without loss or buffer overflow',a
  // The envelope is valid at the CLI's 16,384 UTF-16-unit limit. Control
  // characters require six output bytes per unit, the largest JSON expansion.
  const content=`x${'\u0001'.repeat(16383)}`, parts=JSON.stringify([{text:content}]);
- invoke(f,['send_message',JSON.stringify({to:b.id,parts:[{text:content}]}),'--session',a.id]);
+ const first=invoke(f,['send_message',JSON.stringify({to:b.id,parts:[{text:content}]}),'--session',a.id]);
+ // Clone the real message's lifetime so slow paging cannot expire this evidence fixture mid-read.
+ const expiresAt=only(db.prepare('SELECT expiresAt FROM messages WHERE id=?').get(first.id)).expiresAt;
  const insert=db.prepare('INSERT INTO messages(sender,target,parts,key,expiresAt,reasoning) VALUES(?,?,?,?,?,?)');
  const delivery=db.prepare('INSERT INTO deliveries(message,recipient) VALUES(?,?)');
  db.exec('BEGIN IMMEDIATE');
- for(let i=1;i<101;i++){const result=insert.run(a.id,b.id,parts,`large-${i}`,Date.now()+60000,'Verify bounded delivery of escaped payloads');delivery.run(result.lastInsertRowid,b.id);}
+ for(let i=1;i<101;i++){const result=insert.run(a.id,b.id,parts,`large-${i}`,expiresAt,'Verify bounded delivery of escaped payloads');delivery.run(result.lastInsertRowid,b.id);}
  db.exec('COMMIT');db.close();
  const previous=process.env.OCTOCODE_COMMUNICATION_BINDING;
  t.after(()=>{if(previous===undefined)delete process.env.OCTOCODE_COMMUNICATION_BINDING;else process.env.OCTOCODE_COMMUNICATION_BINDING=previous;});
@@ -188,7 +190,7 @@ rl.on('line',line=>{const c=JSON.parse(line);
   assert.equal(prompt.split('\n')[0], 'Available communication tools: ["agents","messages"]');
   assert.match(prompt, /Communication binding:/);
   const binding=JSON.parse(prompt.match(/Communication binding: (.*)/)[1]);
-  assert.equal(binding.workspace,realpathSync(f.workspace));assert.equal(binding.coordinationScope,realpathSync(f.workspace));
+  assert.equal(binding.workspace,realpathSync(f.workspace));assert.equal(binding.coordinationScope,runtime.workspace.coordinationScope(f.workspace));
   assert.deepEqual(binding.tools,['agents','messages']);
   assert.equal(binding.instructionsVersion,1);
   assert.equal(binding.instructionsSha256,createHash('sha256').update(workerSkill).digest('hex'));

@@ -1,6 +1,6 @@
 use super::{
     DependencyError, Fragment, FragmentArena, FragmentKind, Planned, RecordSplit, Window,
-    continues_chars, enclosing_element, lean_later_context, mark_continuations, size,
+    continues_chars, enclosing_element, lean_later_context, size,
 };
 use serde_json::{Map, Value};
 
@@ -129,7 +129,7 @@ impl FragmentArena {
             ));
         }
         if let Some((array, index)) = enclosing {
-            mark_continuations(&array, first, index, out);
+            self.mark_continuations(&array, first, index, out);
         }
         Ok(())
     }

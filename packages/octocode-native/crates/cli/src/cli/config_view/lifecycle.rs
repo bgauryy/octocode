@@ -1,4 +1,4 @@
-use super::browser::IsolatedWindow;
+use super::browser::{FallbackLaunchPage, IsolatedWindow};
 use super::{HEADER_TIMEOUT, State, Tokens, backend, handle, token};
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -87,11 +87,16 @@ async fn serve(no_open: bool, idle_timeout: Duration, json_out: bool) -> Result<
     let isolated = window.is_some();
     let opened_at = tokio::time::Instant::now();
     announce(&url, idle_timeout, json_out, isolated, no_open);
-    let opener = async {
-        if no_open || isolated {
-            Ok(())
-        } else {
-            open_browser(&url).await
+    let fallback_page = if no_open || isolated {
+        None
+    } else {
+        Some(FallbackLaunchPage::create(&url).ok_or(())?)
+    };
+    let fallback_target = fallback_page.as_ref().map(|page| page.target().to_owned());
+    let opener = async move {
+        match fallback_target {
+            Some(target) => open_browser(&target).await,
+            None => Ok(()),
         }
     };
     tokio::pin!(opener);
@@ -171,6 +176,7 @@ async fn serve(no_open: bool, idle_timeout: Duration, json_out: bool) -> Result<
     {
         connections.shutdown().await;
     }
+    drop(fallback_page);
     if code == 5 { Err(()) } else { Ok(code) }
 }
 
@@ -203,16 +209,61 @@ async fn window_exit(window: &mut Option<IsolatedWindow>) -> io::Result<std::pro
 }
 
 async fn open_browser(url: &str) -> io::Result<()> {
+    const OPENER_ENV: &[&str] = &[
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XAUTHORITY",
+        "XDG_RUNTIME_DIR",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "SystemRoot",
+        "SystemDrive",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+    ];
     #[cfg(target_os = "macos")]
-    let mut command = Command::new("/usr/bin/open");
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "OS URL opener runs with cleared OPENER_ENV allowlist, kill_on_drop, and 10s bound"
+        )
+    )]
+    let mut command = Command::from(octocode_engine::process::command("/usr/bin/open"));
     #[cfg(target_os = "windows")]
     let mut command = {
-        let mut command = Command::new("rundll32.exe");
+        #[cfg_attr(
+            octocode_clippy_ratchet,
+            expect(
+                clippy::disallowed_methods,
+                reason = "OS URL opener runs with cleared OPENER_ENV allowlist, kill_on_drop, and 10s bound"
+            )
+        )]
+        let mut command = Command::from(octocode_engine::process::command("rundll32.exe"));
         command.arg("url.dll,FileProtocolHandler");
         command
     };
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-    let mut command = Command::new("xdg-open");
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "OS URL opener runs with cleared OPENER_ENV allowlist, kill_on_drop, and 10s bound"
+        )
+    )]
+    let mut command = Command::from(octocode_engine::process::command("xdg-open"));
+    command.env_clear().envs(
+        OPENER_ENV
+            .iter()
+            .filter_map(|name| std::env::var_os(name).map(|val| (name, val))),
+    );
     let mut child = command
         .arg(url)
         .stdin(Stdio::null())

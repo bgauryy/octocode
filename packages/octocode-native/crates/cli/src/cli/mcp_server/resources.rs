@@ -5,10 +5,14 @@
 //! relative link (`octocode://research/<file>`).
 //! The instructions name none of them: a client finds them through
 //! `resources/list`, so a session that never reads these pays nothing for them.
-use rmcp::model::{Resource, ResourceContents, ResourceTemplate};
+use rmcp::model::{Resource, ResourceContents, ResourceTemplate, Tool};
 use std::sync::LazyLock;
 
 const MARKDOWN: &str = "text/markdown";
+const TOOL_INDEX: &str = "octocode://contract/tools";
+const JSON: &str = "application/json";
+/// A contract view: compact signatures and field meanings, as text.
+const TEXT: &str = "text/plain";
 
 struct Reference {
     uri: &'static str,
@@ -19,12 +23,8 @@ struct Reference {
 
 /// A reference's description: core's text, by the reference's name
 /// (`agentText.resources` in the embedded presentation).
-fn description(name: &str) -> String {
-    octocode_runtime_base::contracts::cli_presentation()
-        .ok()
-        .and_then(|presentation| presentation["agentText"]["resources"][name].as_str())
-        .unwrap_or_default()
-        .to_owned()
+fn description(name: &str) -> &'static str {
+    octocode_runtime_base::contracts::resource_description(name).unwrap_or_default()
 }
 
 macro_rules! reference_file {
@@ -66,6 +66,25 @@ pub(in crate::cli) fn tool_flow() -> &'static str {
     &GUIDE
 }
 
+/// MCP's optional scout spans a section and table rows. Both the route
+/// generator and the carry table mark tool names with backticks. Keep the
+/// standalone CLI guide intact and cache the keyless variant independently.
+fn without_scout() -> &'static str {
+    static GUIDE: LazyLock<String> = LazyLock::new(|| {
+        let mut scout = false;
+        tool_flow()
+            .split_inclusive('\n')
+            .filter(|line| {
+                if line.starts_with("## ") {
+                    scout = line.starts_with("## Scout:");
+                }
+                !(scout || line.starts_with('|') && line.contains("`clasify`"))
+            })
+            .collect()
+    });
+    &GUIDE
+}
+
 const REFERENCES: [Reference; 4] = [
     Reference {
         uri: TOOL_FLOW_URI,
@@ -98,14 +117,20 @@ mod tests;
 
 /// One tool's output view (`schema <tool> --view output`) as a resource.
 const OUTPUT_VIEW: &str = "octocode://contract/output/";
+/// One operation's input row (`schema <tool> --select operation=X`): its signature.
 const INPUT_VIEW: &str = "octocode://contract/input/";
 
 /// Tools with shorter discovery notes serve their full operation views on demand.
 fn has_operation_view(tool: &str) -> bool {
-    matches!(tool, "astSearch" | "graphQuery")
+    tool == "structureSearch"
 }
 
 pub(super) fn templates<'a>(tools: impl Iterator<Item = &'a str>) -> Vec<ResourceTemplate> {
+    let schemas = ResourceTemplate::new(
+        format!("{TOOL_INDEX}/{{names}}"),
+        "Enabled tool definitions by comma-separated name",
+    )
+    .with_mime_type(JSON);
     tools
         .filter(|tool| has_operation_view(tool))
         .map(|tool| {
@@ -113,8 +138,9 @@ pub(super) fn templates<'a>(tools: impl Iterator<Item = &'a str>) -> Vec<Resourc
                 format!("{INPUT_VIEW}{tool}/{{operation}}"),
                 format!("{tool} operation schema"),
             )
-            .with_mime_type("application/json")
+            .with_mime_type(TEXT)
         })
+        .chain([schemas])
         .collect()
 }
 
@@ -133,34 +159,72 @@ pub(super) fn list<'a>(tools: impl Iterator<Item = &'a str>) -> Vec<Resource> {
             .with_description(format!(
                 "What {tool}'s output fields and coverage reasons mean."
             ))
-            .with_mime_type("application/json")
+            .with_mime_type(TEXT)
     });
-    references.chain(output_views).collect()
+    let index = Resource::new(TOOL_INDEX, "tools")
+        .with_title("Enabled tools by name")
+        .with_description(
+            "Read octocode://contract/tools/{names} for full schemas. Separate names with commas.",
+        )
+        .with_mime_type(JSON);
+    references.chain([index]).chain(output_views).collect()
+}
+
+/// Borrow the exact gated definitions used by tools/list. Resolve the whole
+/// request before serializing anything. No second catalog or permission model.
+fn discovery(uri: &str, suffix: &str, tools: &[Tool]) -> Option<ResourceContents> {
+    let text = if suffix.is_empty() {
+        let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
+        names.sort_unstable();
+        serde_json::to_string(&names).ok()?
+    } else {
+        // URI template expansion can percent-encode the delimiter. Tool
+        // names are literal and a request can never exceed the catalog.
+        let names = suffix.strip_prefix('/')?;
+        if names.len() > tools.iter().map(|t| t.name.len() + 3).sum::<usize>() {
+            return None;
+        }
+        let decoded = names.replace("%2C", ",").replace("%2c", ",");
+        let mut selected = Vec::new();
+        for name in decoded.split(',') {
+            let tool = tools.iter().find(|t| t.name == name)?;
+            if selected.iter().any(|prior: &&Tool| prior.name == name) {
+                return None;
+            }
+            selected.push(tool);
+        }
+        serde_json::to_string(&selected).ok()?
+    };
+    Some(ResourceContents::text(text, uri).with_mime_type(JSON))
 }
 
 /// The contents of one served reference, or `None` for an unknown URI.
-pub(super) fn read(uri: &str, enabled: impl Fn(&str) -> bool) -> Option<ResourceContents> {
+pub(super) fn read(uri: &str, tools: &[Tool]) -> Option<ResourceContents> {
+    if let Some(suffix) = uri.strip_prefix(TOOL_INDEX) {
+        return discovery(uri, suffix, tools);
+    }
+    let enabled = |name: &str| tools.iter().any(|tool| tool.name == name);
     if let Some(rest) = uri.strip_prefix(INPUT_VIEW) {
         let (tool, operation) = rest.split_once('/')?;
         if !has_operation_view(tool) || !enabled(tool) || operation.contains(',') {
             return None;
         }
-        let catalog = octocode_runtime_base::contracts::cli_presentation().ok()?;
-        let entry = super::super::schema::tool_entry(catalog, tool)?;
-        let selected = entry["selections"].get(format!("operation={operation}"))?;
-        return Some(
-            ResourceContents::text(selected.to_string(), uri).with_mime_type("application/json"),
-        );
+        let text = super::super::schema::text::operation(tool, operation)?;
+        return Some(ResourceContents::text(text, uri).with_mime_type(TEXT));
     }
     if let Some(tool) = uri.strip_prefix(OUTPUT_VIEW) {
         if !enabled(tool) {
             return None;
         }
         let view = super::super::schema::output_of(tool)?;
-        return Some(
-            ResourceContents::text(view.to_string(), uri).with_mime_type("application/json"),
-        );
+        let text = super::super::schema::text::output(&view);
+        return Some(ResourceContents::text(text, uri).with_mime_type(TEXT));
     }
     let reference = REFERENCES.iter().find(|reference| reference.uri == uri)?;
-    Some(ResourceContents::text((reference.text)(), reference.uri).with_mime_type(MARKDOWN))
+    let body = if uri == TOOL_FLOW_URI && !enabled("clasify") {
+        without_scout()
+    } else {
+        (reference.text)()
+    };
+    Some(ResourceContents::text(body, reference.uri).with_mime_type(MARKDOWN))
 }

@@ -1,10 +1,10 @@
 //! Listing pages: pinned commits, deep pages, omitted entries, the fetch cap and shared reads.
 use super::*;
+use crate::gh_shared::test_support::{default_context, one_shot_provider};
 use crate::gh_structure;
 use octocode_contract_types::GhStructureQuery;
 use octocode_test_support::json_fixture;
 use octocode_test_support::mock_http::mount_json;
-use octocode_tools_shared::gh_shared::test_support::{default_context, one_shot_provider};
 use serde_json::json;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -23,7 +23,7 @@ async fn tree_pins_its_pages_to_the_resolved_commit() {
     .await;
     mount_ref(&server, "HEAD").await;
     let entries = json!(
-        (0..=octocode_runtime_base::contracts::query_limits::gh_structure::tree::LIMIT_DEFAULT)
+        (0..=2_000)
             .map(|i| json!({"name":format!("f{i:03}.rs"),"path":format!("f{i:03}.rs"),"type":"file","size":1}))
             .collect::<Vec<_>>()
     );
@@ -267,7 +267,7 @@ async fn tree_fallback_walk_reads_every_directory() {
 /// the shape the published output contract declares.
 #[tokio::test]
 async fn a_directory_at_the_contents_cap_states_the_cap_in_the_published_shape() {
-    use octocode_tools_shared::gh_shared::CONTENTS_LIMIT;
+    use crate::gh_shared::CONTENTS_LIMIT;
     let server = MockServer::builder().start().await;
     mount_json(
         &server,

@@ -199,15 +199,15 @@ struct Read {
     /// The walk is over: a worker takes nothing more.
     closed: bool,
     /// Directories queued, being read or read, and not yet taken or dropped.
-    pending: HashSet<Key>,
+    pending: HashSet<Key, foldhash::fast::FixedState>,
     /// Listings read ahead, by directory.
-    done: HashMap<Key, Listing>,
+    done: HashMap<Key, Listing, foldhash::fast::FixedState>,
     /// Directories a worker is reading now: the walk waits for these, since
     /// the read is under way.
-    started: HashSet<Key>,
+    started: HashSet<Key, foldhash::fast::FixedState>,
     /// Directories the walk gave up on while their read was under way: the
     /// worker drops their listing.
-    abandoned: HashSet<Key>,
+    abandoned: HashSet<Key, foldhash::fast::FixedState>,
 }
 
 struct Shared {
