@@ -37,7 +37,7 @@ pub mod sections;
 pub mod units;
 mod view;
 
-pub use admission::unavailable_source_issues;
+pub use admission::{unavailable_source_issues, widened_source_issues};
 use evaluate::evaluate_row;
 use reply::{answered, error_kind, failed, resources_answered, unread_resources_code};
 use rows::parse_rows;

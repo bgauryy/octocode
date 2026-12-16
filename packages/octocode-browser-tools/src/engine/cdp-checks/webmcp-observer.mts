@@ -406,10 +406,14 @@ export function createWebMcpObserver(
     supported() {
       return active;
     },
-    /** Syncs declarative DOM forms or Origin-Trial `document.modelContext` tools when CDP WebMCP saw none. */
-    async syncFallback(): Promise<void> {
+    /**
+     * Syncs declarative DOM forms or Origin-Trial `document.modelContext` tools when CDP WebMCP saw
+     * none. `via` (a bounded capture's session) carries the in-page evaluation instead of the
+     * attached session: the capture's bound and closure rules then apply to it.
+     */
+    async syncFallback(via?: Session): Promise<void> {
       if (!isPage || !bound || map.size > 0) return;
-      const fallback = await discoverInPageWebMcp(bound, active);
+      const fallback = await discoverInPageWebMcp(via ?? bound, active);
       for (const tool of fallback) {
         map.set(keyOf(tool.frameId, tool.name), tool);
       }
@@ -420,12 +424,16 @@ export function createWebMcpObserver(
     summaries(): WebMcpToolSummary[] {
       return [...map.values()].map(summarizeWebMcpTool);
     },
-    async dispose() {
+    /** Stops observing; `via` (a bounded capture's session) carries WebMCP.disable, as cleanup. */
+    async dispose(via?: Session) {
       if (!bound) return;
       detach(bound);
       if (active && disableOnDispose)
-        await bound
-          .send('WebMCP.disable', undefined, undefined, { timeoutMs: 500 })
+        await (via ?? bound)
+          .send('WebMCP.disable', undefined, undefined, {
+            timeoutMs: 500,
+            cleanup: true,
+          })
           .catch(() => {});
       bound = null;
       active = false;

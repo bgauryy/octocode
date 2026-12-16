@@ -118,42 +118,15 @@ async function annotate(cdp: CheckSession, config: Config) {
 }
 
 /**
- * `cdp` whose calls each wait for Chrome's answer no later than `deadline` (epoch ms); a call once
- * it passed is not sent and fails.
- */
-function boundedSession(cdp: CheckSession, deadline: number): CheckSession {
-  const send = (
-    method: string,
-    params?: object,
-    sessionId?: string,
-    options: { timeoutMs?: number } = {}
-  ) => {
-    const ms = deadline - Date.now();
-    if (ms <= 0)
-      return Promise.reject(
-        new Error(`not sent: the bound was spent before ${method}`)
-      );
-    return cdp.send(method, params, sessionId, {
-      ...options,
-      timeoutMs: Math.min(options.timeoutMs ?? ms, ms),
-    });
-  };
-  return Object.assign(Object.create(cdp) as CheckSession, {
-    send: send as CheckSession['send'],
-  });
-}
-
-/**
- * Takes the screenshot. With `deadline` (epoch ms, a caller's bound) no step waits past it: the
- * wait for document.readyState ends there, and a call is not sent once it passed (the run fails).
+ * Takes the screenshot. With `deadline` (epoch ms, a caller's bound) the wait for
+ * document.readyState ends there; the caller's session (`cdp`, a bounded capture's) keeps each
+ * call within that bound and names a call it ends.
  */
 export async function run(
-  target: CheckSession,
+  cdp: CheckSession,
   env: Env = process.env,
   { deadline }: { deadline?: number } = {}
 ) {
-  const cdp =
-    deadline === undefined ? target : boundedSession(target, deadline);
   const config = readConfig(env);
   const { full, selector, format, quality, scale, annotate: marks } = config;
   await cdp.send('Page.enable');

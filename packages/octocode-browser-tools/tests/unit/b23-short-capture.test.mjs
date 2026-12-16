@@ -29,8 +29,7 @@ const LATENCY_MS = 5;
 const HANG = { timeout: 20000 };
 // Timers may fire a little late: a bound holds when the run ends before 1.5 times it.
 const within = (elapsed, bound) => elapsed < bound * 1.5;
-const json = (dir, name) =>
-  JSON.parse(readFileSync(join(dir, name), 'utf8'));
+const json = (dir, name) => JSON.parse(readFileSync(join(dir, name), 'utf8'));
 /** network-body-har-fetch-check waits at least this long for bodies in live mode. */
 const BODY_WINDOW_MS = 500;
 
@@ -232,5 +231,22 @@ test(
     assert.ok(report.counts.requests > 0);
     assert.match(report.screenshotSkipped, /closed/);
     assert.ok(within(elapsed, BOUND_MS), `${elapsed} ms`);
+  }
+);
+
+test(
+  'L2: dev-check whose connection closes in setup says so, names it once, and reads nothing',
+  HANG,
+  async t => {
+    const { report, lines, cdp } = await devCheck(t, {
+      closeOn: method => method === 'Network.enable',
+    });
+    assertClosedOnce(
+      { ...report, unanswered: report.unanswered ?? [] },
+      lines,
+      'setup'
+    );
+    assert.match(report.setupUnfinished, /connection closed/);
+    assert.ok(!cdp.sent.includes('Runtime.evaluate'), cdp.sent.join(' '));
   }
 );

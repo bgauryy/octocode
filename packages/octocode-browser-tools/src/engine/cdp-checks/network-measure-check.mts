@@ -5,12 +5,12 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Session } from '../cdp-connection.mjs';
-import { closedAt } from '../error-message.mjs';
 import { observeTargetEvents } from '../target-events.mjs';
 import {
   captureBound,
   captureGaps,
   captureSetup,
+  capturedFailure,
   noGaps,
   printCaptureGaps,
   stopCapture,
@@ -70,18 +70,24 @@ function classify(url: string) {
 
 /**
  * The hermetic fixture: a JSON API answer, a 404, and every other request passed through. A reply
- * the closed connection could not carry is not an error of its own: the capture names the closure.
+ * the capture's session ended (its bound, or the closed connection) is not an error of its own:
+ * the capture names it.
  */
 function fulfillFixture(cdp: Session) {
   cdp.on('Fetch.requestPaused', ({ requestId, request }) =>
     answerFixture(cdp, requestId, request.url).catch((error: unknown) => {
-      if (closedAt(error) === undefined) throw error;
+      if (!capturedFailure(error)) throw error;
     })
   );
 }
 
 async function answerFixture(cdp: Session, requestId: string, url: string) {
-  const fulfill = (responseCode: number, phrase: string, type: string, body: string) =>
+  const fulfill = (
+    responseCode: number,
+    phrase: string,
+    type: string,
+    body: string
+  ) =>
     cdp.send('Fetch.fulfillRequest', {
       requestId,
       responseCode,
@@ -123,7 +129,7 @@ export async function run(cdp: Session) {
         { urlPattern: '*example.test/missing*', requestStage: 'Request' },
       ],
     });
-    fulfillFixture(cdp);
+    fulfillFixture(setup.session('fixture'));
   }
 
   const records = new Map<string, RequestRecord>();

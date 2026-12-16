@@ -29,37 +29,70 @@ fn a_larger_take_lifts_a_refusal() {
     assert!(refuses(endpoint, model, false, 801));
 }
 
-/// Unseen, a window holds one byte per stated token; a reported token
-/// count sizes it by the densest text taken, below the smallest refusal
-/// and never under the largest take.
+/// Unseen, a window holds one byte per stated token. A taken request's
+/// tokens past its body's bytes are a floor of the provider's own prompt,
+/// and the tokens a request reported past that floor size the window at the
+/// densest body taken, below the smallest refusal and never under the
+/// largest take. A learning request (its prompt is most of it) teaches no
+/// body cost: counted as body, its 3.5 tokens a byte sized every window
+/// at 9,142 bytes of 32,000 tokens (D3, 2026-12-16).
 #[test]
-fn a_request_size_follows_the_stated_window_at_the_learned_density() {
+fn a_request_size_follows_the_stated_window_at_the_learned_body_density() {
     let (endpoint, model) = ("http://windows.test/d", "m");
-    let fit = |stated| request_bytes(endpoint, model, false, stated);
+    let fit = |stated, questions| request_bytes(endpoint, model, false, stated, questions);
     assert_eq!(
-        fit(1_000),
+        fit(1_000, 1),
         RequestFit {
             bytes: 1_000,
             learned: false
         }
     );
-    took(endpoint, model, false, 400, 1, Some(100));
+    // 200 body bytes reported 700 tokens: the prompt is at least 500.
+    took(endpoint, model, false, 200, 1, Some(700));
     assert_eq!(
-        fit(1_000),
+        fit(32_000, 1),
         RequestFit {
-            bytes: 4_000,
+            bytes: 32_000,
+            learned: false
+        }
+    );
+    // 4,000 bytes reported 1,500: at most 1,000 past the prompt, 0.25 a byte.
+    took(endpoint, model, false, 4_000, 1, Some(1_500));
+    assert_eq!(
+        fit(32_000, 1),
+        RequestFit {
+            bytes: 126_000,
             learned: true
         }
     );
-    // A denser text taken later is what the size answers to.
-    took(endpoint, model, false, 300, 1, Some(150));
-    assert_eq!(fit(1_000).bytes, 2_000);
-    refused(endpoint, model, false, 1_500);
-    assert_eq!(fit(1_000).bytes, 1_499);
-    took(endpoint, model, false, 1_200, 1, None);
-    assert_eq!(fit(10).bytes, 1_200);
+    // A denser body taken later is what the size answers to: 0.5 a byte.
+    took(endpoint, model, false, 2_000, 1, Some(1_500));
+    assert_eq!(fit(32_000, 1).bytes, 63_000);
+    // A floor learned for more questions holds for them, not for fewer.
+    took(endpoint, model, false, 100, 3, Some(1_100));
+    assert_eq!(fit(32_000, 1).bytes, 63_000);
+    assert!(fit(32_000, 3).bytes < 63_000);
+    refused(endpoint, model, false, 50_000);
+    assert_eq!(fit(32_000, 1).bytes, 49_999);
+    took(endpoint, model, false, 40_000, 1, None);
+    assert_eq!(fit(10, 1).bytes, 40_000);
     // The long window is its own.
-    assert!(!request_bytes(endpoint, model, true, 1_000).learned);
+    assert!(!request_bytes(endpoint, model, true, 1_000, 1).learned);
+}
+
+/// The bodies kept are the densest: many sparser requests taken later do
+/// not drop the one that sizes the window.
+#[test]
+fn the_densest_body_outlasts_sparser_ones() {
+    let (endpoint, model) = ("http://windows.test/dense", "m");
+    took(endpoint, model, false, 2_000, 1, Some(1_000));
+    for at in 0..(MAX_BODIES * 2) {
+        took(endpoint, model, false, 10_000 + at, 1, Some(2_500));
+    }
+    assert_eq!(
+        request_bytes(endpoint, model, false, 32_000, 1).bytes,
+        64_000
+    );
 }
 
 /// Nothing bounds the provider's own prompt before a request was taken; a
@@ -128,7 +161,7 @@ fn persisted_store_hashes_endpoints_survives_cold_restart_and_expires_after_ttl(
     assert!(!refuses_at(Some(&store), endpoint, model, false, 1_599));
     assert!(refuses_at(Some(&store), endpoint, model, false, 1_600));
     assert_eq!(
-        request_bytes_at(Some(&store), endpoint, model, false, 1_000),
+        request_bytes_at(Some(&store), endpoint, model, false, 1_000, 2),
         RequestFit {
             bytes: 1_599,
             learned: true
@@ -163,7 +196,7 @@ fn persisted_store_hashes_endpoints_survives_cold_restart_and_expires_after_ttl(
     }
     evict_disk_cache_for_test(&store);
     assert!(!refuses_at(Some(&store), endpoint, model, false, 5_000));
-    assert!(!request_bytes_at(Some(&store), endpoint, model, false, 1_000).learned);
+    assert!(!request_bytes_at(Some(&store), endpoint, model, false, 1_000, 2).learned);
 }
 
 /// `storage.cache = false` (#7 of the bypass audit): a refusal a call learns

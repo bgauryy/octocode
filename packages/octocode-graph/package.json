@@ -1,10 +1,29 @@
 {
   "name": "@octocodeai/octocode-graph",
   "version": "0.1.0",
-  "mcpName": "io.github.bgauryy/octocode-graph",
-  "type": "module",
+  "author": "Guy Bary <bgauryy@octocodeai.com>",
   "license": "MIT",
   "description": "Build, query and serve repository graphs using Octocode.",
+  "homepage": "https://octocode.ai",
+  "bugs": "https://github.com/bgauryy/octocode/issues",
+  "mcpName": "io.github.bgauryy/octocode-graph",
+  "keywords": [
+    "ai-tools",
+    "call-graph",
+    "claude",
+    "claude-code",
+    "cli",
+    "code-graph",
+    "codex",
+    "cursor",
+    "dependency-graph",
+    "impact-analysis",
+    "mcp",
+    "model-context-protocol",
+    "octocode",
+    "static-analysis"
+  ],
+  "type": "module",
   "engines": {
     "node": ">=24.15.0"
   },
@@ -62,7 +81,7 @@
     "docs:check": "node scripts/check-doc-examples.mjs"
   },
   "dependencies": {
-    "@octocodeai/octocode-mcp": "^20.0.0"
+    "@octocodeai/octocode-mcp": "^20.4.0"
   },
   "publishConfig": {
     "access": "public"

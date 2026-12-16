@@ -28,36 +28,106 @@ impl Span {
     }
 }
 
+/// What a read of one diff hunk opens: its file's lines the hunk spans,
+/// as its header states them (`@@ -a,b +c,d @@`): the new side's `c..c+d-1`
+/// at the item's head commit, or, for a hunk that only removes lines, the
+/// old side's `a..a+b-1` at its base.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Hunk {
+    path: String,
+    old: (u64, u64),
+    new: (u64, u64),
+}
+
+/// The side a hunk's lines are read on (`true`: the new side, at the head
+/// commit) and its first and last line.
+type HunkLines = (bool, (u64, u64));
+
+impl Hunk {
+    /// The side the hunk's lines are read on and its first and last line
+    /// ([`HunkLines`]).
+    fn lines(&self) -> HunkLines {
+        let span = |(start, count): (u64, u64)| (start, start + count.saturating_sub(1));
+        if self.new.1 > 0 || self.old.1 == 0 {
+            (true, span(self.new))
+        } else {
+            (false, span(self.old))
+        }
+    }
+}
+
+/// The hunk a history item's unit is ([`crate::row_units::hunk_rows`]): a
+/// changed file's row whose `patch` is one hunk, its header first. `None`
+/// for any other unit.
+pub(super) fn hunk_of(state: &Value) -> Option<Hunk> {
+    let file = state.get("files").unwrap_or(state);
+    let path = file["path"].as_str()?;
+    let header = file["patch"].as_str()?.lines().next()?;
+    let ranges = header.strip_prefix("@@ -")?;
+    let (ranges, _) = ranges.split_once(" @@")?;
+    let (old, new) = ranges.split_once(" +")?;
+    // `start,count`; a count left out is 1.
+    let side = |range: &str| -> Option<(u64, u64)> {
+        match range.split_once(',') {
+            Some((start, count)) => Some((start.parse().ok()?, count.parse().ok()?)),
+            None => Some((range.parse().ok()?, 1)),
+        }
+    };
+    Some(Hunk {
+        path: path.to_owned(),
+        old: side(old)?,
+        new: side(new)?,
+    })
+}
+
+/// Whether a unit's cells read as yes (`Some(true)`), unsettled
+/// (`Some(false)`) or no (`None`): its highest `noul` against
+/// [`combined::YES`] and [`combined::NO`], or, with no `noul` question, any
+/// choice that does not abstain or any positive score.
+fn verdict(cells: &Value, any_noul: bool) -> Option<bool> {
+    if any_noul {
+        let score = top_noul(cells);
+        return (score >= combined::NO).then_some(score >= combined::YES);
+    }
+    cells
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, cell)| answer_of(cell))
+        .any(|answer| {
+            answer["choice"]
+                .as_str()
+                .is_some_and(|label| !combined::abstains(label))
+                || answer["score"].as_f64().is_some_and(|score| score > 0.0)
+        })
+        .then_some(true)
+}
+
 #[derive(Default)]
 pub(super) struct HitReads {
     yes: Vec<Span>,
     unsettled: Vec<Span>,
+    yes_hunks: Vec<Hunk>,
+    unsettled_hunks: Vec<Hunk>,
 }
 
 impl HitReads {
     /// Called in the same stable score order as the output. No second
     /// sort or reverse lookup by a possibly duplicated path:line is needed.
     pub(super) fn record(&mut self, span: Span, cells: &Value, any_noul: bool) {
-        if any_noul {
-            let score = top_noul(cells);
-            if score >= combined::YES {
-                self.yes.push(span);
-            } else if score >= combined::NO {
-                self.unsettled.push(span);
-            }
-        } else if cells
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(_, cell)| answer_of(cell))
-            .any(|answer| {
-                answer["choice"]
-                    .as_str()
-                    .is_some_and(|label| !combined::abstains(label))
-                    || answer["score"].as_f64().is_some_and(|score| score > 0.0)
-            })
-        {
-            self.yes.push(span);
+        match verdict(cells, any_noul) {
+            Some(true) => self.yes.push(span),
+            Some(false) => self.unsettled.push(span),
+            None => {}
+        }
+    }
+
+    /// [`Self::record`] of a history item's hunk ([`hunk_of`]).
+    pub(super) fn record_hunk(&mut self, hunk: Hunk, cells: &Value, any_noul: bool) {
+        match verdict(cells, any_noul) {
+            Some(true) => self.yes_hunks.push(hunk),
+            Some(false) => self.unsettled_hunks.push(hunk),
+            None => {}
         }
     }
 
@@ -69,12 +139,27 @@ impl HitReads {
         data: &Value,
         can_resume: bool,
     ) {
-        let mut offer =
-            |spans: &[Span], channel| reads(output, tool, query, data, spans, can_resume, channel);
-        let yes = !self.yes.is_empty() && offer(&self.yes, "read");
-        if self.unsettled.is_empty()
-            || !offer(&self.unsettled, if yes { "readUnsettled" } else { "read" })
-        {
+        let (yes, unsettled) = if tool == ToolId::GhGetHistoryItem {
+            let mut offer = |hunks: &[Hunk], channel| {
+                hunk_reads(output, query, data, hunks, can_resume, channel)
+            };
+            let yes = !self.yes_hunks.is_empty() && offer(&self.yes_hunks, "read");
+            let unsettled = !self.unsettled_hunks.is_empty()
+                && offer(
+                    &self.unsettled_hunks,
+                    if yes { "readUnsettled" } else { "read" },
+                );
+            (yes, unsettled)
+        } else {
+            let mut offer = |spans: &[Span], channel| {
+                reads(output, tool, query, data, spans, can_resume, channel)
+            };
+            let yes = !self.yes.is_empty() && offer(&self.yes, "read");
+            let unsettled = !self.unsettled.is_empty()
+                && offer(&self.unsettled, if yes { "readUnsettled" } else { "read" });
+            (yes, unsettled)
+        };
+        if !unsettled {
             return;
         }
         let note = match (can_resume, yes) {
@@ -201,6 +286,94 @@ pub(super) fn reads(
                 at => format!("{channel}{}", at + 1),
             };
             calls.insert(name, call.build());
+        }
+    }
+    if calls.is_empty() {
+        return false;
+    }
+    octocode_runtime_base::response::result::attach_calls(output, Value::Object(calls));
+    true
+}
+
+/// The commits a history item's hunks are numbered at, as its page states
+/// them: the head its new lines are at, and the base its removed lines are
+/// at (a pull request's or comparison's base, a commit's parent).
+fn item_commits(data: &Value) -> (Option<&str>, Option<&str>) {
+    let item = &data["pullRequests"][0];
+    let sha = |field: &str| data[field].as_str().or_else(|| item[field].as_str());
+    (
+        sha("headCommitSha").or_else(|| data["commitSha"].as_str()),
+        sha("baseCommitSha").or_else(|| data["parentCommitShas"][0].as_str()),
+    )
+}
+
+/// Read each file's `hunks` of the history item `query` names: the lines
+/// each hunk spans ([`Hunk::lines`]), each file one ghGetFileContent read at
+/// the item's head commit, and one at its base for hunks that only remove
+/// lines, in the order the files' first hunks rank: `next.read`,
+/// `next.read2`, …; without saved work, required related reads. `false`
+/// when the page names no commit to read them at.
+fn hunk_reads(
+    output: &mut Value,
+    query: &Value,
+    data: &Value,
+    hunks: &[Hunk],
+    can_resume: bool,
+    channel: &str,
+) -> bool {
+    let (Some(owner), Some(repo)) = (query["owner"].as_str(), query["repo"].as_str()) else {
+        return false;
+    };
+    let (head, base) = item_commits(data);
+    let mut files: Vec<(&str, Vec<HunkLines>)> = Vec::new();
+    for hunk in hunks {
+        let lines = hunk.lines();
+        match files.iter_mut().find(|(path, _)| *path == hunk.path) {
+            Some((_, held)) => held.push(lines),
+            None => files.push((&hunk.path, vec![lines])),
+        }
+    }
+    let mut calls = Map::new();
+    for (path, held) in files {
+        for (new_side, at) in [(true, head), (false, base)] {
+            let Some(sha) = at else { continue };
+            let mut spans = held
+                .iter()
+                .filter(|(side, _)| *side == new_side)
+                .map(|(_, span)| *span)
+                .collect::<Vec<_>>();
+            spans.sort_unstable();
+            let mut ranges: Vec<(u64, u64)> = Vec::new();
+            for (start, end) in spans {
+                match ranges.last_mut() {
+                    Some(last) if start <= last.1.saturating_add(1) => last.1 = last.1.max(end),
+                    _ => ranges.push((start, end)),
+                }
+            }
+            for batch in ranges.chunks(octocode_runtime_base::id::MAX_INPUT_ARRAY_ITEMS) {
+                let request = json!({"owner": owner, "repo": repo, "path": path, "ref": sha,
+                    "ranges": batch
+                        .iter()
+                        .map(|(start, end)| json!({"startLine": start, "endLine": end}))
+                        .collect::<Vec<_>>()});
+                let call = if can_resume {
+                    octocode_runtime_base::response::result::Continuation::continued(
+                        ToolId::GhGetFileContent,
+                        request,
+                    )
+                } else {
+                    octocode_runtime_base::response::result::Continuation::related(
+                        ToolId::GhGetFileContent,
+                        request,
+                    )
+                    .required()
+                };
+                let name = match calls.len() {
+                    0 => channel.to_owned(),
+                    at => format!("{channel}{}", at + 1),
+                };
+                calls.insert(name, call.build());
+            }
         }
     }
     if calls.is_empty() {

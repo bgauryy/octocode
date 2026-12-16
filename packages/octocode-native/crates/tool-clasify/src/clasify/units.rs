@@ -1742,7 +1742,7 @@ fn cell(answer: Result<Value, ClassificationError>) -> Value {
 fn shape(row: &Row, units: Vec<Unit>, judged: UnitAnswers) -> UnitsOutcome {
     let total = units.len();
     let (mut answered, mut quiet, mut failed, mut unassessed, mut withheld) = (0, 0, 0, 0, 0);
-    // Each shown unit's key, cells and, for a search hit, its path.
+    // Each shown unit's key, cells and, for a search hit or a hunk, its read.
     let mut shown = Vec::new();
     let mut reads = reads::HitReads::default();
     let any_noul = row
@@ -1774,7 +1774,10 @@ fn shape(row: &Row, units: Vec<Unit>, judged: UnitAnswers) -> UnitsOutcome {
             .scoped
             .then(|| unit.state.as_ref().and_then(reads::hit_span))
             .flatten();
-        shown.push((unit.key, cells, hit));
+        let hunk = (!unit.scoped)
+            .then(|| unit.state.as_ref().and_then(reads::hunk_of))
+            .flatten();
+        shown.push((unit.key, cells, hit, hunk));
     }
     // Highest yes first; units with no noul answer keep page order.
     shown.sort_by(|a, b| top_noul(&b.1).total_cmp(&top_noul(&a.1)));
@@ -1782,7 +1785,10 @@ fn shape(row: &Row, units: Vec<Unit>, judged: UnitAnswers) -> UnitsOutcome {
     // their best hit.
     let mut files = Map::new();
     let mut others = Map::new();
-    for (key, cells, hit) in shown {
+    for (key, cells, hit, hunk) in shown {
+        if let Some(hunk) = hunk {
+            reads.record_hunk(hunk, &cells, any_noul);
+        }
         let path = hit.as_ref().map(|span| span.path.as_str());
         let line = path.and_then(|path| {
             key.strip_prefix(path)?

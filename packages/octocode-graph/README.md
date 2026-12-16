@@ -40,17 +40,17 @@ Measured 13 December 2026 on a busy macOS arm64 host with LSP off and no model c
 
 Use **Node.js 24.15 or later**. The package depends on `@octocodeai/octocode-mcp` for its native engine. The syntax-only workflow below works without a language server or model API key.
 
-### From a package archive
+### From npm
 
-Run these commands in the project you want to inspect. Replace the path with the actual `.tgz` file. If you have the source checkout, [create the archive first](#from-the-octocode-checkout).
+Run these commands in the project you want to inspect. Without installing, replace `npx octocode-graph` with `npx -y @octocodeai/octocode-graph`.
 
 ```sh
 node --version
-npm install --save-dev /path/to/octocodeai-octocode-graph-0.1.0.tgz
+npm install --save-dev @octocodeai/octocode-graph
 npx octocode-graph preflight --json
 ```
 
-Check `layers.graph` and any actions in `todo`. If you commit a local archive dependency, make the archive available at the same relative path to teammates and CI.
+Check `layers.graph` and any actions in `todo`.
 
 ### From the Octocode checkout
 
@@ -64,7 +64,7 @@ cd packages/octocode-graph
 npm pack
 ```
 
-Use the filename printed by `npm pack` in the [install command](#from-a-package-archive). If you already have a built Octocode checkout, run `node /absolute/path/to/octocode/packages/octocode-graph/bin/octocode-graph.mjs` in place of `npx octocode-graph` from the project you want to analyze.
+Install the resulting `.tgz` archive with `npm install --save-dev /path/to/octocodeai-octocode-graph-0.1.0.tgz`. If you already have a built Octocode checkout, run `node /absolute/path/to/octocode/packages/octocode-graph/bin/octocode-graph.mjs` in place of `npx octocode-graph` from the project you want to analyze.
 
 ## Start with a repository
 
@@ -240,21 +240,20 @@ The comparison includes recorded signatures, call witnesses, dependency changes,
 
 ## Connect an MCP client
 
-After installation, add a stdio server to your MCP client. Replace `/absolute/path/to/project` with the project where you installed Graph. The client must be able to run Node.js 24.15 or later.
+Add this stdio server entry to your MCP client configuration. The client must be able to run Node.js 24.15 or later.
 
 ```json
 {
   "mcpServers": {
     "octocode-graph": {
-      "command": "node",
-      "args": [
-        "/absolute/path/to/project/node_modules/@octocodeai/octocode-graph/bin/octocode-graph.mjs",
-        "mcp"
-      ]
+      "command": "npx",
+      "args": ["-y", "@octocodeai/octocode-graph", "mcp"]
     }
   }
 }
 ```
+
+If you installed the package locally in a project, you can point `"command"` at `"node"` with `["/absolute/path/to/project/node_modules/@octocodeai/octocode-graph/bin/octocode-graph.mjs", "mcp"]` to avoid `npx` lookup overhead.
 
 Try this prompt with your agent.
 

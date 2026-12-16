@@ -335,3 +335,46 @@ fn a_misplaced_member_is_hinted_with_its_form() {
         "'order' is a field of sort, not of queries[0]: send sort:{\"order\":…}."
     );
 }
+
+/// One field, one validation (D1, 2026-12-16): a clasify source's query is
+/// read as its own tool reads the same row, so `ranges` sent as a text
+/// holding its array is that array both in a direct ghGetFileContent call
+/// and as a source, a `resources` entry or an asset's source; the reading is
+/// silent in both. A query the tool would read with a stated reading, or by
+/// adding or dropping a field, stays as sent, and the billed row is refused
+/// for it as before.
+#[test]
+fn a_source_query_reads_as_its_own_tool_reads_it() {
+    let ranges = json!([{"startLine": 516, "endLine": 722}, {"startLine": 786, "endLine": 900}]);
+    let query = json!({"owner": "langchain-ai", "repo": "langchainjs",
+        "path": "libs/langchain/src/agents/ReactAgent.ts", "ranges": ranges.to_string()});
+    let (direct, said) = normalized_input("ghGetFileContent", json!({"queries": [query.clone()]}));
+    assert_eq!(direct["queries"][0]["ranges"], ranges, "{direct}");
+    assert!(said.is_empty(), "{said:?}");
+    let source = json!({"tool": "ghGetFileContent", "query": query});
+    let question = json!({"q": {"type": "noul", "instructions": "The part adds a node."}});
+    let rows = [
+        json!({"operation": "evaluate", "source": source, "questions": question}),
+        json!({"operation": "evaluate", "resources": {"a": source}, "questions": question}),
+    ];
+    for row in rows {
+        let (billed, notes) = normalized_readings("clasify", json!({"queries": [row.clone()]}));
+        let read = billed["queries"][0]
+            .get("source")
+            .unwrap_or(&billed["queries"][0]["resources"]["a"]);
+        assert_eq!(read["query"], direct["queries"][0], "{billed}");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(refusal(ToolId::Clasify, &billed).is_none(), "{billed}");
+    }
+    // A field the source does not take is neither read nor dropped.
+    let mut wider = source.clone();
+    wider["query"]["matchString"] = json!(["StateGraph"]);
+    let row =
+        json!({"queries": [{"operation": "evaluate", "source": wider, "questions": question}]});
+    let (billed, _) = normalized_readings("clasify", row.clone());
+    assert_eq!(
+        billed["queries"][0]["source"]["query"]["matchString"],
+        json!(["StateGraph"])
+    );
+    assert!(refusal(ToolId::Clasify, &billed).is_some());
+}

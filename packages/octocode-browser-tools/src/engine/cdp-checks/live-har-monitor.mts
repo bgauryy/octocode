@@ -22,7 +22,7 @@ import {
   captureBound,
   captureGaps,
   captureSetup,
-  left,
+  capturedFailure,
   printCaptureGaps,
   printFindings,
   waitWindow,
@@ -438,6 +438,9 @@ const TARGET_NOT_READ =
   'not read: setup stopped short (see unanswered), so the page was neither loaded by this capture nor read for its URL, title or timing';
 const TARGET_CLOSED =
   'not read: the connection closed (see connectionClosed), so the page was not read for its URL, title or timing';
+/** Why the summary has no `target`: the bound ended its read (see unanswered). */
+const targetUnread = (error: unknown) =>
+  `not read: ${errorMessage(error)}, so the page was not read for its URL, title or timing`;
 
 export async function run(
   cdp: MonitorSession,
@@ -499,10 +502,8 @@ export async function run(
     deadline === undefined
       ? monitorMs
       : Math.max(0, Math.min(monitorMs, deadline - captureStartedAt));
-  /** Each call after the window waits for its answer no later than the bound. */
-  const bound =
-    deadline === undefined ? undefined : () => ({ timeoutMs: left(deadline) });
   // Each setup call waits for its answer no later than the bound; one unanswered there spends it.
+  // Every other call (bodies, source maps, the page read, cleanup) goes through its session.
   const setup = options.setup ?? captureSetup(cdp, deadline);
   let actionError: string | null = null;
 
@@ -539,7 +540,14 @@ export async function run(
   let sourceMapError: string | null = null;
   let progress: ReturnType<typeof setInterval> | undefined;
   try {
-    watchNetwork(cdp, subscriptions.on, records, pushEvent, bodyReads, cfg);
+    watchNetwork(
+      setup.session('bodies'),
+      subscriptions.on,
+      records,
+      pushEvent,
+      bodyReads,
+      cfg
+    );
     watchPageErrors(subscriptions.on, pushEvent, captureStartedAt);
     subscriptions.on('Page.loadEventFired', onLoad);
     await setup.send('Runtime.enable');
@@ -640,9 +648,6 @@ export async function run(
   }
   // The window ends when the listeners go: what the monitor watched, not the ceiling it was given.
   const monitoredMs = Date.now() - captureStartedAt;
-  // The connection closed: what was captured is kept, and nothing more is sent.
-  const connectionClosed = setup.closed();
-  if (connectionClosed) settled = false;
   // Exception frames are mapped after cleanup, so a map that never loads cannot spend the bound
   // cleanup needs. Source maps load until the bound; without one, until each map answered.
   const hasMappedCandidates = events.some(e => {
@@ -656,14 +661,17 @@ export async function run(
   if (hasMappedCandidates) {
     const own = !options.maps;
     try {
-      if (own && connectionClosed)
+      if (own && setup.closed())
         throw new Error('not run: the connection closed');
       if (own && passed(setup.bound))
         throw new Error(
           `not run: the bound was spent before Debugger.enable by ${setup.bound.spentBy ?? 'the steps before it'}`
         );
       const maps =
-        options.maps ?? (await createSourceMapResolver(cdp, { deadline }));
+        options.maps ??
+        (await createSourceMapResolver(setup.session('sourceMaps'), {
+          deadline,
+        }));
       await setup.wait('source maps still loading', maps.loads());
       unresolvedSourceMaps = maps.loading().map(safeUrl);
       if (mapExceptions(events, maps))
@@ -672,9 +680,11 @@ export async function run(
           `${events.map(ev => JSON.stringify(ev)).join('\n')}\n`,
           { mode: 0o600 }
         );
+      // Its failure is the session's to name (a row or the closure).
       if (own)
-        await cdp
-          .send('Debugger.disable', {}, undefined, bound?.())
+        await setup
+          .session('sourceMaps')
+          .send('Debugger.disable', {}, undefined, { cleanup: true })
           .catch(() => {});
     } catch (error) {
       // Exception events stay unmapped; the reply says why.
@@ -684,10 +694,28 @@ export async function run(
   const unanswered = pending();
   const answeredElsewhere = count(isAnsweredElsewhere);
   // Setup stopped short: the page was not loaded by this capture, so it is not read either.
-  const pageRead = !setup.stopped() && !connectionClosed;
-  const performanceSnapshot = pageRead
-    ? await collectPerformanceSnapshot(cdp)
-    : { resources: [], longTasks: [] };
+  let targetNotRead = setup.closed()
+    ? TARGET_CLOSED
+    : setup.stopped()
+      ? TARGET_NOT_READ
+      : undefined;
+  let performanceSnapshot: Awaited<
+    ReturnType<typeof collectPerformanceSnapshot>
+  > = { resources: [], longTasks: [] };
+  if (!targetNotRead)
+    try {
+      performanceSnapshot = await collectPerformanceSnapshot(setup.session());
+    } catch (error) {
+      // The bound ended the read, or the connection closed: the session named it; else an error.
+      if (!capturedFailure(error)) throw error;
+      targetNotRead = setup.closed() ? TARGET_CLOSED : targetUnread(error);
+    }
+  const pageRead = !targetNotRead;
+  // The connection closed (seen by any call up to here): what was captured is kept, and nothing
+  // more is sent. Calls named after cleanup (source maps, the page read) join the rows.
+  const connectionClosed = setup.closed();
+  if (connectionClosed) settled = false;
+  unansweredCalls = setup.merge(targetEvents?.unanswered() ?? []);
   const resourceEntries = performanceSnapshot.resources ?? [];
   const summary: ReturnType<typeof summarize> & {
     actualMonitorMs?: number;
@@ -707,8 +735,7 @@ export async function run(
     slowMs: cfg.slowMs,
     monitorMs,
   });
-  if (!pageRead)
-    summary.targetNotRead = connectionClosed ? TARGET_CLOSED : TARGET_NOT_READ;
+  if (targetNotRead) summary.targetNotRead = targetNotRead;
   summary.actualMonitorMs = monitoredMs;
   if (boundMs !== undefined) summary.boundMs = boundMs;
   summary.actionError = actionError;

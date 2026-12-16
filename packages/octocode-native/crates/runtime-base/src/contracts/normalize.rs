@@ -114,6 +114,7 @@ fn normalize(tool_name: &str, input: Value) -> (Value, Vec<Note>, Vec<Note>) {
     if bills(id) {
         let mut dropped = Vec::new();
         drop_row_brief(id, &mut input, &mut dropped);
+        read_source_queries(&mut input);
         return (input, dropped, Vec::new());
     }
     let mut request = shaped(id, input, &mut quiet);
@@ -347,6 +348,77 @@ fn read_integral_floats(id: ToolId, request: &mut Value, notes: &mut Vec<Note>) 
     };
     for (index, row) in rows.iter_mut().enumerate() {
         integers::read_integral_floats(&tool["querySchema"], index, row, notes);
+    }
+}
+
+/// Each source query of a billed request's rows (`source`, each
+/// `resources` entry, each asset's `source`) read as its own tool reads the
+/// same row ([`normalize`] of `{tool, queries:[query]}`), so one field is
+/// one validation wherever its row is sent: a `ranges` a direct
+/// ghGetFileContent call takes as a text holding its array is taken so as a
+/// source too (D1, 2026-12-16). Only the readings a direct call makes
+/// silently, each of a value the field already holds, are made: a reading
+/// the tool would say (it may change what the value means) or one that adds
+/// or drops a field leaves the query as sent, for validation to judge.
+fn read_source_queries(request: &mut Value) {
+    let Some(rows) = request.get_mut("queries").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+        let mut sources: Vec<&mut Value> = Vec::new();
+        for (field, value) in row.iter_mut() {
+            match field.as_str() {
+                "source" => sources.push(value),
+                "resources" => sources.extend(
+                    value
+                        .as_object_mut()
+                        .into_iter()
+                        .flat_map(|entries| entries.values_mut()),
+                ),
+                "assets" => sources.extend(
+                    value
+                        .as_object_mut()
+                        .into_iter()
+                        .flat_map(|assets| assets.values_mut())
+                        .filter_map(|asset| asset.get_mut("source")),
+                ),
+                _ => {}
+            }
+        }
+        for source in sources {
+            let Some(tool) = source
+                .get("tool")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            let Some(query) = source.get_mut("query").filter(|query| query.is_object()) else {
+                continue;
+            };
+            let Some(id) = ToolId::from_name(&tool).filter(|id| !bills(*id)) else {
+                continue;
+            };
+            let sent = serde_json::json!({ "queries": [query.clone()] });
+            let (read, said, _quiet) = normalize(id.as_str(), sent);
+            let Some(read) = read["queries"].get(0).filter(|_| said.is_empty()) else {
+                continue;
+            };
+            let same_fields = |a: &Value, b: &Value| {
+                let fields = |value: &Value| {
+                    value.as_object().map(|fields| {
+                        fields
+                            .keys()
+                            .cloned()
+                            .collect::<std::collections::BTreeSet<_>>()
+                    })
+                };
+                fields(a) == fields(b)
+            };
+            if same_fields(read, query) {
+                *query = read.clone();
+            }
+        }
     }
 }
 

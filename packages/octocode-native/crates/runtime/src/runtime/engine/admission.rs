@@ -149,6 +149,7 @@ impl ToolRuntime {
             valid: prepared,
             mut invalid,
         } = prepare_queries(tool, input, saved)?;
+
         let mcp_availability = (mcp
             && (id.is_clasify() || id == ToolId::GhStructure || id == ToolId::GhSearchHistory))
             .then(|| {
@@ -279,8 +280,10 @@ struct PreparedRows {
 /// isolation: when only some rows of a batch are invalid, the valid rows
 /// still run and the rest become indexed error rows.
 fn prepare_queries(tool: &str, input: &Value, saved: bool) -> Result<PreparedRows, RuntimeError> {
-    let rows = checked::prepared_rows(tool, input, saved)
-        .map_err(|error| invalid_input_error(tool, error, input))?;
+    let rows = checked::prepared_rows(tool, input, saved).map_err(|mut error| {
+        widen_sources(tool, input, &mut error.issues);
+        invalid_input_error(tool, error, input)
+    })?;
     let mut prepared = PreparedRows {
         valid: Vec::with_capacity(rows.len()),
         invalid: Vec::new(),
@@ -288,10 +291,39 @@ fn prepare_queries(tool: &str, input: &Value, saved: bool) -> Result<PreparedRow
     for (index, row) in rows.into_iter().enumerate() {
         match row {
             Ok(query) => prepared.valid.push((index, query)),
-            Err(error) => prepared.invalid.push((index, error)),
+            Err(mut error) => {
+                widen_sources(tool, input, &mut error.issues);
+                prepared.invalid.push((index, error));
+            }
         }
     }
     Ok(prepared)
+}
+
+/// A clasify source field its reader would narrow the read with says, beside
+/// its refusal, what dropping it costs
+/// ([`octocode_tool_clasify::clasify::widened_source_issues`]), for each row
+/// `issues` name.
+fn widen_sources(tool: &str, input: &Value, issues: &mut Vec<contracts::ValidationIssue>) {
+    if tool != ToolId::Clasify.as_str() {
+        return;
+    }
+    let rows = issues
+        .iter()
+        .filter_map(|issue| match issue.path.as_slice() {
+            [queries, index, ..] if queries == "queries" => index.parse::<usize>().ok(),
+            _ => None,
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    for index in rows {
+        let prefix = vec!["queries".to_owned(), index.to_string()];
+        let widened = octocode_tool_clasify::clasify::widened_source_issues(
+            &input["queries"][index],
+            &prefix,
+            issues,
+        );
+        issues.extend(widened);
+    }
 }
 
 #[cfg(test)]

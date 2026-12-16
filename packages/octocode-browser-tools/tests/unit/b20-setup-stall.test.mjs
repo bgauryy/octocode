@@ -122,7 +122,10 @@ for (const recipe of recipes)
         assert.equal(coverage.settled, false);
         assertUnanswered(coverage.unanswered, lines, method);
         assert.ok(
-          within(Date.now() - started, (recipe.windowMs ?? WINDOW_MS) + BOUND_MS),
+          within(
+            Date.now() - started,
+            (recipe.windowMs ?? WINDOW_MS) + BOUND_MS
+          ),
           `${Date.now() - started} ms`
         );
       }

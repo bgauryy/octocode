@@ -697,6 +697,68 @@ fn a_planned_token_price_bounds_what_the_run_reports() {
     }
 }
 
+/// What the provider counts sizes the requests a plan packs (D3): once it
+/// answered here, a provider that reports its own prompt and a third of a
+/// token per body byte takes a text of twice its question window's bytes in
+/// the one request its tokens need, so the plan packs it in one. A learning
+/// request, whose prompt is most of it, no longer sizes every later window
+/// (on 2026-12-16 a 5,098-line file was planned as 21 requests billed 4.0k
+/// tokens each against a 32k-token window). The requests sent are the
+/// planned ones, none reports past the request window, and what they report
+/// stays within the price.
+#[test]
+fn a_plan_packs_a_text_into_the_requests_its_reported_tokens_need() {
+    let mut judge = Judge::new();
+    judge.prompt = Some((600, 120));
+    let provider = Provider::start(judge);
+    let questions = question();
+    let window = provider.evaluator.request_fit(None, false).bytes;
+    let part = |at: usize, bytes: usize| {
+        json!({"lines": format!("{}-{}", at * 40 + 1, at * 40 + 40),
+            "text": format!("part {at} ").repeat(bytes / 8)})
+    };
+    let small = (0..5).map(|at| part(at, 4_000)).collect::<Vec<_>>();
+    // Twice the question window's bytes, in 40 parts.
+    let large = (0..40)
+        .map(|at| part(at, window * 2 / 40))
+        .collect::<Vec<_>>();
+    provider.learn();
+    let small_units = units(&small);
+    provider.judge(
+        &call(&small_units, &questions),
+        super::requests::GROUP_UNITS,
+    );
+    let sent = provider.bodies().len();
+    let large_units = units(&large);
+    let plan = provider.evaluator.plan_units_at(
+        &call(&large_units, &questions),
+        super::requests::GROUP_UNITS,
+    );
+    assert!(plan.body_bytes > window, "{} bytes", plan.body_bytes);
+    assert_eq!(plan.requests, 1, "{plan:?}");
+    let judged = provider.judge(
+        &call(&large_units, &questions),
+        super::requests::GROUP_UNITS,
+    );
+    assert_eq!(provider.bodies().len() - sent, plan.requests);
+    let reported = judged
+        .spends
+        .iter()
+        .map(|spend| spend.input_tokens)
+        .collect::<Vec<_>>();
+    let request_window = provider.evaluator.request_window(false);
+    assert!(
+        reported.iter().all(|&tokens| tokens <= request_window),
+        "{reported:?}"
+    );
+    assert!(
+        reported.iter().sum::<u64>() <= plan.input_tokens_at_most,
+        "{reported:?} over {}",
+        plan.input_tokens_at_most
+    );
+    assert!(values(&judged).iter().all(Option::is_some));
+}
+
 /// Many questions close a file's group at the provider's request window:
 /// no request is over it, and every hit is still answered. Each question's
 /// words are too short to be stated once, so every hit's questions carry

@@ -1,5 +1,11 @@
-import type { Payload, Session } from '../cdp-connection.mjs';
-import { errorMessage } from '../error-message.mjs';
+import type { Payload, SendOptions, Session } from '../cdp-connection.mjs';
+import {
+  closedAt,
+  closedError,
+  errorMessage,
+  notSent,
+  unsentError,
+} from '../error-message.mjs';
 import type {
   Bound,
   ConnectionClosed,
@@ -99,6 +105,32 @@ export async function answerBy(
   }
 }
 
+/**
+ * The failure of a call a capture's session ended at its bound: not sent (the bound was spent
+ * before it, named among the capture's unanswered calls), or not answered by then. A caller treats
+ * it like a closure: the capture already accounts for it, so it is no error of the run's own.
+ */
+export const boundError = (message: string, cause?: unknown) =>
+  Object.assign(
+    cause === undefined
+      ? unsentError(message)
+      : new Error(message, { cause }),
+    { captureBound: true as const }
+  );
+
+/** True when a capture already accounts for `error`: its bound ended the call, or the connection closed. */
+export const capturedFailure = (error: unknown) =>
+  closedAt(error) !== undefined ||
+  (typeof error === 'object' &&
+    error !== null &&
+    (error as { captureBound?: unknown }).captureBound === true);
+
+/** What is lost when a capture's session does not send a call once its bound is spent. */
+const NOT_SENT_CONSEQUENCE =
+  'what it would have read or set is missing from this capture';
+/** What is lost when a cleanup call is not confirmed, or was not written. */
+const CLEANUP_CONSEQUENCE = 'what it turns off may stay on for this connection';
+
 const SETUP_STOPPED =
   'setup stopped here, and what it and the setup calls after it (domain events, navigation, related targets) would have set up is missing from this capture';
 
@@ -111,8 +143,8 @@ const SETUP_STOPPED =
  * with every other wait of the capture (source maps, WebMCP, related targets, the window, cleanup):
  * a wait that reaches the deadline names itself there through `wait`.
  */
-export function captureSetup(
-  cdp: Pick<Session, 'send'>,
+export function captureSetup<S extends Pick<Session, 'send'>>(
+  cdp: S,
   deadline: number | undefined
 ) {
   const bound: Bound = { deadline };
@@ -147,7 +179,7 @@ export function captureSetup(
     return {
       phase,
       afterMs: Math.max(0, closed.at - began.setup),
-      reason: `${closed.reason}: nothing more was sent and what the capture held then is kept; Chrome drops what this connection set up when it closes, so no cleanup was needed`,
+      reason: `the CDP connection closed (${closed.reason}): nothing more was sent, what the capture held then is kept, and no cleanup was needed (Chrome drops what a connection set up when it closes)`,
     };
   };
   /** One setup call `by` a consumer of this capture. */
@@ -188,11 +220,127 @@ export function captureSetup(
         : boundSpentCall(bound, call, by, SETUP_STOPPED)
     );
   }
+  /**
+   * The capture's session for every call that is not one of its own setup calls (`send`): reads
+   * after the window, bodies, source maps, page reads, cleanup. One owner keeps the rules: no call
+   * waits past the bound (its timeout ends there); once the bound is spent a call is not sent, or,
+   * marked `cleanup`, is written without waiting for its answer; either is named among
+   * `unanswered()` (by `by`); a closed connection is recorded once on the bound, whichever call
+   * saw it (an unawaited cleanup call included), and nothing is sent after it. A call the session
+   * ends rejects with `boundError` (or the closure): see `capturedFailure`.
+   */
+  const sessions = new Map<string, S>();
+  const noted = <T,>(sent: Promise<T>, method: string, by: string, ms?: number) =>
+    sent.catch((error: unknown) => {
+      if (noteClosed(bound, error)) throw error;
+      // The bound's own timeout ended the wait: the bound is spent by this call.
+      if (ms !== undefined && errorMessage(error).startsWith('CDP timeout')) {
+        bound.spentBy ??= `an unanswered ${method} (${by})`;
+        throw boundError(
+          `no answer to ${method} by the capture's bound (${ms} ms left)`,
+          error
+        );
+      }
+      throw error;
+    });
+  function boundSend(
+    by: string,
+    method: string,
+    params: object = {},
+    sessionId?: string,
+    { cleanup, ...options }: SendOptions = {}
+  ): Promise<Payload> {
+    if (bound.closed)
+      return Promise.reject(
+        closedError(
+          `not sent: the connection closed before ${method}`,
+          bound.closed.at,
+          false,
+          bound.closed.reason
+        )
+      );
+    const ms = deadline === undefined ? undefined : deadline - Date.now();
+    if (ms === undefined || ms > 0) {
+      const timeoutMs =
+        ms === undefined ? options.timeoutMs : Math.min(options.timeoutMs ?? ms, ms);
+      return noted(
+        cdp.send(method, params, sessionId, timeoutMs === undefined ? {} : { timeoutMs }),
+        method,
+        by,
+        ms !== undefined && timeoutMs === ms ? ms : undefined
+      );
+    }
+    const call = {
+      phase: 'stop' as const,
+      method,
+      ...(sessionId ? { sessionId } : {}),
+    };
+    if (!cleanup) {
+      const row = boundSpentCall(bound, call, by, NOT_SENT_CONSEQUENCE);
+      const notSentRow = {
+        ...row,
+        notSent: 'the bound was spent',
+        reason: `not sent: the bound was spent before ${method} by ${row.spentBy}, so Chrome never received it; ${NOT_SENT_CONSEQUENCE}`,
+      };
+      rows.push(notSentRow);
+      return Promise.reject(boundError(notSentRow.reason));
+    }
+    // Cleanup is written without waiting for its answer, so the tab does not keep what the
+    // capture turned on; a failure to write it, or a closure it meets, replaces its row.
+    const row = boundSpentCall(
+      bound,
+      call,
+      by,
+      `whether Chrome applied it is not confirmed: ${CLEANUP_CONSEQUENCE}`
+    );
+    rows.push(row);
+    const drop = () => {
+      const at = rows.indexOf(row);
+      if (at >= 0) rows.splice(at, 1);
+    };
+    const written = cdp.send(method, params, sessionId, options);
+    written.catch((error: unknown) => {
+      // Chrome drops what a closed connection set up: the closure is named once, not this call.
+      if (noteClosed(bound, error)) return drop();
+      if (!notSent(error)) return;
+      const at = rows.indexOf(row);
+      const message = errorMessage(error);
+      if (at >= 0)
+        rows[at] = {
+          ...row,
+          notSent: message,
+          reason: `not sent: the bound was spent before ${method} by ${row.spentBy}, and the connection did not write it (${message}), so Chrome never received it; ${CLEANUP_CONSEQUENCE}`,
+        };
+    });
+    // One turn of the event loop, so a write that fails at once is named before rows are read.
+    return new Promise((_, reject) =>
+      setImmediate(() => reject(boundError(row.reason)))
+    );
+  }
+  /** The capture's session for calls `by` sends (see boundSend). */
+  const session = (by = 'capture'): S => {
+    let made = sessions.get(by);
+    if (!made) {
+      const send = (
+        method: string,
+        params?: object,
+        sessionId?: string,
+        options?: SendOptions
+      ) => boundSend(by, method, params, sessionId, options);
+      // Every other member (events, targetInfo, outputDir, artifacts) reads through to `cdp`.
+      made = Object.assign(Object.create(cdp) as S, {
+        send: send as S['send'],
+      });
+      sessions.set(by, made);
+    }
+    return made;
+  };
   return {
     deadline,
     /** The bound every wait of this capture shares; `spentBy` names what used it up. */
     bound,
     spent,
+    session,
     /**
      * True once setup stopped short: a call unanswered at the bound, or not sent after it, or the
      * connection closed during setup.
@@ -225,7 +373,10 @@ export function captureSetup(
           stopped = true;
         }
     },
-    /** The setup calls unanswered at the bound, in the order they were sent. */
+    /**
+     * The setup calls unanswered at the bound, then the calls its session did not send or did not
+     * wait for after it, in the order they were sent.
+     */
     unanswered: (): UnansweredCall[] => [...rows],
     /** `calls` (gaps read later) after this setup's rows, each once. */
     merge,
@@ -256,7 +407,7 @@ export function captureSetup(
     }),
   };
 }
-export type CaptureSetup = ReturnType<typeof captureSetup>;
+export type CaptureSetup = ReturnType<typeof captureSetup<Session>>;
 
 /**
  * A fixed window is settled when it ran in full, the connection stayed open, every related source

@@ -394,8 +394,15 @@ impl Evaluator {
         let body = octocode_runtime_base::id::clasify_policy::REQUEST_BYTES;
         Caps {
             question_bytes: self.request_fit(call.model, long).bytes.min(body),
+            // A request asks each of its units every question: the
+            // prompt's floor for the most it may ask.
             request_bytes: self
-                .fit(call.model, long, self.request_window(long))
+                .fit(
+                    call.model,
+                    long,
+                    self.request_window(long),
+                    group_units.saturating_mul(call.questions.len()),
+                )
                 .bytes
                 .min(body),
             group_units,

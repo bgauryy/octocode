@@ -34,6 +34,12 @@ type WireMessage = {
   result?: Payload;
   error?: WireError;
 };
+/**
+ * A call's options: `timeoutMs` how long the connection waits for its answer; `cleanup` marks a
+ * call that undoes what a capture set up, which a bounded capture's session (captureSetup) still
+ * writes after its bound, without waiting for its answer. The connection itself ignores `cleanup`.
+ */
+export type SendOptions = { timeoutMs?: number; cleanup?: boolean };
 /** One CDP connection; every engine module that drives Chrome takes this as `cdp`. */
 export type Session = {
   targetInfo: TargetInfoPayload;
@@ -42,19 +48,19 @@ export type Session = {
     method: 'Runtime.evaluate' | 'Runtime.callFunctionOn',
     params?: object,
     sessionId?: string,
-    options?: { timeoutMs?: number }
+    options?: SendOptions
   ): Promise<CdpEvaluateResult<V>>;
   send<M extends keyof CdpMethodReturns>(
     method: M,
     params?: object,
     sessionId?: string,
-    options?: { timeoutMs?: number }
+    options?: SendOptions
   ): Promise<CdpMethodReturns[M]>;
   send<R extends Payload = Payload>(
     method: string,
     params?: object,
     sessionId?: string,
-    options?: { timeoutMs?: number }
+    options?: SendOptions
   ): Promise<R>;
   on(event: '*', handler: WildcardHandler): void;
   on<E extends keyof CdpEventParams>(
@@ -97,7 +103,9 @@ export function connectCDP(
       closed = false,
       opened = false,
       /** When the connection closed (or its socket failed): every call failing for that carries it. */
-      closedAt: number | undefined;
+      closedAt: number | undefined,
+      /** What closed it, as first seen (a socket error, an unexpected close, or close()). */
+      closedBy: string | undefined;
     // A detached target never answers: fail its requests now instead of at their deadline.
     const drain = (reason: string, sessionId?: string) => {
       for (const [id, entry] of pending) {
@@ -110,9 +118,10 @@ export function connectCDP(
     /** The connection is gone: every call still unanswered fails, marked with when it closed. */
     const drainClosed = (reason: string) => {
       const at = (closedAt ??= Date.now());
+      const cause = (closedBy ??= reason);
       for (const [id, entry] of pending) {
         clearTimeout(entry.timer);
-        entry.reject(closedError(reason, at, true));
+        entry.reject(closedError(reason, at, true, cause));
         pending.delete(id);
       }
     };
@@ -124,14 +133,16 @@ export function connectCDP(
           method: string,
           params: object = {},
           sessionId?: string,
-          options: { timeoutMs?: number } = {}
+          options: SendOptions = {}
         ): Promise<R> {
-          if (closed)
+          // A socket that failed is closing: a frame written now would never be answered.
+          if (closed || closedAt !== undefined)
             return Promise.reject(
               closedError(
                 'Session already closed',
                 closedAt ?? Date.now(),
-                false
+                false,
+                closedBy
               )
             );
           const deadline = options.timeoutMs ?? timeoutMs;
@@ -289,12 +300,13 @@ export function connectCDP(
       }
     };
     socket.onerror = event => {
-      const message =
+      const detail =
         'message' in event && typeof event.message === 'string'
           ? event.message
-          : 'WebSocket error';
-      drainClosed(`WebSocket error: ${message}`);
-      if (!opened) reject(new Error(`WebSocket error: ${message}`));
+          : '';
+      const message = detail ? `WebSocket error: ${detail}` : 'WebSocket error';
+      drainClosed(message);
+      if (!opened) reject(new Error(message));
     };
     socket.onclose = () => {
       closed = true;

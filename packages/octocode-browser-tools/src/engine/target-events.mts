@@ -8,7 +8,12 @@ import type {
   CdpEventParams,
   TargetInfoPayload,
 } from './cdp-types.mjs';
-import { closedAt, errorMessage, notSent } from './error-message.mjs';
+import {
+  closedAt,
+  closedCause,
+  errorMessage,
+  notSent,
+} from './error-message.mjs';
 
 const RELATED_TYPES = ['iframe', 'worker', 'shared_worker', 'service_worker'];
 const AUTO_ATTACH = {
@@ -140,7 +145,7 @@ export type UnansweredCall = {
   notSent?: string;
   reason: string;
 };
-/** The CDP connection closed (`at`, epoch ms): `reason` is the error of the first call that failed for it. */
+/** The CDP connection closed (`at`, epoch ms): `reason` is what closed it, as the connection first saw it. */
 export type ConnectionClosed = { at: number; reason: string };
 /**
  * A capture's bound (`deadline`, epoch ms; none: no bound) and, once a wait or an unanswered call
@@ -159,7 +164,7 @@ export type Bound = {
 export function noteClosed(bound: Bound, error: unknown) {
   const at = closedAt(error);
   if (at === undefined) return false;
-  bound.closed ??= { at, reason: errorMessage(error) };
+  bound.closed ??= { at, reason: closedCause(error) ?? errorMessage(error) };
   return true;
 }
 /** True once `bound`'s deadline has passed: a call sent now has no time for its answer. */
@@ -355,6 +360,12 @@ class TargetEventController {
    * auto-attach and discovery included, when it closes), and each capture's bound records it once.
    */
   closed?: ConnectionClosed;
+  /**
+   * Captures stopped at their bound while their cleanup may still be on the wire: a closure seen
+   * later (an unawaited cleanup call that hit it) is recorded on their bounds too, and a cleanup
+   * call that failed for it is no longer listed as unconfirmed (Chrome dropped what it set up).
+   */
+  readonly released = new Set<Lease>();
 
   constructor(readonly cdp: Session) {}
 
@@ -396,6 +407,7 @@ class TargetEventController {
     if (!noteClosed(closed, error)) return false;
     this.closed ??= closed.closed;
     for (const lease of this.leases) lease.bound.closed ??= this.closed;
+    for (const lease of this.released) lease.bound.closed ??= this.closed;
     return true;
   }
 
@@ -470,6 +482,10 @@ class TargetEventController {
       () => step.after?.(true),
       error => {
         step.after?.(false);
+        if (closedAt(error) !== undefined)
+          for (const lease of this.released)
+            if (lease.unanswered.get(step.call)?.phase === 'stop')
+              lease.unanswered.delete(step.call);
         this.fail(error, step.child, step.domain);
       }
     );
@@ -1129,6 +1145,7 @@ class TargetEventController {
           if (!spent && (await within(bound.deadline, releasing)))
             return this.closedInto(bound);
           void releasing.catch(error => this.fail(error));
+          this.released.add(lease);
           // The bound is spent: the cleanup calls not sent yet go out now, all at once and none
           // awaited, so each is on the connection before the caller closes it (the tab must not
           // keep auto-attach or discovery on). Each call still unanswered is named: one sent
@@ -1141,10 +1158,8 @@ class TargetEventController {
           // closed) left to the one closure the bound records.
           for (const { call, sent } of written)
             sent.catch(error => {
-              if (closedAt(error) !== undefined) {
-                lease.unanswered.delete(call);
-                return;
-              }
+              // Recorded by post() as the connection's one closure; the call's row went with it.
+              if (closedAt(error) !== undefined) return;
               if (!notSent(error) || !lease.unanswered.has(call)) return;
               lease.unanswered.set(
                 call,

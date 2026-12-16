@@ -919,3 +919,49 @@ fn scout_reads_split_at_the_reader_limit_and_keep_the_revision() {
         assert_eq!(row["ref"], "s1");
     }
 }
+
+/// A hunk's read opens the lines its header says it spans: its new side at
+/// the item's head commit, a removal's old side at the base (a commit's
+/// parent here), adjacent hunks of a file merged, each file its own read.
+#[test]
+fn a_hunk_read_opens_the_lines_its_header_spans() {
+    let unit = |path: &str, header: &str| json!({"of": "abc", "files": {"path": path, "patch": format!("{header} fn x()\n+a\n")}});
+    let hunks = [
+        unit("src/b.rs", "@@ -40,3 +41,4 @@"),
+        unit("src/a.rs", "@@ -1 +1 @@"),
+        unit("src/b.rs", "@@ -44,2 +45,0 @@"),
+        unit("src/b.rs", "@@ -50,1 +45,2 @@"),
+    ]
+    .iter()
+    .map(|state| reads::hunk_of(state).expect("a hunk"))
+    .collect::<Vec<_>>();
+    assert!(reads::hunk_of(&json!({"files": {"path": "a", "patch": "+a"}})).is_none());
+    let mut found = reads::HitReads::default();
+    let yes = json!({"q": {"noul": 0.9}});
+    for hunk in hunks {
+        found.record_hunk(hunk, &yes, true);
+    }
+    let mut output = json!({});
+    let data = json!({"commitSha": "head1", "parentCommitShas": ["base1"]});
+    let query = json!({"operation": "commit", "owner": "o", "repo": "r", "ref": "head1"});
+    found.attach(&mut output, ToolId::GhGetHistoryItem, &query, &data, true);
+    let row = |name: &str| output["next"][name]["input"]["queries"][0].clone();
+    assert_eq!(
+        row("read"),
+        json!({"owner":"o","repo":"r","path":"src/b.rs","ref":"head1",
+            "ranges":[{"startLine":41,"endLine":46}]}),
+        "{output}"
+    );
+    assert_eq!(
+        row("read2"),
+        json!({"owner":"o","repo":"r","path":"src/b.rs","ref":"base1",
+            "ranges":[{"startLine":44,"endLine":45}]}),
+        "{output}"
+    );
+    assert_eq!(
+        row("read3"),
+        json!({"owner":"o","repo":"r","path":"src/a.rs","ref":"head1",
+            "ranges":[{"startLine":1,"endLine":1}]}),
+        "{output}"
+    );
+}

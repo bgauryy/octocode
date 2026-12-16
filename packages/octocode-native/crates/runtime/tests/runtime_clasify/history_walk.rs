@@ -406,3 +406,54 @@ async fn a_confirmed_walk_sends_no_more_than_its_refusal_quoted() {
     assert_eq!(keys, wanted, "every hunk once, keyed by its line");
     runtime.close().await;
 }
+
+/// A history item's yes hunks are opened by `next.read` (D2): a
+/// ghGetFileContent read of each yes hunk's file at the item's head commit,
+/// its ranges the lines each hunk spans there, as its header states them.
+#[tokio::test]
+async fn a_history_items_yes_hunks_are_opened_by_next_read() {
+    let (hunks, lines) = (3, 2);
+    let head = "0123456789abcdef0123456789abcdef01234567";
+    let github = github_one_file(hunks, lines).await;
+    let file: String = (1..=120)
+        .map(|line| format!("line {line} at head\n"))
+        .collect();
+    octocode_test_support::mock_http::list_in_trees(&github, "a", "b", LOCK).await;
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/api/v3/repos/a/b/contents/{}",
+            LOCK.replace('/', "%2F")
+        )))
+        .and(wiremock::matchers::query_param("ref", head))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "type":"file","encoding":"base64",
+            "content":base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &file),
+            "size":file.len(),"sha":"3333333333333333333333333333333333333333","path":LOCK
+        })))
+        .mount(&github)
+        .await;
+    let server = yes_provider().await;
+    let workspace = Workspace::new();
+    let runtime = clasify_runtime(&workspace, &server, &github_api(&github));
+    let out = clasify(&runtime, vec![lock_row(None)]).await;
+    let data = &out["results"][0]["data"];
+    assert!(data.get("errorCode").is_none(), "{out}");
+    let read = &data["next"]["read"];
+    assert_eq!(read["tool"], "ghGetFileContent", "{out}");
+    let page = follow(&runtime, read).await;
+    let read_data = &page["results"][0]["data"];
+    assert_eq!(read_data["commitSha"], head, "{page}");
+    let content = read_data["content"].as_str().unwrap_or_default();
+    let starts = lock_starts(hunks);
+    for line in 1..=120 {
+        let spanned = starts
+            .iter()
+            .any(|start| (*start..*start + lines).contains(&line));
+        assert_eq!(
+            content.contains(&format!("line {line} at head")),
+            spanned,
+            "line {line}: {page}"
+        );
+    }
+    runtime.close().await;
+}

@@ -12,11 +12,19 @@
 //! `(endpoint, model, long)` with a 7-day TTL so one-shot CLI calls and
 //! restarted MCP servers do not waste a live request re-learning window limits.
 //!
-//! A taken request's reported input tokens also teach how many tokens a
-//! byte costs here; with the provider's stated token window that sizes the
-//! request a source split into sections can send ([`request_bytes_at`]). They
-//! also bound the provider's own prompt, which no request body shows, so a
-//! request is priced at most what it can cost ([`prompt_tokens_at_most_at`]).
+//! A taken request's reported input tokens are its body's tokens and the
+//! provider's own prompt, which no body shows. They bound that prompt from
+//! above, so a request is priced at most what it can cost
+//! ([`prompt_tokens_at_most_at`]), and from below: a token covers at least
+//! one byte of the text sent, so the prompt is at least the tokens past the
+//! body's bytes ([`Bounds::prompt_floor`]). The tokens a request reported
+//! past that floor are its body's at most, which teaches what a body byte
+//! costs here; with the provider's stated token window that sizes the
+//! request a plan packs ([`request_bytes_at`]). Counting the prompt as body
+//! made one small request (a learning request's prompt is most of it) size
+//! every later one: on 2026-12-16 a 5,098-line file was planned as 21
+//! requests that the provider billed 4.0k tokens each against its
+//! 32k-a-question window.
 //!
 //! [`Directory::JudgmentWindows`]: octocode_runtime_base::cache::Directory::JudgmentWindows
 use octocode_engine::stamp::{Link, settle_clock};
@@ -55,20 +63,95 @@ struct Bounds {
     /// The smallest request refused as too large.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     refused: Option<usize>,
-    /// The most input tokens per request byte a taken request reported.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    tokens_per_byte: Option<f64>,
     /// By question count, the fewest input tokens a taken request asking
     /// that many questions reported ([`prompt_tokens_at_most_at`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     least_tokens: BTreeMap<usize, u64>,
+    /// By question count, the most input tokens a taken request asking that
+    /// many questions reported past its body's bytes ([`Self::prompt_floor`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    least_prompt: BTreeMap<usize, u64>,
+    /// Taken requests that can teach what a body byte costs, the densest
+    /// [`MAX_BODIES`] kept ([`Self::body_density`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bodies: Vec<Taken>,
 }
+
+/// One taken request: its body bytes, its question count and the input
+/// tokens it reported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Taken {
+    bytes: usize,
+    questions: usize,
+    tokens: u64,
+}
+
+/// Taken requests kept to learn a body byte's cost: the densest, since the
+/// densest text seen sizes the requests.
+const MAX_BODIES: usize = 16;
 
 impl Bounds {
     fn weight(&self) -> usize {
         std::mem::size_of::<Self>()
-            + self.least_tokens.len()
+            + (self.least_tokens.len() + self.least_prompt.len())
                 * (std::mem::size_of::<usize>() + std::mem::size_of::<u64>() + 32)
+            + self.bodies.len() * (std::mem::size_of::<Taken>() + 48)
+    }
+
+    /// The fewest tokens the provider's own prompt adds to a request asking
+    /// `questions` questions: what a taken request asking as many or fewer
+    /// reported past its body's bytes (a token covers at least one byte of
+    /// the text sent, and more questions never shorten the prompt); 0 when
+    /// none did.
+    fn prompt_floor(&self, questions: usize) -> u64 {
+        self.least_prompt
+            .range(..=questions)
+            .map(|(_, &tokens)| tokens)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The tokens a byte of `taken`'s body cost at most: what it reported
+    /// past the prompt's floor, over its bytes. `None` when that teaches
+    /// nothing a byte bound does not (the request that set the floor itself,
+    /// whose body the floor counts at a token a byte).
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a ratio of request sizes, far below f64's exact range"
+    )]
+    fn density(&self, taken: &Taken) -> Option<f64> {
+        let body = taken
+            .tokens
+            .saturating_sub(self.prompt_floor(taken.questions));
+        let bytes = u64::try_from(taken.bytes).unwrap_or(u64::MAX);
+        (body > 0 && body < bytes).then(|| body as f64 / taken.bytes as f64)
+    }
+
+    /// The most tokens a body byte cost in any request kept: the densest
+    /// text taken here. `None` before a request taught it.
+    fn body_density(&self) -> Option<f64> {
+        self.bodies
+            .iter()
+            .filter_map(|taken| self.density(taken))
+            .max_by(f64::total_cmp)
+    }
+
+    /// Keep `taken` among the bodies, dropping the one that teaches least
+    /// when they are past [`MAX_BODIES`].
+    fn keep(&mut self, taken: Taken) {
+        if self.bodies.contains(&taken) {
+            return;
+        }
+        self.bodies.push(taken);
+        if self.bodies.len() > MAX_BODIES {
+            let least = (0..self.bodies.len()).min_by(|&a, &b| {
+                let density = |at: usize| self.density(&self.bodies[at]).unwrap_or(-1.0);
+                density(a).total_cmp(&density(b))
+            });
+            if let Some(least) = least {
+                self.bodies.remove(least);
+            }
+        }
     }
 }
 
@@ -252,25 +335,28 @@ pub(crate) fn took_at(
             *least = (*least).min(tokens);
         }
         if let Some(tokens) = input_tokens.filter(|tokens| *tokens > 0 && bytes > 0) {
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "a ratio of request sizes, far below f64's exact range"
-            )]
-            let density = tokens as f64 / bytes as f64;
-            bounds.tokens_per_byte = Some(
-                bounds
-                    .tokens_per_byte
-                    .map_or(density, |known| known.max(density)),
-            );
+            let past = tokens.saturating_sub(u64::try_from(bytes).unwrap_or(u64::MAX));
+            if past > 0 {
+                let floor = bounds.least_prompt.entry(questions).or_insert(past);
+                *floor = (*floor).max(past);
+            }
+            bounds.keep(Taken {
+                bytes,
+                questions,
+                tokens,
+            });
         }
     });
 }
 
-/// The request size a window of `stated_tokens` can be sent: how many bytes
-/// it holds at the densest text seen here (a token covers at least one byte
-/// of the text sent, so with none seen, one token per byte), never past the
-/// smallest refusal, and at least the largest take below it. `learned`:
-/// whether a reported token count, not the one-byte bound, sized it.
+/// The request size a window of `stated_tokens` can be sent asking
+/// `questions` questions: how many body bytes it holds beside the
+/// provider's own prompt at the densest body seen here
+/// ([`Bounds::body_density`], past [`Bounds::prompt_floor`]; with none seen,
+/// one token per byte, since a token covers at least one byte of the text
+/// sent), never past the smallest refusal, and at least the largest take
+/// below it. `learned`: whether a reported token count, not the one-byte
+/// bound, sized it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RequestFit {
     pub bytes: usize,
@@ -283,8 +369,9 @@ pub(crate) fn request_bytes(
     model: &str,
     long: bool,
     stated_tokens: u64,
+    questions: usize,
 ) -> RequestFit {
-    request_bytes_at(None, endpoint, model, long, stated_tokens)
+    request_bytes_at(None, endpoint, model, long, stated_tokens, questions)
 }
 
 pub(crate) fn request_bytes_at(
@@ -293,17 +380,20 @@ pub(crate) fn request_bytes_at(
     model: &str,
     long: bool,
     stated_tokens: u64,
+    questions: usize,
 ) -> RequestFit {
     read_bounds(store, endpoint, model, long, |bounds| {
         let stated = usize::try_from(stated_tokens).unwrap_or(usize::MAX);
+        let density = bounds.body_density();
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
             clippy::cast_precision_loss,
             reason = "a positive byte count well inside usize, rounded down"
         )]
-        let by_tokens = bounds.tokens_per_byte.map_or(stated, |density| {
-            (stated_tokens as f64 / density).floor() as usize
+        let by_tokens = density.map_or(stated, |density| {
+            let body = stated_tokens.saturating_sub(bounds.prompt_floor(questions));
+            (body as f64 / density).floor() as usize
         });
         let mut bytes = by_tokens;
         if let Some(refused) = bounds.refused.filter(|refused| *refused > bounds.taken) {
@@ -314,7 +404,7 @@ pub(crate) fn request_bytes_at(
         }
         RequestFit {
             bytes,
-            learned: bounds.tokens_per_byte.is_some(),
+            learned: density.is_some(),
         }
     })
 }

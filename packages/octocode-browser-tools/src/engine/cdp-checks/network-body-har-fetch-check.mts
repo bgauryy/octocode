@@ -2,12 +2,12 @@ import { writeFileSync } from 'fs';
 import { join } from 'path';
 import type { Session } from '../cdp-connection.mjs';
 import { closedAt, errorMessage } from '../error-message.mjs';
-import { noteClosed, observeTargetEvents, within } from '../target-events.mjs';
+import { observeTargetEvents, within } from '../target-events.mjs';
 import {
   captureBound,
   captureGaps,
   captureSetup,
-  left,
+  capturedFailure,
   noGaps,
   printCaptureGaps,
   stopCapture,
@@ -123,7 +123,8 @@ function harEntry(record: BodyRecord, captured: Partial<CapturedBody>) {
 
 /**
  * The hermetic fixture: answers the fixture API request and lets every other request through. A
- * reply the closed connection could not carry is not an error of its own: the capture names it.
+ * reply the capture's session ended (its bound, or the closed connection) is not an error of its
+ * own: the capture names it.
  */
 function fulfillFixture(cdp: Session, on: Session['on']) {
   on('Fetch.requestPaused', ({ requestId, request }) =>
@@ -140,7 +141,7 @@ function fulfillFixture(cdp: Session, on: Session['on']) {
         })
       : cdp.send('Fetch.continueRequest', { requestId })
     ).catch((error: unknown) => {
-      if (closedAt(error) === undefined) throw error;
+      if (!capturedFailure(error)) throw error;
     })
   );
 }
@@ -150,7 +151,6 @@ export async function run(cdp: Session) {
   // Chrome's answers beyond the window (setup, bodies, worker audits, cleanup) wait no later than this.
   const boundMs = captureBound('BODY_TIMEOUT_MS');
   const deadline = Date.now() + waitMs + boundMs;
-  const bound = () => ({ timeoutMs: left(deadline) });
   // A setup call unanswered at the bound spends it: the rest is not sent and the window skipped.
   const setup = captureSetup(cdp, deadline);
   let ran = false;
@@ -169,7 +169,7 @@ export async function run(cdp: Session) {
   let targetEvents: Awaited<ReturnType<typeof observeTargetEvents>> | undefined;
   let gaps = noGaps();
   try {
-    if (!LIVE_URL) fulfillFixture(cdp, on);
+    if (!LIVE_URL) fulfillFixture(setup.session('fixture'), on);
     on(
       'Network.requestWillBeSent',
       (
@@ -217,8 +217,9 @@ export async function run(cdp: Session) {
       const bodySession = meta.sessionId;
       reading.add(record);
       pending.push(
-        cdp
-          .send('Network.getResponseBody', { requestId }, bodySession, bound())
+        setup
+          .session('bodies')
+          .send('Network.getResponseBody', { requestId }, bodySession)
           .then(body => {
             bodies.set(record, {
               requestId,
@@ -235,8 +236,8 @@ export async function run(cdp: Session) {
           })
           .catch((error: unknown) => {
             // A body the closed connection could not read says so on its entry; the closure
-            // itself is named once.
-            const closed = noteClosed(setup.bound, error);
+            // itself is named once, by the capture's session.
+            const closed = closedAt(error) !== undefined;
             const message = closed
               ? 'the connection closed before its body was read'
               : errorMessage(error);
@@ -246,7 +247,8 @@ export async function run(cdp: Session) {
               url: record.url,
               error: message,
             });
-            if (!closed)
+            // A read the bound ended is named by the capture's session (see unanswered).
+            if (!capturedFailure(error))
               console.log(`[NETWORK_BODY_ERROR] ${record.url} ${message}`);
           })
           .finally(() => reading.delete(record))

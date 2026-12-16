@@ -340,21 +340,35 @@ impl Evaluator {
     }
 
     /// The request one section of a source judged whole in sections may
-    /// fill: the provider's stated window (`long`: the long-context one) at
-    /// what this endpoint's answers taught of its tokens ([`windows`]).
+    /// fill: the provider's stated window of one question (`long`: the
+    /// long-context one) at what this endpoint's answers taught of its
+    /// tokens ([`windows`]).
     pub fn request_fit(&self, model: Option<&str>, long: bool) -> RequestFit {
-        self.fit(model, long, self.provider.defaults().question_window(long))
+        self.fit(
+            model,
+            long,
+            self.provider.defaults().question_window(long),
+            1,
+        )
     }
 
-    /// What a window of `tokens` holds at what this endpoint's answers taught
-    /// of its tokens ([`windows`]).
-    pub(crate) fn fit(&self, model: Option<&str>, long: bool, tokens: u64) -> RequestFit {
+    /// What a window of `tokens` holds beside the provider's own prompt for
+    /// `questions` questions, at what this endpoint's answers taught of its
+    /// tokens ([`windows`]).
+    pub(crate) fn fit(
+        &self,
+        model: Option<&str>,
+        long: bool,
+        tokens: u64,
+        questions: usize,
+    ) -> RequestFit {
         windows::request_bytes_at(
             self.windows_store.as_deref(),
             &self.base_url,
             model.unwrap_or(&self.model),
             long,
             tokens,
+            questions,
         )
     }
 

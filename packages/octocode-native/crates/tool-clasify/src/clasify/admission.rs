@@ -56,6 +56,81 @@ pub fn unavailable_source_issues(
     }).collect()
 }
 
+/// What a refused source field would have narrowed, said beside the
+/// refusal: a clasify source (`source`, or a `resources` entry) of a file
+/// reader takes the file and its `ranges` only, so a field its reader takes
+/// to select lines (`matchString`, `contextLines`, …) is refused, and the
+/// example that drops it judges the whole file instead, at the whole file's
+/// price (D5, 2026-12-16: a 14,515-character `matchString` read scouted
+/// without it became 21 requests and 83k billed tokens). One issue per
+/// source, naming its fields, after the unknown-field issues `issues` hold
+/// for the row `row` (`prefix`: its place in the request, which an issue's
+/// path may lead with), at the path those issues name the source query by.
+pub fn widened_source_issues(
+    row: &Value,
+    prefix: &[String],
+    issues: &[octocode_runtime_base::contracts::ValidationIssue],
+) -> Vec<octocode_runtime_base::contracts::ValidationIssue> {
+    use octocode_runtime_base::id::ToolId;
+    let mut sources: Vec<(Vec<String>, String, Vec<String>)> = Vec::new();
+    for issue in issues
+        .iter()
+        .filter(|issue| issue.rule_id == "schema.unknown-field")
+    {
+        // A row's issue names its field below the row, or below the request.
+        let rest = issue
+            .path
+            .strip_prefix(prefix)
+            .unwrap_or(issue.path.as_slice());
+        let (source, field) = match rest {
+            [held, query, field] if held == "source" && query == "query" => (&row["source"], field),
+            [held, key, query, field] if held == "resources" && query == "query" => {
+                (&row["resources"][key.as_str()], field)
+            }
+            _ => continue,
+        };
+        let Some(tool) = source["tool"].as_str() else {
+            continue;
+        };
+        let reads = ToolId::from_name(tool).is_some_and(|id| {
+            matches!(id, ToolId::LocalFetch | ToolId::GhGetFileContent)
+                && octocode_runtime_base::contracts::query_declares(id, field)
+        });
+        if !reads {
+            continue;
+        }
+        let place = issue.path[..issue.path.len() - 1].to_vec();
+        match sources.iter_mut().find(|(at, _, _)| *at == place) {
+            Some((_, _, fields)) => fields.push(field.clone()),
+            None => sources.push((place, tool.to_owned(), vec![field.clone()])),
+        }
+    }
+    sources
+        .into_iter()
+        .map(|(path, tool, fields)| {
+            let named = fields
+                .iter()
+                .map(|field| format!("'{field}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let it = if fields.len() == 1 {
+                "it selects"
+            } else {
+                "they select"
+            };
+            octocode_runtime_base::contracts::ValidationIssue {
+                rule_id: "clasify.source-scope".to_owned(),
+                path,
+                message: format!(
+                    "{tool} reads {named}, but a clasify source takes only the file and its ranges: dropped, the source is the whole file, so every part of the file is judged and billed (requests and input tokens grow with the file, not with what {it}) and next.read opens every yes part. To judge only what that read returns, read it with {tool} first and send the lines it returns as source.query.ranges; with maxRequests: 1 a row states its price before anything is billed."
+                ),
+                schema: None,
+                received: None,
+            }
+        })
+        .collect()
+}
+
 /// A section plan is frozen for its later batches and its pinned reads.
 /// Refuse it before capture and billing when the host keeps nothing for a
 /// later call. A source evaluation answers in one call and offers a fresh

@@ -8,11 +8,15 @@
 // the check the tab holds a blank document, or (`reload`) the page loaded earlier, whose script
 // the new load parses again under a new id, or (`previous`) another document with OLD_SCRIPT
 // (frame `old`), whose map Chrome never loads. `load: false` keeps the page from firing load.
-// Like the real connection, `close()` ends it: every call still unanswered fails, a call sent after
-// that is not written (it is missing from `sent` and `calls`) and fails marked `notSent`, and each
-// such error carries `connectionClosed`, when the connection closed. `closeOn(method, params,
-// sessionId)` closes it when that call is sent (Chrome went away while handling it);
-// `closeAfterLoad` closes it once the page loaded (during the capture's window).
+// Like the real connection, `close(reason)` ends it: every call still unanswered (one Chrome is
+// still taking `latencyMs` to answer included) fails, a call sent after that is not written (it is
+// missing from `sent` and `calls`) and fails marked `notSent`, and each such error carries
+// `connectionClosed`, when the connection closed, and `closedBy`, what first closed it
+// (`closeReason`, default 'Session closed'). `closeOn(method, params, sessionId)` closes it when
+// that call is sent (Chrome went away while handling it); `closeAfterLoad` closes it once the page
+// loaded (during the capture's window). `answers(method, params)` gives a call's answer (undefined:
+// the page's own); every call, answered there or not, is held, closed on and listed the same way.
+// Each entry of `calls` records when it was sent (`at`).
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -39,6 +43,8 @@ export function session(
     latencyMs = 0,
     closeOn = () => false,
     closeAfterLoad = false,
+    closeReason = 'Session closed',
+    answers = () => undefined,
   } = {}
 ) {
   const handlers = new Map();
@@ -47,18 +53,35 @@ export function session(
   /** Calls written and not answered yet: the real connection fails each when it closes. */
   const unanswered = new Set();
   let closedAt;
+  let closedBy;
   const closedError = (message, written) =>
     Object.assign(new Error(message), {
       connectionClosed: closedAt,
+      closedBy,
       ...(written ? {} : { notSent: true }),
     });
-  const close = () => {
+  const close = (reason = closeReason) => {
     if (closedAt !== undefined) return;
     closedAt = Date.now();
-    for (const fail of unanswered) fail(closedError('Session closed', true));
+    closedBy = reason;
+    for (const fail of [...unanswered]) fail(closedError(reason, true));
     unanswered.clear();
     handlers.clear();
   };
+  /** Chrome takes `latencyMs` to answer; the connection closing first fails the call. */
+  const answering = () =>
+    new Promise((resolve, reject) => {
+      const fail = error => {
+        clearTimeout(timer);
+        unanswered.delete(fail);
+        reject(error);
+      };
+      unanswered.add(fail);
+      const timer = setTimeout(() => {
+        unanswered.delete(fail);
+        resolve();
+      }, latencyMs);
+    });
   /** A call Chrome does not answer (by `timeoutMs`, if given): pending until then or the close. */
   const hang = (method, timeoutMs) =>
     new Promise((_, reject) => {
@@ -166,7 +189,7 @@ export function session(
       if (closedAt !== undefined)
         throw closedError('Session already closed', false);
       sent.push(method);
-      calls.push({ method, params, sessionId });
+      calls.push({ method, params, sessionId, at: Date.now() });
       if (closeOn(method, params, sessionId)) {
         const reply = hang(method);
         close();
@@ -176,8 +199,9 @@ export function session(
       if (timeoutMs !== undefined && (silenced || latencyMs >= timeoutMs))
         return hang(method, timeoutMs);
       if (silenced) return hang(method);
-      if (latencyMs)
-        await new Promise(resolve => setTimeout(resolve, latencyMs));
+      if (latencyMs) await answering();
+      const answer = answers(method, params);
+      if (answer !== undefined) return answer;
       if (method === 'Page.navigate') {
         setImmediate(load);
         return { frameId: 'main' };
@@ -200,32 +224,21 @@ export function session(
  * screenshot.
  */
 export function devCheckSession(outputDir, options, saved) {
-  const cdp = session(outputDir, options);
-  const send = cdp.send;
   const readyState = options?.load === false ? 'interactive' : 'complete';
-  cdp.send = async (method, params, ...rest) => {
-    if (cdp.closed()) return send(method, params, ...rest);
-    if (method === 'Page.captureScreenshot') {
-      cdp.sent.push(method);
-      return { data: Buffer.from('png').toString('base64') };
-    }
-    if (method === 'Runtime.evaluate') {
+  const cdp = session(outputDir, {
+    ...options,
+    answers: (method, params) => {
+      if (method === 'Page.captureScreenshot')
+        return { data: Buffer.from('png').toString('base64') };
+      if (method !== 'Runtime.evaluate') return undefined;
       const expression = String(params?.expression);
-      // Every page evaluation is listed, answered here or by the page.
-      if (
-        expression === 'document.readyState' ||
-        expression.includes('location.href')
-      ) {
-        cdp.sent.push(method);
-        cdp.calls.push({ method, params });
-      }
       if (expression === 'document.readyState')
         return { result: { value: readyState } };
       if (expression.includes('location.href'))
         return { result: { value: { url: PAGE, title: 'app' } } };
-    }
-    return send(method, params, ...rest);
-  };
+      return undefined;
+    },
+  });
   cdp.saveArtifact = (name, data) => {
     const file = join(outputDir, name);
     writeFileSync(file, JSON.stringify(data));

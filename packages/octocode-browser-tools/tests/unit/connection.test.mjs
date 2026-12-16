@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { WebSocketServer } from 'ws';
 import { connectCDP } from '../../dist/engine/cdp-connection.mjs';
+import { noteClosed } from '../../dist/engine/target-events.mjs';
 import { spawn } from 'node:child_process';
 
 async function fixture(fn) {
@@ -48,6 +49,11 @@ async function fixture(fn) {
         return;
       }
       if (call.method === 'Test.close') {
+        socket.close();
+        return;
+      }
+      if (call.method === 'Test.answerThenClose') {
+        socket.send(JSON.stringify({ id: call.id, result: {} }));
         socket.close();
         return;
       }
@@ -159,6 +165,25 @@ test('pending requests reject on deadline, unexpected close and explicit cleanup
     await assert.rejects(request, /Session closed/);
   });
 });
+test('a call issued after the connection closed names what closed it, not only that it is closed', () =>
+  fixture(async session => {
+    // Answered, then closed with nothing pending: no call sees the close itself.
+    await session.send('Test.answerThenClose');
+    // Until a call is issued after the close (not written): one pending then names the close.
+    let error;
+    while (!error?.notSent)
+      error = await session.send('Test.echo').then(
+        () => undefined,
+        failure => failure
+      );
+    assert.match(error.message, /Session already closed/);
+    assert.equal(error.notSent, true);
+    assert.equal(error.closedBy, 'WebSocket closed unexpectedly');
+    // A capture records that cause as the closure's reason.
+    const bound = {};
+    assert.equal(noteClosed(bound, error), true);
+    assert.equal(bound.closed.reason, 'WebSocket closed unexpectedly');
+  }));
 test('a detached target rejects its pending requests at once and leaves other sessions alone', () =>
   fixture(async session => {
     const started = Date.now();
