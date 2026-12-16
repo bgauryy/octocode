@@ -819,7 +819,7 @@ test(
         // Cleanup with no port finds the active Safari session, deletes the WebDriver session and stops both processes.
         const cleaned = cli('cleanup', {});
         assert.equal(cleaned.ok, true, cleaned.raw);
-        assert.equal(String(cleaned.data.port), String(port));
+        assert.equal(cleaned.data.port, port);
         for (const pid of [hostPid, driverPid])
           assert.equal(alive(pid), false, `process ${pid} stopped`);
         assert.match(readFileSync(driverLog, 'utf8'), /DELETE session/);

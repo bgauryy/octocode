@@ -236,7 +236,7 @@ next page. Use `--all-pages` separately for a joined response.
 | Code search paths only | `paths` holds strings. Rich matches keep `files`. |
 | One directory group | `entries` are relative to the returned `path`. |
 | PR titles only | `prTitles` holds number and title without empty columns. |
-| Contiguous numbered source | The lean `source` object holds `text`, `startLine` and `endLine` (inclusive). If present, `selectedLines` lists the original colon-marked lines. Other lines are context. Without that list, all lines are selected. Gaps, outlines and short reads may retain numbered `content`. |
+| Hits without context | A `matchString` read without context or `block` can list its numbered hit rows in `hits`, without the `--` between windows; a jump in line numbers marks the gap. Every other read keeps the numbered `content` the CLI prints. |
 | Native graph rows with common keys (CLI only) | `columns` gives the order of array cells. Missing trailing cells are absent. A JSON null is an explicit value. |
 
 Use exact `view:"content"` for quotations. The lean display never requests

@@ -6,18 +6,26 @@ import type { CdpProtocolSchema } from './cdp-types.mjs';
 import type { StealthSession } from './stealth-session.mjs';
 import { cdpHttp, cdpRequest } from './engine-io.mjs';
 import { errorMessage } from './error-message.mjs';
+import { browserSwapRefusal } from './cdp-runner-guard.mjs';
 import {
   applyMandatoryStealth,
   isAboutOrDataUrl,
   stealthEnabled,
 } from './mandatory-stealth.mjs';
 import {
+  TARGET_AMBIGUOUS,
+  TARGET_CANDIDATE,
+  TARGET_NOT_FOUND,
   readJsonObject,
   writeJson,
   writeTargetSnapshot,
 } from './cdp-runner-session.mjs';
 import { pageOwner } from './target-owner.mjs';
-import { readSessionMeta, updateSessionMeta } from './session-meta.mjs';
+import {
+  originAndPath,
+  readSessionMeta,
+  updateSessionMeta,
+} from './session-meta.mjs';
 import { DEFAULT_PORT } from './session-registry.mjs';
 import { navigationEvents } from './navigation-events.mjs';
 
@@ -93,15 +101,48 @@ export function chromeEndpoint(port: string) {
 
 type ChromeEndpoint = ReturnType<typeof chromeEndpoint>;
 
+/** One candidate row per target (id, type, title, query-stripped URL); the adapter turns each into an executable call. */
+const candidateRows = (targets: ChromeTarget[]) =>
+  targets.map(
+    t =>
+      `${TARGET_CANDIDATE} ${JSON.stringify({ id: t.id, type: t.type, title: t.title, url: originAndPath(t.url) })}`
+  );
+
+/** The reply to an ambiguous selection: one coded line naming the count, then one candidate row per match. */
+export function ambiguousTargets(matches: ChromeTarget[], what: string) {
+  return [
+    `${TARGET_AMBIGUOUS} Ambiguous target: ${matches.length} ${what}; pass connection.target (--target <id>) with one candidate id.`,
+    ...candidateRows(matches),
+  ].join('\n');
+}
+
+/** The single match, or the first under a non-strict selection; an ambiguous strict one throws the candidates. */
 function uniqueTarget(
   matches: ChromeTarget[],
-  strict: boolean | undefined
+  strict: boolean | undefined,
+  what: string
 ): ChromeTarget | undefined {
   if (strict && matches.length > 1)
-    throw new Error(
-      `Ambiguous target: ${matches.length} matches. Run tabs and pass connection.target (--target <id>).`
-    );
+    throw new Error(ambiguousTargets(matches, what));
   return matches[0];
+}
+
+/**
+ * Chrome's own pages (new tab page, settings, extension pages): opening them needs consent, so they
+ * are never a task tab by default. They are still chosen by id, by URL, or when no other page exists.
+ */
+export const isInternalPage = (t: ChromeTarget) =>
+  /^(chrome|chrome-untrusted|chrome-search|chrome-extension|devtools):/i.test(
+    t.url
+  );
+
+/** Live page targets (no prerender); a web page wins over Chrome's own pages when both exist. */
+function taskPages(targets: ChromeTarget[]) {
+  const pages = targets.filter(
+    t => t.type === 'page' && t.subtype !== 'prerender'
+  );
+  const web = pages.filter(t => !isInternalPage(t));
+  return web.length ? web : pages;
 }
 
 const attach = (t: ChromeTarget): Selection => ({
@@ -203,17 +244,30 @@ async function targetByUrl(
   const targets = (await chrome.targets()).filter(
     t => t.subtype !== 'prerender'
   );
-  const pool = sel.targetType
-    ? targets.filter(t => t.type === sel.targetType)
-    : targets;
-  const t = uniqueTarget(
-    pool.filter(x => x.url && x.url.includes(targetUrl)),
-    sel.strict
-  );
+  // A URL picks a tab: a worker or frame sharing the page's URL never competes with it. Another
+  // type is chosen by URL only when no page matches, or when --target-type names it.
+  const matching = targets.filter(x => x.url && x.url.includes(targetUrl));
+  const pages = matching.filter(x => x.type === 'page');
+  const [pool, what] = sel.targetType
+    ? [
+        matching.filter(x => x.type === sel.targetType),
+        `${sel.targetType} targets`,
+      ]
+    : pages.length
+      ? [pages, 'page targets']
+      : [matching, 'targets'];
+  const t = uniqueTarget(pool, sel.strict, `${what} match "${targetUrl}"`);
   if (!t) {
-    const available = targets.map(x => `  [${x.type}] ${x.url}`).join('\n');
+    // The tabs this selection could pick instead: with --target-type its targets, else the task
+    // pages a selection without a URL chooses from (no frame, worker or browser_ui target).
+    const candidates = sel.targetType
+      ? targets.filter(x => x.type === sel.targetType)
+      : taskPages(targets);
     return {
-      error: `[CDP_RUNNER] No target URL matching "${targetUrl}". Available targets:\n${available}`,
+      error: [
+        `${TARGET_NOT_FOUND} No target URL matching "${targetUrl}"${sel.targetType ? ` among ${sel.targetType} targets` : ''}; ${candidates.length} candidate${candidates.length === 1 ? '' : 's'}: pass connection.target (--target <id>) with one candidate id, or a targetUrl one of them contains.`,
+        ...candidateRows(candidates),
+      ].join('\n'),
     };
   }
   note(`[CDP_RUNNER] Matched target [${t.type}]: ${t.url}`);
@@ -229,12 +283,13 @@ async function targetByType(
   const targets = await chrome.targets();
   const t = uniqueTarget(
     targets.filter(x => x.type === targetType),
-    strict
+    strict,
+    `targets of type "${targetType}"`
   );
   if (!t) {
     const available = [...new Set<string>(targets.map(x => x.type))].join(', ');
     return {
-      error: `[CDP_RUNNER] No target of type "${targetType}". Available types: ${available}`,
+      error: `${TARGET_NOT_FOUND} No target of type "${targetType}". Available types: ${available}`,
     };
   }
   note(`[CDP_RUNNER] Matched target [${t.type}]: ${t.url}`);
@@ -246,14 +301,16 @@ async function firstPage(
   sel: TargetFlags,
   note: Log
 ): Promise<Selection> {
-  const pages = (await chrome.targets()).filter(
-    t => t.type === 'page' && t.subtype !== 'prerender'
+  const targets = await chrome.targets();
+  const selected = targets.find(
+    t =>
+      t.id === sel.preferredId && t.type === 'page' && t.subtype !== 'prerender'
   );
-  const selected = pages.find(t => t.id === sel.preferredId);
   if (selected) {
     note(`[CDP_RUNNER] Using the tab open selected: ${selected.url}`);
     return attach(selected);
   }
+  const pages = taskPages(targets);
   if (sel.browserFallback && pages.length !== 1) {
     note(
       `[CDP_RUNNER] ${pages.length} tabs and none selected: using the browser target`
@@ -262,7 +319,7 @@ async function firstPage(
     browser.targetInfo.ambiguousPages = pages.length;
     return browser;
   }
-  const t = uniqueTarget(pages, sel.strict);
+  const t = uniqueTarget(pages, sel.strict, 'page targets and none selected');
   // No match means no page at all: uniqueTarget only returns undefined for an empty list.
   if (!t)
     return {
@@ -275,7 +332,10 @@ async function firstPage(
 
 /**
  * The target to attach to: { targetWsUrl, targetInfo, openedTabId?, pendingNavigate? }, or
- * { error } to print before exiting. An ambiguous match under sel.strict throws.
+ * { error } to print before exiting. An ambiguous match under sel.strict throws its candidates.
+ * Page-targeted selection prefers page targets: with no selector only pages count, and a URL
+ * picks among matching pages before any worker or frame (chosen by URL only when no page matches,
+ * or by --target-type or id).
  */
 export async function selectTarget(
   chrome: ChromeEndpoint,
@@ -320,6 +380,39 @@ export async function selectTarget(
   if (sel.targetType)
     return targetByType(chrome, sel.targetType, sel.strict, note);
   return firstPage(chrome, sel, note);
+}
+
+/**
+ * The target selection with its notes held back. Selection reads the browser's tabs, and the port
+ * may change hands after the runner's identity probe: the caller prints the notes (or the
+ * selection error) only once `confirmBrowser` passed, so a swapped browser's tab URLs never print.
+ * A thrown selection (an ambiguous match) becomes its error text.
+ */
+export async function heldSelection(chrome: ChromeEndpoint, sel: TargetFlags) {
+  const notes: string[] = [];
+  const selected: Selection = await selectTarget(chrome, sel, line =>
+    notes.push(line)
+  ).catch((error: unknown) => {
+    const message = errorMessage(error);
+    return {
+      error: message.startsWith('[') ? message : `[CDP_RUNNER] ${message}`,
+    };
+  });
+  return { selected, notes };
+}
+
+/**
+ * Refusal when the browser answering on `port` now is not the launch the consent check approved
+ * (see browserSwapRefusal); undefined when it is, or when no check ran.
+ */
+export async function confirmBrowser(
+  chrome: ChromeEndpoint,
+  port: string,
+  approved: string | undefined
+) {
+  if (!approved) return undefined;
+  const version = await chrome.version().catch(() => null);
+  return browserSwapRefusal(port, approved, version?.webSocketDebuggerUrl);
 }
 
 /** How the target was selected, as recorded in the session metadata. */

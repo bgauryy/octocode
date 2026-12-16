@@ -113,14 +113,25 @@ async fn an_oversized_source_is_judged_in_units_and_answered_once_per_question()
     );
     assert!((start..=end).contains(&planted), "{out}");
     assert!(end - start < lines / 4, "a section, not the source: {out}");
-    // Every section but one chose the first label: the majority, with the
-    // minority visible as its share.
+    // Every part answered with full confidence, so the first in source
+    // order decides, and the row's choice is that part's own answer, its
+    // probability as the provider gave it, never a share of votes; the one
+    // part that chose the second label states it under `sections`.
     let kind = &data["answers"]["gpu"];
     assert_eq!(kind["choice"], "clean", "{out}");
-    assert!(
-        kind["probabilities"]["odd"].as_f64().unwrap() > 0.0,
-        "{out}"
-    );
+    assert_eq!(kind["probabilities"]["clean"], 1.0, "{out}");
+    let odd: Vec<(u64, u64)> = data["sections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|part| part["answers"]["gpu"]["choice"] == "odd")
+        .filter_map(|part| {
+            let lines = &part["target"]["lines"];
+            Some((lines["startLine"].as_u64()?, lines["endLine"].as_u64()?))
+        })
+        .collect();
+    assert_eq!(odd.len(), 1, "{out}");
+    assert!((odd[0].0..=odd[0].1).contains(&(planted as u64)), "{out}");
 
     // Coverage: every unit answered both questions.
     let sections = data["coverage"]["totalSections"].as_u64().unwrap();

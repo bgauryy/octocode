@@ -58,9 +58,6 @@ pub(super) struct SearchPage {
     /// The merged searches overlap (several `matchString` alternatives): a
     /// file one already listed is no shift of the results.
     pub(super) overlapping: bool,
-    /// GitHub found nothing in either form of the search: one empty answer
-    /// alone proves no absence ([`Ask::Again`]).
-    pub(super) asked_twice: bool,
 }
 
 /// A repo-scoped `path` read in place of a code search ([`probe_path`]).
@@ -156,7 +153,8 @@ pub(super) fn merged_pages(pages: &[usize]) -> usize {
 /// the file it names ([`PathAs::File`]). A page that finds nothing is asked
 /// once more in its other form ([`Ask::Again`]) while the quota has room for
 /// it without waiting: GitHub answers one form of a search with nothing
-/// where the other finds the file, and an empty page is read as an absence.
+/// where the other finds the file. Neither empty form proves an absence
+/// ([`super::page_facts::index_returned_nothing`]).
 pub(super) async fn search_page(
     provider: &GitHubProvider,
     query: &GhSearchCodeQuery,
@@ -206,14 +204,7 @@ pub(super) async fn search_page(
         ..at
     };
     let again = search(PathAs::Folder, at).await?;
-    Ok(if again.found() {
-        again
-    } else {
-        SearchPage {
-            asked_twice: true,
-            ..empty
-        }
-    })
+    Ok(if again.found() { again } else { empty })
 }
 
 /// What a path probe reads at: the merged page asked for, the commit the
@@ -660,7 +651,6 @@ fn file_page(
         last: current,
         left_out: LeftOut::default(),
         overlapping: false,
-        asked_twice: false,
     };
     if current == 1 {
         page.add(
@@ -774,7 +764,6 @@ async fn search_as(
             .first()
             .zip(scopes.last())
             .is_some_and(|(first, last)| first.1 != last.1),
-        asked_twice: false,
     };
     let searches = scopes
         .into_iter()

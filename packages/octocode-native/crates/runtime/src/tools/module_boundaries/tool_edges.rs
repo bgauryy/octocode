@@ -119,6 +119,10 @@ const NON_TOOLS: &[(&str, &[Layer])] = &[
                     "source_sections",
                     "source-coordinate section planning for clasify's sections",
                 ),
+                (
+                    "row_units",
+                    "how a tool's rows become units (spans, hunks) and a unit's serialized size: selection packs them, source_capture captures their rows",
+                ),
             ],
             &[
                 (

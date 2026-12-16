@@ -15,7 +15,8 @@ Load when a step, launch, or protocol call fails or times out. Fix the root caus
 | `Chrome not running on port` / `No page targets` | Run `open` first, or pass `connection.newTab: "about:blank"`. |
 | `defaultBrowser` rejects `DOM.*` / `Accessibility.*` / `Input.*` on macOS | Enable `chrome://inspect/#remote-debugging` (Chrome 144+) or load `extension/` so the bridge upgrades from macOS JXA (`goto` + `evaluate`) to full CDP. |
 | `Page.navigate` times out everywhere | On an owned isolated browser, run `cleanup` then `open` once; never close an unrelated user browser. |
-| `NO_TRACKED_SESSION` (`NOT_PACKAGE_PROFILE` / `NO_SESSION_FILE`) | `cleanup` refuses to stop browsers it did not launch; pick another `port` or close that browser manually. |
+| `open`, `cleanup` or `proxy` refuses (`data.status: "ERROR"`) | A refusal is always an error reply: `ok: false` (MCP `isError`, CLI exit non-zero), `error` = `data.message`, and the engine's `data`. Fix what the message names (run `open` on that port, give consent, `proxy stop` the running proxy), then retry. |
+| `NO_TRACKED_SESSION` (`NOT_PACKAGE_PROFILE` / `NO_SESSION_FILE`) | `cleanup` refuses to stop browsers it did not launch, and disposes tracked contexts only on a browser it launched or `open` attached with consent; pick another `port` or close that browser manually. |
 | Profile locked during cookie import | Use `cookies.from: "default"` / `{port}` / `{storageState}`, or quit the source browser. |
 | Cross-origin OOPIF or worker needed | List `tabs` / `Target.getTargets`, then target its `id`, `targetUrl`, or flattened `session`. |
 | Long `check` or `script` stopped at 5 minutes | Typed `check`/`script` enforce a `300000` ms sandbox ceiling; pass `--script-timeout <ms>` through `/raw` for longer authorized captures (`--timeout` caps single CDP calls at `60000` ms). |
@@ -25,6 +26,8 @@ Load when a step, launch, or protocol call fails or times out. Fix the root caus
 | Symptom | Fix |
 | --- | --- |
 | `STALE_SNAPSHOT_REF` / `DOM_BLOCKED not visible` | Take a fresh `snapshot` or use `[NEW]` refs emitted by the preceding action. |
+| `DOM target "selector:<css>" not found within <n>ms` | Nothing matched for the whole step: check the selector against a fresh `snapshot` (`SNAPSHOT_FIND`), or raise `timeoutMs` if the element renders late. The step's `next` reads `dom-step-<n>.json`. |
+| `WAIT_TIMEOUT none of <target> appeared within <n>ms [(reason)]` | `<n>` is the time waited, a little under the step `timeoutMs`. With a reason, act on it (open the dialog, scroll the grid); otherwise check the target against a fresh `snapshot` or raise `timeoutMs`. |
 | Click blocked by overlay or `pointer-events` | Inspect blocker geometry in `dom-step-<n>.json`, dismiss or wait out the modal/banner, then re-locate. |
 | `Browser step budget exhausted during <method>` | Raise step `timeoutMs` (default `waitMs` = `8000` ms) or split the step. |
 | `VERIFY_MISMATCH` (framework ignores `fill`) | Retry with `action: "type"` (keystrokes); in custom checks, `DOM_INPUT=js`. |

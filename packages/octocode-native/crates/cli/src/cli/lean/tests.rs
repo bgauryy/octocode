@@ -61,33 +61,80 @@ fn compact_lists_only_when_every_entry_has_the_projected_shape() {
     assert_eq!(v["data"], json!({"path":"src","entries":["foo","bar/"]}));
 }
 
+/// Every span read keeps the numbered rows the CLI prints: whole files,
+/// ranges, disjoint ranges, block and context reads, line pages and reads
+/// that lead with an outline or hit index, on both read tools, finished or
+/// with a next page. An agent cites a line by its number, never by counting.
 #[test]
-fn source_retains_exact_bytes_coordinates_and_selection() {
-    let numbered = (40..90)
+fn span_reads_keep_the_numbered_rows_the_cli_prints() {
+    let rows = |lines: std::ops::RangeInclusive<u64>, blank: &[u64]| -> String {
+        lines
+            .filter(|n| !blank.contains(n))
+            .map(|n| format!("{n}:value {n}\n"))
+            .collect()
+    };
+    let marked = (40..90)
         .map(|i| format!("{i}{}\tλ:{i}🦀\r\n", if i == 41 { ':' } else { '-' }))
         .collect::<String>();
-    let mut v = packet(json!({"content":numbered}));
-    reshape(ToolId::LocalFetch, &mut v);
-    let s = &v["data"]["source"];
-    assert_eq!(s["startLine"], 40);
-    assert_eq!(s["endLine"], 89);
-    assert_eq!(s["selectedLines"], json!([41]));
-    assert_eq!(
-        s["text"],
-        (40..90)
-            .map(|i| format!("\tλ:{i}🦀\r\n"))
-            .collect::<String>()
-    );
-    for raw in [
-        format!("1:a\n{numbered}"),
-        format!("39-48:symbol\n{numbered}"),
-        format!("[outline]\n{numbered}"),
-        format!("{numbered}90:"),
-        "1:exact".to_owned(),
-    ] {
-        let mut v = packet(json!({"content":raw}));
-        reshape(ToolId::GhGetFileContent, &mut v);
-        assert_eq!(v["data"]["content"], raw);
+    let page = json!({"unit":"lines","offset":200,"length":41});
+    let mut cases = vec![
+        (
+            json!({"path":"p"}),
+            json!({"totalLines":90,"content":rows(1..=90, &[6, 7, 19])}),
+        ),
+        (
+            json!({"path":"p","ranges":[{"startLine":201,"endLine":241}]}),
+            json!({"content":rows(201..=241, &[206, 207, 219])}),
+        ),
+        (
+            json!({"path":"p"}),
+            json!({"pagination":page,"content":rows(201..=241, &[206, 207, 219])}),
+        ),
+        (
+            json!({"path":"p","ranges":[{"startLine":2,"endLine":4},{"startLine":40,"endLine":78}]}),
+            json!({"totalLines":78,"content":format!("2:--\n3:three\n4:four\n--\n{}", rows(40..=78, &[60]))}),
+        ),
+        (
+            json!({"path":"p","matchString":["λ"],"block":true}),
+            json!({"content":marked}),
+        ),
+        (
+            json!({"path":"p","matchString":["λ"],"contextLines":{"before":1,"after":48}}),
+            json!({"content":marked}),
+        ),
+        (
+            json!({"path":"p","matchString":["value"]}),
+            json!({"totalLines":30,"content":rows(5..=30, &[])}),
+        ),
+    ];
+    for tag in ["[outline]", "[outline: top level]", "[hits]"] {
+        cases.push((
+            json!({"path":"p"}),
+            json!({"totalLines":99,"content":format!("{tag}\n1-99:f\n--\n{}", rows(1..=99, &[]))}),
+        ));
+    }
+    for tool in [ToolId::GhGetFileContent, ToolId::LocalFetch] {
+        for (read, data) in &cases {
+            let query = json!({ "queries": [read] });
+            let mut finished = packet(data.clone());
+            super::reshape(tool, &mut finished, &query);
+            assert_eq!(
+                finished,
+                json!({ "data": data }),
+                "{} {read}",
+                tool.as_str()
+            );
+            let next = json!({"tool":tool.as_str(),"input":{"cursor":"opaque"}});
+            let mut paged = packet(data.clone());
+            paged["next"] = next.clone();
+            super::reshape(tool, &mut paged, &query);
+            assert_eq!(
+                paged,
+                json!({"data":data,"next":next}),
+                "{} {read}",
+                tool.as_str()
+            );
+        }
     }
 }
 
@@ -138,76 +185,6 @@ fn transformed_or_split_reads_keep_even_numbered_looking_data() {
             super::reshape(tool, &mut v, &q);
             assert_eq!(v["data"]["content"], content);
         }
-    }
-}
-
-#[test]
-fn restore_only_proven_empty_rows_in_an_exact_window() {
-    let numbered = (201..=241)
-        .filter(|n| !matches!(n, 206 | 207 | 219))
-        .map(|n| format!("{n}:value {n}\n"))
-        .collect::<String>();
-    let expected = (201..=241)
-        .map(|n| {
-            if matches!(n, 206 | 207 | 219) {
-                "\n".to_owned()
-            } else {
-                format!("value {n}\n")
-            }
-        })
-        .collect::<String>();
-    for tool in [ToolId::LocalFetch, ToolId::GhGetFileContent] {
-        let mut page = packet(
-            json!({"content":numbered,"pagination":{"unit":"lines","offset":200,"length":41}}),
-        );
-        reshape(tool, &mut page);
-        assert_eq!(page["data"]["source"]["text"], expected);
-        assert_eq!(page["data"]["source"]["startLine"], 201);
-        assert_eq!(page["data"]["source"]["endLine"], 241);
-        let mut plain = packet(json!({"content":numbered}));
-        super::reshape(
-            tool,
-            &mut plain,
-            &json!({"queries":[{"path":"p","ranges":[{"startLine":201,"endLine":241}]}]}),
-        );
-        assert_eq!(plain["data"]["source"]["text"], expected);
-        for read in [
-            json!({"path":"p","matchString":["value"]}),
-            json!({"path":"p","ranges":[{"startLine":201,"endLine":205},{"startLine":208,"endLine":241}]}),
-        ] {
-            let mut v = packet(
-                json!({"content":numbered,"pagination":{"unit":"lines","offset":200,"length":41}}),
-            );
-            super::reshape(tool, &mut v, &json!({"queries":[read]}));
-            assert_eq!(v["data"]["content"], numbered);
-        }
-        for raw in [
-            numbered.replace("208:", "--\n208:"),
-            numbered.replace("241:", "240:"),
-            numbered.replace("211:", "211-"),
-            numbered.replace("241:", "18446744073709551614:"),
-            numbered.replace("241:", "242:"),
-        ] {
-            let mut v = packet(
-                json!({"content":raw,"pagination":{"unit":"lines","offset":200,"length":41}}),
-            );
-            reshape(tool, &mut v);
-            assert_eq!(v["data"]["content"], raw);
-        }
-    }
-}
-
-#[test]
-fn source_keeps_the_preface_outside_the_coordinate_span() {
-    let lines = (1..100).map(|i| format!("{i}:line\n")).collect::<String>();
-    for tag in ["[outline]", "[outline: top level]", "[hits]"] {
-        let preface = format!("{tag}\n1-99:f\n--\n");
-        let mut v = packet(json!({"content":format!("{preface}{lines}")}));
-        reshape(ToolId::LocalFetch, &mut v);
-        assert_eq!(
-            v["data"]["source"],
-            json!({"startLine":1,"endLine":99,"preface":preface,"text":"line\n".repeat(99)})
-        );
     }
 }
 

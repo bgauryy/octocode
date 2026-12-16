@@ -65,13 +65,3 @@ fn only_unambiguous_zero_context_hits_lose_window_separators() {
         assert_eq!(grouped(row.clone(), json!({"matchString":["x"]})), row);
     }
 }
-
-#[test]
-fn keep_inline_citations_if_restoring_blanks_saves_less_than_one_coordinate() {
-    let text = (1..=18)
-        .filter(|n| !matches!(n, 7 | 9))
-        .map(|n| format!("{n}:line\n"))
-        .collect::<String>();
-    let data = json!({"content":text,"totalLines":18});
-    assert_eq!(grouped(data.clone(), json!({})), data);
-}

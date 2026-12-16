@@ -4,6 +4,7 @@ use octocode_test_support::json_fixture;
 mod glob_resources;
 mod key;
 mod progress;
+mod rows;
 
 /// A selection over one capture's memory says how to judge it in parts.
 #[test]

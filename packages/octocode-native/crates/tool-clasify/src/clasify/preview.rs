@@ -42,6 +42,8 @@ pub(super) fn row(
     }
     let mut selection = declared_selection(row, evaluator);
     let mut price = None;
+    // What the price leaves out, said as the row's warnings.
+    let mut notes: Vec<String> = Vec::new();
     if let Input::Judge(target) = &row.input
         && row.assets.is_none()
         && !row.per_item
@@ -97,7 +99,15 @@ pub(super) fn row(
         // live walk does, and shows the units each request would send. Tools
         // that call out (GitHub, registries) and lspSearch, which starts
         // language servers, stay selectors.
-        match crate::source_capture::read_rows(tool, &source["query"], None, reader, context) {
+        // A preview prices what the run would read whole: it sends nothing.
+        match crate::source_capture::read_rows(
+            tool,
+            &source["query"],
+            None,
+            &|_| Ok(()),
+            reader,
+            context,
+        ) {
             Ok((data, _)) => {
                 price = Some(units::preview_page(
                     evaluator,
@@ -106,6 +116,9 @@ pub(super) fn row(
                     &source["query"],
                     &mut selection,
                 ));
+                let units = selection["units"].as_u64().unwrap_or(0);
+                notes.extend(hits_notice(row.questions.len(), &data));
+                notes.extend(first_page_notice(tool, &data, units, row.max_requests));
             }
             Err(error) => return evaluate::rejected(error, None),
         }
@@ -190,9 +203,70 @@ pub(super) fn row(
     }
     let mut row_data = json!({"preview":preview});
     if unpriced {
-        row_data["warnings"] = json!([unpriced_notice(row.max_requests)]);
+        notes.insert(0, unpriced_notice(row.max_requests));
+    }
+    if !notes.is_empty() {
+        row_data["warnings"] = json!(notes);
     }
     RowOutcome::Preview(row_data)
+}
+
+/// What a preview of a search's hits asked `questions` questions says of
+/// its price: each hit's window rides inside every question that asks of it
+/// (so one question's evidence never bleeds into another's answer), so the
+/// windows bill once per question, not once per request. `None` for one
+/// question.
+pub(super) fn hit_windows_notice(questions: usize) -> Option<String> {
+    (questions > 1).then(|| {
+        format!(
+            "Each hit's window is sent inside every question that asks of it, so these {questions} questions bill each window {questions} times; the price above counts it so. Ask only the questions the answer needs."
+        )
+    })
+}
+
+/// [`hit_windows_notice`] for a preview priced from the tool page `data`.
+/// Only a page that lists hits (a search row's `matches`, the rows the units
+/// reader judges by target, [`units::preview_page`]) carries windows that
+/// ride in each question; a listing's or tree's whole units share one state.
+fn hits_notice(questions: usize, data: &Value) -> Option<String> {
+    let lists_hits = data.as_object().is_some_and(|fields| {
+        fields
+            .values()
+            .filter_map(Value::as_array)
+            .flatten()
+            .any(|row| {
+                row["matches"]
+                    .as_array()
+                    .is_some_and(|matches| !matches.is_empty())
+            })
+    });
+    lists_hits.then(|| hit_windows_notice(questions)).flatten()
+}
+
+/// What a preview priced from `tool`'s first page `data` (`units` units)
+/// says when the tool has rows past it: the price is that page's alone, and
+/// each later page is judged and billed when the live reply's next walks
+/// it; `maxRequests` is what bounds the whole walk. `None` for a page with
+/// nothing past it, whose price is the whole row's.
+pub(super) fn first_page_notice(
+    tool: octocode_runtime_base::id::ToolId,
+    data: &Value,
+    units: u64,
+    max_requests: Option<u64>,
+) -> Option<String> {
+    if !units::has_next_page(data) {
+        return None;
+    }
+    let name = tool.as_str();
+    let remain = units::rows_remaining(name, data);
+    let counted = octocode_engine::text::counted(units, "unit", "units");
+    let bound = match max_requests {
+        Some(max) => format!("maxRequests holds the whole walk to at most {max} requests"),
+        None => "set maxRequests to hold the whole walk to a fixed number of requests".to_owned(),
+    };
+    Some(format!(
+        "First page only: requestsPlanned and inputTokensAtMost price {name}'s first page ({counted}); {remain}, and each later page is judged and billed again when the live reply's next walks it; {bound}."
+    ))
 }
 
 /// What a preview says of a source it does not read: its text exists only when
@@ -242,40 +316,48 @@ fn preview_local_resources(
 ) -> Option<super::reply::Price> {
     let expanded = crate::source_capture::glob::expand(named, reader, context);
     let mut captured = Map::new();
-    let mut plan = super::admission::Plan {
-        first: 0,
-        at_most: 0,
-        bounded: true,
-        units: 0,
-        tokens: 0,
-        window: Some(evaluator.request_window(row.long_context == Some(true))),
-    };
+    let mut prepared = Vec::new();
     for (key, entry) in expanded.resources {
         let Ok(source) = entry else {
             continue;
         };
-        if let Ok(Some(prepared)) =
-            evaluate::preview_text(row, &Target::Source(source), reader, context)
+        if let Ok(Some(one)) = evaluate::preview_text(row, &Target::Source(source), reader, context)
         {
-            let one = prepared.plan(evaluator, row);
-            plan.first = plan.first.saturating_add(one.first);
-            plan.at_most = plan.at_most.saturating_add(one.at_most);
-            plan.bounded &= one.bounded;
-            plan.tokens = plan.tokens.saturating_add(one.tokens);
-            plan.units += 1;
-            captured.insert(key, prepared.preview_selection(row));
+            captured.insert(key, one.preview_selection(row));
+            prepared.push(one);
         }
     }
     if !captured.is_empty() {
         selection.insert(selection_key(row).into(), Value::Object(captured));
     }
-    (plan.units > 0).then(|| {
-        let named_len = u64::try_from(named.len()).unwrap_or(u64::MAX);
-        match super::admission::admit(row.max_requests, plan, named_len, evaluator.retry_room()) {
+    let named_len = u64::try_from(named.len()).unwrap_or(u64::MAX);
+    resources_price(
+        evaluator,
+        row,
+        &prepared.iter().collect::<Vec<_>>(),
+        named_len,
+    )
+}
+
+/// The price of a resources row over the `prepared` resources it read, of
+/// the `named` resource keys it names (`None`: none read): the run's own
+/// admission ([`evaluate::admit_resources`]), so the resources judged in
+/// units are priced packed, as the run sends them.
+pub(super) fn resources_price(
+    evaluator: &Evaluator,
+    row: &Row,
+    prepared: &[&evaluate::Prepared],
+    named: u64,
+) -> Option<super::reply::Price> {
+    if prepared.is_empty() {
+        return None;
+    }
+    Some(
+        match evaluate::admit_resources(evaluator, row, prepared, named).0 {
             Ok(admitted) => admitted.price,
             Err(over) => over.price,
-        }
-    })
+        },
+    )
 }
 
 /// The fields that select or supply evidence to the classification provider.
@@ -409,3 +491,6 @@ fn safe_display(value: &mut Value) {
         _ => {}
     }
 }
+
+#[cfg(test)]
+mod tests;

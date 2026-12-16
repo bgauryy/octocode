@@ -68,9 +68,16 @@ export function beginRun(out: string) {
   }
 }
 
-// A fresh result directory under the workspace's .octocode/octocode-graph/, falling back when cwd is not writable.
-export function freshOut(input: string) {
-  const prefix = `${new Date().toISOString().slice(0, 10)}-${basename(resolve(input)) || 'graph'}-`;
+// The calendar day of `at` in the local time zone, YYYY-MM-DD: the day the person who started the build saw.
+const localDay = (at: Date) =>
+  [at.getFullYear(), at.getMonth() + 1, at.getDate()]
+    .map(n => String(n).padStart(2, '0'))
+    .join('-');
+
+// A fresh result directory under the workspace's .octocode/octocode-graph/, falling back when cwd is not writable,
+// named `<local date>-<input name>-<random>`.
+export function freshOut(input: string, at = new Date()) {
+  const prefix = `${localDay(at)}-${basename(resolve(input)) || 'graph'}-`;
   const candidates: string[] = [resolve('.octocode/octocode-graph')];
   const workspace = process.env.WORKSPACE_ROOT?.trim();
   if (workspace)

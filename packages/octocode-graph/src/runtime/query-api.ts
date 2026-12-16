@@ -37,7 +37,7 @@ import { about, search } from './query-search.ts';
 import { context, CONTEXT_TOKENS } from './query-context.ts';
 import { critical } from './query-critical.ts';
 import { region } from './query-flow.ts';
-import { nearest, readQuery } from './query-forgiving.ts';
+import { bare, nearest, readQuery } from './query-forgiving.ts';
 import { hopsText, reach, why, type Hop } from './query-reach.ts';
 import { hubs } from './query-hubs.ts';
 import { bundle } from './bundle.ts';
@@ -292,7 +292,7 @@ export function runQuery(D: QueryData, text: unknown): QueryResult {
     };
   }
   if (reading.candidates) {
-    const error = `unknown query "${tokenize(q)[0]}": several queries are that close; re-run one`;
+    const error = `${reading.reason ?? `unknown query "${tokenize(q)[0]}": several queries are that close`}; re-run one`;
     return {
       ok: false,
       ...base,
@@ -369,53 +369,69 @@ export function runQuery(D: QueryData, text: unknown): QueryResult {
       return full;
     });
   };
-  try {
-    return answer(run, tokens, reading.notes);
-  } catch (error) {
-    if (error instanceof PageError)
+  // A name is looked up as written first. One that is unknown and in no id is read without the punctuation around it
+  // (`runQuery?`, `(a.ts)`, each such name in turn); one still unknown may be misspelled: one near name is read in its
+  // place, several are offered.
+  const attempt = (words: string[], notes: string[]): QueryResult => {
+    try {
+      return answer(run, words, notes);
+    } catch (error) {
+      if (error instanceof PageError)
+        return {
+          ok: false,
+          ...base,
+          ...empty(),
+          error: error.message,
+          summary: error.message,
+        };
+      if (!(error instanceof QueryError)) throw error;
+      const unknown = !error.candidates.length && error.arg ? error.arg : null;
+      const plain = unknown === null ? null : bare(unknown);
+      // Each retry drops one name's punctuation for good (bare is idempotent), so the retries end.
+      if (
+        unknown !== null &&
+        plain !== null &&
+        plain !== unknown &&
+        words.includes(unknown)
+      )
+        return attempt(
+          words.map(t => (t === unknown ? plain : t)),
+          [...notes, `dropped punctuation from "${unknown}"`]
+        );
+      const near =
+        op !== 'evidence' && unknown !== null ? nearNames(D, unknown) : [];
+      if (near.length === 1 && unknown !== null) {
+        try {
+          return answer(
+            run,
+            words.map(t => (t === unknown ? near[0] : t)),
+            [...notes, `no name is "${unknown}": read as ${near[0]}`]
+          );
+        } catch (retry) {
+          if (!(retry instanceof QueryError)) throw retry;
+        }
+      }
+      const candidates = error.candidates.length
+        ? candidateRows(words, error)
+        : near.map(id => ({
+            id,
+            query: words.map(t => (t === unknown ? id : t)).join(' '),
+          }));
+      const message =
+        near.length > 1
+          ? `${error.message}; these names are close`
+          : error.message;
       return {
         ok: false,
         ...base,
+        error: message,
+        ...(candidates.length ? { candidates } : {}),
         ...empty(),
-        error: error.message,
-        summary: error.message,
+        summary: message,
       };
-    if (!(error instanceof QueryError)) throw error;
-    // An unknown name nothing contains may be misspelled: one near name is read in its place, several are offered.
-    const near =
-      op !== 'evidence' && !error.candidates.length && error.arg
-        ? nearNames(D, error.arg)
-        : [];
-    if (near.length === 1 && error.arg) {
-      const words = tokens.map(t => (t === error.arg ? near[0] : t));
-      try {
-        return answer(run, words, [
-          ...reading.notes,
-          `no name is "${error.arg}": read as ${near[0]}`,
-        ]);
-      } catch (retry) {
-        if (!(retry instanceof QueryError)) throw retry;
-      }
     }
-    const candidates = error.candidates.length
-      ? candidateRows(tokens, error)
-      : near.map(id => ({
-          id,
-          query: tokens.map(t => (t === error.arg ? id : t)).join(' '),
-        }));
-    const message =
-      near.length > 1
-        ? `${error.message}; these names are close`
-        : error.message;
-    return {
-      ok: false,
-      ...base,
-      error: message,
-      ...(candidates.length ? { candidates } : {}),
-      ...empty(),
-      summary: message,
-    };
-  }
+  };
+  return attempt(tokens, reading.notes);
 }
 
 // Files (by path or file name) and symbols (by name) nearest a misspelled argument, as ids a query accepts.
@@ -657,13 +673,9 @@ export function formatResult(r: QueryResult) {
       `Partial graph coverage. ${r.scope.partialReasons.join(', ')}${r.scope.scopes ? ` in ${r.scope.scopes.join(', ')}` : ''}`.trim()
     );
   if (r.lspStatus === 'pending') lines.push('LSP confirmation pending.');
+  // An unverified status with nothing changed on disk stays in `freshness` (JSON): a constant line says nothing.
+  // What disk shows changed (staleFiles, changedDirs) is a warning with the refresh route.
   const freshness = r.freshness as { status?: string } | undefined;
-  if (freshness?.status === 'unverified')
-    lines.push(
-      r.scope?.revision
-        ? 'Saved observations apply to the recorded revision. Source freshness is unverified.'
-        : 'Source freshness unverified; refresh before relying on current code.'
-    );
   if (freshness?.status === 'stale')
     lines.push(
       'Source files changed or are missing; this answer uses the saved graph.'

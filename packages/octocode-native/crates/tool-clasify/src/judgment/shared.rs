@@ -96,6 +96,7 @@ impl Evaluator {
             .get_or_init(|| async {
                 sent = true;
                 if let Some(reused) = self.reuse.single(&identity) {
+                    self.count_reused();
                     return Ok(reused);
                 }
                 let evaluated = self.evaluate_prepared(input, model, budget, gate).await;
@@ -143,6 +144,7 @@ impl Evaluator {
             .get_or_init(|| async {
                 sent = true;
                 if let Some(reused) = self.reuse.group(&identity) {
+                    self.count_reused();
                     return reused;
                 }
                 let evaluated = self.evaluate_group(input, model, budget, gate).await;

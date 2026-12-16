@@ -26,7 +26,7 @@ use crate::judgment::{
     ClassificationError, Evaluator, RequestCap,
     shared::{Evaluations, Identity},
 };
-use crate::selection::entry_name;
+use crate::row_units::entry_name;
 use crate::selection::judge::{UnitAnswers, UnitCall};
 use crate::source_capture::{self, SourceReader};
 use octocode_contract_types::{ClasifyChannel, ErrorCode};
@@ -177,7 +177,10 @@ fn source_warnings(output: &mut Value, tool: &str, data: &Value, page_rows: usiz
         } else {
             format!(" ({reasons})")
         };
-        warnings.push(format!("{tool} source {scope}{why}."));
+        warnings.push(format!(
+            "{tool} source {scope}{why}{}.",
+            unlisted_files(data)
+        ));
     }
     for field in SOURCE_MESSAGES {
         if field == "hints" && page_rows > 0 {
@@ -192,14 +195,109 @@ fn source_warnings(output: &mut Value, tool: &str, data: &Value, page_rows: usiz
     octocode_runtime_base::response::paging::push_warnings(output, warnings);
 }
 
-/// The units of one page of a tool's `data`, in page order; `query` is the
-/// tool's query that listed them, a localSearch source as the command it
-/// was written as, read as the query the command states.
+/// What a provider's file limit leaves unread, as the page states it
+/// (`providerLimit`): the changed files past the provider's list, which no
+/// page of the source reaches, so none is judged; empty when the page states
+/// no such count.
+fn unlisted_files(data: &Value) -> String {
+    let limit = &data["providerLimit"];
+    match (
+        limit["listed"].as_u64(),
+        limit["changedFilesCount"].as_u64(),
+    ) {
+        (Some(listed), Some(count)) if count > listed => format!(
+            ": GitHub lists {listed} of the item's {count} changed files, so the {} past its list are neither read nor judged, and no next reaches them (include and fileStatus filter the listed files only)",
+            count - listed
+        ),
+        _ => String::new(),
+    }
+}
+
+/// Discloses the hits a source page states without listing them
+/// ([`Unlisted`]): none is a unit, since no text of theirs was read, so the
+/// reply counts them, says why, and offers a required read of each that
+/// opens it where the source read it (a GitHub file at its commit), else
+/// names its lines.
+fn disclose_unlisted(
+    output: &mut Value,
+    tool: ToolId,
+    query: &Value,
+    data: &Value,
+    unlisted: &Unlisted,
+) {
+    if unlisted.files.is_empty() {
+        return;
+    }
+    let hits = unlisted
+        .files
+        .iter()
+        .map(|(_, lines, _)| lines.len())
+        .sum::<usize>();
+    let read = reads::reads(output, tool, query, data, &unlisted.reads, false, "read");
+    let files = unlisted
+        .files
+        .iter()
+        .map(|(path, lines, withheld)| match (withheld, read) {
+            (true, _) => format!("a withheld file: {}", lines.len()),
+            (false, true) => format!("{path}: {}", lines.len()),
+            (false, false) => format!(
+                "{path}: lines {}",
+                lines
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let recovery = if read {
+        "the related reads open each, then judge those lines"
+    } else {
+        "read those lines, then judge them"
+    };
+    octocode_runtime_base::response::paging::push_warnings(
+        output,
+        [format!(
+            "{name} source states {hits} hit line(s) in {count} file(s) by number only (matchedLines), without their text ({files}): they are not units and were not judged; {recovery}.",
+            name = tool.as_str(),
+            count = unlisted.files.len(),
+        )],
+    );
+}
+
+/// The units of one page of a tool's `data`, in page order ([`page`]).
 fn page_units(data: &Value, query: &Value) -> Vec<Unit> {
+    page(data, query).units
+}
+
+/// What one source page holds to judge: its units, and the hits its rows
+/// state without listing them, which have no text to judge.
+struct Page {
+    units: Vec<Unit>,
+    unlisted: Unlisted,
+}
+
+/// The hits a page's search rows state by line number only (a cut
+/// ghSearchCode row's `matchedLines`): each file's path, those lines and
+/// whether the file is withheld, and a read of each hit a judge could have
+/// read (the window the source query asked around it).
+#[derive(Default)]
+struct Unlisted {
+    files: Vec<(String, Vec<u64>, bool)>,
+    reads: Vec<reads::Span>,
+}
+
+/// The units of one page of a tool's `data`, in page order, and the hits
+/// it states unlisted; `query` is the tool's query that listed them, a
+/// localSearch source as the command it was written as, read as the query
+/// the command states.
+fn page(data: &Value, query: &Value) -> Page {
     let query =
         octocode_runtime_base::contracts::text_query::read_query(ToolId::LocalSearch, query);
     let reach = hits::Reach::of(&query);
     let mut units = Vec::new();
+    let mut unlisted = Unlisted::default();
     // A one-owner page states its owner once, beside its rows.
     let owner = data["owner"].as_str();
     let child_unit = |key: String, parent: Option<&Value>, kind: Option<&str>, unit: &Value| {
@@ -219,7 +317,7 @@ fn page_units(data: &Value, query: &Value) -> Vec<Unit> {
         }
     };
     let Some(fields) = data.as_object() else {
-        return units;
+        return Page { units, unlisted };
     };
     for (collection, rows) in fields {
         if matches!(collection.as_str(), "related" | "partialReasons")
@@ -258,11 +356,23 @@ fn page_units(data: &Value, query: &Value) -> Vec<Unit> {
                 if kind == "matches"
                     && let Some(found) = own.as_deref().and_then(|own| hits::units(row, own, reach))
                 {
-                    let withheld = row["path"].as_str().is_some_and(
-                        octocode_runtime_base::policy::discovery::is_sensitive_repository_file,
-                    );
-                    children += found.len();
-                    units.extend(found.into_iter().map(|(key, state)| Unit {
+                    let path = row["path"].as_str().unwrap_or_default();
+                    let withheld =
+                        octocode_runtime_base::policy::discovery::is_sensitive_repository_file(
+                            path,
+                        );
+                    if !found.unlisted.is_empty() {
+                        if !withheld {
+                            unlisted.reads.extend(found.unlisted.iter().map(|&line| {
+                                reads::Span::hit(path, (line, line), Some(reach.around(line)))
+                            }));
+                        }
+                        unlisted
+                            .files
+                            .push((path.to_owned(), found.unlisted, withheld));
+                    }
+                    children += found.units.len();
+                    units.extend(found.units.into_iter().map(|(key, state)| Unit {
                         key,
                         state: (!withheld).then_some(state),
                         scoped: true,
@@ -293,7 +403,7 @@ fn page_units(data: &Value, query: &Value) -> Vec<Unit> {
             }
         }
     }
-    units
+    Page { units, unlisted }
 }
 
 /// Each item of a `content` array as one unit, keyed by its index.
@@ -433,11 +543,28 @@ pub(super) fn judge_source(
         )));
     }
     let progress = row.source_progress.as_ref();
-    let data = match source_capture::read_rows(tool, query, progress, dispatcher, context) {
+    // A history item is read on only while the row may judge what it holds,
+    // priced as the judge below prices it.
+    let learned = std::cell::RefCell::new(None);
+    let admits = |data: &Value| {
+        admits_page(
+            evaluator,
+            row,
+            row.budget(),
+            data,
+            query,
+            &learned,
+            dispatcher,
+            context,
+            gate,
+        )
+    };
+    let data = match source_capture::read_rows(tool, query, progress, &admits, dispatcher, context)
+    {
         Ok((data, _)) => data,
         Err(error) => return RowOutcome::Units(Err(error)),
     };
-    let units = page_units(&data, query);
+    let Page { units, unlisted } = page(&data, query);
     let page_rows = units.len();
     // The row names one source; the tool's rows are its expansion.
     let mut judged = match judge(
@@ -446,17 +573,26 @@ pub(super) fn judge_source(
         row,
         units,
         1,
+        learned.into_inner(),
         dispatcher,
         context,
         gate,
     ) {
         Ok(judged) => judged,
-        Err(over) => return RowOutcome::OverBudget(over),
+        Err(mut over) => {
+            if tool == ToolId::GhGetHistoryItem && has_next_page(&data) {
+                price_confirm_walk(
+                    &mut over, evaluator, row, tool, query, progress, dispatcher, context, gate,
+                );
+            }
+            return RowOutcome::OverBudget(over);
+        }
     };
     source_warnings(&mut judged.output, name, &data, page_rows);
     judged
         .reads
         .attach(&mut judged.output, tool, query, &data, can_resume);
+    disclose_unlisted(&mut judged.output, tool, query, &data, &unlisted);
     if tool == ToolId::GhSearchRepo {
         repository_reads(&mut judged.output, &data, query);
     }
@@ -480,8 +616,13 @@ pub(super) fn judge_source(
         Some(query) => match next_page(row, tool, query, spend.total, can_resume) {
             Some(NextPage::Call(call)) => {
                 // The next page is judged like this one: it bills, and the
-                // reply's continuation is otherwise read as a free page.
-                let note = billed_next_note(name, spend.page, page_rows, &data, can_resume);
+                // reply's continuation is otherwise read as a free page;
+                // `maxRequests` bounds the whole walk, so what it leaves
+                // says whether the next judges anything unchanged.
+                let note = match row.max_requests {
+                    Some(max) => walk_budget_note(name, max, spend, page_rows, &data, can_resume),
+                    None => billed_next_note(name, spend.page, page_rows, &data, can_resume),
+                };
                 octocode_runtime_base::response::paging::push_warnings(output, [note]);
                 if can_resume {
                     octocode_runtime_base::response::collection::insert_walk(
@@ -544,6 +685,53 @@ fn walk_spend(judged: &UnitsOutcome, before: u64) -> WalkSpend {
 /// length; otherwise only that more rows remain, never a guess. `resumes`
 /// says which call carries the page: the reply's `next`, or `related`.
 fn billed_next_note(tool: &str, calls: u64, rows: usize, data: &Value, resumes: bool) -> String {
+    let remain = rows_remaining(tool, data);
+    let requests = if calls == 1 { "request" } else { "requests" };
+    // Where the next page's call rides: the reply's continuation, or, with
+    // no saved work, the row's related call.
+    let call = if resumes {
+        // A split row shows its warnings on its first part, whose own next
+        // only shows the rest of this page.
+        "The next that walks on (on a row split into parts, the last part's; an earlier part's next is free)"
+    } else {
+        "The related[] call"
+    };
+    format!(
+        "{call} judges {tool}'s next page and bills again: this page took {calls} judge {requests} for {rows} rows; {remain}. Stop when the answer is decided, or narrow source.query."
+    )
+}
+
+/// What running the reply's `next` does on a walk `maxRequests` (`max`)
+/// bounds whole: the next page spends only what this and the earlier pages
+/// left. With some left it judges on and bills again within it; with none
+/// left it sends nothing, so it is no way on unchanged: it answers
+/// `classificationOverBudget` with its page's price and a `next.confirm`,
+/// and the note says to raise `maxRequests` instead.
+fn walk_budget_note(
+    tool: &str,
+    max: u64,
+    spend: WalkSpend,
+    rows: usize,
+    data: &Value,
+    resumes: bool,
+) -> String {
+    let remain = rows_remaining(tool, data);
+    let sent = octocode_engine::text::counted(spend.total, "request", "requests");
+    match max.checked_sub(spend.total).filter(|left| *left > 0) {
+        Some(left) => format!(
+            "{} maxRequests ({max}) bounds the whole walk: its pages so far sent {sent}, so the next page may send the {left} left, and one that needs more is refused with its price and a next.confirm.",
+            billed_next_note(tool, spend.page, rows, data, resumes)
+        ),
+        None => format!(
+            "maxRequests ({max}) bounds the whole walk, and its pages so far sent {sent}, all it allows: run unchanged, the next that walks on sends nothing and answers classificationOverBudget with its page's price and a next.confirm. To judge the rest ({remain}), raise maxRequests on that call by what its page needs."
+        ),
+    }
+}
+
+/// What remains of `tool`'s rows past its page `data`: how many when the
+/// page states an exact total, its offset and its length; otherwise only
+/// that more remain, never a guess.
+pub(super) fn rows_remaining(tool: &str, data: &Value) -> String {
     let page = &data["pagination"];
     let exact = page["countScope"].is_null() || page["countScope"] == "complete";
     let remaining = match (
@@ -554,21 +742,16 @@ fn billed_next_note(tool: &str, calls: u64, rows: usize, data: &Value, resumes: 
         (Some(total), Some(offset), Some(length)) if exact => total.checked_sub(offset + length),
         _ => None,
     };
-    let remain = match remaining {
+    match remaining {
         Some(left) => format!("{left} of {tool}'s rows remain"),
         None => format!("more of {tool}'s rows remain"),
-    };
-    let requests = if calls == 1 { "request" } else { "requests" };
-    // Where the next page's call rides: the reply's continuation, or, with
-    // no saved work, the row's related call.
-    let call = if resumes {
-        "The reply's next"
-    } else {
-        "The related[] call"
-    };
-    format!(
-        "{call} judges {tool}'s next page and bills again: this page took {calls} judge {requests} for {rows} rows; {remain}. Stop when the answer is decided, or narrow source.query."
-    )
+    }
+}
+
+/// Whether `tool`'s page `data` has rows past it: a next page, or a
+/// pagination that says more remain.
+pub(super) fn has_next_page(data: &Value) -> bool {
+    data["next"]["nextPage"].is_object() || data["pagination"]["hasMore"] == true
 }
 
 /// The row of `data` that lists the file at `path`.
@@ -727,7 +910,15 @@ fn next_page(
     let mut written = json!({"queries": [call]});
     octocode_runtime_base::contracts::text_query::write_calls(ToolId::Clasify, &mut written, false)
         .ok()?;
-    let call = written["queries"][0].take();
+    let mut call = written["queries"][0].take();
+    // A command makes spellings that match alike one (`-F` before a term
+    // without regex syntax), and the tool binds its snapshot to the search
+    // it named: when the written command reads another one, the caller's own
+    // source, which named this search, carries it on.
+    let own = &row.query["source"]["query"];
+    if !reads_as(tool, &call["source"]["query"], &public) && reads_as(tool, own, &public) {
+        call["source"]["query"] = own.clone();
+    }
     octocode_runtime_base::contracts::validate_built_query(ToolId::Clasify.as_str(), call.clone())
         .ok()?;
     let continuation = if can_resume {
@@ -736,6 +927,20 @@ fn next_page(
         octocode_runtime_base::response::result::Continuation::related(ToolId::Clasify, call)
     };
     Some(NextPage::Call(continuation))
+}
+
+/// Whether `written` (a source query as a caller writes it) reads as tool
+/// `tool`'s row `public`: the same fields once the contract decodes it, a
+/// field stated at its default being its omission.
+fn reads_as(tool: ToolId, written: &Value, public: &Map<String, Value>) -> bool {
+    let canonical = |row: Value| {
+        let mut row =
+            octocode_runtime_base::contracts::validate_built_query(tool.as_str(), row).ok()?;
+        octocode_runtime_base::response::result::canonical_row(tool, &mut row);
+        Some(row)
+    };
+    let named = canonical(Value::Object(public.clone()));
+    named.is_some() && canonical(written.clone()) == named
 }
 
 /// An `evaluate` row whose `content` array is judged item by item.
@@ -768,6 +973,7 @@ pub(super) fn judge_items(
         row,
         units,
         u64::try_from(items.len()).unwrap_or(u64::MAX),
+        None,
         dispatcher,
         context,
         gate,
@@ -816,6 +1022,7 @@ pub(super) fn judge_kinds(
         row,
         units,
         named,
+        None,
         dispatcher,
         context,
         gate,
@@ -846,6 +1053,7 @@ fn judge(
     row: &Row,
     mut units: Vec<Unit>,
     named: u64,
+    learned: Option<UnitSpend>,
     dispatcher: &dyn SourceReader,
     context: &ExecutionContext,
     gate: &GateLease,
@@ -864,7 +1072,9 @@ fn judge(
     let sent = sent_units(&units, row);
     let mut call = unit_call(row, &sent);
     let mut plan = evaluator.plan_units(&call);
-    let learned = learn_prompt_first(evaluator, row, &plan, named, dispatcher, context, gate);
+    // The source's read may already have learned the prompt for this row.
+    let learned = learned
+        .or_else(|| learn_prompt_first(evaluator, row, &plan, named, dispatcher, context, gate));
     if learned.is_some() {
         plan = evaluator.plan_units(&call);
     }
@@ -982,6 +1192,118 @@ fn judge(
         );
     }
     Ok(outcome)
+}
+
+/// Whether `row` may judge `data`, a page of rows read for `query`, as one
+/// source: its units priced and admitted as [`judge`] prices and admits
+/// them, so a walk that reads on only while this holds judges what it read.
+/// An unset row past the one request it names spends one learning the
+/// prompt first, as [`judge`] would ([`learn_prompt_first`]), once: that
+/// spend is kept in `learned` for the row to state. A retry asks again only
+/// the units it names, so it reads as far as its first call did.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one row's page: its runtime, the learning it may send and its gate"
+)]
+fn admits_page(
+    evaluator: &Evaluator,
+    row: &Row,
+    budget: Option<u64>,
+    data: &Value,
+    query: &Value,
+    learned: &std::cell::RefCell<Option<UnitSpend>>,
+    dispatcher: &dyn SourceReader,
+    context: &ExecutionContext,
+    gate: &GateLease,
+) -> Result<(), String> {
+    if row.retry_units.is_some() {
+        return Ok(());
+    }
+    let mut units = page(data, query).units;
+    distinct(&mut units);
+    let sent = sent_units(&units, row);
+    let call = unit_call(row, &sent);
+    let mut plan = evaluator.plan_units(&call);
+    if budget.is_none()
+        && learned.borrow().is_none()
+        && let Some(spend) = learn_prompt_first(evaluator, row, &plan, 1, dispatcher, context, gate)
+    {
+        *learned.borrow_mut() = Some(spend);
+        plan = evaluator.plan_units(&call);
+    }
+    let extra = learned
+        .borrow()
+        .as_ref()
+        .map_or(0, |spend| spend.input_tokens);
+    let planned = admission_plan(evaluator, row, &plan, sent.iter().flatten().count(), extra);
+    super::admission::admit(budget, planned, 1, evaluator.retry_room())
+        .map(drop)
+        .map_err(|over| reply::bound(row, over.limit))
+}
+
+/// A history item is walked only as far as the row's budget covers, so
+/// `next.confirm`, which raises `maxRequests` to a refusal's ceiling, walks
+/// it further than the refused reply did and would judge hunks the refusal
+/// never priced. The refusal therefore states the price of the walk its
+/// confirm does: the item walked again under that ceiling, its units priced
+/// and admitted as [`judge`] prices and admits them. A walk that passes the
+/// ceiling it was given (a hunk read whole past it) is walked again under
+/// its own larger one, until one holds; ceilings only grow and the item is
+/// finite. Held to the ceiling stated, the confirm's walk stops no later,
+/// so it judges those units or fewer, within that price. A walk that cannot
+/// be read again leaves the price as it was.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one row's source: its runtime, its reader and its gate"
+)]
+fn price_confirm_walk(
+    over: &mut reply::OverBudget,
+    evaluator: &Evaluator,
+    row: &Row,
+    tool: ToolId,
+    query: &Value,
+    progress: Option<&Map<String, Value>>,
+    dispatcher: &dyn SourceReader,
+    context: &ExecutionContext,
+    gate: &GateLease,
+) {
+    let retries = evaluator.retry_room();
+    while let Some(ceiling) = over.price.ceiling {
+        let budget = Some(ceiling);
+        let learned = std::cell::RefCell::new(None);
+        let admits = |data: &Value| {
+            admits_page(
+                evaluator, row, budget, data, query, &learned, dispatcher, context, gate,
+            )
+        };
+        let Ok((data, _)) =
+            source_capture::read_rows(tool, query, progress, &admits, dispatcher, context)
+        else {
+            return;
+        };
+        let mut units = page(&data, query).units;
+        distinct(&mut units);
+        let sent = sent_units(&units, row);
+        let call = unit_call(row, &sent);
+        let plan = evaluator.plan_units(&call);
+        let planned = admission_plan(evaluator, row, &plan, sent.iter().flatten().count(), 0);
+        let (price, room, whole_windows) =
+            match super::admission::admit(budget, planned, 1, retries) {
+                Ok(admitted) => (admitted.price, admitted.price.room, planned.whole_windows()),
+                Err(walked) if walked.price.ceiling > Some(ceiling) => {
+                    (walked.price, walked.room, walked.whole_windows)
+                }
+                Err(_) => return,
+            };
+        let held = price.ceiling.is_some_and(|stated| stated <= ceiling);
+        over.units = planned.units;
+        over.price = price;
+        over.room = room;
+        over.whole_windows = whole_windows;
+        if held {
+            return;
+        }
+    }
 }
 
 /// An unset row whose first round passes the requests it names only because
@@ -1461,7 +1783,7 @@ fn shape(row: &Row, units: Vec<Unit>, judged: UnitAnswers) -> UnitsOutcome {
     let mut files = Map::new();
     let mut others = Map::new();
     for (key, cells, hit) in shown {
-        let path = hit.as_ref().map(|(path, _, _)| path.as_str());
+        let path = hit.as_ref().map(|span| span.path.as_str());
         let line = path.and_then(|path| {
             key.strip_prefix(path)?
                 .strip_prefix(':')
@@ -1469,7 +1791,7 @@ fn shape(row: &Row, units: Vec<Unit>, judged: UnitAnswers) -> UnitsOutcome {
         });
         match (hit, line) {
             (Some(span), Some(line)) => {
-                let lines = files.entry(span.0.clone()).or_insert_with(|| json!({}));
+                let lines = files.entry(span.path.clone()).or_insert_with(|| json!({}));
                 reads.record(span, &cells, any_noul);
                 lines[line] = cells;
             }

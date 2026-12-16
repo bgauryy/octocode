@@ -6,7 +6,7 @@ Every path in a saved graph is relative to its root, `data.json` `section`. Quer
 
 ## Saved result
 
-Builds create a fresh directory under `.octocode/octocode-graph/` in the current working directory. Pass `--out <dir>` to choose the destination.
+Builds create a fresh directory under `.octocode/octocode-graph/` in the current working directory, named `<local date>-<input name>-<random>` (the date where the build ran, not UTC). Pass `--out <dir>` to choose the destination.
 
 | Artifact | Consumer and meaning |
 |---|---|

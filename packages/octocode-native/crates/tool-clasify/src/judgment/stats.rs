@@ -174,3 +174,6 @@ impl ClassificationUsage {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

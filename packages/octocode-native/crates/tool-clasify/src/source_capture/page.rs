@@ -39,12 +39,40 @@ pub(super) fn stopped(
     )
 }
 
+/// One page of tool `id`'s rows as clasify judges them: the reader's page
+/// ([`read_one`]), completed where the page alone misjudges its units. A
+/// ghGetHistoryItem item is read on, page by page, while the row may judge
+/// what it holds (`admits`, given the item as it is judged: by hunk), to its
+/// last page at most (the `walk` module); lspSearch callers and callees and
+/// structureSearch symbols and matches carry the lines they span (the
+/// `spans` module).
+pub fn read_rows(
+    id: ToolId,
+    row: &Value,
+    progress: Option<&serde_json::Map<String, Value>>,
+    admits: super::Admits<'_>,
+    dispatcher: &dyn SourceReader,
+    context: &ExecutionContext,
+) -> Result<(Value, Option<String>), ClassificationError> {
+    let (mut data, source_digest) = read_one(id, row, progress, dispatcher, context)?;
+    match id {
+        ToolId::GhGetHistoryItem => {
+            data = super::walk::whole_item(data, row, admits, dispatcher, context)?;
+        }
+        ToolId::LspSearch | ToolId::StructureSearch => {
+            super::spans::attach(id, row, &mut data, dispatcher, context);
+        }
+        _ => {}
+    }
+    Ok((data, source_digest))
+}
+
 /// One row of tool `id` through the path a direct call takes: its own
 /// contract, the input gate, its executor and output sanitization. Returns
 /// the row's sealed `data` and the reader's source digest; a failed row is
 /// the capture's failure. `progress` is the private progress an issued
 /// cursor restored beside the row ([`prepare_row`]).
-pub fn read_rows(
+pub(super) fn read_one(
     id: ToolId,
     row: &Value,
     progress: Option<&serde_json::Map<String, Value>>,
@@ -80,7 +108,7 @@ pub(super) fn read_page(
     context: &ExecutionContext,
 ) -> Result<Page, ClassificationError> {
     let tool = id.as_str();
-    let (data, source_digest) = read_rows(id, row, None, dispatcher, context)?;
+    let (data, source_digest) = read_one(id, row, None, dispatcher, context)?;
     let data = &data;
     let content = data["content"].as_str().unwrap_or_default();
     if content.is_empty() {

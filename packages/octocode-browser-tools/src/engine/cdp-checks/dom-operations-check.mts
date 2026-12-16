@@ -106,6 +106,31 @@ const REASONS: Record<string, (details: StepDetails, step: DomStep) => string> =
       'DOM_NO_FILES upload needs DOM_VALUE=/abs/path[|/abs/path2]',
   };
 
+const STEP_FAILED = 'DOM action or wait failed; action will not be repeated';
+
+/**
+ * One line for a failed DOM step that names its target and why: not found within the time the
+ * step looked, the locate or action error, or the refusal (blocked, wrong control kind). A wait
+ * row has no target label; its error already names what it waited for.
+ */
+export function domStepError(
+  row: Pick<StepRow, 'step' | 'label' | 'details'> | undefined,
+  elapsedMs: number
+) {
+  const details = row?.details;
+  if (!row?.label || !details) return details?.error || STEP_FAILED;
+  const target = `DOM target ${JSON.stringify(row.label)}`;
+  if (!details.found && !details.ambiguous)
+    return `${target} not found within ${elapsedMs}ms${details.error ? `: ${details.error}` : '; action will not be repeated'}`;
+  const refusal = details.operation ? REASONS[details.operation] : undefined;
+  const cause =
+    details.error ||
+    (refusal
+      ? `${refusal(details, row.step)}${details.operation === 'blocked-by-actionability' ? '. Inspect the blocker and refresh the target before retrying.' : ''}`
+      : STEP_FAILED);
+  return `${target}: ${cause}`;
+}
+
 // Env (one step):
 //   DOM_REF | DOM_SELECTOR  target (snapshot ref, or CSS; default first control)
 //   DOM_ACTION    inspect | click | dblclick | rightclick | fill | type | press | hover | select | check | uncheck |
@@ -140,7 +165,6 @@ function waitTargetLabel(step: DomStep, waitText: string) {
 export function createDomOperations(options: DomOptions = {}) {
   const cfg = readDomConfig(options);
   const MODE = cfg.mode;
-  const WAIT_MS = cfg.waitMs;
   const WAIT_TEXT = cfg.waitText;
   const DIFF = cfg.diff;
   // The last step's effect may arrive after the action settles: a no-effect verdict waits for the post-action text, and a caller-awaited condition (selector, URL) replaces it.
@@ -578,11 +602,14 @@ export function createDomOperations(options: DomOptions = {}) {
       answer = step.dialog ?? cfg.dialog;
       popupAnnounced = false;
       if (step.action === 'wait') {
+        // The time this wait took, stated as is: it ends at the caller's deadline when that comes
+        // before waitMs, or early when the page shows why the target cannot appear.
+        const began = Date.now();
         const scoped = step.waitTarget ? await stepSession(step) : null;
         const waited = scoped
           ? await locateWhenReady(scoped.session, scoped.step, ctx)
           : null;
-        const { hit, ms, reason } = waited
+        const { hit, reason } = waited
           ? {
               hit:
                 waited.details.found &&
@@ -591,11 +618,11 @@ export function createDomOperations(options: DomOptions = {}) {
                 !waited.details.ambiguous
                   ? waited.label
                   : null,
-              ms: null,
               reason: waited.details.error ?? null,
             }
           : await waitForText(cdp, step.value || WAIT_TEXT, ctx);
-        const timeout = `WAIT_TIMEOUT none of ${waitTargetLabel(step, WAIT_TEXT)} appeared within ${reason ? (ms ?? WAIT_MS) : WAIT_MS}ms${reason ? ` (${reason})` : ''}`;
+        const ms = Date.now() - began;
+        const timeout = `WAIT_TIMEOUT none of ${waitTargetLabel(step, WAIT_TEXT)} appeared within ${ms}ms${reason ? ` (${reason})` : ''}`;
         emit(
           hit
             ? `[WAIT] ${prefix}found ${JSON.stringify(hit)} after ${ms}ms`
@@ -654,13 +681,13 @@ export function createDomOperations(options: DomOptions = {}) {
       rememberStep(step, details, remember, prefix);
     }
     if (ok && WAIT_TEXT && STEPS[STEPS.length - 1].action !== 'wait') {
-      const { hit, ms } = await waitForText(
+      const { hit, ms, reason } = await waitForText(
         cdp,
         WAIT_TEXT,
         ctx,
         results.at(-1)?.objectId
       );
-      const timeout = `WAIT_TIMEOUT none of ${JSON.stringify(WAIT_TEXT)} appeared within ${WAIT_MS}ms`;
+      const timeout = `WAIT_TIMEOUT none of ${JSON.stringify(WAIT_TEXT)} appeared within ${ms}ms${reason ? ` (${reason})` : ''}`;
       emit(
         hit
           ? `[WAIT] found ${JSON.stringify(hit)} after ${ms}ms`

@@ -11,13 +11,23 @@ const DNS_URL = 'https://no-such-host.invalid/';
 
 /** A session whose Page.navigate answers `navigate` and then emits the network events of `emit`. */
 function session(outputDir, navigate, emit) {
+  // One set of listeners per event, and '*' for every event, as the real session keeps them: a
+  // later listener on the same event never replaces the monitor's.
   const handlers = new Map();
   const target = {
     outputDir,
     targetInfo: { url: 'about:blank' },
-    on: (event, fn) => handlers.set(event, fn),
-    off: () => {},
-    emit: (event, data) => handlers.get(event)?.(data, {}),
+    on(event, fn) {
+      if (!handlers.has(event)) handlers.set(event, new Set());
+      handlers.get(event).add(fn);
+    },
+    off(event, fn) {
+      handlers.get(event)?.delete(fn);
+    },
+    emit(event, data) {
+      for (const fn of handlers.get(event) ?? []) fn(data, {});
+      for (const fn of handlers.get('*') ?? []) fn(event, data, {});
+    },
     async send(method) {
       if (method === 'Page.navigate') {
         setTimeout(() => emit(target));

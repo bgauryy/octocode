@@ -160,16 +160,24 @@ async fn a_ref_hint_appears_only_off_the_default_branch() {
     );
 }
 
-/// An owner-wide empty search is unproven absence too, and leads to the
-/// owner's repositories (there is no one repository to list or clone).
+/// An owner-wide empty search is unproven absence too, stated once in its
+/// coverage, and leads to the owner's repositories (there is no one
+/// repository to list or clone), which its hint names.
 #[tokio::test]
 async fn an_empty_owner_search_states_unproven_absence_and_lists_repositories() {
     let out = run_empty(json_fixture(r#"{"owner": "octo", "keywords": ["zzqq"]}"#)).await;
+    assert_eq!(out.data["coverage"]["state"], "partial", "{}", out.data);
+    assert_eq!(
+        out.data["coverage"]["reason"],
+        super::super::page_facts::INDEX_RETURNED_NOTHING,
+        "{}",
+        out.data
+    );
     assert!(
         out.diagnostics
             .hints
             .iter()
-            .any(|hint| hint.contains("unproven absence") && hint.contains("ghSearchRepo")),
+            .any(|hint| hint.contains("ghSearchRepo") && !hint.contains("unproven")),
         "{:?}",
         out.diagnostics.hints
     );
@@ -186,13 +194,13 @@ async fn an_empty_owner_search_states_unproven_absence_and_lists_repositories() 
     );
 }
 
-/// An empty repository row's leads are only those it has: a repo-wide miss
-/// gets no root listing (the tool description routes unindexed files to
-/// ghStructure), whether or not it offers `broadenSearch`. Neither row
-/// restates the tool description in a hint.
+/// An empty repository row's leads are only those its own values build: a
+/// repo-wide miss lists the root, by the name the row asked for when it
+/// names one, whether or not it offers the broadened search. Neither row
+/// restates the coverage reason in a hint.
 #[tokio::test]
 async fn an_empty_row_offers_only_its_own_leads_and_no_restated_hint() {
-    for (row, listed) in [
+    for (row, include) in [
         (
             json_fixture(
                 r#"{
@@ -202,26 +210,27 @@ async fn an_empty_row_offers_only_its_own_leads_and_no_restated_hint() {
                     "nameContains": "x"
                 }"#,
             ),
-            false,
+            json!(["*x*"]),
         ),
         (
             json_fixture(r#"{"owner": "octo", "repo": "demo", "keywords": ["zzqq"]}"#),
-            false,
+            serde_json::Value::Null,
         ),
     ] {
         let out = run_empty(row.clone()).await;
         let hints = out.diagnostics.hints.join(" ");
-        assert_eq!(
-            octocode_runtime_base::test_support::checks::find_related_call(
-                &out.data,
-                "ghStructure",
-                |input| input["queries"][0]["operation"] == "tree"
-            )
-            .is_some(),
-            listed,
+        let listing = &octocode_runtime_base::test_support::checks::related_call(
+            &out.data,
+            "ghStructure",
+            |input| input["queries"][0]["operation"] == "tree",
+        )["input"]["queries"][0];
+        assert_eq!(listing["path"], "", "{row}: {}", out.data);
+        assert_eq!(listing["include"], include, "{row}: {}", out.data);
+        assert!(!hints.contains("unproven"), "{row}: {hints}");
+        assert!(
+            !out.data["hints"].to_string().contains("unproven"),
             "{row}: {}",
             out.data
         );
-        assert!(!hints.contains("unproven absence"), "{row}: {hints}");
     }
 }

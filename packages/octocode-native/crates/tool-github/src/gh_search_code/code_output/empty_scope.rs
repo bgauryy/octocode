@@ -7,8 +7,6 @@ use octocode_github::ProviderError;
 use octocode_github::{
     GitHubTransport, ProviderErrorKind, ProviderErrorReason, RepositoryMetadata, RequestContext,
 };
-use octocode_runtime_base::id::ToolId;
-use octocode_runtime_base::response::result::Continuation;
 use serde_json::{Value, json};
 
 /// GitHub answers a code search of a login that does not exist with an empty,
@@ -43,12 +41,12 @@ pub(in crate::gh_search_code) struct EmptyScope {
 }
 
 /// The scope check of an empty search: a missing repository fails, an
-/// archived one is named in `coverage`, and a scoped one leads to what
-/// verifies the absence (the folder, or a file's read and its parent); an
-/// owner-wide search leads to the owner's repositories. A repo-wide miss
-/// gets no listing: the tool description routes unindexed files to
-/// ghStructure. `checked`: the metadata this request's rename check already
-/// read, so it is not read again.
+/// archived one is named in `coverage`, and every repository leads to what
+/// checks the miss: the listing of its scope (its folder, else the root,
+/// with the names the row asked for), or for a file's path the file's read
+/// and its parent; an owner-wide search leads to the owner's repositories.
+/// `checked`: the metadata this request's rename check already read, so it
+/// is not read again.
 pub(in crate::gh_search_code) async fn empty_scope(
     value: &mut Value,
     diagnostics: &mut octocode_runtime_base::response::result::ToolDiagnostics,
@@ -75,7 +73,7 @@ pub(in crate::gh_search_code) async fn empty_scope(
         .ok()
         .map(|metadata| metadata.default_branch.clone())
         .filter(|branch| !branch.is_empty());
-    let (mut next_query, archived) = match metadata {
+    let archived = match metadata {
         Err(error) if error.is_cancelled_or_timed_out() => {
             return Err(error);
         }
@@ -84,45 +82,31 @@ pub(in crate::gh_search_code) async fn empty_scope(
         Err(error) if error.kind == ProviderErrorKind::NotFound => {
             return Err(error.with_reason(ProviderErrorReason::RepositoryNotFound));
         }
-        Ok(metadata) if metadata.archived => (
-            json!({"operation":"tree","owner":owner,"repo":repo,"path":""}),
-            true,
-        ),
-        // The repository exists: a scoped path is listed. No hint: the tool
-        // description says an empty search never rules out an unindexed
-        // file and names the next steps (browse ghStructure, read with
-        // matchString); the leads are the row's.
-        _ => {
-            let Some(scope) = query.path.as_deref().map(std::string::String::as_str) else {
-                return Ok(EmptyScope {
-                    default_branch,
-                    archived: false,
-                });
-            };
-            // List the directory, or for a file's path its parent, and read
-            // the file for the keywords: the index may not hold it.
-            let listed = match file_scope(scope) {
-                Some(file) => {
-                    ensure_calls(value);
-                    if let Some(read) =
-                        crate::gh_search_code::leads::file_scope_read(query, file.path)
-                    {
-                        value["calls"]["read"] = read;
-                    }
-                    file.parent
-                }
-                None => scope.trim_matches('/'),
-            };
-            (
-                json!({"operation":"tree","owner":owner,"repo":repo,"path":listed}),
-                false,
-            )
-        }
+        Ok(metadata) => metadata.archived,
+        // The metadata read failed otherwise: the repository is taken to
+        // exist, and its scope is listed all the same.
+        Err(_) => false,
     };
-    // Structure checks inspect the ref the caller asked about, not the
-    // default branch the code-search index covers.
-    if let Some(reference) = requested_ref(query) {
-        next_query["ref"] = json!(reference);
+    // The index proves no absence: the scope is listed, at the ref the
+    // caller asked about (not the default branch the index covers). A
+    // folder (or the root) the row searched is listed by what the row asked
+    // of a path; for a file's path its parent is listed beside the file's
+    // read for the keywords, which checks it. No hint: the coverage reason
+    // states the gap, the leads are the row's.
+    ensure_calls(value);
+    let scope = query.path.as_deref().map(std::string::String::as_str);
+    let (folder, searched) = match scope.map(|scope| (scope, file_scope(scope))) {
+        Some((_, Some(file))) => {
+            if let Some(read) = crate::gh_search_code::leads::file_scope_read(query, file.path) {
+                value["calls"]["read"] = read;
+            }
+            (file.parent, false)
+        }
+        Some((scope, None)) => (scope.trim_matches('/'), true),
+        None => ("", true),
+    };
+    if let Some(listing) = crate::gh_search_code::leads::scope_listing(query, folder, searched) {
+        value["calls"]["viewTree"] = listing;
     }
     // The index holds nothing of an archived repository: its empty answer
     // proves no absence, whatever the search itself completed. The reason
@@ -133,8 +117,6 @@ pub(in crate::gh_search_code) async fn empty_scope(
             "reason": "archived: GitHub's code search does not index archived repositories"
         });
     }
-    ensure_calls(value);
-    value["calls"]["viewTree"] = Continuation::related(ToolId::GhStructure, next_query).build();
     Ok(EmptyScope {
         default_branch,
         archived,
@@ -149,7 +131,7 @@ fn add_owner_lead(
     owner: &str,
 ) {
     diagnostics.hint(
-        "No indexed match across the owner is unproven absence: the index may not cover every repository; list them with the related[] ghSearchRepo request, then search or read one.",
+        "The index may not cover every repository of the owner: list them with the related[] ghSearchRepo request, then search or read one.",
     );
     ensure_calls(value);
     value["calls"]["ownerRepositories"] = crate::gh_shared::owner_listing(owner);

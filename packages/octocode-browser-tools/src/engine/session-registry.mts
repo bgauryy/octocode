@@ -370,7 +370,7 @@ export function noChromeMessage(
   const others = live.filter(s => s.port !== port).map(s => s.port);
   const hint = others.length
     ? `A browser opened by this workspace runs on ${others.join(', ')}: pass connection.port ${others[0]}, or call open.`
-    : 'Call open to launch one, or pass connection.port of a running Chrome.';
+    : 'Call open to launch one; for a Chrome this package did not launch, ask the user, then call open with its port, attach: true and acknowledge: true.';
   return `No Chrome on port ${port} (${cause}). ${hint}`;
 }
 

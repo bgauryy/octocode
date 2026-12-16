@@ -388,7 +388,8 @@ fn attach_hit_reads(output: &mut Value, session: &Session) {
 /// One read per resource of exactly the lines of its yes-sections in this
 /// batch (adjacent or overlapping ones merged), pinned to the judged snapshot:
 /// confirming an answer costs the lines it names, not the whole source the
-/// resource's own `read` returns. When those lines are the lines that `read`
+/// resource's own `read` returns. More ranges than one reader call holds
+/// split into further reads of the resource. When those lines are the lines that `read`
 /// names, the two are one read and the resource's own states it. A URL capture's section lines are lines of
 /// its saved file: its read is that file's own `read` narrowed to them
 /// ([`crate::source_capture::narrowed_read`]). `pin` names
@@ -400,7 +401,7 @@ fn hit_reads<'a>(
     resources
         .iter()
         .filter(|(_, resource)| resource["status"] == "ready")
-        .filter_map(|(key, resource)| {
+        .flat_map(|(key, resource)| {
             let tool = resource["source"]["tool"]
                 .as_str()
                 .and_then(octocode_runtime_base::id::ToolId::from_name)
@@ -413,14 +414,15 @@ fn hit_reads<'a>(
                 });
             let capture = resource["source"].get("url").is_some();
             if tool.is_none() && !capture {
-                return None;
+                return Vec::new();
             }
             // Every resource with a yes section gets a top-level read, also
             // one whose every section said yes: a page of many resources
             // names each one to read without its rows being searched.
-            let all = resource["sections"].as_array()?;
-            let mut lines = all
-                .iter()
+            let mut lines = resource["sections"]
+                .as_array()
+                .into_iter()
+                .flatten()
                 .filter(|section| is_hit(section))
                 .filter_map(|section| {
                     let target = &section["target"]["lines"];
@@ -435,24 +437,30 @@ fn hit_reads<'a>(
                     _ => merged.push((start, end)),
                 }
             }
-            if merged.is_empty() {
-                return None;
-            }
-            let ranges: Value = merged
-                .iter()
-                .map(|(start, end)| json!({"startLine":start,"endLine":end}))
-                .collect();
+            let range_rows = |batch: &[(u64, u64)]| -> Value {
+                batch
+                    .iter()
+                    .map(|(start, end)| json!({"startLine":start,"endLine":end}))
+                    .collect()
+            };
             // The resource's own `read` is the same reader, source and pin:
             // with the same lines it is this read, already on the page.
-            if resource["read"]["input"]["queries"][0]["ranges"] == ranges {
-                return None;
+            if merged.is_empty()
+                || resource["read"]["input"]["queries"][0]["ranges"] == range_rows(&merged)
+            {
+                return Vec::new();
             }
-            let Some(tool) = tool else {
-                return crate::source_capture::narrowed_read(&resource["read"], &merged);
-            };
-            let mut query = resource["source"]["query"].clone();
-            query["ranges"] = ranges;
-            Some(crate::source_capture::read_lead(tool, &query, pin(key)))
+            merged
+                .chunks(octocode_runtime_base::id::MAX_INPUT_ARRAY_ITEMS)
+                .filter_map(|batch| {
+                    let Some(tool) = tool else {
+                        return crate::source_capture::narrowed_read(&resource["read"], batch);
+                    };
+                    let mut query = resource["source"]["query"].clone();
+                    query["ranges"] = range_rows(batch);
+                    Some(crate::source_capture::read_lead(tool, &query, pin(key)))
+                })
+                .collect::<Vec<_>>()
         })
         .collect()
 }
@@ -469,3 +477,6 @@ pub(in crate::clasify) fn answered_cell(mut answer: Value) -> Value {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod read_tests;

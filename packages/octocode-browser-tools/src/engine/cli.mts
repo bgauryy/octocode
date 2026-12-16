@@ -31,8 +31,14 @@ import {
   parse,
   runnerArgs,
 } from './cli-options.mjs';
+import {
+  approvedLaunchArgs,
+  callConsent,
+  devtoolsReachRefusal,
+} from './attach-consent.mjs';
 import { errorMessage } from './error-message.mjs';
 import { runSandboxed } from './cdp-sandbox.mjs';
+import { SCRIPT_RESULT_ENV } from './script-result.mjs';
 import { recipeEnv } from './cdp-checks/recipe-options.mjs';
 import { schemaOutput } from './cli-schema.mjs';
 import { chromeHelperDescriptions } from './chrome-contract.mjs';
@@ -504,11 +510,12 @@ async function main(argv: string[]) {
   const execSandbox = (
     sandboxArgv: string[],
     env: Record<string, string> = {},
-    dryRun = dry
+    dryRun = dry,
+    options: Parameters<typeof runSandboxed>[2] = {}
   ) =>
     dryRun
       ? execute('cdp-sandbox.mjs', sandboxArgv, env, true)
-      : runSandboxed(sandboxArgv, env);
+      : runSandboxed(sandboxArgv, env, options);
   const runConnected = async () => {
     if (altSession) {
       const head = headArgs.filter(a => a !== '--dry-run');
@@ -530,7 +537,17 @@ async function main(argv: string[]) {
       const file = resolve(positional[0]);
       if (!existsSync(file) || !/\.(mjs|js)$/.test(file))
         fail('script needs an existing .mjs or .js module');
-      return execSandbox([file, ...runner, ...tail], lockEnv);
+      // A script that names another browser's DevTools endpoint needs that browser's consent too.
+      const reach =
+        !dry && (await devtoolsReachRefusal(readFileSync(file, 'utf8'), port));
+      if (reach) {
+        console.error(`[CDP_RUNNER] ${reach}`);
+        return 1;
+      }
+      // The adapter names where run(cdp)'s return value goes; without it the value stays unsaved.
+      return execSandbox([file, ...runner, ...tail], lockEnv, dry, {
+        resultFile: process.env[SCRIPT_RESULT_ENV] || undefined,
+      });
     }
     if (['snapshot', 'screenshot', 'check'].includes(command)) {
       const name =
@@ -624,6 +641,15 @@ async function main(argv: string[]) {
     const { validatePlan } = await planContract();
     validatePlan(plan);
     const serialized = JSON.stringify(plan);
+    // A plan read from a file or stdin is checked here; inline JSON was checked with the arguments.
+    const reach =
+      !dry &&
+      opts['--plan'] !== undefined &&
+      (await devtoolsReachRefusal(plan, port));
+    if (reach) {
+      console.error(`[CDP_RUNNER] ${reach}`);
+      return 1;
+    }
     if (dry)
       return execSandbox(
         [join(scripts, 'cdp-checks/browser-execute.mjs'), ...runner],
@@ -648,6 +674,17 @@ async function main(argv: string[]) {
       rmSync(file, { force: true });
     }
   };
+  if (!dry && !altSession) {
+    // A tab selector reaches the browser's pages like any other call: a browser this package did
+    // not launch needs the user's consent through open first, and so does another browser's
+    // DevTools endpoint the call names. The runner connects only to the launch approved here.
+    const decision = await callConsent(port, args);
+    if (decision.refusal) {
+      console.error(`[CDP_RUNNER] ${decision.refusal}`);
+      return 1;
+    }
+    runner.push(...approvedLaunchArgs(decision));
+  }
   return dry ? runConnected() : withPortLock(port, runConnected);
 }
 try {

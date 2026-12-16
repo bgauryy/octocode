@@ -278,7 +278,9 @@ impl ToolRuntime {
             saved_symbols,
         });
         let classification = octocode_providers::classification::provider();
-        let evaluator = evaluator(&config, &limits, classification, reuses_on_disk);
+        let provider_stats = octocode_io::stats::ProviderStats::default();
+        let evaluator = evaluator(&config, &limits, classification, reuses_on_disk)
+            .with_stats(provider_stats.classification.clone());
         let availability = Arc::new(
             octocode_runtime_base::execution::availability::ToolAvailability::resolve(
                 &config,
@@ -360,7 +362,7 @@ impl ToolRuntime {
             security: Arc::new(security),
             github_services: Arc::new(std::sync::OnceLock::new()),
             provider_answers,
-            provider_stats: octocode_io::stats::ProviderStats::default(),
+            provider_stats,
             owns_lsp_pool: lsp_pool.is_none(),
             lsp_pool: lsp_pool.unwrap_or_default(),
             page_replays,

@@ -107,12 +107,19 @@ async fn an_empty_search_is_asked_in_its_other_spelling() {
     assert_eq!(terms(first), terms(second), "the same search");
 }
 
-/// An absence is stated over the index only when both spellings agree.
+/// Both spellings are asked before a search is empty, and even then the
+/// index proves no absence: the coverage is partial and says so.
 #[tokio::test]
-async fn an_empty_answer_both_spellings_give_is_complete() {
+async fn an_empty_answer_both_spellings_give_proves_no_absence() {
     let (out, sent) = search(false).await;
     assert_eq!(out.status, Some("empty"), "{}", out.data);
-    assert_eq!(out.data["coverage"]["state"], "complete", "{}", out.data);
+    assert_eq!(out.data["coverage"]["state"], "partial", "{}", out.data);
+    assert_eq!(
+        out.data["coverage"]["reason"],
+        super::super::page_facts::INDEX_RETURNED_NOTHING,
+        "{}",
+        out.data
+    );
     assert_eq!(sent.len(), 2, "{sent:?}");
 }
 

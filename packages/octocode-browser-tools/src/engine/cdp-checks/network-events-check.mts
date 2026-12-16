@@ -13,6 +13,15 @@ import type { CdpEventParams } from '../cdp-types.mjs';
 import { observeTargetEvents } from '../target-events.mjs';
 import { out } from './evidence-io.mjs';
 import {
+  captureBound,
+  captureGaps,
+  captureSetup,
+  noGaps,
+  printCaptureGaps,
+  stopCapture,
+  windowSettled,
+} from './live-har-wait.mjs';
+import {
   cookieRows,
   headerCookieRows,
   mergeHeaders,
@@ -54,11 +63,20 @@ export async function run(cdp: Session) {
   const kinds = parseKinds();
   if (typeof kinds === 'string') return invalid(kinds);
   const match = env.NETEVENTS_MATCH ?? '';
+  let boundMs: number;
+  try {
+    boundMs = captureBound('NETEVENTS_TIMEOUT_MS');
+  } catch (error) {
+    return invalid((error as Error).message);
+  }
 
   const file = join(cdp.outputDir, 'network-events.jsonl');
   const payloadDir = join(cdp.outputDir, 'payloads');
   writeFileSync(file, '', { mode: 0o600 });
   const started = Date.now();
+  // Chrome's answers beyond the window (setup, worker audits, cleanup) wait no later than this.
+  const deadline = started + ms + boundMs;
+  const setup = captureSetup(cdp, deadline);
   const counts: Record<string, number> = { websocket: 0, sse: 0, http: 0 };
   const rows: Payload[] = [];
   let n = 0;
@@ -282,21 +300,51 @@ export async function run(cdp: Session) {
   // Every listener precedes domain activation and child attachment, both of which may replay events.
   let targetEvents: Awaited<ReturnType<typeof observeTargetEvents>> | undefined;
   let observationCompleted = false;
+  let gaps = noGaps();
   try {
-    await cdp.send('Network.enable');
-    targetEvents = await observeTargetEvents(cdp);
+    // A setup call unanswered at the bound spends it: the rest is not sent and the window skipped.
+    await setup.send('Network.enable');
+    if (!setup.spent()) {
+      targetEvents = await observeTargetEvents(
+        cdp,
+        ['Network'],
+        undefined,
+        setup.bound
+      );
+      setup.adopt(targetEvents.unanswered());
+    }
     if (env.NETEVENTS_URL) {
-      await cdp.send('Page.enable');
-      const nav = await cdp.send('Page.navigate', { url: env.NETEVENTS_URL });
-      if (nav.errorText)
+      await setup.send('Page.enable');
+      const nav = await setup.send<{ errorText?: string }>('Page.navigate', {
+        url: env.NETEVENTS_URL,
+      });
+      // A closed connection is named once, by CAPTURE_CONNECTION_CLOSED.
+      const errorText = nav
+        ? nav.errorText
+        : setup.closed()
+          ? undefined
+          : 'Page.navigate was not answered or not sent within NETEVENTS_TIMEOUT_MS; see unanswered';
+      if (errorText)
         out(
-          `[FINDING] NETWORK_EVENTS_NAVIGATION_FAILED ${JSON.stringify({ errorText: nav.errorText })}`
+          `[FINDING] NETWORK_EVENTS_NAVIGATION_FAILED ${JSON.stringify({ errorText })}`
         );
     }
-    await new Promise(resolve => setTimeout(resolve, ms));
-    observationCompleted = true;
+    if (!setup.spent()) {
+      setup.begin('window');
+      await new Promise(resolve => setTimeout(resolve, ms));
+      observationCompleted = true;
+    }
   } finally {
-    await targetEvents?.stop();
+    setup.begin('stop');
+    // Shared workers are checked against their own resource timing while still attached.
+    if (targetEvents)
+      gaps = await captureGaps(targetEvents, sessionId =>
+        [...urls]
+          .filter(([key]) => JSON.parse(key)[0] === sessionId)
+          .map(([, url]) => url)
+      );
+    if (targetEvents) gaps = await stopCapture(targetEvents, gaps);
+    gaps = setup.gaps(gaps);
     for (const [event, listener] of listeners) cdp.off(event, listener);
     const coverageFile = join(cdp.outputDir, 'network-events-coverage.json');
     writeFileSync(
@@ -304,12 +352,17 @@ export async function run(cdp: Session) {
       `${JSON.stringify(
         {
           observationCompleted,
+          // The window ran in full on an open connection, every related source was observed and
+          // setup was answered.
+          settled: windowSettled(observationCompleted, gaps),
           windowMs: ms,
+          boundMs,
           observedEvents: n,
           unresolvedUrlEvents,
           kinds,
           match,
           targetEvents: targetEvents?.coverage() ?? null,
+          ...gaps,
           existingSocketsNotReplayed: true,
           workersRequireProtocolRelationship: true,
         },
@@ -319,6 +372,7 @@ export async function run(cdp: Session) {
       { mode: 0o600 }
     );
     out(`[ARTIFACT] NETWORK_EVENTS_COVERAGE ${coverageFile}`);
+    printCaptureGaps(gaps, out);
   }
 
   const total = n;

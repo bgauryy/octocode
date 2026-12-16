@@ -317,7 +317,7 @@ export async function openFirefox(args: readonly string[]): Promise<number> {
       out({
         status: 'DRY_RUN',
         browser: 'firefox',
-        port,
+        port: Number(port),
         firefoxPath,
         headless,
         url,
@@ -507,7 +507,7 @@ const readyPayload = (
   browser: `Firefox/${session.version ?? ''}`.replace(/\/$/, ''),
   engine: 'firefox',
   protocol: 'webdriver-bidi',
-  port,
+  port: Number(port),
   reused,
   isolated: true,
   headless: session.headless,
@@ -569,7 +569,7 @@ export async function cleanupFirefox(args: readonly string[]): Promise<number> {
     out({
       status: 'CLEANUP_DRY_RUN',
       browser: 'firefox',
-      port,
+      port: Number(port),
       pid: session.pid,
       wouldKill: liveHostPid(session) || liveFirefoxPid(session),
       profileDir: session.profileDir,
@@ -595,7 +595,7 @@ export async function cleanupFirefox(args: readonly string[]): Promise<number> {
   out({
     status: 'CLEANED_UP',
     browser: 'firefox',
-    port,
+    port: Number(port),
     pid: session.pid,
     profileRemoved,
     workspace,

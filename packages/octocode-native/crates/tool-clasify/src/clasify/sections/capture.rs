@@ -296,7 +296,7 @@ fn prepare(
     };
     let complete = source_sections::visit_grouped(
         &captured.text,
-        &captured.path,
+        outline_path(source, &captured.path),
         &selected,
         target_chars,
         |section| -> Result<bool, ClassificationError> {
@@ -337,7 +337,7 @@ fn prepare(
             let unit = Unit {
                 metadata,
                 source_target: [section.target.start, section.target.end],
-                chars: crate::selection::serialized_chars(&state),
+                chars: crate::row_units::serialized_chars(&state),
                 state,
                 cells,
                 emitted: false,
@@ -367,6 +367,17 @@ fn prepare(
         check["query"]["path"] = source["query"]["path"].clone();
     }
     Ok((metadata, units, local_check))
+}
+
+/// The path `source`'s text is outlined by: a URL's capture is its page
+/// rendered as Markdown, headings as `#` marks, so it is cut at its headings
+/// ([`source_sections::PAGE_OUTLINE`]); a file is outlined by its own path.
+fn outline_path<'a>(source: &Value, path: &'a std::path::Path) -> &'a std::path::Path {
+    if source["url"].is_string() {
+        std::path::Path::new(source_sections::PAGE_OUTLINE)
+    } else {
+        path
+    }
 }
 
 fn unit_weight(unit: &Unit) -> usize {

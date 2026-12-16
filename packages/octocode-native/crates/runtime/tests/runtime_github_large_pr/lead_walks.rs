@@ -153,7 +153,7 @@ async fn overflowing_patch_hop_pages_by_rows_and_loses_nothing() {
         .collect::<Vec<_>>();
     second.extend((0..4).map(|i| {
         let patch = format!(
-            "@@ -1,150 +1,150 @@ fn big{i}\n{}",
+            "@@ -0,0 +1,150 @@ fn big{i}\n{}",
             (0..150)
                 .map(|line| format!("+let changed_{i}_{line} = compute({line}); // padding\n"))
                 .collect::<String>()

@@ -16,6 +16,7 @@
 
 pub mod clasify;
 pub mod judgment;
+pub mod row_units;
 pub mod selection;
 pub mod source_capture;
 mod source_sections;

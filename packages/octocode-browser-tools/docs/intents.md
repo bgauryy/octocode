@@ -30,7 +30,7 @@ Pick the narrowest browser mode that satisfies authentication and visibility:
 | **Isolated Firefox** | `open` `{ url, browser: "firefox" }` | Runs `tabs` (incl. private `userContext` groups), `wait`, `check` (`dev-check`, `page-snapshot`, `page-screenshot`, `page-pdf`), `flow`, `observe.network`, `routeFromHar`, `cookies` (`storageState`), `emulation`, and `run` ops over WebDriver BiDi ([firefox.md](firefox.md)). |
 | **macOS Safari** | `open` `{ url, browser: "safari", headless: false }` | Drives visible macOS Safari through `/usr/bin/safaridriver` (`tabs`, `wait`, `cleanup`, and `run` ops including `snapshot` + `SNAPSHOT_FIND`, `act.preview`, `dialog`, and `act.cache`; [firefox.md](firefox.md#safari-macos-safaridriver)). |
 
-Standalone cookie transfer examples (`acknowledge: true` required; values are never printed):
+Standalone cookie transfer examples (`acknowledge: true` required; values are never printed). A browser on `--from-port`, `--to-port` or `cookies.from.port` must be one this package launched or one `open` attached with consent (`{ port, attach: true, acknowledge: true }`); any other is refused ([tabs-and-policy.md](tabs-and-policy.md#attach-attach-true)):
 
 ```bash
 octocode-browser-tools /raw cookies --i-understand-secrets --confirm-domains app.example.com --from-port 9333 --to-port 9222 --urls "https://app.example.com"

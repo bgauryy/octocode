@@ -55,9 +55,10 @@ test(
         });
         const product = opened.data?.browser ?? '';
         await t.test(
-          'open reports a ready isolated browser with its product string',
+          'open reports a ready isolated browser with its product string and numeric port',
           () => {
             assert.equal(opened.data.status, 'BROWSER_READY');
+            assert.equal(opened.data.port, port);
             assert.match(product, /Chrome\//);
           }
         );
@@ -65,7 +66,7 @@ test(
         await t.test(
           'tabs lists the fixture page by its served title',
           async () => {
-            const { data } = await toolOk('tabs', { port });
+            const { data } = await toolOk('tabs', { port: opened.data.port });
             const row = data.find(
               entry => entry.type === 'page' && entry.url === `${base}/`
             );
@@ -458,6 +459,9 @@ test(
             assert.equal(data.title, page.title);
             assert.equal(data.document.status, 200);
             assert.equal(data.clean, true);
+            // The saved check states the network window it watched, within the whole check's time.
+            assert.ok(Number.isSafeInteger(data.monitoredMs), data.monitoredMs);
+            assert.ok(data.monitoredMs <= data.elapsedMs);
           }
         );
 
@@ -620,8 +624,9 @@ test(
         await t.test(
           'cleanup leaves no listener on the debugging port',
           async () => {
-            const cleaned = await toolOk('cleanup', { port });
+            const cleaned = await toolOk('cleanup', { port: opened.data.port });
             assert.equal(cleaned.data.status, 'CLEANED_UP');
+            assert.equal(cleaned.data.port, port);
             assert.equal(await listening(port), false);
           }
         );

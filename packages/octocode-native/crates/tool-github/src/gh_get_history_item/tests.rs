@@ -101,6 +101,15 @@ fn sections_resolve_from_the_typed_query() {
         row(json_fixture(r#"{"matchString": ["needle"]}"#)).sections(),
         Sections::of([Section::Patches])
     );
+    // `stats` names no list: beside it a `matchString` still reads the
+    // patches it searches.
+    assert_eq!(
+        row(json_fixture(
+            r#"{"sections": ["stats"], "matchString": ["needle"]}"#
+        ))
+        .sections(),
+        Sections::of([Section::Stats, Section::Patches])
+    );
     let commit = HistoryItemRequest::from_row(json_fixture(
         r#"{
             "operation": "commit",

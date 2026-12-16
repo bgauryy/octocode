@@ -19,6 +19,7 @@ mod identity;
 mod prewarm;
 mod progress;
 mod server;
+mod span_lines;
 #[cfg(unix)]
 mod warm;
 

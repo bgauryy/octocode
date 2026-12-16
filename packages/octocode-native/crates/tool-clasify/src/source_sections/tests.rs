@@ -1,3 +1,4 @@
+mod markdown;
 mod pages;
 
 use super::*;

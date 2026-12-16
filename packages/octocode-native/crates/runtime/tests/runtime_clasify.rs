@@ -13,6 +13,7 @@ pub(crate) mod budget;
 mod failures;
 mod gating;
 pub(crate) mod github_withheld;
+mod history_walk;
 mod judgments;
 mod long_context;
 mod memory_mode;

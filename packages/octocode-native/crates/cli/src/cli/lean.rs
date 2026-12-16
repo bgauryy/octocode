@@ -35,7 +35,7 @@ pub(super) fn projection_query(tool: &str, input: &Value) -> Value {
         ],
         Some(ToolId::StructureSearch) => &["operation", "entryType", "path", "rowOffset"],
         Some(ToolId::GhGetFileContent | ToolId::LocalFetch) => {
-            &["view", "block", "matchString", "contextLines", "ranges"]
+            &["view", "block", "matchString", "contextLines"]
         }
         _ => return Value::Null,
     };

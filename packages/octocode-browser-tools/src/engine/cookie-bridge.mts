@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { attachRefusal } from './attach-consent.mjs';
 import { connectCDP } from './cdp-connection.mjs';
 /**
  * Opt-in cookie transfer into an isolated CDP session.
@@ -520,6 +521,12 @@ async function closeSourceBrowser(port: string) {
 }
 
 async function main() {
+  // Reading or writing a browser's cookies acts on that browser: one this package did not launch
+  // needs the user's consent through open first. The cookie acknowledge is a separate, second gate.
+  for (const port of [FROM_PORT, TO_PORT].filter(Boolean)) {
+    const refusal = await attachRefusal(port);
+    if (refusal) fail(refusal);
+  }
   console.log('[ACTION] cookie-bridge start (values redacted)');
 
   let launchedSource = false;

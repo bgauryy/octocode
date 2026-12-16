@@ -8,14 +8,21 @@ use super::{
 use crate::declarations::file_document;
 use octocode_contract_types::ReadProgressUnit;
 
-/// Declarations cut by an explicit range. Use the same sealed text as a
-/// block read. An unsupported or recovered parse cannot establish a tail.
+/// Declarations an explicit range read stops inside: for each range, the
+/// innermost declaration holding its last line and every declaration whose
+/// name line it holds, each kept while no range reads its last line. That
+/// holds wherever a range starts: at the head, inside the body, or in an
+/// earlier declaration. A read that reaches a declaration's last line is
+/// the shape of the read of a cut's unread lines, so it discloses nothing
+/// and following those reads ends. Use the same sealed text as a block
+/// read. An unsupported or recovered parse cannot establish a tail.
 pub(super) fn bounded(q: &LocalFetchQuery, source: &Source<'_>) -> Vec<LineRange> {
     if query::block(q) || !query::has_ranges(q) || query::has_matches(q) {
         return vec![];
     }
     let ranges = merge_ranges(query::line_ranges(q));
-    // A contiguous read through EOF cannot hide a declaration tail.
+    // A contiguous read through EOF reads the last line of each declaration
+    // it overlaps.
     if matches!(ranges.as_slice(), [range] if range.end >= source.total_lines)
         || super::compact::too_large(&source.text)
     {
@@ -27,20 +34,42 @@ pub(super) fn bounded(q: &LocalFetchQuery, source: &Source<'_>) -> Vec<LineRange
     if !document.error_lines.is_empty() {
         return vec![];
     }
-    let spans = document.declarations.iter().filter_map(|d| {
-        let start = d.selection_range.start.line as usize + 1;
-        let end = d.range.end.line as usize + 1;
-        (end > start
-            && end <= source.total_lines
-            && ranges
+    let spans: Vec<(usize, usize)> = document
+        .declarations
+        .iter()
+        .map(|d| {
+            (
+                d.selection_range.start.line as usize + 1,
+                d.range.end.line as usize + 1,
+            )
+        })
+        .filter(|&(start, end)| end > start && end <= source.total_lines)
+        .collect();
+    let read = |line: usize| ranges.iter().any(|r| r.start <= line && line <= r.end);
+    let mut cut: Vec<(usize, usize)> = ranges
+        .iter()
+        .flat_map(|r| {
+            let entered = spans
                 .iter()
-                .any(|r| r.start == start || (r.start < start && start <= r.end && r.end < end)))
-        .then_some((start, end))
-    });
-    crate::line_spans::merge_spans(spans)
-        .into_iter()
-        .map(|(start, end)| LineRange { start, end })
-        .collect()
+                .filter(move |&&(start, _)| r.start <= start && start <= r.end);
+            entered.chain(crate::declarations::innermost_by(&spans, r.end, |&span| {
+                span
+            }))
+        })
+        .copied()
+        .filter(|&(_, end)| !read(end))
+        .collect();
+    cut.sort_unstable();
+    // A nested declaration is named by the one around it; siblings, even
+    // adjacent ones, are each their own block.
+    let mut blocks: Vec<LineRange> = Vec::new();
+    for (start, end) in cut {
+        match blocks.last_mut() {
+            Some(outer) if start <= outer.end => outer.end = outer.end.max(end),
+            _ => blocks.push(LineRange { start, end }),
+        }
+    }
+    blocks
 }
 
 /// The gaps inside a span, including any tail. Source ranges are ordered
@@ -95,9 +124,8 @@ pub(super) fn disclose(q: &LocalFetchQuery, result: &mut LocalFetchResult, bound
         // Never duplicate the pending pages of a paginated selection.
         if compact && !more {
             missing.extend(selected);
-            missing = merge_ranges(missing);
         }
-        if let Some(read) = line_read(q, &missing) {
+        if let Some(read) = line_read(q, &merge_ranges(missing)) {
             offer(result, read);
         }
         return;
@@ -118,11 +146,13 @@ pub(super) fn disclose(q: &LocalFetchQuery, result: &mut LocalFetchResult, bound
         start: block.doc_start_line.unwrap_or(block.line),
         end: block.end_line,
     });
+    // A span this page shows a line of, whichever line: a range may start
+    // inside a declaration.
     for span in bounded.iter().cloned().chain(blocks) {
         if !result
             .source_line_ranges
             .iter()
-            .any(|r| r.start <= span.start && span.start <= r.end)
+            .any(|r| r.start <= span.end && span.start <= r.end)
         {
             continue;
         }
@@ -135,7 +165,8 @@ pub(super) fn disclose(q: &LocalFetchQuery, result: &mut LocalFetchResult, bound
             missing.extend(unread_lines);
         }
     }
-    if let Some(read) = line_read(q, &missing) {
+    // Adjacent gaps of sibling blocks read as one range.
+    if let Some(read) = line_read(q, &merge_ranges(missing)) {
         offer(result, read);
     }
 }

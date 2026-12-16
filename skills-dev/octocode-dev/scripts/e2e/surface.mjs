@@ -2,6 +2,7 @@
 // read default, and the opt-in tools (clasify without billing, the graph package's CLI).
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { data, errorOf, mcpSession } from './harness.mjs';
 import { EXPECT } from './fixtures.mjs';
@@ -458,18 +459,68 @@ export const surfaceCases = [
             );
             const tight = await plan(1);
             const loose = await plan(40);
+            // The run the preview priced, against a stand-in provider on
+            // loopback that answers every question: the files' units share
+            // their requests, so the run's usage.calls (stated on the first
+            // resource, none on the other) is what the preview planned.
+            const received = [];
+            const stand = http.createServer(async (request, response) => {
+              let body = '';
+              for await (const chunk of request) body += chunk;
+              received.push(body);
+              const asked = Object.keys(JSON.parse(body).questions ?? {});
+              response.writeHead(200, { 'content-type': 'application/json' });
+              response.end(
+                JSON.stringify({
+                  model: 'fixture-model',
+                  answers: Object.fromEntries(
+                    asked.map(id => [id, { type: 'noul', noul: 0.5 }])
+                  ),
+                  usage: { input_tokens: 1, output_tokens: 1 },
+                })
+              );
+            });
+            await new Promise(resolve => stand.listen(0, '127.0.0.1', resolve));
+            const judged = await mcpSession(run.bin, {
+              env: {
+                ...env,
+                OCTOCODE_TYPESAFE_HOST: `http://127.0.0.1:${stand.address().port}`,
+              },
+              cwd: run.cwd,
+            });
+            let calls;
+            try {
+              const message = await judged.request('tools/call', {
+                name: 'clasify',
+                arguments: { queries: [{ ...row, preview: false }] },
+              });
+              const ran = data(JSON.parse(message.result.content[0].text));
+              calls = Object.values(ran?.resources ?? {}).reduce(
+                (sum, resource) => sum + (resource.usage?.calls ?? 0),
+                0
+              );
+            } finally {
+              await judged.close();
+              stand.close();
+            }
             run.check(
-              'preview prices both files even when the first round exceeds the cap',
-              normal?.requestsPlanned === 2 &&
-                normal.requestsCeiling >= 2 &&
+              'preview prices the packed plan the run sends, its ceiling within maxRequests',
+              normal?.requestsPlanned >= 1 &&
+                calls === normal.requestsPlanned &&
+                received.length === calls &&
+                normal.requestsCeiling >= normal.requestsPlanned &&
                 normal.requestsCeiling < 40 &&
-                tight?.requestsPlanned === 2 &&
-                tight.requestsCeiling === normal.requestsCeiling &&
+                tight?.requestsPlanned === normal.requestsPlanned &&
+                tight.requestsCeiling <= 1 &&
                 loose?.requestsCeiling === normal.requestsCeiling,
-              [normal, tight, loose].map(p => [
-                p?.requestsPlanned,
-                p?.requestsCeiling,
-              ])
+              {
+                plans: [normal, tight, loose].map(p => [
+                  p?.requestsPlanned,
+                  p?.requestsCeiling,
+                ]),
+                calls,
+                received: received.length,
+              }
             );
           }
           if (mode === 'alone') {

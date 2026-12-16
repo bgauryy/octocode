@@ -19,6 +19,12 @@ import { chromeCommands } from './chrome-contract.mjs';
 import { startProxy } from './cdp-proxy-server.mjs';
 import { packageTmpDir } from './engine-io.mjs';
 import { errorMessage } from './error-message.mjs';
+import { approvedLaunchArgs, attachDecision } from './attach-consent.mjs';
+import {
+  BROWSER_ENDPOINT_FLAG,
+  browserSwapRefusal,
+} from './cdp-runner-guard.mjs';
+import { isEngineRefusal } from './capture-result.mjs';
 import { fail, optionValue, parse } from './cli-options.mjs';
 import { checkRunning, stateDirFor } from './session-registry.mjs';
 
@@ -86,6 +92,8 @@ const alive = (state: ProxyState) => {
 };
 const say = (payload: Record<string, unknown>) => {
   process.stdout.write(`${JSON.stringify(payload)}\n`);
+  // A refusal exits non-zero, like every engine that prints one.
+  if (isEngineRefusal(payload)) process.exitCode = 1;
 };
 const SECRET_NOTE =
   'SECRET: this URL carries the access token and is shown only now. Anyone who has it can drive the browser, including its cookies and logged-in pages. Do not log it or paste it into shared places.';
@@ -133,6 +141,10 @@ async function start(input: ReturnType<typeof parseProxyArgs>) {
       status: 'ERROR',
       message: `No browser answers on port ${input.port}; run open --port ${input.port} first`,
     });
+  // The proxy hands the whole browser to its clients: one this package did not launch needs consent first.
+  const consent = await attachDecision(String(input.port));
+  if (consent.refusal)
+    return say({ status: 'ERROR', message: consent.refusal });
   const token = randomBytes(16).toString('hex');
   let logFile: string | undefined;
   if (input.log) {
@@ -151,6 +163,8 @@ async function start(input: ReturnType<typeof parseProxyArgs>) {
       String(input.port),
       '--listen-port',
       String(input.listenPort ?? 0),
+      // The daemon serves only the browser launch approved here.
+      ...approvedLaunchArgs(consent),
       ...(logFile ? ['--log-file', logFile] : []),
     ],
     {
@@ -221,7 +235,7 @@ async function status(port: number) {
 async function serve(args: string[]) {
   const { opts } = parse(
     args,
-    ['--port', '--listen-port', '--log-file'],
+    ['--port', '--listen-port', '--log-file', BROWSER_ENDPOINT_FLAG],
     ['--serve']
   );
   const port = Number(optionValue(opts, '--port'));
@@ -236,6 +250,13 @@ async function serve(args: string[]) {
     if (token.length < 32) throw new Error('Missing proxy token');
     const info = await checkRunning(String(port));
     if (!info) throw new Error(`No browser answers on port ${port}`);
+    // Its browser socket path names the launch, so the connection below reaches only that one.
+    const swapped = browserSwapRefusal(
+      String(port),
+      optionValue(opts, BROWSER_ENDPOINT_FLAG),
+      info.webSocketDebuggerUrl
+    );
+    if (swapped) throw new Error(swapped);
     let dirty = false;
     const logFile = optionValue(opts, '--log-file');
     const snapshot = (): ProxyState => ({

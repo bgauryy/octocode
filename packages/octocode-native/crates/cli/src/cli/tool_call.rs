@@ -67,6 +67,7 @@ fn stats_line(runtime: &ToolRuntime) -> Value {
     serde_json::json!({"stats": {
         "github": reading(&stats.github),
         "packages": reading(&stats.packages),
+        "classification": reading(&stats.classification),
     }})
 }
 

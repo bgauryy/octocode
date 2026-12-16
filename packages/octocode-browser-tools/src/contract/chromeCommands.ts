@@ -54,7 +54,7 @@ export const chromeCommands = {
   proxy:
     'Start, inspect or stop loopback token-protected CDP proxy to a browser port',
   script:
-    'Run custom CDP module in sandbox: only for user task with acknowledge: true',
+    'Run custom CDP module in sandbox (user task, acknowledge: true); its run(cdp) JSON value returns as result',
   helper:
     'Saved-evidence/maintenance helper (har-redact, api-replay, snapshot-query, measure-query, har-pager, prune, protocol-corpus, har-ingest, corpus-query)',
   cleanup:

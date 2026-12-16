@@ -69,7 +69,8 @@ impl Sections {
     pub(crate) fn of(sections: impl IntoIterator<Item = Section>) -> Self {
         sections.into_iter().fold(Self::default(), Self::with)
     }
-    /// The sections `query` reads.
+    /// The sections `query` reads. A `matchString` beside no list (no
+    /// section, or `stats` alone) reads the list it searches.
     pub(super) fn resolve(query: &GhGetHistoryItemQuery) -> Self {
         let names = gh_get_history_item_query::section_names(query);
         let named = Self::of(
@@ -77,14 +78,14 @@ impl Sections {
                 .into_iter()
                 .filter(|s| names.iter().any(|name| name == s.name())),
         );
-        if named.is_empty() && gh_get_history_item_query::match_strings(query).is_some() {
-            Self::of([
+        if named.is_summary() && gh_get_history_item_query::match_strings(query).is_some() {
+            named.with(
                 if gh_get_history_item_query::operation(query) == ItemOperation::Issue {
                     Section::Comments
                 } else {
                     Section::Patches
                 },
-            ])
+            )
         } else {
             named
         }
@@ -98,8 +99,9 @@ impl Sections {
     pub(crate) fn is_empty(self) -> bool {
         self.0 == 0
     }
-    /// The read names no list section: a pull request's summary row, with
-    /// the counts and bot stats of `stats` beside it when named.
+    /// The read names no list section: the item's summary row, with the
+    /// facts of `stats` (a pull request's added counts and bot stats)
+    /// beside it when named.
     pub(crate) fn is_summary(self) -> bool {
         self.0 & !Self::bit(Section::Stats) == 0
     }

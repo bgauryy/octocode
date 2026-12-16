@@ -259,8 +259,8 @@ fn a_declaring_hit_is_not_enclosed_by_the_declaration_it_declares() {
     );
 }
 
-/// A GitHub code row lists one entry per line and its hits in the row's
-/// `matchedLines`: the other entries are the hits' context, not units.
+/// A row that lists one entry per line and states which are hits in the
+/// row's `matchedLines`: the other entries are the hits' context, not units.
 #[test]
 fn listed_context_lines_are_windows_not_units() {
     let data = json_fixture(
@@ -297,8 +297,7 @@ fn listed_context_lines_are_windows_not_units() {
 
 /// A GitHub code row may list its lines as numbered strings (`"<line>:<text>"`
 /// a hit, `"<line>-<text>"` its context): they read as `{line, value}`
-/// entries do, hits and windows alike; the marks name the hits, as a cut
-/// row's `matchedLines` does.
+/// entries do, hits and windows alike; the marks name the hits.
 #[test]
 fn numbered_line_strings_are_entries_too() {
     let data = json!({
@@ -335,7 +334,7 @@ fn numbered_line_strings_are_entries_too() {
         state["target"]["text"], "needle(x)\tkept",
         "a tab in the text stays"
     );
-    // A cut row names its hits in `matchedLines` beside the rows it lists.
+    // A row that also states a listed hit in `matchedLines` names it once.
     let cut = json!({"files": [{
         "path": "src/x.rs",
         "matchedLines": [14],
@@ -606,6 +605,7 @@ fn only_file_readers_are_not_row_tools() {
     );
 }
 
+mod judged_window;
 mod preview;
 pub(in crate::clasify) mod retry;
 mod reuse;
@@ -619,11 +619,12 @@ fn deciding_hits_are_read_once_per_file_at_their_lines() {
     let mut output = json!({});
     let query = json!({"owner": "o", "repo": "r", "keywords": ["x"]});
     let data = json!({"commitSha": "abc123", "files": []});
+    let hit = |path: &str, line, last| reads::Span::hit(path, (line, last), None);
     let deciding = [
-        ("docs/b.md".to_owned(), 40, 40),
-        ("docs/a.md".to_owned(), 10, 10),
-        ("docs/b.md".to_owned(), 44, 45),
-        ("docs/b.md".to_owned(), 90, 90),
+        hit("docs/b.md", 40, 40),
+        hit("docs/a.md", 10, 10),
+        hit("docs/b.md", 44, 45),
+        hit("docs/b.md", 90, 90),
     ];
     super::reads::reads(
         &mut output,
@@ -811,7 +812,7 @@ fn a_github_page_states_its_repository_and_the_commit_its_files_share() {
         ToolId::GhSearchCode,
         &query,
         &mixed,
-        &[("b.md".to_owned(), 5, 5)],
+        &[reads::Span::hit("b.md", (5, 5), None)],
         true,
         "read",
     );
@@ -895,7 +896,7 @@ fn rows_spelled_as_lines_are_units_named_by_their_lead() {
 fn scout_reads_split_at_the_reader_limit_and_keep_the_revision() {
     let mut bands = reads::HitReads::default();
     let limit = octocode_runtime_base::id::MAX_INPUT_ARRAY_ITEMS;
-    let hit = |line| ("source.js".to_owned(), line, line);
+    let hit = |line| reads::Span::hit("source.js", (line, line), None);
     bands.record(hit(1), &json!({"q":{"noul":0.7}}), true);
     for n in 1..=limit + 1 {
         bands.record(

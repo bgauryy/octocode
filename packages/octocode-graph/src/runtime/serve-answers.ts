@@ -9,7 +9,7 @@ import {
   runQuery,
   type NodeProblem,
   type QueryData,
-  editedSince,
+  sourceChanges,
   withStaleness,
 } from './query.ts';
 import { textOf } from './query-index.ts';
@@ -265,7 +265,7 @@ export function createAnswers(ctx: AnswerContext) {
     const r = await withProvider(
       withStaleness(
         runQuery(D, text),
-        editedSince(D, join(ctx.out, 'data.json')),
+        sourceChanges(D, join(ctx.out, 'data.json')),
         checked
       )
     );

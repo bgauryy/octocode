@@ -32,6 +32,8 @@ pub(crate) struct Connection<'a> {
     pub retries: u32,
     pub max_concurrency: usize,
     pub(crate) windows_store: Option<&'a std::path::Path>,
+    /// The runtime's classification counters (`--stats`).
+    pub(crate) stats: Option<&'a octocode_io::stats::RequestStats>,
 }
 
 fn request_error(message: &str) -> ClassificationError {
@@ -498,6 +500,13 @@ async fn send(
     };
     let retries = grant.map_or(connection.retries, |grant| grant.retries);
     let mut sent = post_once(body, input, model, connection, retries, budget, gate).await;
+    if let Some(stats) = connection.stats {
+        let attempts = match &sent {
+            Ok((_, calls, _)) => *calls,
+            Err(error) => error.provider_calls,
+        };
+        (0..attempts).for_each(|_| stats.count_sent());
+    }
     if let (Some(cap), Some(grant)) = (input.cap, grant) {
         let attempts = match &sent {
             Ok((_, calls, _)) => *calls,

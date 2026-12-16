@@ -4,7 +4,29 @@ use super::super::combined;
 use super::{Map, ToolId, Value, answer_of, json, page_row, top_noul};
 use octocode_runtime_base::response::paging::push_warnings;
 
-type Span = (String, u64, u64);
+/// What a read of one unit opens: its file and the line ranges it was
+/// judged on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Span {
+    pub(super) path: String,
+    ranges: Vec<(u64, u64)>,
+}
+
+impl Span {
+    /// The hit at `line..=last` judged on the lines `window` (its first and
+    /// last; `None`: the hit's own lines only): that window, and at least
+    /// [`READ_REACH`] lines either side of the hit.
+    pub(super) fn hit(path: &str, (line, last): (u64, u64), window: Option<(u64, u64)>) -> Self {
+        let (first, end) = window.unwrap_or((line, last));
+        Self {
+            path: path.to_owned(),
+            ranges: vec![(
+                first.min(line.saturating_sub(READ_REACH)).max(1),
+                end.max(last.saturating_add(READ_REACH)),
+            )],
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct HitReads {
@@ -68,27 +90,40 @@ impl HitReads {
     }
 }
 
-/// A hit's path and its first and last line.
+/// What a hit unit was judged on, from what the judge read of it
+/// ([`super::hits`]): the lines of its window (the hit and the context the
+/// source listed around it), at least [`READ_REACH`] lines either side of
+/// the hit, and the first line of the declaration it was judged inside.
 pub(super) fn hit_span(state: &Value) -> Option<Span> {
     let path = state["path"].as_str()?;
-    let line = state["target"]["line"].as_u64()?;
-    let last = state["target"]["lastLine"]
-        .as_u64()
-        .unwrap_or(line)
-        .max(line);
-    Some((path.to_owned(), line, last))
+    let target = &state["target"];
+    let line = target["line"].as_u64()?;
+    let last = target["lastLine"].as_u64().unwrap_or(line).max(line);
+    let window = state["lines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry[0].as_u64())
+        .fold(None, |held: Option<(u64, u64)>, at| {
+            Some(held.map_or((at, at), |(first, end)| (first.min(at), end.max(at))))
+        });
+    let mut span = Span::hit(path, (line, last), window);
+    if let Some(heading) = target["enclosing"]["line"].as_u64() {
+        span.ranges.push((heading, heading));
+    }
+    Some(span)
 }
 
-/// Lines either side of a deciding hit a read adds, and the gap below which
-/// two ranges of one file read as one.
+/// Lines either side of a deciding hit a read adds at least, and the gap
+/// below which two ranges of one file read as one.
 const READ_REACH: u64 = 2;
 
-/// Read each file in batches within the reader range limit (each hit
-/// with [`READ_REACH`] lines either side, overlapping or near ranges
-/// merged): `next.read`, `next.read2`, … in the order the files' first
-/// deciding hits rank. A GitHub code page's file is read at the commit the
-/// page names; a local one rereads its path. Other tools' units have no
-/// file to read.
+/// Read each file in batches within the reader range limit (each unit's
+/// [`Span`], overlapping or near ranges merged): `next.read`, `next.read2`,
+/// … in the order the files' first deciding hits rank; without saved work,
+/// required related reads. A GitHub code page's file is read at the commit
+/// the page names; a local one rereads its path. Other tools' units have
+/// no file to read.
 pub(super) fn reads(
     output: &mut Value,
     tool: ToolId,
@@ -110,14 +145,10 @@ pub(super) fn reads(
         _ => return false,
     };
     let mut files: Vec<(&str, Vec<(u64, u64)>)> = Vec::new();
-    for (path, line, last) in deciding {
-        let span = (
-            line.saturating_sub(READ_REACH).max(1),
-            last.saturating_add(READ_REACH),
-        );
-        match files.iter_mut().find(|(known, _)| known == path) {
-            Some((_, spans)) => spans.push(span),
-            None => files.push((path, vec![span])),
+    for span in deciding {
+        match files.iter_mut().find(|(known, _)| *known == span.path) {
+            Some((_, spans)) => spans.extend(&span.ranges),
+            None => files.push((&span.path, span.ranges.clone())),
         }
     }
     let mut calls = Map::new();

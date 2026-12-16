@@ -54,6 +54,7 @@ const recipes = {
     'NETEVENTS_MS',
     'NETEVENTS_MATCH',
     'NETEVENTS_KINDS',
+    'NETEVENTS_TIMEOUT_MS',
   ],
   'page-html': [
     'PAGEHTML_URL',

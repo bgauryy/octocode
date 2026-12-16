@@ -320,7 +320,11 @@ fn a_page_with_a_next_page_says_its_next_bills() {
         note.contains("139 of artifactSearch's rows remain"),
         "{note}"
     );
-    assert!(note.starts_with("The reply's next "), "{note}");
+    // A row split into parts shows this note on its first part, whose own
+    // next only shows the rest of the page, free: the note names the next
+    // that bills as the last part's.
+    assert!(note.contains("last part"), "{note}");
+    assert!(note.contains("free"), "{note}");
     for uncounted in [
         json!({}),
         json!({"pagination": {"offset": 20}}),
@@ -336,5 +340,69 @@ fn a_page_with_a_next_page_says_its_next_bills() {
         );
         // Without saved work the page's call is the row's related call.
         assert!(note.starts_with("The related[] call "), "{note}");
+    }
+}
+
+/// A localSearch row and its tool's next-page query: the tool's own decoding
+/// of `command` with the walk's private progress beside it.
+fn local_search_walk(command: &str) -> (Row, Map<String, Value>) {
+    let rows = super::super::super::rows::parse_rows(
+        &[json!({
+            "operation": "evaluate",
+            "source": {"tool": "localSearch", "query": {"rgCommand": command}},
+            "questions": {"drops": {"type": "noul", "instructions": "Drops a result."}}
+        })],
+        None,
+    );
+    let decoded = octocode_runtime_base::contracts::validate_built_query(
+        ToolId::LocalSearch.as_str(),
+        json!({"rgCommand": command}),
+    )
+    .expect("the command is a localSearch row");
+    let mut next = decoded.as_object().expect("a row").clone();
+    for (field, value) in [("snapshot", json!("walk:pin")), ("scanOffset", json!(26))] {
+        next.insert(field.to_owned(), value);
+    }
+    (rows.into_iter().next().expect("one row"), next)
+}
+
+/// What the tool reads for `row`'s source with its progress, canonical.
+fn read_search(source: &Value, progress: &Value) -> Value {
+    let mut query = source.clone();
+    if let (Some(fields), Some(progress)) = (query.as_object_mut(), progress.as_object()) {
+        fields.extend(progress.clone());
+    }
+    let mut read =
+        octocode_runtime_base::contracts::validate_built_query(ToolId::LocalSearch.as_str(), query)
+            .expect("the restored source is a localSearch row");
+    octocode_runtime_base::response::result::canonical_row(ToolId::LocalSearch, &mut read);
+    read
+}
+
+/// The row a walk's cursor restores reads exactly the search its tool named
+/// for the next page, whatever spelling the caller's command used: the
+/// tool binds its snapshot to that search, so any other spelling of it
+/// (`-F` before a term without regex syntax, `-n`) is refused as stale.
+#[test]
+fn a_walks_next_page_reads_the_search_its_tool_named() {
+    for command in [
+        "rg -n -C 2 -F 'let _ = ' -g '*.rs' src",
+        "rg -C 2 -F 'a.b(' src",
+        "rg -C 2 'let _ = ' src",
+    ] {
+        let (row, next) = local_search_walk(command);
+        let Some(NextPage::Call(call)) = next_page(&row, ToolId::LocalSearch, &next, 1, true)
+        else {
+            panic!("a resumable runtime continues the walk");
+        };
+        let restored = call.build()["input"]["queries"][0].clone();
+        let mut named = Value::Object(next.clone());
+        octocode_runtime_base::response::result::canonical_row(ToolId::LocalSearch, &mut named);
+        assert_eq!(
+            read_search(&restored["source"]["query"], &restored["sourceProgress"]),
+            named,
+            "{command}: {restored:#}"
+        );
+        restored_gate(restored.clone()).expect("a restored walk row passes the gate");
     }
 }

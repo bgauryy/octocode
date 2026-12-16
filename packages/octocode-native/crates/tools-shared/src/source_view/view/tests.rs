@@ -179,6 +179,7 @@ mod fit;
 mod hit_index;
 mod overview;
 mod pages;
+mod partial_blocks;
 mod published_units;
 mod scan_memo;
 mod scan_refusal;

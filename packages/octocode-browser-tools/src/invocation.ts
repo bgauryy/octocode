@@ -12,6 +12,7 @@ import {
   closeSync,
   statSync,
   appendFileSync,
+  readFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -25,6 +26,11 @@ import {
 import { helpers } from './engine/cli-catalog.mjs';
 import { packageTmpDir } from './engine/engine-io.mjs';
 import {
+  type AttachDecision,
+  approvedLaunch,
+  callConsent,
+} from './engine/attach-consent.mjs';
+import {
   defaultPortKey,
   heldPortEnv,
   withPortLocks,
@@ -36,6 +42,14 @@ import { safariSessionForArgs } from './engine/safari/registry.mjs';
 import type { WarmJobRequest, WarmJobResponse } from './engine/warm-runner.mjs';
 import type { ChromeInvocation } from './contract/chrome.js';
 import { canRunOffline } from './command-policy.js';
+import {
+  SCRIPT_RESULT_ENV,
+  SCRIPT_RESULT_NAME,
+} from './engine/script-result.mjs';
+import {
+  type TargetCandidate,
+  targetCandidates,
+} from './engine/cdp-runner-session.mjs';
 const scripts = join(dirname(fileURLToPath(import.meta.url)), 'engine');
 const flags = (input?: Record<string, string | number | boolean | undefined>) =>
   Object.entries(input ?? {})
@@ -161,7 +175,8 @@ export function failureSummary(result: FailedResult, withNext = true) {
 /**
  * What a failed call throws: the summary, status, first cause and the one continuation that reads the
  * rest. The capture envelope (logs, search scope, artifacts, other continuations) stays behind that
- * continuation; a plan failure or a skipped optional step also keeps its `flow` summary.
+ * continuation; a plan failure or a skipped optional step also keeps its `flow` summary, and an
+ * engine's JSON reply (a refusal) keeps its `data`.
  */
 export function failurePayload(
   result: FailedResult & { ok?: boolean; errorCode?: unknown }
@@ -189,7 +204,73 @@ export function failurePayload(
     ),
     ...(next ? { next } : {}),
     ...(keepFlow ? { flow } : {}),
+    // An engine's own JSON reply (a refusal's status and message) stays whole, as on success.
+    ...(result.data !== undefined ? { data: result.data } : {}),
   };
+}
+
+/**
+ * The failure a call throws: its payload as message and structured content. An ambiguous target
+ * selection also carries every candidate tab the runner listed in its stderr (`stderrFile`, read
+ * whole, so a long list is not cut by the inline stderr limit).
+ */
+function failureError(
+  result: Parameters<typeof failurePayload>[0],
+  stderrFile: string
+) {
+  const payload: ReturnType<typeof failurePayload> & {
+    candidates?: TargetCandidate[];
+  } = failurePayload(result);
+  let stderr = '';
+  try {
+    stderr = readFileSync(stderrFile, 'utf8');
+  } catch {
+    // No stderr file: the failure names no candidates.
+  }
+  const candidates = targetCandidates(stderr);
+  if (candidates.length) payload.candidates = candidates;
+  return Object.assign(Error(JSON.stringify(payload)), {
+    exitCode: result.exitCode,
+    structuredContent: payload,
+  });
+}
+
+/** Connection fields that pick a tab; a candidate's call replaces them with its own id. */
+const TAB_SELECTORS = ['target', 'targetUrl', 'group', 'groupIndex', 'newTab'];
+
+/**
+ * An ambiguous selection's candidates, each with the executable call that repeats this call on
+ * that tab: the same tool and input, the connection's tab selector replaced by the candidate id.
+ */
+export function withCandidateCalls(
+  error: unknown,
+  tool: string,
+  input: ChromeInvocation
+) {
+  const payload = (error as { structuredContent?: Record<string, unknown> })
+    ?.structuredContent;
+  const rows = payload?.candidates;
+  if (
+    !(error instanceof Error) ||
+    !payload ||
+    !Array.isArray(rows) ||
+    !rows.length
+  )
+    return error;
+  const connection = Object.fromEntries(
+    Object.entries(input.connection ?? {}).filter(
+      ([key]) => !TAB_SELECTORS.includes(key)
+    )
+  );
+  payload.candidates = (rows as TargetCandidate[]).map(row => ({
+    ...row,
+    next: {
+      tool,
+      query: { ...input, connection: { ...connection, target: row.id } },
+    },
+  }));
+  error.message = JSON.stringify(payload);
+  return error;
 }
 
 export function createCancelledError(reason?: unknown): Error & {
@@ -236,6 +317,12 @@ let shuttingDown = false;
 // calls cannot race on the same tab while separate ports and offline readers run in parallel.
 const portQueues = new Map<string, Promise<void>>();
 const PORT_VALUE_FLAGS = new Set(['--port', '--from-port', '--to-port']);
+
+/** The port a call names (`connection.port`, or `port` on tabs), if any; the runner resolves the rest. */
+function connectionPort(input: ChromeInvocation): string | undefined {
+  const port = input.connection?.port ?? input.port;
+  return port === undefined || port === null ? undefined : String(port);
+}
 
 export function targetPortKeys(input: ChromeInvocation): string[] {
   const argPorts: string[] = [];
@@ -849,6 +936,7 @@ async function getOrSpawnWarmWorker(
 async function invokeWarmEngine(
   prepared: ReturnType<typeof engineArgs>,
   input: ChromeInvocation,
+  consent: AttachDecision,
   signal?: AbortSignal,
   lockedPorts?: readonly string[]
 ) {
@@ -1000,6 +1088,8 @@ async function invokeWarmEngine(
         ...(stdin !== undefined ? { stdin } : {}),
         stdoutFile,
         stderrFile,
+        // The warm runner connects only to the browser launch the consent check approved.
+        browserEndpoint: approvedLaunch(consent),
       };
       worker.child.send(job, sendErr => {
         if (sendErr) onError(sendErr);
@@ -1017,13 +1107,7 @@ async function invokeWarmEngine(
       command,
       scripts
     );
-    if (!result.ok) {
-      const payload = failurePayload(result);
-      throw Object.assign(Error(JSON.stringify(payload)), {
-        exitCode: status.exitCode,
-        structuredContent: payload,
-      });
-    }
+    if (!result.ok) throw failureError(result, outputs.stderr.file);
     return result;
   } finally {
     if (abort) signal?.removeEventListener('abort', abort);
@@ -1075,7 +1159,9 @@ async function invokeEngine(
     Boolean(
       (input.plan as { routeFromHar?: unknown } | undefined)?.routeFromHar
     );
-  if (
+  // A browser that needs consent, or a call that names another browser's DevTools endpoint, goes
+  // the cold way, whose runner refuses it with the reason.
+  const warmConsent =
     !input.dryRun &&
     !altEngineEntry &&
     !hasRouteFromHar &&
@@ -1083,9 +1169,10 @@ async function invokeEngine(
     WARM_COMMANDS.has(command) &&
     process.env.OCTO_DISABLE_WARM_RUNNER !== '1' &&
     existsSync(join(scripts, 'warm-runner.mjs'))
-  ) {
-    return invokeWarmEngine(prepared, input, signal, lockedPorts);
-  }
+      ? await callConsent(connectionPort(input), input)
+      : undefined;
+  if (warmConsent && !warmConsent.refusal)
+    return invokeWarmEngine(prepared, input, warmConsent, signal, lockedPorts);
   const helperEntry = Object.hasOwn(helpers, command)
     ? join(scripts, helpers[command][0])
     : undefined;
@@ -1102,11 +1189,18 @@ async function invokeEngine(
       : openEntry
         ? [openEntry, ...(command === 'cleanup' ? ['--cleanup'] : []), ...args]
         : [join(scripts, 'cli.mjs'), command, ...args];
-  const childEnv = lockedPorts?.length
-    ? { ...process.env, OCTO_PORT_LOCK_HELD: heldPortEnv(lockedPorts) }
-    : process.env;
   const directory = join(packageTmpDir(), 'adapter', randomUUID());
   mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const childEnv = {
+    ...process.env,
+    ...(lockedPorts?.length
+      ? { OCTO_PORT_LOCK_HELD: heldPortEnv(lockedPorts) }
+      : {}),
+    // A script's run(cdp) value lands in this call's capture folder, where captureResult reads it.
+    ...(command === 'script'
+      ? { [SCRIPT_RESULT_ENV]: join(directory, SCRIPT_RESULT_NAME) }
+      : {}),
+  };
   const outputs = Object.fromEntries(
     ['stdout', 'stderr'].map(name => [
       name,
@@ -1182,13 +1276,7 @@ async function invokeEngine(
       command,
       scripts
     );
-    if (!result.ok) {
-      const payload = failurePayload(result);
-      throw Object.assign(Error(JSON.stringify(payload)), {
-        exitCode: status.exitCode,
-        structuredContent: payload,
-      });
-    }
+    if (!result.ok) throw failureError(result, outputs.stderr.file);
     return result;
   } finally {
     if (abort) signal?.removeEventListener('abort', abort);
@@ -1276,7 +1364,9 @@ export const invoke = async (
     ports,
     () => invokeEngine(prepared, input, signal, ports),
     signal
-  );
+  ).catch((error: unknown) => {
+    throw withCandidateCalls(error, command, input);
+  });
   if (prepared.command === 'open' && !input.dryRun) {
     const data = (
       result as {

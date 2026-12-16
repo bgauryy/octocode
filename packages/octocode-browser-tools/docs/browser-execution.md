@@ -49,13 +49,13 @@ Validate an inner plan offline without Chrome through `octocode-browser-tools /r
 
 - **Multi-capture isolation**: First `snapshot`/`screenshot`/`pdf` writes to the run root; later steps write under `step-<n>/` without overwriting earlier captures.
 - **Optional & loop-break steps**: `optional: true` records a step failure in `failedOptionalSteps` and continues; `optional: "break"` records it and stops remaining steps cleanly (used by `paginate-list` when `Next` disables).
-- **Deadlines**: Step `timeoutMs` overrides plan `waitMs` (default `8000` ms); per-request `commandMs` defaults to `waitMs` (capped by runner `--timeout`, default `60000` ms). There is no arbitrary whole-plan wall-clock cap.
+- **Deadlines**: Step `timeoutMs` overrides plan `waitMs` (default `8000` ms); per-request `commandMs` defaults to `waitMs` (capped by runner `--timeout`, default `60000` ms). A DOM wait (`wait` with a target or text, `act` and its `after.text`) stops up to `1000` ms (a third of a short `timeoutMs`) before the step deadline, so its failure is reported in time, or earlier when the page shows why the target cannot appear (closed `<dialog>`, virtualized grid); `WAIT_TIMEOUT … appeared within <n>ms` states the time it actually waited. There is no arbitrary whole-plan wall-clock cap.
 - **Postconditions (`after`)**: `{text?, selector?, url?}` verifies literal text, a visible non-transparent selector, an exact URL (or same-origin path/query/hash), or their combination. Prefer content `after` conditions over fixed sleeps (`settleMs` defaults to `0`).
 - **Plan-wide observation & HAR replay**:
   - `observe.network: true` (+ `afterMs`) records HAR metadata and redacted `4xx`/`5xx` text/JSON bodies across the root page and related child frames/workers ([target coverage](storage-and-network.md#request-inventory-then-detail)).
   - `observe.downloads: true` stages files into `downloads/` (SHA-256 verified) with `downloads-index.json` and top-level `downloadedFiles` ([download recipe](evidence-files.md#page-console-and-download-recipes)).
   - `routeFromHar: {file, urlPattern?, notFound?: "abort"|"continue", acknowledge: true}` replays HAR 1.2 traffic offline or in hybrid mode (`har-replay.json`).
-  - On required-step failure, `flow.failure.diagnostics` attaches ECMA-426 source-mapped exceptions, console errors, and failed/`4xx`/`5xx` requests; `browser-steps.jsonl` records `running` vs terminal step states.
+  - On required-step failure, `flow.failure.diagnostics` attaches ECMA-426 source-mapped exceptions, console errors, and failed/`4xx`/`5xx` requests; exceptions and console errors stamped before the run began (Chrome replays them on a reused tab) are listed apart under `beforeWindow`; `browser-steps.jsonl` records `running` vs terminal step states.
 - **Chained `$step` & `$event` pointers**: Pass `{"$step": 2, "pointer": "/root/nodeId"}` or `{"$event": "trace", "pointer": "/stream"}` into `cdp.params`, `webmcp.input`, `session`, or `readStream.handle`. Pointers address Chrome's raw reply directly (`/root/nodeId` for `DOM.getDocument`, `/result/objectId` for `Runtime.evaluate`).
 
 ## User input and event coverage

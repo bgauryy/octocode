@@ -506,19 +506,24 @@ fn file_rows(
     let declarations_of_file = rest.shift_remove("declarations");
     match with_term(rest.shift_remove("matches"), term) {
         Some(Value::Array(matches)) if matches.iter().all(|item| item.get("value").is_some()) => {
-            let file_matched = rest
+            // The file's hit lines the listed rows show set them apart from
+            // context; the rest (hits a cut row left unlisted) stay named.
+            let stated = rest
                 .get("matchedLines")
                 .and_then(|lines| serde_json::from_value::<Vec<u64>>(lines.clone()).ok())
-                .filter(|lines| {
-                    !lines.is_empty()
-                        && lines.iter().all(|line| {
-                            matches
-                                .iter()
-                                .any(|item| item.get("line").and_then(Value::as_u64) == Some(*line))
-                        })
-                });
+                .unwrap_or_default();
+            let (listed, unlisted): (Vec<u64>, Vec<u64>) = stated.into_iter().partition(|line| {
+                matches
+                    .iter()
+                    .any(|item| item.get("line").and_then(Value::as_u64) == Some(*line))
+            });
+            let file_matched = (!listed.is_empty()).then_some(listed);
             if file_matched.is_some() {
-                rest.shift_remove("matchedLines");
+                if unlisted.is_empty() {
+                    rest.shift_remove("matchedLines");
+                } else {
+                    rest.insert("matchedLines".into(), json!(unlisted));
+                }
             }
             let (Value::Array(mut matches), leftover) = with_declarations(
                 Value::Array(matches),

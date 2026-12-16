@@ -29,6 +29,7 @@ import {
   pruneOldRunDirs,
 } from '../../dist/engine/sandbox-staging.mjs';
 import { withPortLock } from '../../dist/engine/port-lock.mjs';
+import { updateSessionMeta } from '../../dist/engine/session-meta.mjs';
 import { freePortText as freePort } from '../fixtures/free-port.mjs';
 
 const runExec = promisify(execFile);
@@ -196,6 +197,12 @@ await withPortLock(port, async () => {
   const stubPort = stubServer.address().port;
   const stubCwd = realpathSync(
     mkdtempSync(join(tmpdir(), 'octo-debugger-stub-'))
+  );
+  // The stub stands for a browser the user let this workspace attach to (open with attach and acknowledge).
+  updateSessionMeta(
+    stubPort,
+    { browserEndpoint: '/devtools/browser/fake' },
+    stubCwd
   );
   const prevCwd = process.cwd();
   process.chdir(stubCwd);

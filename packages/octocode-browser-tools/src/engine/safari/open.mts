@@ -129,7 +129,7 @@ const readyPayload = (
   browser: `Safari/${session.version ?? ''}`.replace(/\/$/, ''),
   engine: 'safari',
   protocol: 'webdriver',
-  port: session.port,
+  port: Number(session.port),
   reused,
   headless: false,
   hostPid: session.hostPid,
@@ -164,7 +164,7 @@ export async function openSafari(args: readonly string[]): Promise<number> {
     out({
       status: 'DRY_RUN',
       browser: 'safari',
-      port,
+      port: Number(port),
       driverPath,
       headless: false,
       url,
@@ -339,7 +339,7 @@ export async function cleanupSafari(args: readonly string[]): Promise<number> {
     out({
       status: 'CLEANUP_DRY_RUN',
       browser: 'safari',
-      port,
+      port: Number(port),
       hostPid: session.hostPid,
       driverPid: session.driverPid,
       wouldKill: liveHostPid(session, workspace) || liveDriverPid(session),
@@ -355,7 +355,7 @@ export async function cleanupSafari(args: readonly string[]): Promise<number> {
   out({
     status: 'CLEANED_UP',
     browser: 'safari',
-    port,
+    port: Number(port),
     hostPid: session.hostPid,
     driverPid: session.driverPid,
     workspace,

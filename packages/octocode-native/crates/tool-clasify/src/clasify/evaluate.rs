@@ -593,14 +593,90 @@ pub struct ResourceOutcome {
     pub outcome: RowOutcome,
 }
 
+/// The requests an `evaluate` row over `resources` sends before any is
+/// sent, as one plan ([`super::admission::Plan`]): the resources whose text
+/// is judged in units share requests ([`super::scout::packed`]) when more
+/// than one is, so many small resources cost what their units need packed;
+/// every other resource adds its own plan. Also the shared requests' own
+/// plan, when there are any: what the packed resources are held to.
+pub(super) fn resources_plan(
+    evaluator: &Evaluator,
+    row: &Row,
+    prepared: &[&Prepared],
+) -> (super::admission::Plan, Option<super::admission::Plan>) {
+    let mut plan = super::admission::Plan {
+        first: 0,
+        at_most: 0,
+        bounded: true,
+        units: 0,
+        tokens: 0,
+        window: Some(evaluator.request_window(row.long_context == Some(true))),
+    };
+    let mut add = |one: super::admission::Plan| {
+        plan.first = plan.first.saturating_add(one.first);
+        plan.at_most = plan.at_most.saturating_add(one.at_most);
+        plan.bounded &= one.bounded;
+        plan.tokens = plan.tokens.saturating_add(one.tokens);
+        plan.units += one.units;
+    };
+    let scouted = packable(prepared.iter().copied());
+    let packed = (scouted.len() > 1).then(|| super::scout::packed::plan(evaluator, row, &scouted));
+    if let Some(shared) = packed {
+        add(shared);
+    }
+    for one in prepared {
+        if packed.is_none() || one.scouted.is_none() {
+            add(super::admission::Plan {
+                units: 1,
+                ..one.plan(evaluator, row)
+            });
+        }
+    }
+    (plan, packed)
+}
+
+/// A resources row over its `prepared` resources, of the `named` resource
+/// keys it names, admitted as one plan ([`resources_plan`],
+/// [`super::admission::admit`]) before anything is sent; with the packed
+/// resources' shared plan, when there is one. The run and its preview both
+/// price the row here.
+pub(super) fn admit_resources(
+    evaluator: &Evaluator,
+    row: &Row,
+    prepared: &[&Prepared],
+    named: u64,
+) -> (
+    Result<super::admission::Admitted, Box<super::reply::OverBudget>>,
+    Option<super::admission::Plan>,
+) {
+    let (plan, packed) = resources_plan(evaluator, row, prepared);
+    (
+        super::admission::admit(row.max_requests, plan, named, evaluator.retry_room()),
+        packed,
+    )
+}
+
+/// The units of every prepared resource whose text is judged in units
+/// ([`super::scout`]), in order.
+fn packable<'a>(
+    prepared: impl IntoIterator<Item = &'a Prepared>,
+) -> Vec<&'a super::scout::Scouted> {
+    prepared
+        .into_iter()
+        .filter_map(|prepared| prepared.scouted.as_ref())
+        .collect()
+}
+
 /// An `evaluate` row with `resources`: every glob expanded
-/// ([`source_capture::glob`]), then each resource judged whole with all the
-/// row's questions, as a `source` is: one grouped request per resource, run
-/// in parallel under the gate. Every resource is captured and priced before
-/// any is sent, and the row is admitted as one plan
+/// ([`source_capture::glob`]), then each resource judged with all the row's
+/// questions, as a `source` is. The resources judged in units share their
+/// requests ([`resources_plan`]), the rest send one grouped request each,
+/// run in parallel under the gate. Every resource is captured and priced
+/// before any is sent, and the row is admitted as one plan
 /// ([`super::admission::admit`]): with `maxRequests` the resources share the
-/// one cap; without it the row sends one request per resource key it names,
-/// so a glob that matched more sends nothing until it is bounded.
+/// one cap, and only a packed plan still past it is refused; without it the
+/// row sends one request per resource key it names, so a glob that matched
+/// more sends nothing until it is bounded.
 pub(super) fn resources_row(
     evaluator: &Evaluator,
     evaluations: &Evaluations,
@@ -614,11 +690,12 @@ pub(super) fn resources_row(
     let none = serde_json::Map::new();
     let named = resources.as_object().unwrap_or(&none);
     let expanded = source_capture::glob::expand(named, dispatcher, context);
+    let mut notices = expanded.notices;
     // The width the provider gate grants one call: more workers would only
     // wait for it.
     let width = octocode_providers::classification::gate::call_cap(evaluator.max_concurrency);
     // Capture and price every resource before any is sent.
-    let prepared = each(expanded.resources, width, |(key, entry)| {
+    let mut prepared = each(expanded.resources, width, |(key, entry)| {
         let _enter = dispatcher.handle().enter();
         let prepared = entry.map(|source| {
             let prepared = prepare(
@@ -637,53 +714,75 @@ pub(super) fn resources_row(
         (key, prepared)
     });
     // The resources' plans as one: the row's transient retries are shared
-    // once.
+    // once, and the resources judged in units share their requests.
     let retries = evaluator.retry_room();
-    // Each resource's tokens are priced in the same window.
-    let mut plan = super::admission::Plan {
-        first: 0,
-        at_most: 0,
-        bounded: true,
-        units: 0,
-        tokens: 0,
-        window: Some(evaluator.request_window(row.long_context == Some(true))),
-    };
-    for (_, entry) in &prepared {
-        if let Ok((_, Ok((_, one)))) = entry {
-            plan.first = plan.first.saturating_add(one.first);
-            plan.at_most = plan.at_most.saturating_add(one.at_most);
-            plan.bounded &= one.bounded;
-            plan.tokens = plan.tokens.saturating_add(one.tokens);
-            plan.units += 1;
-        }
-    }
+    let ready: Vec<&Prepared> = prepared
+        .iter()
+        .filter_map(|(_, entry)| match entry {
+            Ok((_, Ok((prepared, _)))) => Some(prepared),
+            _ => None,
+        })
+        .collect();
     let named = u64::try_from(named.len()).unwrap_or(u64::MAX);
-    let admitted = match super::admission::admit(row.max_requests, plan, named, retries) {
+    let (admitted, packed_plan) = admit_resources(evaluator, row, &ready, named);
+    drop(ready);
+    let admitted = match admitted {
         Ok(admitted) => admitted,
         Err(over) => return RowOutcome::OverBudget(over),
     };
-    let resources = each(prepared, width, |(key, entry)| {
+    let row_room = admitted.price.room;
+    let bound =
+        |one: super::admission::Plan| resource_bound(row.max_requests, row_room, one, retries);
+    // The row's one cap, when its resources share it.
+    let one_cap = admitted.cap.as_ref().filter(|_| row.max_requests.is_some());
+    // The resources judged in units, judged together first.
+    let mut shared: Vec<Option<RowOutcome>> = prepared.iter().map(|_| None).collect();
+    if let Some(plan) = packed_plan {
+        let mut sources = Vec::new();
+        let mut at = Vec::new();
+        for (index, (key, entry)) in prepared.iter_mut().enumerate() {
+            if let Ok((_, Ok((prepared, _)))) = entry
+                && let Some(scouted) = prepared.scouted.take()
+            {
+                sources.push((scouted, prepared.captured.take()));
+                at.push((index, key.clone()));
+            }
+        }
+        let (own, price) = bound(plan);
         let _enter = dispatcher.handle().enter();
-        match entry {
-            Ok((source, Ok((prepared, one)))) => {
+        let outcomes = super::scout::packed::judge(
+            evaluator,
+            evaluations,
+            row,
+            sources,
+            one_cap.or(own.as_ref()),
+            price,
+            dispatcher,
+            context,
+            gate,
+            can_resume,
+        );
+        notices.push(format!(
+            "{} resources were judged together in shared requests; '{}' states their usage and price, the others none.",
+            at.len(),
+            at.first().map_or("", |(_, key)| key.as_str()),
+        ));
+        for ((index, _), outcome) in at.into_iter().zip(outcomes) {
+            shared[index] = Some(outcome);
+        }
+    }
+    let resources = prepared.into_iter().zip(shared).collect::<Vec<_>>();
+    let resources = each(resources, width, |((key, entry), shared)| {
+        let _enter = dispatcher.handle().enter();
+        match (entry, shared) {
+            (Ok((source, _)), Some(outcome)) => ResourceOutcome {
+                key,
+                outcome,
+                source: Some(source),
+            },
+            (Ok((source, Ok((prepared, one)))), None) => {
                 let target = Target::Source(source.clone());
-                // A capped row's resources share its one cap; an uncapped
-                // row's are each held to their own ceiling, as a source is.
-                let own = super::admission::own_ceiling(one, retries);
-                let (cap, price) = if row.max_requests.is_some() {
-                    let room = admitted.price.room;
-                    (
-                        admitted.cap.as_ref(),
-                        super::reply::Price {
-                            planned: one.first,
-                            ceiling: Some(RequestCap::ceiling(one.at_most, room)),
-                            room,
-                            tokens: Some(one.tokens),
-                        },
-                    )
-                } else {
-                    (own.cap.as_ref(), own.price)
-                };
+                let (own, price) = bound(one);
                 ResourceOutcome {
                     key,
                     outcome: judge_prepared(
@@ -692,7 +791,7 @@ pub(super) fn resources_row(
                         row,
                         &target,
                         prepared,
-                        cap,
+                        one_cap.or(own.as_ref()),
                         price,
                         dispatcher,
                         context,
@@ -702,12 +801,12 @@ pub(super) fn resources_row(
                     source: Some(source),
                 }
             }
-            Ok((source, Err(outcome))) => ResourceOutcome {
+            (Ok((source, Err(outcome))), None) => ResourceOutcome {
                 key,
                 outcome: *outcome,
                 source: Some(source),
             },
-            Err(error) => ResourceOutcome {
+            (Err(error), _) => ResourceOutcome {
                 key,
                 source: None,
                 outcome: rejected(error, None),
@@ -716,8 +815,30 @@ pub(super) fn resources_row(
     });
     RowOutcome::Resources {
         resources,
-        notices: expanded.notices,
+        notices,
         related: expanded.related,
+    }
+}
+
+/// What one resource (or the packed resources' shared requests) of `one`'s
+/// plan is held to and priced at, in a resources row admitted with
+/// `row_room` transient retries: a capped row's resources share its one cap;
+/// an uncapped row's are each held to their own ceiling, as a source is.
+pub(super) fn resource_bound(
+    max_requests: Option<u64>,
+    row_room: u64,
+    one: super::admission::Plan,
+    retries: u64,
+) -> (Option<RequestCap>, super::reply::Price) {
+    match max_requests {
+        // Its price within the row's one cap: a ceiling never past it, and
+        // only the transient retries the row's cap leaves (`row_room`),
+        // never the runtime's whole retry count.
+        Some(max) => (None, super::admission::within(max, one, row_room).price),
+        None => {
+            let own = super::admission::own_ceiling(one, retries);
+            (own.cap, own.price)
+        }
     }
 }
 

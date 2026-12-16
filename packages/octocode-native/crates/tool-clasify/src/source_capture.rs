@@ -12,7 +12,9 @@ pub mod assets;
 pub mod glob;
 pub mod page;
 pub mod resource;
+mod spans;
 pub mod url;
+mod walk;
 
 use crate::judgment::ClassificationError;
 use crate::judgment::Evaluator;
@@ -29,6 +31,7 @@ use page::read_page;
 pub use page::read_rows;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
+pub use walk::Admits;
 
 /// The runtime services a capture reads through: the authorized readers,
 /// their policies, and the shared handles. The runtime's domain dispatcher

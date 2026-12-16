@@ -910,3 +910,116 @@ fn repeated_labels_resume_after_changes_and_keep_sparse_fields() {
         "{out}"
     );
 }
+
+/// A cut ghSearchCode row (`hitLinesNotListed`): its `matches` mark each
+/// listed line a hit (`N:`) or context (`N-`), and its `matchedLines` name
+/// only the hits it leaves unlisted. The text prints every listed line with
+/// the mark the reply gave it, still names each unlisted hit, and states an
+/// enclosing declaration on a hit line, never on context. Rows as
+/// pallets/click and psf/requests answered them.
+#[test]
+fn a_cut_gh_search_code_row_keeps_its_marks_and_its_unlisted_hits() {
+    use octocode_runtime_base::response::numbered::{Mark, numbered_row};
+    let query = json!({"queries": [{"owner": "psf", "repo": "requests",
+        "keywords": ["timeout"], "contextLines": {"before": 3, "after": 3}}]});
+    let output = published(json!({"results": [{"index": 0, "data": {
+        "partialReasons": ["hitLinesNotListed"],
+        "files": [
+            {
+                "path": "src/requests/status_codes.py",
+                "matches": [
+                    "60-\t    405: (\"method_not_allowed\", \"not_allowed\"),",
+                    "61-\t    406: (\"not_acceptable\",),",
+                    "62-\t    407: (\"proxy_authentication_required\", \"proxy_auth\"),",
+                    "63\t    408: (\"request_timeout\", \"timeout\"),",
+                    "64-\t    409: (\"conflict\",),",
+                    "65-\t    410: (\"gone\",),",
+                    "66-\t    411: (\"length_required\",),"
+                ],
+                "matchedLines": [97],
+                "readHits": "readHits2"
+            },
+            {
+                "path": "docs/prompts.md",
+                "declarations": ["21-70\tsection Option Prompts"],
+                "matches": [
+                    "33-\t",
+                    "34-\t    @click.command()",
+                    "35\t    @click.option('--name', prompt=True)",
+                    "36-\t    def hello(name):",
+                    "37-\t        click.echo(f\"Hello {name}!\")"
+                ],
+                "matchedLines": [1, 6, 47],
+                "readHits": "readHits"
+            },
+            {
+                "path": "src/click/termui.py",
+                "matches": [
+                    "34\tvisible_prompt_func: t.Callable[[str], str] = input",
+                    "35-\t",
+                    "36-\t_ansi_colors = {"
+                ],
+                "matchedLines": [32, 79],
+                "readHits": "readHits"
+            }
+        ],
+        "commitSha": "76dfda3dbbe33933fa68700320ad889a3b97aa6a"
+    }}]}));
+    let out = render(ToolId::GhSearchCode, &output, &query, None)
+        .expect("lines")
+        .out;
+    for file in output["results"][0]["data"]["files"]
+        .as_array()
+        .expect("files")
+    {
+        let path = file["path"].as_str().expect("path");
+        let block: Vec<&str> = out
+            .split("\n\n")
+            .find(|block| block.starts_with(path))
+            .expect("the file's block")
+            .lines()
+            .filter(|line| !line.starts_with("# "))
+            .collect();
+        // Every unlisted hit is still named.
+        let unlisted: Vec<String> = file["matchedLines"]
+            .as_array()
+            .expect("unlisted")
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert!(
+            block[0].contains(&format!("[matchedLines {}", unlisted.join(","))),
+            "{out}"
+        );
+        // Each listed line carries the reply's own mark.
+        let listed: Vec<_> = file["matches"]
+            .as_array()
+            .expect("matches")
+            .iter()
+            .map(|row| numbered_row(row.as_str().expect("row")).expect("numbered"))
+            .collect();
+        assert_eq!(block.len(), listed.len() + 1, "{out}");
+        for (printed, row) in block[1..].iter().zip(&listed) {
+            let sep = match row.mark {
+                Mark::Selected => ':',
+                Mark::Context => '-',
+            };
+            assert!(
+                printed.starts_with(&format!("{}{sep}{}", row.line, row.text)),
+                "line {} prints as {printed:?}:\n{out}",
+                row.line
+            );
+            // A note (an enclosing declaration) sits on a hit, never context.
+            if printed.len() > format!("{}{sep}{}", row.line, row.text).len() {
+                assert_eq!(row.mark, Mark::Selected, "{printed:?}:\n{out}");
+            }
+        }
+    }
+    let section = fixture_rows("21-70\tsection Option Prompts");
+    assert!(
+        out.contains(&format!(
+            "35:    @click.option('--name', prompt=True)  [{section}]"
+        )),
+        "{out}"
+    );
+}

@@ -819,15 +819,18 @@ async fn a_whole_source_its_cap_cannot_retry_states_its_price_before_any_spend()
     runtime.close().await;
 }
 
-/// A glob's resources are priced together before any is sent: a total
-/// ceiling over `maxRequests` sends nothing; within it, each resource is
-/// judged and states its own price.
+/// A glob's resources are priced together before any is sent, their units
+/// packed into shared requests: a packed first round over `maxRequests`
+/// sends nothing and states its price; at that price the files are judged,
+/// the shared requests stated once, on the first resource.
 #[tokio::test]
 async fn a_resources_row_over_its_max_requests_sends_nothing() {
     let server = keeper().await;
     let workspace = Workspace::new();
+    // Each file over half the default window: no two share a request.
+    let lines = crate::support::WINDOW_TOKENS / 2 / "needle skip\n".len() + 1;
     for file in ["d/a.md", "d/b.md", "d/c.md"] {
-        workspace.write(file, "needle skip\n");
+        workspace.write(file, "needle skip\n".repeat(lines));
     }
     let runtime = clasify_runtime(&workspace, &server, &[]);
     let row = |max: u64| {
@@ -835,21 +838,29 @@ async fn a_resources_row_over_its_max_requests_sends_nothing() {
             "resources":{"d":{"tool":"localFetch","query":{"path":"d/*.md"}}},
             "questions":{"keep":noul("The entry is marked to keep.")}})
     };
-    let out = clasify(&runtime, vec![row(2)]).await;
+    let out = clasify(&runtime, vec![row(1)]).await;
     let data = &out["results"][0]["data"];
     assert_eq!(data["errorCode"], "classificationOverBudget", "{out}");
-    assert_eq!(data["usage"]["requestsPlanned"], 3, "{out}");
-    assert_eq!(data["usage"]["requestsCeiling"], 3, "{out}");
+    let planned = data["usage"]["requestsPlanned"].as_u64().expect("a plan");
+    let ceiling = data["usage"]["requestsCeiling"]
+        .as_u64()
+        .expect("a ceiling");
+    assert!((2..=ceiling).contains(&planned), "{out}");
     assert!(sent(&server).await.is_empty(), "nothing was sent");
-    let out = clasify(&runtime, vec![row(3)]).await;
+    let out = clasify(&runtime, vec![row(ceiling)]).await;
     let data = &out["results"][0]["data"];
     assert!(data.get("errorCode").is_none(), "{out}");
     let resources = data["resources"].as_object().expect("resources");
     assert_eq!(resources.len(), 3, "{out}");
-    for resource in resources.values() {
-        assert_eq!(resource["usage"]["requestsCeiling"], 1, "{out}");
-    }
-    assert_eq!(sent(&server).await.len(), 3);
+    let calls: u64 = resources
+        .values()
+        .filter_map(|resource| resource["usage"]["calls"].as_u64())
+        .sum();
+    let sent = sent(&server).await.len() as u64;
+    assert_eq!(calls, sent, "{out}");
+    assert!((planned..=ceiling).contains(&sent), "{out}");
+    let first = resources.values().next().expect("a resource");
+    assert_eq!(first["usage"]["requestsPlanned"], planned, "{out}");
     runtime.close().await;
 }
 

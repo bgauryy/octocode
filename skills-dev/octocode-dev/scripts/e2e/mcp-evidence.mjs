@@ -84,13 +84,14 @@ export function evidence(tool, reply, input) {
     d.summary = { fileCount: d.entries.length, dirCount: 0 };
     delete d.entries;
   }
-  if (
-    ['localFetch', 'ghGetFileContent'].includes(tool) &&
-    typeof d.hits === 'string'
-  ) {
-    assert(!Object.hasOwn(d, 'source') && !Object.hasOwn(d, 'content'));
-    d.content = restoreWindows(d.hits);
-    delete d.hits;
+  if (['localFetch', 'ghGetFileContent'].includes(tool)) {
+    // Reads keep the CLI's numbered rows on MCP: no unnumbered span forms.
+    assert(!Object.hasOwn(d, 'source') && !Object.hasOwn(d, 'sources'));
+    if (typeof d.hits === 'string') {
+      assert(!Object.hasOwn(d, 'content'));
+      d.content = restoreWindows(d.hits);
+      delete d.hits;
+    }
   }
   if (
     (tool === 'graphQuery' || (tool === 'ghSearchHistory' && d.alerts)) &&
@@ -103,49 +104,6 @@ export function evidence(tool, reply, input) {
       return Object.fromEntries(row.map((v, i) => [d.columns[i], v]));
     });
     delete d.columns;
-  }
-  if (['localFetch', 'ghGetFileContent'].includes(tool) && d.source?.text) {
-    assert(!Object.hasOwn(d, 'content'));
-    const {
-      text,
-      startLine,
-      endLine,
-      selectedLines,
-      preface = '',
-      ...extra
-    } = d.source;
-    assert.deepEqual(extra, {});
-    if (preface) {
-      assert.match(preface, /^\[(outline(: top level)?|hits)\]\n/);
-      assert(preface.endsWith('\n--\n'));
-    }
-    assert(Number.isSafeInteger(startLine) && startLine > 0);
-    const selected = selectedLines && new Set(selectedLines);
-    if (selected) {
-      assert.equal(selected.size, selectedLines.length);
-      for (const n of selected)
-        assert(Number.isSafeInteger(n) && n >= startLine && n <= endLine);
-    }
-    const rows = text.split('\n');
-    if (rows.at(-1) === '') rows.pop();
-    assert.equal(rows.length, endLine - startLine + 1);
-    d.content =
-      preface +
-      rows
-        .map((s, i) => {
-          // Full numbered windows omit internal empty LF lines. The
-          // source block restores them so its coordinates stay literal.
-          if (!selected && !s && i > 0 && i < rows.length - 1) return null;
-          return (
-            String(startLine + i) +
-            (!selected || selected.has(startLine + i) ? ':' : '-') +
-            s
-          );
-        })
-        .filter(line => line !== null)
-        .join('\n') +
-      (text.endsWith('\n') ? '\n' : '');
-    delete d.source;
   }
   return { results: [{ index: 0, data: d }], ...envelope };
 }

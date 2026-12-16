@@ -172,3 +172,47 @@ fn an_unpriced_remote_source_preview_names_what_bounds_its_cost() {
         "{priced}"
     );
 }
+
+/// A preview priced from a tool's first page says, when the tool has rows
+/// past it, that the price is that page's alone, what remains (a count only
+/// from an exact total) and what bounds the whole walk; a last page says
+/// nothing, its price being the whole row's.
+#[test]
+fn a_first_page_price_says_it_is_the_first_page_only() {
+    use super::super::super::preview::first_page_notice;
+    let tool = ToolId::LocalSearch;
+    let walked = json!({"next": {"nextPage": {"tool": "localSearch", "input": {"queries": [{}]}}}});
+    let note = first_page_notice(tool, &walked, 27, None).expect("a first-page note");
+    assert!(note.starts_with("First page only"), "{note}");
+    assert!(
+        note.contains("27 units") && note.contains("more of localSearch's rows remain"),
+        "{note}"
+    );
+    assert!(note.contains("set maxRequests"), "{note}");
+    let counted = json!({"pagination": {"hasMore": true, "total": 57, "offset": 0, "length": 27}});
+    let note = first_page_notice(tool, &counted, 27, Some(5)).expect("a first-page note");
+    assert!(
+        note.contains(&format!("{} of localSearch's rows remain", 57 - 27)),
+        "{note}"
+    );
+    assert!(note.contains("at most 5 requests"), "{note}");
+    for last in [json!({}), json!({"pagination": {"hasMore": false}})] {
+        assert!(first_page_notice(tool, &last, 27, None).is_none(), "{last}");
+    }
+}
+
+/// Each hit's window rides inside every question that asks of it: a
+/// preview of several questions over hits says the windows bill once per
+/// question; one question needs no such note.
+#[test]
+fn a_hits_preview_of_several_questions_says_windows_bill_per_question() {
+    use super::super::super::preview::hit_windows_notice;
+    assert!(hit_windows_notice(1).is_none());
+    for questions in [2_usize, 6] {
+        let note = hit_windows_notice(questions).expect("a note");
+        assert!(
+            note.contains(&format!("each window {questions} times")),
+            "{note}"
+        );
+    }
+}

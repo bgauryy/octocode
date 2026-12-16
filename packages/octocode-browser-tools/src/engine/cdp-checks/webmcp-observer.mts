@@ -1,6 +1,9 @@
 // Shared WebMCP (W3C document.modelContext, declarative form[toolname][tooldescription], and CDP WebMCP domain) observer, formatter and executor.
 import type { Handler, Payload, Session } from '../cdp-connection.mjs';
 import { errorMessage } from '../error-message.mjs';
+import type { Bound, UnansweredCall } from '../target-events.mjs';
+import { boundSpentCall, passed, unansweredCall } from '../target-events.mjs';
+import { answerBy } from './live-har-wait.mjs';
 import { waitCondition } from './plan-condition.mjs';
 import { stageSave } from './plan-save.mjs';
 import type { PlanState, StepContext } from './plan-types.mjs';
@@ -164,17 +167,57 @@ export function formatWebMcpLine(
     : `${prefix} (${tools.length}): ${preview}${rest} — prefer run {op:"webmcp", name:"${firstToolName}", input:{...}} over DOM clicks (non-readOnly/consequential tools need acknowledge:true; outputs are untrusted)`;
 }
 
-/** Enables WebMCP prerequisites (`Runtime`, `Page`, `DOM`) and `WebMCP` itself; returns false when unsupported. */
-export async function enableWebMcpDomain(session: Session): Promise<boolean> {
-  const cap = { timeoutMs: 500 };
+/** The longest wait for each WebMCP setup answer: the domain is optional evidence beside a capture. */
+const WEBMCP_SETUP_WAIT_MS = 500;
+const WEBMCP_MISSING = `the WebMCP setup wait is ${WEBMCP_SETUP_WAIT_MS} ms at most, never past the bound; tools Chrome announces over CDP WebMCP are missing from webmcpTools (in-page discovery still ran); WebMCP is not part of the network window, so settled does not depend on it`;
+
+/**
+ * Enables WebMCP prerequisites (`Runtime`, `Page`, `DOM`) and `WebMCP` itself. `active` is false
+ * when unsupported (refused) or when a call went unanswered, which `unanswered` then names (by
+ * `WebMCP`). With a `bound`, no call waits past its deadline: a wait that reaches it names itself
+ * as what spent the bound, and a call the bound was spent before is not sent.
+ */
+export async function enableWebMcpDomain(
+  session: Session,
+  bound: Bound = {}
+): Promise<{ active: boolean; unanswered?: UnansweredCall }> {
   try {
-    await session.send('Runtime.enable', undefined, undefined, cap);
-    await session.send('Page.enable', undefined, undefined, cap);
-    await session.send('DOM.enable', undefined, undefined, cap);
-    await session.send('WebMCP.enable', undefined, undefined, cap);
-    return true;
+    for (const method of [
+      'Runtime.enable',
+      'Page.enable',
+      'DOM.enable',
+      'WebMCP.enable',
+    ]) {
+      const call = { phase: 'setup' as const, method };
+      if (passed(bound))
+        return {
+          active: false,
+          unanswered: boundSpentCall(bound, call, 'WebMCP', WEBMCP_MISSING),
+        };
+      // Each call waits WEBMCP_SETUP_WAIT_MS at most, and never past the caller's bound.
+      const by = Math.min(
+        Date.now() + WEBMCP_SETUP_WAIT_MS,
+        bound.deadline ?? Infinity
+      );
+      const reply = await answerBy(session, by, method);
+      if (!reply.answered)
+        return {
+          active: false,
+          unanswered: reply.waitedMs
+            ? unansweredCall(
+                bound,
+                call,
+                'WebMCP',
+                reply.waitedMs,
+                WEBMCP_MISSING,
+                passed(bound)
+              )
+            : boundSpentCall(bound, call, 'WebMCP', WEBMCP_MISSING),
+        };
+    }
+    return { active: true };
   } catch {
-    return false;
+    return { active: false };
   }
 }
 
@@ -289,6 +332,7 @@ export function createWebMcpObserver(
   const map = new Map<string, WebMcpRawTool>();
   let bound: Session | null = null;
   let active = false;
+  const unanswered: UnansweredCall[] = [];
 
   const keyOf = (frameId: string, name: string) => `${frameId}::${name}`;
 
@@ -339,7 +383,8 @@ export function createWebMcpObserver(
   };
 
   return {
-    async attach(session: Session) {
+    /** `limit` (the capture's bound) bounds the domain setup: no call waits past its deadline. */
+    async attach(session: Session, limit?: Bound) {
       if (!isPage) return;
       if (bound && bound !== session) {
         detach(bound);
@@ -349,8 +394,14 @@ export function createWebMcpObserver(
       session.on('WebMCP.toolsAdded', onAdded);
       session.on('WebMCP.toolsRemoved', onRemoved);
       session.on('Page.frameNavigated', onFrameNavigated);
-      active = await enableWebMcpDomain(session);
+      const enabled = await enableWebMcpDomain(session, limit);
+      active = enabled.active;
+      if (enabled.unanswered) unanswered.push(enabled.unanswered);
       if (!active) detach(session);
+    },
+    /** WebMCP setup calls Chrome did not answer in time; settled does not depend on them. */
+    unanswered(): UnansweredCall[] {
+      return [...unanswered];
     },
     supported() {
       return active;

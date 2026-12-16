@@ -49,6 +49,9 @@ pub(super) struct Scouted {
     /// What the judge reads beside every unit, unjudged: the source the
     /// units are parts of, then the row's own context.
     context: String,
+    /// The source as its capture names it ([`named`]): what a unit packed
+    /// beside another source's units says it is part of ([`packed`]).
+    named: String,
     /// The source is a selection of `ranges`: its lines are the file's, so
     /// an answer names them even when the selection is one unit.
     ranged: bool,
@@ -58,13 +61,15 @@ pub(super) struct Scouted {
 }
 
 /// One unit: its first and last file line, the state the judge reads of it
-/// in a packed request, the state it is sent as alone, and whether it
-/// carries on a block the unit before it was cut in.
+/// in a packed request, the state it is sent as alone, whether it carries
+/// on a block the unit before it was cut in, and which of the sources judged
+/// together it is part of ([`packed`]; 0 for a source judged alone).
 struct Part {
     lines: (usize, usize),
     state: Value,
     alone: Value,
     carried: bool,
+    owner: usize,
 }
 
 /// The units `target`'s captured `state` is judged in for `row`'s questions,
@@ -97,7 +102,8 @@ pub(super) fn scout(
         return None;
     }
     let path = source_path(source);
-    let context = scope(&state["source"], row.context.as_deref());
+    let named = named(&state["source"]);
+    let context = scope(&named, row.context.as_deref());
     let ends = edges(&lines, &gapped.text, &path, &gapped.gaps);
     let widths: Vec<usize> = lines
         .iter()
@@ -149,24 +155,29 @@ pub(super) fn scout(
         units,
         lines: numbered,
         context,
+        named,
         ranged: source["query"].get("ranges").is_some(),
     })
 }
 
-/// What the judge reads beside every unit: the source the units are parts
-/// of, as its capture names it (`captured`: a workspace path, a repository
-/// file, a URL; never an absolute local path), then the row's `context`.
-/// Identical texts of two files are then two requests, each judged as its
-/// own file.
-fn scope(captured: &Value, context: Option<&str>) -> String {
+/// The source the units are parts of, as its capture names it
+/// (`captured`: a workspace path, a repository file, a URL; never an
+/// absolute local path).
+fn named(captured: &Value) -> String {
     let path = captured["path"].as_str();
-    let named = match (captured["repository"].as_str(), path) {
+    match (captured["repository"].as_str(), path) {
         (Some(repository), Some(path)) => format!("{repository}/{path}"),
         _ => path
             .or_else(|| captured["url"].as_str())
             .unwrap_or_default()
             .to_owned(),
-    };
+    }
+}
+
+/// What the judge reads beside every unit: the source the units are parts
+/// of ([`named`]), then the row's `context`. Identical texts of two files
+/// are then two requests, each judged as its own file.
+fn scope(named: &str, context: Option<&str>) -> String {
     match context {
         Some(context) => format!("Source: {named}\n{context}"),
         None => format!("Source: {named}"),
@@ -197,6 +208,7 @@ fn part((first, last): (usize, usize), text: String, carried: bool, context: &st
         state,
         alone,
         carried,
+        owner: 0,
     }
 }
 
@@ -355,7 +367,7 @@ impl Scouted {
     /// ([`super::admission::Plan`]).
     pub(super) fn plan(&self, evaluator: &Evaluator, row: &Row) -> super::admission::Plan {
         let sent = self.sent();
-        let plan = evaluator.plan_units(&call(row, &self.context, &sent, None));
+        let plan = evaluator.plan_units(&call(row, Some(&self.context), &sent, None));
         super::admission::Plan {
             first: u64::try_from(plan.requests).unwrap_or(u64::MAX),
             at_most: plan.requests_at_most,
@@ -369,14 +381,14 @@ impl Scouted {
 
 fn call<'a>(
     row: &'a Row,
-    context: &'a str,
+    context: Option<&'a str>,
     sent: &'a [Option<Sent<'a>>],
     cap: Option<&'a RequestCap>,
 ) -> UnitCall<'a> {
     UnitCall {
         units: sent,
         questions: &row.questions,
-        context: Some(context),
+        context,
         model: row.model.as_deref(),
         long_context: row.long_context,
         cap,
@@ -390,11 +402,14 @@ type Lines = (usize, usize);
 /// What judging a source's units sends and answers.
 struct Judged {
     sections: Vec<JudgedSection>,
+    /// Which source each of `sections` is part of ([`Part::owner`]).
+    owners: Vec<usize>,
     spends: Vec<super::units::UnitSpend>,
     refused: u64,
     model: Option<String>,
-    /// Units the window refused alone, each halved: its lines and its halves'.
-    split: Vec<(Lines, Vec<Lines>)>,
+    /// Units the window refused alone, each halved: its source, its lines
+    /// and its halves'.
+    split: Vec<(usize, Lines, Vec<Lines>)>,
     /// The first error a unit's question failed with, for its hints.
     failure: Option<ClassificationError>,
 }
@@ -424,12 +439,14 @@ pub(super) fn judge(
         lines: numbered,
         context: scope,
         ranged,
+        ..
     } = scouted;
     let judged = judge_units(
         evaluator,
         evaluations,
         row,
-        &scope,
+        Some(&scope),
+        &[scope.as_str()],
         units,
         cap,
         price.ceiling,
@@ -437,6 +454,36 @@ pub(super) fn judge(
         gate,
         dispatcher,
     );
+    finish(
+        row,
+        judged,
+        captured,
+        &numbered,
+        ranged,
+        Some(price),
+        dispatcher,
+        can_resume,
+    )
+}
+
+/// One source's row from its `judged` units, answered as a sectioned
+/// source is ([`combined::answered`]): its `captured` read narrowed to the
+/// units judged yes over its `numbered` lines, at its `price` (`None`: its
+/// requests are stated on another source judged beside it, [`packed`]).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one source's answers: its units, its capture and its price"
+)]
+fn finish(
+    row: &Row,
+    judged: Judged,
+    captured: Option<Box<Captured>>,
+    numbered: &[(usize, usize)],
+    ranged: bool,
+    price: Option<reply::Price>,
+    dispatcher: &dyn SourceReader,
+    can_resume: bool,
+) -> RowOutcome {
     let calls = judged
         .spends
         .iter()
@@ -491,7 +538,7 @@ pub(super) fn judge(
                 captured,
                 assets: None,
                 identity: None,
-                price: Some(price),
+                price,
             };
         }
     };
@@ -502,7 +549,7 @@ pub(super) fn judge(
         let named = judged
             .split
             .iter()
-            .map(|((first, last), halves)| {
+            .map(|(_, (first, last), halves)| {
                 let halves = halves
                     .iter()
                     .map(|(start, end)| format!("{start}-{end}"))
@@ -534,7 +581,7 @@ pub(super) fn judge(
         read_bands(
             &mut output,
             &captured,
-            &numbered,
+            numbered,
             !can_resume,
             dispatcher.limits().auto_page_chars,
         );
@@ -548,7 +595,7 @@ pub(super) fn judge(
         spent: Some(combined::Spent {
             spends: judged.spends,
             refused: judged.refused,
-            price: Some(price),
+            price,
         }),
     }))
 }
@@ -690,9 +737,11 @@ fn read_bands(
     octocode_runtime_base::response::paging::push_warnings(output, [warning]);
 }
 
-/// Ask every question of every unit, packed; a unit the window refuses even
-/// alone is halved (at a line) and its halves judged, until it is answered,
-/// holds one line, or the row's requests reach its `ceiling`.
+/// Ask every question of every unit, packed beside `context`; a unit the
+/// window refuses even alone is halved (at a line) and its halves judged,
+/// each sent alone beside its own source's scope (`scopes`, by
+/// [`Part::owner`]), until it is answered, holds one line, or the row's
+/// requests reach its `ceiling`.
 #[expect(
     clippy::too_many_arguments,
     reason = "one source's units: its runtime and its bound"
@@ -701,7 +750,8 @@ fn judge_units(
     evaluator: &Evaluator,
     evaluations: &Evaluations,
     row: &Row,
-    scope: &str,
+    context_text: Option<&str>,
+    scopes: &[&str],
     mut units: Vec<Part>,
     cap: Option<&RequestCap>,
     ceiling: Option<u64>,
@@ -711,6 +761,7 @@ fn judge_units(
 ) -> Judged {
     let mut judged = Judged {
         sections: Vec::new(),
+        owners: Vec::new(),
         spends: Vec::new(),
         refused: 0,
         model: None,
@@ -728,7 +779,7 @@ fn judge_units(
             })
             .collect::<Vec<_>>();
         let answered: UnitAnswers = dispatcher.handle().block_on(evaluator.judge_units(
-            &call(row, scope, &sent, cap),
+            &call(row, context_text, &sent, cap),
             evaluations,
             gate,
             context,
@@ -766,11 +817,13 @@ fn judge_units(
             });
             if refused
                 && room
-                && let Some(halves) = halve(&part, scope)
+                && let Some(halves) = halve(&part, scopes.get(part.owner).copied().unwrap_or(""))
             {
-                judged
-                    .split
-                    .push((part.lines, halves.iter().map(|half| half.lines).collect()));
+                judged.split.push((
+                    part.owner,
+                    part.lines,
+                    halves.iter().map(|half| half.lines).collect(),
+                ));
                 again.extend(halves);
                 continue;
             }
@@ -779,6 +832,7 @@ fn judge_units(
                     .iter()
                     .find_map(|answer| answer.as_ref().err().cloned());
             }
+            judged.owners.push(part.owner);
             judged.sections.push(section(&part, answers));
         }
         units = again;
@@ -798,14 +852,23 @@ fn halve(whole: &Part, scope: &str) -> Option<[Part; 2]> {
     let middle = lines.len() / 2;
     // A unit spans no gap, so its lines are numbered on from its first.
     let split = first + middle;
+    // A half is part of the same source, and names it where the whole did
+    // ([`packed`]).
+    let of_whole = |mut half: Part| {
+        half.owner = whole.owner;
+        if let Some(source) = whole.state.get(packed::SOURCE) {
+            half.state[packed::SOURCE] = source.clone();
+        }
+        half
+    };
     Some([
-        part(
+        of_whole(part(
             (first, split - 1),
             lines[..middle].concat(),
             whole.carried,
             scope,
-        ),
-        part((split, last), lines[middle..].concat(), true, scope),
+        )),
+        of_whole(part((split, last), lines[middle..].concat(), true, scope)),
     ])
 }
 
@@ -835,6 +898,8 @@ fn section(part: &Part, answers: Vec<Result<Value, ClassificationError>>) -> Jud
             .collect(),
     }
 }
+
+pub(super) mod packed;
 
 #[cfg(test)]
 mod tests;

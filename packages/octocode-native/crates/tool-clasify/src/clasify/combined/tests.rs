@@ -53,19 +53,60 @@ fn rows(sections: &[JudgedSection]) -> Value {
         .collect::<Vec<_>>()})
 }
 
-fn pick(label: &str, confidence: f64) -> Value {
-    json!({"choice":label,"confidence":confidence})
+/// A part's `choice` answer as the provider gives it: its label, its
+/// confidence, and the model's probability of every label of `labels`,
+/// the chosen one holding `confidence` and the rest sharing what is left.
+fn pick(label: &str, confidence: f64, labels: &[&str]) -> Value {
+    let others = labels.iter().filter(|other| **other != label).count();
+    let rest = if others == 0 {
+        0.0
+    } else {
+        (1.0 - confidence) / others as f64
+    };
+    let probabilities = labels
+        .iter()
+        .map(|other| {
+            let probability = if *other == label { confidence } else { rest };
+            ((*other).to_owned(), json!(probability))
+        })
+        .collect::<Map<_, _>>();
+    json!({"choice":label,"confidence":confidence,"probabilities":probabilities})
+}
+
+/// The combined answer of a choice is the deciding part's answer: its
+/// `probabilities` are the model's, never a share of the parts' votes,
+/// and they agree with its `confidence`.
+fn assert_decided_by(answer: &Value, deciding: &Value) {
+    assert_eq!(answer["choice"], deciding["choice"], "{answer:#}");
+    assert_eq!(answer["confidence"], deciding["confidence"], "{answer:#}");
+    assert_eq!(
+        answer["probabilities"], deciding["probabilities"],
+        "{answer:#}"
+    );
+    let label = answer["choice"].as_str().unwrap();
+    assert_eq!(
+        answer["probabilities"][label], answer["confidence"],
+        "the chosen label's probability is the stated confidence: {answer:#}"
+    );
 }
 
 /// One section holds the evidence and the rest do not: the sections
-/// that chose `unknown` abstain, so the one that knows decides, and the
-/// shares still show how many abstained.
+/// that chose `unknown` abstain, so the one that knows decides, with its
+/// own probabilities.
 #[test]
 fn one_knowing_section_is_not_outvoted_by_abstaining_ones() {
+    let labels = ["rocksdb", "sqlite", "unknown"];
     let mut sections: Vec<JudgedSection> = (0..18)
-        .map(|at| section(at * 10 + 1, at * 10 + 10, vec![pick("unknown", 0.95)]))
+        .map(|at| {
+            section(
+                at * 10 + 1,
+                at * 10 + 10,
+                vec![pick("unknown", 0.95, &labels)],
+            )
+        })
         .collect();
-    sections.insert(7, section(500, 520, vec![pick("rocksdb", 0.8)]));
+    let knowing = pick("rocksdb", 0.8, &labels);
+    sections.insert(7, section(500, 520, vec![knowing.clone()]));
     let question = json_fixture(
         r#"{
             "type": "choice",
@@ -77,27 +118,24 @@ fn one_knowing_section_is_not_outvoted_by_abstaining_ones() {
         }"#,
     );
     let answer = combine(&question, &sections, 0).unwrap();
-    assert_eq!(answer["choice"], "rocksdb");
-    assert_eq!(answer["confidence"], 0.8);
+    assert_decided_by(&answer, &knowing);
     assert_eq!(
         answer["lines"],
         json_fixture(r#"{"startLine": 500, "endLine": 520}"#)
     );
-    assert_eq!(
-        answer["probabilities"],
-        json_fixture(r#"{"rocksdb": 0.05, "sqlite": 0.0, "unknown": 0.95}"#)
-    );
 }
 
 /// Sections that give different substantive labels: the most confident
-/// section decides, whatever the count, and each label's share stays.
+/// section decides, whatever the count, with its own probabilities.
 #[test]
 fn conflicting_substantive_sections_take_the_most_confident() {
+    let labels = ["types", "logic", "unknown"];
+    let deciding = pick("logic", 0.9, &labels);
     let sections = [
-        section(1, 10, vec![pick("types", 0.6)]),
-        section(11, 20, vec![pick("logic", 0.9)]),
-        section(21, 30, vec![pick("types", 0.7)]),
-        section(31, 40, vec![pick("unknown", 1.0)]),
+        section(1, 10, vec![pick("types", 0.6, &labels)]),
+        section(11, 20, vec![deciding.clone()]),
+        section(21, 30, vec![pick("types", 0.7, &labels)]),
+        section(31, 40, vec![pick("unknown", 1.0, &labels)]),
     ];
     let question = json_fixture(
         r#"{
@@ -106,25 +144,52 @@ fn conflicting_substantive_sections_take_the_most_confident() {
         }"#,
     );
     let answer = combine(&question, &sections, 0).unwrap();
-    assert_eq!(answer["choice"], "logic");
-    assert_eq!(answer["confidence"], 0.9);
-    assert_eq!(
-        answer["probabilities"],
-        json_fixture(r#"{"types": 0.5, "logic": 0.25, "unknown": 0.25}"#)
-    );
+    assert_decided_by(&answer, &deciding);
     assert_eq!(
         answer["lines"],
         json_fixture(r#"{"startLine": 11, "endLine": 20}"#)
     );
 }
 
+/// Decisive parts that disagree (the measured case: three parts at 0.99,
+/// 0.91 and 1.0 on three labels) keep the deciding part's probabilities:
+/// a vote share (a third each) under `probabilities` contradicted its
+/// confidence of 1.0.
+#[test]
+fn decisive_disagreeing_parts_never_state_vote_shares_as_probabilities() {
+    let labels = ["crates_io", "git", "other"];
+    let deciding = pick("other", 1.0, &labels);
+    let sections = [
+        section(1, 93, vec![pick("crates_io", 0.99, &labels)]),
+        section(94, 267, vec![pick("git", 0.91, &labels)]),
+        section(268, 348, vec![deciding.clone()]),
+    ];
+    let question = json_fixture(
+        r#"{
+            "type": "choice",
+            "criteria": {"crates_io": "c", "git": "g", "other": "o"}
+        }"#,
+    );
+    let answer = combine(&question, &sections, 0).unwrap();
+    assert_decided_by(&answer, &deciding);
+    let total: f64 = answer["probabilities"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter_map(Value::as_f64)
+        .sum();
+    assert!((total - 1.0).abs() < 1e-9, "{answer:#}");
+}
+
 /// Every part abstained: the answer is `unknown`, and it opens no lines to
 /// read.
 #[test]
 fn all_abstaining_sections_answer_unknown_without_lines() {
+    let labels = ["yes", "no", "Unknown"];
+    let deciding = pick("Unknown", 0.9, &labels);
     let sections = [
-        section(1, 10, vec![pick("Unknown", 0.7)]),
-        section(11, 20, vec![pick("Unknown", 0.9)]),
+        section(1, 10, vec![pick("Unknown", 0.7, &labels)]),
+        section(11, 20, vec![deciding.clone()]),
     ];
     let question = json_fixture(
         r#"{
@@ -133,12 +198,7 @@ fn all_abstaining_sections_answer_unknown_without_lines() {
         }"#,
     );
     let answer = combine(&question, &sections, 0).unwrap();
-    assert_eq!(answer["choice"], "Unknown");
-    assert_eq!(answer["confidence"], 0.9);
-    assert_eq!(
-        answer["probabilities"],
-        json_fixture(r#"{"yes": 0.0, "no": 0.0, "Unknown": 1.0}"#)
-    );
+    assert_decided_by(&answer, &deciding);
     assert!(answer.get("lines").is_none());
     let row = json!({"sections": [], "answers": {"kind": answer}});
     assert!(bands(&row).yes.is_empty(), "{row:#}");

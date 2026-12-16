@@ -110,16 +110,31 @@ export const chromeRecipeOptions = {
     MONITOR_URL: z.string().optional().describe('Page to load first.'),
     SLOW_MS: number.optional().describe('Slow request in ms; 1000.'),
     MAX_STDOUT_ITEMS: number.optional().describe('Printed rows; 10.'),
+    MONITOR_TIMEOUT_MS: count
+      .optional()
+      .describe(
+        'Bound in ms on Chrome answers beyond the window (setup, bodies, worker audits, source maps, cleanup); default 30000.'
+      ),
   },
   'network-body-har-fetch-check': {
     BODY_URL: z.string().optional().describe('Page to load first.'),
     BODY_MATCH: z.string().optional().describe('Response URL substring.'),
     BODY_WAIT_MS: number.optional().describe('Max 30000; default 3000.'),
+    BODY_TIMEOUT_MS: count
+      .optional()
+      .describe(
+        'Bound in ms on Chrome answers beyond the window (setup, bodies, worker audits, cleanup); default 30000.'
+      ),
   },
   'network-measure-check': {
     ...measure,
     NET_WAIT_MS: number.optional(),
     NET_SLOW_MS: number.optional().describe('Slow request in ms; 1000.'),
+    NET_TIMEOUT_MS: count
+      .optional()
+      .describe(
+        'Bound in ms on Chrome answers beyond the window (setup, worker audits, cleanup); default 30000.'
+      ),
   },
   'performance-measure-check': {
     ...measure,
@@ -198,6 +213,11 @@ export const chromeRecipeOptions = {
       .min(1)
       .optional()
       .describe('Kinds to record; default all.'),
+    NETEVENTS_TIMEOUT_MS: count
+      .optional()
+      .describe(
+        'Bound in ms on Chrome answers beyond the window (setup, worker audits, cleanup); default 30000.'
+      ),
   },
   'cdp-domain': {
     CDPDOM_DOMAIN: z

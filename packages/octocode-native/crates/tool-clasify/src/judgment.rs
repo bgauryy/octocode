@@ -218,6 +218,9 @@ pub struct Evaluator {
     pub(crate) windows_store: Option<std::path::PathBuf>,
     /// Finished evaluations kept across calls ([`reuse`]); clones share them.
     pub(crate) reuse: std::sync::Arc<reuse::Reuse>,
+    /// The runtime's classification counters (`--stats`): each provider
+    /// request sent, and each evaluation answered from an identical one.
+    pub(crate) stats: Option<std::sync::Arc<octocode_io::stats::RequestStats>>,
 }
 
 impl Evaluator {
@@ -240,7 +243,24 @@ impl Evaluator {
             max_concurrency,
             windows_store: None,
             reuse: std::sync::Arc::default(),
+            stats: None,
         }
+    }
+
+    /// One evaluation was answered from an identical earlier one: counted
+    /// as reused in the runtime's `--stats`.
+    pub(crate) fn count_reused(&self) {
+        if let Some(stats) = &self.stats {
+            stats.count_reused();
+        }
+    }
+
+    /// Count this evaluator's provider requests and reused evaluations in
+    /// `stats` (the runtime's `--stats` counters).
+    #[must_use]
+    pub fn with_stats(mut self, stats: std::sync::Arc<octocode_io::stats::RequestStats>) -> Self {
+        self.stats = Some(stats);
+        self
     }
 
     /// Persist learned provider context-window bounds to `store` when `Some`.
@@ -460,6 +480,7 @@ impl Evaluator {
                 retries: self.retries,
                 max_concurrency: self.max_concurrency,
                 windows_store: self.windows_store.as_deref(),
+                stats: self.stats.as_deref(),
             },
             model,
         ))

@@ -479,6 +479,8 @@ async fn egress_preview_prices_and_screens_local_resources_globs_and_collapsed_k
 
     let mut compact = resources_row.clone();
     compact["view"] = json!("summary");
+    let mut sent_row = resources_row.clone();
+    sent_row["preview"] = json!(false);
     let out = clasify(&runtime, vec![resources_row, collapse_row, compact]).await;
     let selection = &out["results"][2]["data"]["preview"]["selection"];
     assert_eq!(selection["scope"].as_object().unwrap().len(), 2);
@@ -486,7 +488,11 @@ async fn egress_preview_prices_and_screens_local_resources_globs_and_collapsed_k
     assert!(!selection.to_string().contains("alpha"));
 
     let res_preview = &out["results"][0]["data"]["preview"];
-    assert_eq!(res_preview["requestsPlanned"], 2, "{out:#}");
+    let planned = res_preview["requestsPlanned"].as_u64().unwrap_or_default();
+    assert!(
+        planned <= res_preview["requestsCeiling"].as_u64().unwrap_or_default(),
+        "{out:#}"
+    );
     assert!(
         res_preview["inputTokensAtMost"].as_u64().unwrap_or(0) > 0,
         "{out:#}"
@@ -520,6 +526,21 @@ async fn egress_preview_prices_and_screens_local_resources_globs_and_collapsed_k
         assert!(!out.to_string().contains(hidden), "{out}");
     }
     assert!(server.received_requests().await.unwrap().is_empty());
+    runtime.close().await;
+
+    // The preview priced the plan the run sends: the two files' units in
+    // shared requests, stated once.
+    let judge = provider(planned).await;
+    let runtime = clasify_runtime(&workspace, &judge, &[]);
+    let run = clasify(&runtime, vec![sent_row]).await;
+    let calls: u64 = run["results"][0]["data"]["resources"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{run:#}"))
+        .values()
+        .filter_map(|resource| resource["usage"]["calls"].as_u64())
+        .sum();
+    assert_eq!(calls, planned, "{run:#}");
+    assert_eq!(sent(&judge).await.len() as u64, planned, "{run:#}");
     runtime.close().await;
 }
 

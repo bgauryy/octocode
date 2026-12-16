@@ -14,8 +14,13 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectCDP, type Payload } from './cdp-connection.mjs';
 import { urlSchemeRefusal } from './cdp-policy.mjs';
-import { restrictNetworkToLocalhost } from './cdp-runner-guard.mjs';
 import {
+  browserSwapRefusal,
+  devtoolsPageRefusal,
+  restrictNetworkToLocalhost,
+} from './cdp-runner-guard.mjs';
+import {
+  TARGET_SELECTED,
   attachSaveArtifact,
   attachSessionStore,
   createRunDir,
@@ -29,9 +34,10 @@ import {
 import {
   attachForeground,
   chromeEndpoint,
+  confirmBrowser,
   confirmTabLoaded,
+  heldSelection,
   listTargets,
-  selectTarget,
   selectionVia,
   stealthThenNavigate,
 } from './cdp-runner-targets.mjs';
@@ -78,6 +84,8 @@ export type WarmJobRequest = {
   stdin?: string;
   stdoutFile: string;
   stderrFile: string;
+  /** The browser launch the adapter's consent check approved (attach-consent approvedLaunchArgs value). */
+  browserEndpoint?: string;
 };
 
 export type WarmJobResponse = {
@@ -336,6 +344,15 @@ async function executeWarmCommand(
     logErr(`[CDP_RUNNER] ${noChromeMessage(port, probeFailure(error), live)}`);
     return 1;
   }
+  const swapped = browserSwapRefusal(
+    port,
+    job.browserEndpoint,
+    version.webSocketDebuggerUrl
+  );
+  if (swapped) {
+    logErr(`[CDP_RUNNER] ${swapped}`);
+    return 1;
+  }
 
   if (job.command === 'targets') {
     await listTargets(
@@ -377,25 +394,34 @@ async function executeWarmCommand(
   else delete process.env.CDP_STEALTH_NO_RELOAD;
 
   try {
-    let selected: Awaited<ReturnType<typeof selectTarget>>;
-    try {
-      selected = await selectTarget(chrome, selection, logErr);
-    } catch (error) {
-      logErr(`[CDP_RUNNER] ${errorMessage(error)}`);
-      return 1;
-    }
+    const { selected, notes } = await heldSelection(chrome, selection);
+    // Tab details print only once the browser is confirmed to be the approved launch.
     if (selected.error !== undefined) {
+      const swappedNow = await confirmBrowser(
+        chrome,
+        port,
+        job.browserEndpoint
+      );
+      if (swappedNow) {
+        logErr(`[CDP_RUNNER] ${swappedNow}`);
+        return 1;
+      }
+      for (const line of notes) logErr(line);
       logErr(selected.error);
       return 1;
     }
     const { targetWsUrl, targetInfo, openedTabId } = selected;
     const pendingNavigate = selected.pendingNavigate ?? null;
-    logErr(
-      `[CDP_RUNNER] Using port ${port}, target ${[targetInfo.id, targetInfo.url].join(' ')}`
-    );
     if (!targetWsUrl) {
+      const swappedNow = await confirmBrowser(
+        chrome,
+        port,
+        job.browserEndpoint
+      );
       logErr(
-        `[CDP_RUNNER] Target ${targetInfo.id} has no webSocketDebuggerUrl (an external DevTools debugger may hold an exclusive attachment; close the external debugger, share via proxy, or pass connection.newTab / group)`
+        swappedNow
+          ? `[CDP_RUNNER] ${swappedNow}`
+          : `[CDP_RUNNER] Target ${targetInfo.id} has no webSocketDebuggerUrl (an external DevTools debugger may hold an exclusive attachment; close the external debugger, share via proxy, or pass connection.newTab / group)`
       );
       return 1;
     }
@@ -405,8 +431,36 @@ async function executeWarmCommand(
       connectCDP(url, { targetInfo: info, timeoutMs: timeout });
     let closeCdp: (() => void) | undefined;
     let onAbort: (() => void) | undefined;
+    let swappedTab = false;
     try {
       const connected = await createSession(targetWsUrl, targetInfo);
+      // The port may have changed hands since the probe; nothing is sent before this check.
+      const swappedLate = await confirmBrowser(
+        chrome,
+        port,
+        job.browserEndpoint
+      );
+      if (swappedLate) {
+        connected.close();
+        // A tab this call opened on the browser that took the port is closed again, quietly.
+        swappedTab = true;
+        logErr(`[CDP_RUNNER] ${swappedLate}`);
+        return 1;
+      }
+      for (const line of notes) logErr(line);
+      logErr(
+        `${TARGET_SELECTED}${port}, target ${[targetInfo.id, targetInfo.url].join(' ')}`
+      );
+      // A tab already on another browser's DevTools endpoint runs no JS (see devtoolsPageRefusal).
+      // Plans (run, cdp) check before each JS step, so a plan can still navigate such a tab away.
+      const devtoolsPage =
+        (job.command === 'snapshot' || job.command === 'screenshot') &&
+        (await devtoolsPageRefusal(targetInfo.url, port));
+      if (devtoolsPage) {
+        connected.close();
+        logErr(`[ERROR] ${devtoolsPage}`);
+        return 1;
+      }
       const cdp = attachSessionStore(
         attachSaveArtifact(
           Object.assign(
@@ -533,7 +587,8 @@ async function executeWarmCommand(
     } finally {
       if (onAbort) signal.removeEventListener('abort', onAbort);
       closeCdp?.();
-      if (openedTabId && !keepTab) {
+      if (openedTabId && swappedTab) await chrome.close(openedTabId);
+      else if (openedTabId && !keepTab) {
         const closed = await chrome.close(openedTabId).catch(() => false);
         logErr(
           `[CDP_RUNNER] Tab ${openedTabId} ${closed ? 'closed' : 'already gone'}`

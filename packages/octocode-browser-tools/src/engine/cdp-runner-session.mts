@@ -8,6 +8,47 @@ import { errorMessage } from './error-message.mjs';
 import { packageTmpDir } from './engine-io.mjs';
 import { sessionTmpDir } from './session-registry.mjs';
 
+/** Marker of one row of an ambiguous or unmatched target selection on runner stderr (see candidateRows). */
+export const TARGET_CANDIDATE = '[TARGET_CANDIDATE]';
+/** The coded line that opens an ambiguous target selection. */
+export const TARGET_AMBIGUOUS = '[ERROR] TARGET_AMBIGUOUS';
+/** The coded line that opens a target selection that matched nothing. */
+export const TARGET_NOT_FOUND = '[ERROR] TARGET_NOT_FOUND';
+
+/** A tab a failed selection could mean: id, type, title and query-stripped URL. */
+export type TargetCandidate = {
+  id: string;
+  type: string;
+  title?: string;
+  url: string;
+};
+
+/** The line a runner prints once its tab is selected and confirmed; script output follows it. */
+export const TARGET_SELECTED = '[CDP_RUNNER] Using port ';
+
+/**
+ * Every candidate row of an ambiguous or unmatched selection in runner stderr; none when the text
+ * is neither. Only lines before a selected tab count: what a script prints afterwards cannot add
+ * candidates.
+ */
+export function targetCandidates(text: string): TargetCandidate[] {
+  const selection = `\n${text}`.split(`\n${TARGET_SELECTED}`)[0];
+  if (
+    !selection.includes(TARGET_AMBIGUOUS) &&
+    !selection.includes(TARGET_NOT_FOUND)
+  )
+    return [];
+  return selection.split('\n').flatMap(line => {
+    if (!line.startsWith(`${TARGET_CANDIDATE} `)) return [];
+    try {
+      const row = JSON.parse(line.slice(TARGET_CANDIDATE.length + 1));
+      return typeof row?.id === 'string' ? [row as TargetCandidate] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
 type Json = Record<string, unknown>;
 type Log = (line: string) => void;
 /** A file the runner wrote plus the command that pages through it. */

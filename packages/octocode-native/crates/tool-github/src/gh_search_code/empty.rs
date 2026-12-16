@@ -29,6 +29,13 @@ pub(super) async fn page(
     // listing as recovery: no search-side lead or hint applies to it.
     let unindexed = scope.archived;
     let default_branch = scope.default_branch.as_deref();
+    // Any other empty index answer proves no absence either, in whatever
+    // form it was asked and at whichever ref: the coverage says so once, and
+    // the scope's listing checks it.
+    if !unindexed {
+        value["coverage"] =
+            super::page_facts::index_returned_nothing(provider.transport.endpoint());
+    }
     if !unindexed && code_output::path_mode_given_code(query) {
         // Path matching never sees file contents: search them instead.
         let mut content = fresh_query_row(ToolId::GhSearchCode, &query_row(query, &[]));
@@ -36,14 +43,9 @@ pub(super) async fn page(
         value["calls"]["findCode"] = Continuation::related(ToolId::GhSearchCode, content).build();
     }
     // Two spellings can exhaust the index without checking the requested
-    // revision. Keep the endpoint-specific size limit and the pinned leads.
+    // revision: the hint names it, beside the pinned leads.
     let off_index = code_output::unsearched_ref(query, default_branch).is_some();
     if !unindexed && off_index {
-        if let Some(coverage) =
-            super::page_facts::coverage(true, true, provider.transport.endpoint())
-        {
-            value["coverage"] = coverage;
-        }
         octocode_runtime_base::response::result::add_hints(
             value,
             code_output::empty_hints(query, default_branch),

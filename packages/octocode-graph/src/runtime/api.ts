@@ -12,6 +12,7 @@ import {
   readGraphFile,
   resultDir,
   runQuery,
+  sourceChanges,
   withStaleness,
   type QueryResult,
 } from './query.ts';
@@ -255,7 +256,7 @@ export function openGraph(path: string): SavedGraph {
     data,
     edited: editedSince(data, found.path),
     query: text =>
-      withStaleness(runQuery(data, text), editedSince(data, found.path)),
+      withStaleness(runQuery(data, text), sourceChanges(data, found.path)),
     diffFrom: before =>
       diffGraphs(
         typeof before === 'string' ? openGraph(before).data : before.data,
@@ -296,7 +297,7 @@ export async function openFreshGraph(
     query: text =>
       withStaleness(
         runQuery(fresh.data, text),
-        editedSince(fresh.data, fresh.path),
+        sourceChanges(fresh.data, fresh.path),
         true
       ),
   };

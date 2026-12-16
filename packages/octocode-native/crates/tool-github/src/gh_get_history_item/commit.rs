@@ -14,6 +14,7 @@ use super::window::{
 use super::{HistoryItemRequest, ItemOperation, validation};
 use crate::gh_get_history_item::Source;
 use crate::gh_get_history_item::gh_get_history_item_query;
+use crate::gh_get_history_item::sections::Section;
 use crate::gh_shared::commit::commit_pull_request;
 use crate::gh_shared::dates::utc_date;
 use octocode_github::{GitHubProvider, ProviderError, RequestContext};
@@ -87,22 +88,25 @@ pub(super) async fn commit(
         .flatten();
     let listed = state.skipped + loaded.items.len();
     let commit = CommitFacts::of(raw);
-    // No section, no file filter and no literal asks about the commit, not
-    // its files: the summary row (its facts and counts), each list one
-    // section away, as a comparison's summary is. A file filter or a
-    // `matchString` asks about files and answers with its file page.
-    let summary = query.sections().is_empty()
+    // No list (no section, or `stats` alone), no file filter and no literal
+    // asks about the commit, not its files: the summary row (its facts and
+    // counts), each list one section away, as a comparison's summary is. A
+    // file filter or a `matchString` asks about files and answers with its
+    // file page.
+    let summary = query.sections().is_summary()
         && !gh_get_history_item_query::has_file_filter(query)
         && gh_get_history_item_query::match_strings(query).is_none();
     // A walk states the commit once, on its first page: a later file page
     // or patch window names the commit and carries its rows. A read that
-    // names its sections asks for them alone: it names the commit beside
-    // them, never the summary's facts.
+    // names its lists asks for them alone: it names the commit beside them,
+    // never the summary's facts, unless it names `stats` too.
     let read = if !first_page(query) {
         Header::Continuation
     } else if summary {
         Header::Summary
-    } else if gh_get_history_item_query::has_sections(query) {
+    } else if gh_get_history_item_query::has_sections(query)
+        && !query.sections().has(Section::Stats)
+    {
         Header::Named
     } else {
         Header::Section
@@ -250,7 +254,8 @@ enum Header {
     /// No section asked: the commit whole, with who wrote and committed it.
     Summary,
     /// The first page of a files or patches read a file filter or a
-    /// literal asked for, naming no section.
+    /// literal asked for, naming no list, or that names `stats` beside
+    /// its lists: the commit whole beside them.
     Section,
     /// The first page of a read naming its sections: what they ask for,
     /// beside the commit's SHA and its file count (and, beside patches,
@@ -276,8 +281,8 @@ impl Header {
 /// references live past the first line) and dates it (the author, whole,
 /// and the date). Both keep the upstream parent SHAs: they identify
 /// the old source of a patch, including every parent of a merge, and the
-/// commit's own line counts. A read naming its sections and a continuation
-/// page state none of it: they name the commit (`ref`, `commitSha`) and
+/// commit's own line counts. A read naming its lists without `stats` and a
+/// continuation page state none of it: they name the commit (`ref`, `commitSha`) and
 /// count its files (a continuation only when the first page could not).
 fn commit_header(commit: &CommitFacts<'_>, reference: &str, read: Header, listed: usize) -> Value {
     let raw = commit.raw;

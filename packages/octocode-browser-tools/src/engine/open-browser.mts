@@ -35,6 +35,8 @@ import {
   stopDefaultBrowserBridge,
 } from './default-browser-bridge.mjs';
 import { defaultPortKey } from './port-lock.mjs';
+import { attachRefusal, devtoolsReachRefusal } from './attach-consent.mjs';
+import { browserEndpoint } from './cdp-runner-guard.mjs';
 import {
   normalizeOrigin,
   originAndPath,
@@ -222,6 +224,16 @@ function runPruneIfRequested(): Record<string, unknown> {
 }
 
 function ok(payload: Record<string, unknown>) {
+  // The browser reported ready is the one the caller chose (launched, or attached with consent):
+  // later calls on this port act on it without asking again, and on no other launch.
+  // A browser another workspace owns gets no state here; its owner's state already admits it.
+  const endpoint =
+    payload.status === 'BROWSER_READY' &&
+    !(typeof payload.workspace === 'string' && payload.workspace !== WORKSPACE)
+      ? browserEndpoint(payload.wsUrl)
+      : undefined;
+  if (endpoint)
+    updateSessionMeta(PORT, { browserEndpoint: endpoint }, WORKSPACE);
   console.log(JSON.stringify({ ...payload, ...runPruneIfRequested() }));
 }
 function err(message: string): never {
@@ -237,6 +249,7 @@ function err(message: string): never {
 // PORT names the session file and the profile directory that cleanup deletes.
 if (!/^\d+$/.test(PORT) || Number(PORT) < 1 || Number(PORT) > 65535)
   err('--port needs a positive integer <= 65535');
+const PORT_NUMBER = Number(PORT);
 
 propagateOctocodeEnv({ cwd: process.cwd(), trusted: true });
 
@@ -292,6 +305,9 @@ function killChromeTree(pid: number, sig: NodeJS.Signals): boolean {
 /** Disposes the private groups' browser contexts on this port; returns how many. */
 async function disposeGroupContexts(): Promise<number> {
   if (DRY_RUN) return 0;
+  // The meta file names context ids, not the browser that made them: dispose only on a browser
+  // this workspace may act on (this package launched it, or open recorded consent for it).
+  if (await attachRefusal(PORT, WORKSPACE)) return 0;
   try {
     return await disposeAllGroupContexts(PORT, WORKSPACE);
   } catch {
@@ -343,7 +359,7 @@ async function cleanupSession() {
   ) {
     ok({
       status: 'CLEANUP_DRY_RUN',
-      port: PORT,
+      port: PORT_NUMBER,
       defaultBrowserBridge: true,
       wouldStopBridge: true,
       wouldKill: false,
@@ -358,7 +374,7 @@ async function cleanupSession() {
     removeSessionMeta(PORT, WORKSPACE);
     ok({
       status: 'CLEANED_UP',
-      port: PORT,
+      port: PORT_NUMBER,
       defaultBrowserBridgeStopped: true,
       userBrowserPreserved: true,
       disposedContexts,
@@ -382,7 +398,7 @@ async function cleanupSession() {
         );
       ok({
         status: 'NO_TRACKED_SESSION',
-        port: PORT,
+        port: PORT_NUMBER,
         disposedContexts,
         reason: found.reason,
         listenerPid: found.listenerPid,
@@ -413,7 +429,7 @@ async function cleanupSession() {
     if (DRY_RUN) {
       ok({
         status: 'CLEANUP_DRY_RUN',
-        port: PORT,
+        port: PORT_NUMBER,
         pid: session.pid,
         matchesTrackedSession: false,
         wouldKill: false,
@@ -431,7 +447,7 @@ async function cleanupSession() {
     removeSessionMeta(PORT, WORKSPACE);
     ok({
       status: 'STALE_SESSION_REMOVED',
-      port: PORT,
+      port: PORT_NUMBER,
       disposedContexts,
       ...owner,
     });
@@ -441,7 +457,7 @@ async function cleanupSession() {
   if (DRY_RUN) {
     ok({
       status: 'CLEANUP_DRY_RUN',
-      port: PORT,
+      port: PORT_NUMBER,
       pid: session.pid,
       matchesTrackedSession: true,
       wouldKill: true,
@@ -507,7 +523,7 @@ async function cleanupSession() {
   console.error('[BROWSER] Session cleaned up');
   ok({
     status: 'CLEANED_UP',
-    port: PORT,
+    port: PORT_NUMBER,
     pid: session.pid,
     disposedContexts,
     ...owner,
@@ -831,6 +847,9 @@ if (URL_ARG) {
   if (scheme) err(scheme);
   const violation = originViolation(URL_ARG, effectiveOrigins);
   if (violation) err(`${URL_ARG}: ${violation}`);
+  // A page loaded from another browser's DevTools endpoint can drive that browser.
+  const reach = await devtoolsReachRefusal(URL_ARG, PORT, WORKSPACE);
+  if (reach) err(reach);
 }
 
 /**
@@ -933,7 +952,7 @@ if (REMOTE) {
     status: 'BROWSER_READY',
     remote: redactRemoteUrl(REMOTE_URL),
     wsUrl: bridge.wsUrl,
-    port: PORT,
+    port: PORT_NUMBER,
     reused: bridge.reused,
     browser: bridge.browser,
     isolated: false,
@@ -1048,7 +1067,7 @@ if (DEFAULT_BROWSER) {
       defaultBrowser: true,
       family: found.family,
       wsUrl: bridge.wsUrl,
-      port: PORT,
+      port: PORT_NUMBER,
       reused: bridge.reused,
       browser: bridge.browser,
       isolated: false,
@@ -1145,7 +1164,7 @@ if (DEFAULT_BROWSER) {
       defaultBrowser: true,
       family: found.family,
       wsUrl: bridge.wsUrl,
-      port: PORT,
+      port: PORT_NUMBER,
       reused: bridge.reused,
       browser: bridge.browser,
       isolated: false,
@@ -1257,7 +1276,7 @@ if (existing) {
   ok({
     status: 'BROWSER_READY',
     wsUrl: existing.webSocketDebuggerUrl,
-    port: PORT,
+    port: PORT_NUMBER,
     reused: true,
     sessionTmpDir: sessionTmp.relDir,
     ...attachedReply,
@@ -1465,6 +1484,10 @@ while (attempts < 40) {
   if (info) {
     if (usingIsolatedProfile)
       writeSession(child.pid, info.webSocketDebuggerUrl);
+    // This call launched the browser, so the cookie bridge's consent check passes for it.
+    const launched = browserEndpoint(info.webSocketDebuggerUrl);
+    if (openCookies && launched)
+      updateSessionMeta(PORT, { browserEndpoint: launched }, WORKSPACE);
     let cookiesReport: {
       cookies?: ReturnType<typeof runCookieImport>;
     } = {};
@@ -1544,7 +1567,7 @@ while (attempts < 40) {
     ok({
       status: 'BROWSER_READY',
       wsUrl: info.webSocketDebuggerUrl,
-      port: PORT,
+      port: PORT_NUMBER,
       reused: false,
       browser: info.Browser,
       isolated: usingIsolatedProfile,

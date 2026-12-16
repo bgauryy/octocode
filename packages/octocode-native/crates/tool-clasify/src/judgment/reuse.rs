@@ -164,12 +164,14 @@ pub(crate) fn notice_of(ages: impl IntoIterator<Item = Duration>) -> Option<Stri
     notice(count, oldest.as_secs())
 }
 
-/// The notice for `count` reused answers, the oldest made `oldest_secs` ago.
+/// The notice for `count` reused evaluations, the oldest made `oldest_secs`
+/// ago. One evaluation is one provider request's answers, however many
+/// units and questions it answered, so the count is of evaluations.
 pub(crate) fn notice(count: u64, oldest_secs: u64) -> Option<String> {
     (count > 0).then(|| {
-        let what = octocode_engine::text::counted(count, "answer", "answers");
+        let what = octocode_engine::text::counted(count, "evaluation", "evaluations");
         format!(
-            "{what} reused from identical evaluations made up to {oldest_secs} s earlier (same evidence, questions, prompt and model): no provider request was made and nothing was billed for them."
+            "The answers of {what} (one provider request each) were reused from identical evaluations made up to {oldest_secs} s earlier (same evidence, questions, prompt and model): no provider request was made and nothing was billed for them."
         )
     })
 }

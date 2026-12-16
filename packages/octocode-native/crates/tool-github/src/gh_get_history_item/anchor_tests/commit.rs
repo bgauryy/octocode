@@ -268,6 +268,135 @@ async fn a_commit_read_without_sections_is_a_summary_that_lists_no_file() {
     assert_eq!(scoped["files"], json!(["M +1 -1 f07.rs"]), "{scoped}");
 }
 
+/// `stats` names the commit's facts (SHAs, dates, counts). Alone it is the
+/// summary row. Beside a list, the list's first page states the commit
+/// whole, as the summary does, once: its later pages name the commit and
+/// carry their rows, and no continuation carries `stats`.
+#[tokio::test]
+async fn commit_stats_state_the_commit_once_beside_its_lists() {
+    let server = MockServer::builder().start().await;
+    let names = (0..7).map(|i| format!("f{i}.rs")).collect::<Vec<_>>();
+    let mut raw = commit_raw(HEAD, "Fix parser (#12)\n\nWhy it broke.");
+    raw["parents"] = json!([{"sha":BASE}]);
+    raw["stats"] = json!({"additions": 7, "deletions": 7});
+    raw["files"] = json!(
+        names
+            .iter()
+            .map(|name| changed_file(name))
+            .collect::<Vec<_>>()
+    );
+    mount_json(
+        &server,
+        format!("/api/v3/repos/o/r/commits/{HEAD}"),
+        200,
+        raw,
+    )
+    .await;
+    let row = json!({"operation":"commit","owner":"o","repo":"r","ref":HEAD});
+    let summary = read(&server, row.clone()).await;
+    let mut stats = row.clone();
+    stats["sections"] = json!(["stats"]);
+    assert_eq!(read_with_stats(&server, stats).await, summary);
+    let facts = [
+        "message",
+        "author",
+        "authoredAt",
+        "parentCommitShas",
+        "changedFileCount",
+        "additions",
+        "deletions",
+        "pullRequest",
+    ];
+    for sections in [json!(["stats", "files"]), json!(["stats", "patches"])] {
+        let mut asked = row.clone();
+        asked["sections"] = sections.clone();
+        asked["pageSize"] = json!(3);
+        let first = read_with_stats(&server, asked).await;
+        for key in facts {
+            assert_eq!(first[key], summary[key], "{sections} {key}: {first}");
+        }
+        assert!(
+            first["files"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty()),
+            "{first}"
+        );
+        let mut next = first["next"]["nextPage"]["input"]["queries"][0].clone();
+        assert!(next.is_object(), "{sections}: a later page: {first}");
+        let mut pages = 1;
+        while next.is_object() {
+            assert!(!next["sections"].to_string().contains("stats"), "{next}");
+            let later = read(&server, next.clone()).await;
+            for key in facts.iter().filter(|key| **key != "changedFileCount") {
+                assert!(
+                    later.get(*key).is_none(),
+                    "{sections} repeats {key}: {later}"
+                );
+            }
+            next = later["next"]["nextPage"]["input"]["queries"][0].clone();
+            pages += 1;
+            assert!(pages < 10, "the walk ends");
+        }
+    }
+}
+
+/// A file or patch continuation reads the files alone: `stats` was stated
+/// by the page it continues, a comparison's commits were listed there.
+#[test]
+fn a_file_continuation_carries_only_file_sections() {
+    use crate::gh_get_history_item::ItemOperation;
+    use crate::gh_get_history_item::patch_hop::files_only;
+    for (operation, name, sections, kept) in [
+        (
+            ItemOperation::Commit,
+            "commit",
+            json!(["stats"]),
+            json!(["files"]),
+        ),
+        (
+            ItemOperation::Commit,
+            "commit",
+            json!(["stats", "patches"]),
+            json!(["patches"]),
+        ),
+        (
+            ItemOperation::Compare,
+            "compare",
+            json!(["stats"]),
+            json!(["files"]),
+        ),
+        (
+            ItemOperation::Compare,
+            "compare",
+            json!(["stats", "commits", "hunks"]),
+            json!(["hunks"]),
+        ),
+        (
+            ItemOperation::Compare,
+            "compare",
+            json!(["commits", "files"]),
+            json!(["files"]),
+        ),
+    ] {
+        let mut query = json!({"operation":name,"sections":sections});
+        files_only(&mut query, operation);
+        assert_eq!(query["sections"], kept, "{sections}");
+    }
+    // The commit read a file page continues names the lists alone.
+    for (sections, kept) in [
+        (json!(["stats"]), None),
+        (json!(["stats", "files"]), Some(json!(["files"]))),
+    ] {
+        let mut request = HistoryItemRequest::from_row(
+            json!({"operation":"commit","owner":"o","repo":"r","ref":"main"}),
+        )
+        .expect("commit row");
+        request.public["sections"] = sections.clone();
+        let continued = crate::gh_get_history_item::patch_hop::commit_query(&request, HEAD);
+        assert_eq!(continued.get("sections"), kept.as_ref(), "{sections}");
+    }
+}
+
 /// A files walk states the files: its first page names the commit and
 /// counts its files, never the summary's message, people or parents; every
 /// later page names the commit and carries its rows only. Joined, the pages

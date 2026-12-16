@@ -44,9 +44,9 @@ import {
 } from './links-proposed.ts';
 import {
   assertRefreshableExport,
-  editedSince,
   graphPath,
   resultDir as savedDir,
+  sourceChanges,
   withStaleness,
 } from './query.ts';
 import { nearest } from './query-forgiving.ts';
@@ -865,7 +865,7 @@ async function queryGraph(
       await withProvider(
         withStaleness(
           runQuery(D, args.query),
-          editedSince(D, graphFile),
+          sourceChanges(D, graphFile),
           args.refresh === true
         )
       ),

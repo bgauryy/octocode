@@ -12,12 +12,22 @@ pub(crate) struct Section {
     pub name: Option<String>,
 }
 
+/// The path a rendered page's text is outlined by: a page is rendered as
+/// Markdown, its headings as `#` marks
+/// ([`crate::source_capture::url`]), so it is cut at its headings as a
+/// Markdown file is.
+pub(crate) const PAGE_OUTLINE: &str = "page.md";
+
 #[derive(Clone, Debug)]
 pub(crate) struct Declaration {
     pub bytes: Range<usize>,
     pub heading: Range<usize>,
     pub kind: String,
     pub name: String,
+    /// Its name heads every byte of it, as a document section's heading
+    /// does: a part cut from it is still named by it. A code declaration's
+    /// name stands only for the whole declaration.
+    pub heads: bool,
 }
 
 /// Parser columns use UTF-16. Convert through the same index as graph/LSP.
@@ -56,6 +66,7 @@ pub(crate) fn declarations(source: &str, path: &Path) -> Vec<Declaration> {
                 heading: start..heading_end,
                 kind: declaration.kind.clone(),
                 name: declaration.name.clone(),
+                heads: false,
             })
         })
         .collect::<Vec<_>>();
@@ -63,9 +74,44 @@ pub(crate) fn declarations(source: &str, path: &Path) -> Vec<Declaration> {
     declarations
 }
 
+/// What a plan cuts `source` at: a Markdown document's sections (a page
+/// rendered as Markdown included, [`PAGE_OUTLINE`]), each its heading
+/// through the line before the next heading of the same or a higher level,
+/// so a section holds its subsections; else the parser's declarations.
+fn outline(source: &str, path: &Path) -> Vec<Declaration> {
+    let named = path.to_string_lossy();
+    let Some(sections) = octocode_tools_shared::source_view::sections::sections(source, &named)
+    else {
+        return declarations(source, path);
+    };
+    let starts = octocode_engine::text::line_starts(source);
+    // Byte where 1-based `line` starts; past the last line, the end.
+    let at = |line: usize| {
+        line.checked_sub(1)
+            .and_then(|index| starts.get(index))
+            .copied()
+            .unwrap_or(source.len())
+    };
+    sections
+        .into_iter()
+        .filter_map(|section| {
+            let bytes = at(section.line)..at(section.end + 1);
+            (bytes.start < bytes.end).then(|| Declaration {
+                heading: bytes.start..at(section.line + 1).min(bytes.end),
+                bytes,
+                kind: octocode_tools_shared::declarations::SECTION_KIND.to_owned(),
+                name: section.name,
+                heads: true,
+            })
+        })
+        .collect()
+}
+
 /// Every selected byte belongs to exactly one target. A declaration is kept
 /// whole when it fits; oversized containers expose nested declarations and
-/// their intervening source. Text fallback cuts only at UTF-8 boundaries.
+/// their intervening source. Text fallback cuts only at UTF-8 boundaries,
+/// at a paragraph edge when one fits; text inside a document section is
+/// named by the innermost section that holds it.
 pub(crate) fn visit<E>(
     source: &str,
     path: &Path,
@@ -73,7 +119,7 @@ pub(crate) fn visit<E>(
     target_chars: usize,
     mut emit: impl FnMut(Section) -> Result<bool, E>,
 ) -> Result<bool, E> {
-    let declarations = declarations(source, path);
+    let declarations = outline(source, path);
     let target_chars = target_chars.max(1);
     let mut cursor = 0;
     let mut active = Vec::new();
@@ -175,7 +221,18 @@ pub(crate) fn visit<E>(
                 }
                 let end = text_end(source, offset, next, target_chars);
                 let kind = if end < next { "fragment" } else { "text" };
-                (end, kind.to_owned(), None)
+                // The innermost section holding the text heads it.
+                let heading = active
+                    .iter()
+                    .filter(|declaration| declaration.heads)
+                    .max_by_key(|declaration| {
+                        (
+                            declaration.bytes.start,
+                            std::cmp::Reverse(declaration.bytes.end),
+                        )
+                    })
+                    .map(|declaration| declaration.name.clone());
+                (end, kind.to_owned(), heading)
             };
             let target = offset..end;
             let context = context_ranges(source, selection, &target, &active, target_chars / 4);

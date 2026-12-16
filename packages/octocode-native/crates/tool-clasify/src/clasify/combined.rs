@@ -11,8 +11,11 @@
 //!   A part abstains when it chose `unknown`, a label a caller may offer for
 //!   "this text does not say": a part that lacks the evidence says nothing
 //!   about the source, so many of them never outvote the one that holds it.
-//!   Only when every part abstained is the answer `unknown`. Each label's
-//!   share of the parts is its probability, so a disagreement stays visible.
+//!   Only when every part abstained is the answer `unknown`. Its
+//!   `probabilities` and `confidence` are the deciding part's, as the
+//!   provider answered them: a share of votes is no model probability, and
+//!   each part's own label stays in `sections`, so a disagreement stays
+//!   visible there.
 //!
 //! Every part's own answers stay in the row (`sections`), ranked by their
 //! highest `noul`, and the row's read opens the parts judged yes
@@ -303,7 +306,7 @@ fn combine(question: &Value, sections: &[JudgedSection], index: usize) -> Option
                 .into();
             combined
         }
-        "choice" => decide(question, &answers)?,
+        "choice" => decide(&answers)?,
         _ => return None,
     };
     Some(combined)
@@ -320,12 +323,10 @@ pub(super) fn abstains(label: &str) -> bool {
 
 /// The label of the most confident section that did not abstain (the first
 /// in source order among equals), or, when every section abstained, the
-/// abstention; each label's share of the sections as its probability, and
-/// the lines of the deciding section. An answer every section abstained on
-/// decides no lines.
-fn decide(question: &Value, answers: &[(&Value, &Value)]) -> Option<Value> {
-    let labels = question["criteria"].as_object()?;
-    let total = answers.len();
+/// abstention, with that section's own answer: its `probabilities` and
+/// `confidence` as the provider gave them, and its lines. An answer every
+/// section abstained on decides no lines.
+fn decide(answers: &[(&Value, &Value)]) -> Option<Value> {
     let chosen: Vec<_> = answers
         .iter()
         .copied()
@@ -340,31 +341,12 @@ fn decide(question: &Value, answers: &[(&Value, &Value)]) -> Option<Value> {
                 .is_some_and(|label| !abstains(label))
         })
         .collect();
-    let deciding = if substantive.is_empty() {
+    let (lines, answer) = if substantive.is_empty() {
         highest(&chosen, "confidence")?
     } else {
         highest(&substantive, "confidence")?
     };
-    let count = |label: &str| {
-        answers
-            .iter()
-            .filter(|(_, answer)| answer["choice"] == label)
-            .count()
-    };
-    // To the provider's own two decimals; a minority never rounds to none.
-    let share = |votes: usize| {
-        let share = (votes as f64 / total as f64 * 100.0).round() / 100.0;
-        if votes > 0 { share.max(0.01) } else { share }
-    };
-    let probabilities: Map<String, Value> = labels
-        .keys()
-        .map(|label| (label.clone(), json!(share(count(label)))))
-        .collect();
-    let (lines, answer) = deciding;
-    let mut combined = json!({"choice": answer["choice"], "probabilities": probabilities});
-    if let Some(confidence) = answer["confidence"].as_f64() {
-        combined["confidence"] = json!(confidence);
-    }
+    let mut combined = answer.clone();
     if !substantive.is_empty() {
         combined["lines"] = lines.clone();
     }

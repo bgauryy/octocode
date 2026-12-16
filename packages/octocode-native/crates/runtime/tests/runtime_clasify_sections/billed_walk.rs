@@ -204,6 +204,9 @@ async fn maxrequests_bounds_the_whole_walk_and_each_page_states_the_walks_reques
         walked += data["usage"]["calls"].as_u64().unwrap();
         assert_eq!(data["usage"]["walkCalls"], walked, "{page:#}");
         assert_eq!(provider_calls(&server).await as u64, walked, "{page:#}");
+        // The page that spends the budget says its next sends nothing.
+        let spent = data["warnings"].to_string().contains("sends nothing");
+        assert_eq!(spent, walked >= budget, "{page:#}");
         let next = crate::support::next_input(&page).expect("next page");
         page = follow(&runtime, &format!("budget-{pages}"), next).await;
     }

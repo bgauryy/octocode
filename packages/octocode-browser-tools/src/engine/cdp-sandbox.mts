@@ -19,6 +19,7 @@ import { urlSchemeRefusal } from './cdp-policy.mjs';
 import { actionCacheWritePaths } from './action-cache.mjs';
 import { createRunDir } from './cdp-runner-session.mjs';
 import { sessionTmpDir } from './session-registry.mjs';
+import { SCRIPT_RESULT_FLAG, deliverScriptResult } from './script-result.mjs';
 
 const __dir = dirname(fileURLToPath(import.meta.url));
 const RUNNER = resolve(__dir, 'cdp-runner.mjs');
@@ -83,6 +84,8 @@ const CORE_ENGINE_READ_MODULES = [
   'sourcemap-resolver.mjs',
   'chrome-host-client.mjs',
   'warm-runner.mjs',
+  // A user script's return value, saved for the caller.
+  'script-result.mjs',
 ];
 
 function engineReadPaths(octocodeBase: string, extra: string[] = []): string[] {
@@ -160,10 +163,15 @@ const SCRIPT_ENV_ALLOWLIST = [
   'WEBMCP_ACKNOWLEDGE',
   ...new Set(Object.values(chromeRecipeOptionNames).flat()),
 ];
-/** Launches `cdp-runner.mjs` directly under Node's `--permission` model without a middleman wrapper process. */
+/**
+ * Launches `cdp-runner.mjs` directly under Node's `--permission` model without a middleman wrapper
+ * process. With `resultFile` the run is a user script: the runner saves run(cdp)'s value in its run
+ * folder and, after a successful exit, it is copied to `resultFile` outside the sandbox.
+ */
 export async function runSandboxed(
   argv: string[],
-  extraEnv: Record<string, string> = {}
+  extraEnv: Record<string, string> = {},
+  { resultFile }: { resultFile?: string } = {}
 ): Promise<number> {
   const [major] = process.versions.node.split('.').map(Number);
   if (!Number.isFinite(major) || major < 24) {
@@ -344,6 +352,7 @@ export async function runSandboxed(
     TMP: SCRATCH_DIR,
     TEMP: SCRATCH_DIR,
     ...scriptEnv,
+    ...(resultFile ? { [SCRIPT_RESULT_FLAG]: '1' } : {}),
     ...(VERBOSE ? { CDP_VERBOSE: '1' } : {}),
     ...(mergedSourceEnv.SystemRoot
       ? { SystemRoot: mergedSourceEnv.SystemRoot }
@@ -431,6 +440,17 @@ export async function runSandboxed(
         console.error(`[CDP_SANDBOX] Runner killed by signal: ${signal}`);
         resolveExit(1);
         return;
+      }
+      if (resultFile && code === 0) {
+        try {
+          deliverScriptResult(OUTPUT_DIR, resultFile);
+        } catch (error) {
+          console.error(
+            `[CDP_SANDBOX] Script result not delivered: ${errorMessage(error)}`
+          );
+          resolveExit(1);
+          return;
+        }
       }
       resolveExit(code ?? 0);
     });

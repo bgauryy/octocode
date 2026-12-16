@@ -342,8 +342,13 @@ pub(super) fn snapshot_expired(refusal: Refusal, scope: RefusalScope) -> Runtime
         Refusal::Malformed => {
             "Malformed cursor: it is not an issued handle (edited, truncated or invented).".into()
         }
+        // A local tool's saved work is bound to the directory its call ran
+        // in ([`ReplayScope`]): that directory's path policy read it.
+        Refusal::NotRetained if scope.persistent && !shares_scope(scope.tool) => format!(
+            "Unknown or expired cursor: no saved work under it for this tool, configuration, working directory and Octocode build. This tool's saved work is bound to the directory its call ran in, whose path policy read it: run the cursor from that directory (a subdirectory is another one). Saved work expires {lifetime} seconds after its last read and may be evicted; an edited cursor, or one issued under another configuration or Octocode build (an upgrade or rebuild), names none here."
+        ),
         Refusal::NotRetained if scope.persistent => format!(
-            "Unknown or expired cursor: no saved work under it for this tool, configuration, workspace and Octocode build. Saved work expires {lifetime} seconds after its last read and may be evicted; an edited cursor, or one issued under another configuration, workspace or Octocode build (an upgrade or rebuild), names none here."
+            "Unknown or expired cursor: no saved work under it for this tool, configuration and Octocode build. Saved work expires {lifetime} seconds after its last read and may be evicted; an edited cursor, or one issued under another configuration or Octocode build (an upgrade or rebuild), names none here."
         ),
         Refusal::NotRetained => format!(
             "Unknown or expired cursor: no saved work under it in this runtime. storage.mode is memory, so saved work ends with the runtime that issued it (each CLI call is its own runtime); resuming across CLI calls needs storage.mode persistent. Saved work also expires {lifetime} seconds after its last read and may be evicted; an edited cursor names none."

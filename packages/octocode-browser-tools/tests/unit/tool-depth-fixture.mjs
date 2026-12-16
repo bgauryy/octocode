@@ -1,5 +1,6 @@
 // Shared harness for the tool-depth tests: a loopback fixture site in a child process, a temporary
 // workspace, and an MCP client on the full preset. Callers get `call` (success or refusal text).
+// A route `{ hang: true }` never answers (a server that holds the request).
 import { DIE_WITH_PARENT } from '../fixtures/die-with-parent.mjs';
 import { spawn } from 'node:child_process';
 import {
@@ -47,6 +48,7 @@ const bodies = {
 };
 require('node:http').createServer((req, res) => {
   const route = routes[req.url.split('?')[0]];
+  if (route?.hang) return;
   if (route) {
     res.writeHead(route.status ?? 200, { 'content-type': route.contentType ?? 'text/html', ...route.headers });
     return res.end(route.body ?? '');

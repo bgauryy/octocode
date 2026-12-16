@@ -192,7 +192,7 @@ test(
       );
       const cleaned = cli('cleanup', { pruneDays: 7 });
       assert.equal(cleaned.ok, true, cleaned.raw);
-      assert.equal(cleaned.data.port, '9492');
+      assert.equal(cleaned.data.port, 9492);
       assert.ok(cleaned.data.pruned, 'cleanup --prune-days reports pruned');
       assert.equal(
         alive(stranger.pid),

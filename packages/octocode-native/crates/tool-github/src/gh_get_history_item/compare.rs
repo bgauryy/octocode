@@ -48,13 +48,16 @@ pub(super) async fn compare(
     // `sections: ["commits"]`. `include` also scopes those commits: a page
     // keeps the ones that change a matching path ([`touching`]). A patch
     // window continues one file page's patches only.
+    // `stats` names no list: alone it is the summary; beside one list, the
+    // first page states the other list's count as the summary does.
     let window = gh_get_history_item_query::char_offset(query).is_some_and(|offset| offset > 0);
     let sections = query.sections();
-    let named = gh_get_history_item_query::has_sections(query);
-    let summary = sections.is_empty() && !gh_get_history_item_query::has_file_filter(query);
+    let named = gh_get_history_item_query::has_sections(query) && !sections.is_summary();
+    let summary = sections.is_summary() && !gh_get_history_item_query::has_file_filter(query);
     let files_asked = !named && !summary;
     let wants_commits = !window && named && sections.has(Section::Commits);
     let wants_files = files_asked || sections.lists_files();
+    let stats = sections.has(Section::Stats) && first_page(query);
     let Comparison {
         mut raw,
         total,
@@ -177,7 +180,10 @@ pub(super) async fn compare(
         // repeats it; only a count that differs is stated there. An empty file
         // answer is the whole answer.
         let files_first = files_asked && !window && first_page(query);
-        if (files_first || summary) && total > 0 && out["status"] != "empty" {
+        if (files_first || summary || (stats && !wants_commits))
+            && total > 0
+            && out["status"] != "empty"
+        {
             if out.get("aheadBy") != Some(&json!(total)) {
                 out["sectionPagination"][Axis::Commits.key()] =
                     octocode_runtime_base::response::pages::PageFacts::unshown(total).to_value();
@@ -188,7 +194,7 @@ pub(super) async fn compare(
         // counts them and `next.files` lists them from the first. At GitHub's
         // cap the count is a floor: no row count claims it, and the empty files
         // block states the floor (`countScope`).
-        if summary && !no_files {
+        if (summary || (stats && !wants_files)) && !no_files {
             let listed = listed_files
                 .as_ref()
                 .and_then(Value::as_array)

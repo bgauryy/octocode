@@ -89,7 +89,7 @@ pub(super) fn failed(
 ) -> Value {
     let mut failure = json!({
         "errorCode": error.code,
-        "error": error.message,
+        "error": billed_failure(error),
     });
     if let Some(id) = error.request_id() {
         failure["requestId"] = json!(id);
@@ -114,6 +114,33 @@ pub(super) fn failed(
     );
     recovery::add(row, captured, &mut failure, can_resume);
     failure
+}
+
+/// `error`'s text, and, for a row its request ceiling stopped after it sent
+/// requests that returned no answer, what those requests were: sent and
+/// billed, as its usage counts them. The ceiling's own text speaks only of
+/// the request it held back.
+fn billed_failure(error: &ClassificationError) -> String {
+    if error.code != ErrorCode::ClassificationOverBudget || error.provider_calls == 0 {
+        return error.message.clone();
+    }
+    // A request the provider refused as too large is sent and counted, yet
+    // whether it is billed is not documented: the text says only what is
+    // known.
+    let (were, them) = if error.provider_calls == 1 {
+        ("was", "it")
+    } else {
+        ("were", "them")
+    };
+    format!(
+        "{} Before it, {} {were} sent and returned no answer; usage counts {them}.",
+        error.message,
+        octocode_engine::text::counted(
+            error.provider_calls,
+            "provider request",
+            "provider requests"
+        )
+    )
 }
 
 /// One evaluation's provider spend as the contract types it
@@ -277,23 +304,9 @@ pub(super) fn confirmation(
     })
 }
 
-/// A row refused before the first round: its plan is past what
-/// bounds it ([`Limit`]). It states the price and offers the same row with
-/// `maxRequests` raised to the ceiling, its transient retries included
-/// (`next.confirm`, billed).
-pub(super) fn over_budget(row: &Row, over: &OverBudget, can_resume: bool) -> Value {
-    let ceiling = over.price.ceiling.unwrap_or(over.price.planned);
-    let what = if over.units == 1 {
-        "This source".to_owned()
-    } else {
-        format!("These {} units", over.units)
-    };
-    let retries = match over.room {
-        0 => String::new(),
-        1 => " including 1 shared transient retry".to_owned(),
-        room => format!(" including {room} shared transient retries"),
-    };
-    let bound = match over.limit {
+/// What bounds `row`'s requests, as `limit` names it.
+pub(super) fn bound(row: &Row, limit: Limit) -> String {
+    match limit {
         Limit::Max(max) if row.walk_requests > 0 => format!(
             "maxRequests leaves {max} after the {} this walk's earlier pages sent",
             row.walk_requests
@@ -302,7 +315,28 @@ pub(super) fn over_budget(row: &Row, over: &OverBudget, can_resume: bool) -> Val
         Limit::Named(named) => format!(
             "without maxRequests a row sends at most one request per source, resource or item it names ({named})"
         ),
+    }
+}
+
+/// A row refused before the first round: its plan is past what
+/// bounds it ([`Limit`]). It states the price and offers the same row with
+/// `maxRequests` raised to the ceiling, its transient retries included
+/// (`next.confirm`, billed).
+pub(super) fn over_budget(row: &Row, over: &OverBudget, can_resume: bool) -> Value {
+    let ceiling = over.price.ceiling.unwrap_or(over.price.planned);
+    let resources = matches!(row.input, Input::Resources(_));
+    let what = match over.units {
+        1 if resources => "This resource".to_owned(),
+        1 => "This source".to_owned(),
+        units if resources => format!("These {units} resources"),
+        units => format!("These {units} units"),
     };
+    let retries = match over.room {
+        0 => String::new(),
+        1 => " including 1 shared transient retry".to_owned(),
+        room => format!(" including {room} shared transient retries"),
+    };
+    let bound = bound(row, over.limit);
     let requests = if over.price.planned == 1 {
         "request"
     } else {
@@ -354,10 +388,26 @@ pub(super) fn over_budget(row: &Row, over: &OverBudget, can_resume: bool) -> Val
     usage.extend(price_fields(over.price, over.price.tokens));
     failure["usage"] = Value::Object(usage);
     if let Some((call, channel)) = confirmation(row, ceiling, can_resume) {
+        // The resources share one price: no one source is narrowed out of
+        // it, so the way under the bound is the split, as a `scopeTooBroad`
+        // refusal names it.
+        let cheaper = if resources {
+            let fit = match over.limit {
+                Limit::Max(max) => format!("To fit maxRequests {max}"),
+                Limit::Named(_) => "To fit one request per resource without maxRequests".to_owned(),
+            };
+            format!(
+                "{fit}, judge fewer resources per row (split them across rows); all {} together need maxRequests {}.",
+                over.units,
+                ceiling.saturating_add(row.walk_requests)
+            )
+        } else {
+            "To reduce the cost, narrow the source.".to_owned()
+        };
         octocode_runtime_base::response::result::add_hints(
             &mut failure,
             vec![format!(
-                "{channel} reruns the row at its ceiling{retries} (billed). To reduce the cost, narrow the source."
+                "{channel} reruns the row at its ceiling{retries} (billed). {cheaper}"
             )],
         );
         octocode_runtime_base::response::result::attach_calls(
@@ -641,3 +691,6 @@ fn view(row: &Row, target: Target) -> Row {
         query: row.query.clone(),
     }
 }
+
+#[cfg(test)]
+mod tests;

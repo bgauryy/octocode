@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { data, errorOf, rows } from './harness.mjs';
 import { providerPageCases } from './provider-pages.mjs';
+import { cliMarksCases } from './cli-marks.mjs';
 import {
   GUTTER,
   listingEntries,
@@ -161,6 +162,7 @@ function checkWalk(run, tool, pages) {
 
 export const githubCases = [
   ...providerPageCases,
+  ...cliMarksCases,
   [
     'ghSearchRepo',
     'get, search, list',

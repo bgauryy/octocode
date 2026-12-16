@@ -1,8 +1,7 @@
 // Page-level plan steps: navigation, DOM actions and waits, and element extraction.
 // Each op takes the plan run state and the current step { step, index, timeout, row, target }.
-import { createDomOperations } from './dom-operations-check.mjs';
+import { createDomOperations, domStepError } from './dom-operations-check.mjs';
 import { stageSave } from './plan-save.mjs';
-import { actionabilityReason } from './dom-failure.mjs';
 import { exceptionMessage, waitCondition } from './plan-condition.mjs';
 import { navigationEvents } from '../navigation-events.mjs';
 import { errorMessage } from '../error-message.mjs';
@@ -278,14 +277,13 @@ async function domStep(state: PlanState, current: StepContext) {
   });
   row.artifact = result.artifactPath;
   if (!result.ok) {
-    const details = result.results.at(-1)?.details;
-    const message =
-      details?.error ||
-      (details?.operation === 'blocked-by-actionability'
-        ? `${actionabilityReason(details)}. Inspect the blocker and refresh the target before retrying.`
-        : 'DOM action or wait failed; action will not be repeated');
+    const failed = result.results.at(-1);
+    const message = domStepError(
+      failed,
+      Date.now() - Date.parse(row.startedAt)
+    );
     throw Object.assign(new Error(message), {
-      outcomeUncertain: details?.outcomeUncertain === true,
+      outcomeUncertain: failed?.details?.outcomeUncertain === true,
     });
   }
   const last = result.results.at(-1);

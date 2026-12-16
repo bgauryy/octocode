@@ -551,7 +551,9 @@ export const chromeShapes = {
     file: z
       .string({ error: 'file is required' })
       .min(1, 'file is required')
-      .describe('Module (.mjs or .js) exporting async run(cdp).'),
+      .describe(
+        'Module (.mjs or .js) exporting async run(cdp); return JSON data.'
+      ),
     acknowledge: z
       .literal(true, {
         error:

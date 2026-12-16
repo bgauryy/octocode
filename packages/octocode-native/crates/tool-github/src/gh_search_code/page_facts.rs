@@ -13,43 +13,53 @@ use serde_json::json;
 /// decision once it is final (the `isPartial` the page marked and the
 /// reasons its diagnostics carry, which the row stage marks the same way),
 /// so the two never disagree. It is stated where it qualifies something: a
-/// partial page, or an empty one (an absence is proven only by complete
-/// coverage): an empty answer is complete only when both spellings of the
-/// search found nothing (`asked_twice`), since GitHub answers one spelling
-/// with nothing where the other finds the file. A page of hits that is not
-/// partial is complete by what it lacks. `indexLimit` states the index's file-size boundary only where the
-/// host's differs from github.com's (the tool description states that
-/// one), since a larger file is absent from every search without a trace.
-pub(super) fn disclose_coverage(
-    output: &mut ToolData,
-    endpoint: &octocode_github::GitHubEndpoint,
-    asked_twice: bool,
-) {
-    // A scope the index does not cover at all already says so.
+/// partial page. An empty index answer states its own
+/// ([`index_returned_nothing`]) before this runs, and a page of hits that is
+/// not partial is complete by what it lacks. `indexLimit` states the index's
+/// file-size boundary only where the host's differs from github.com's (the
+/// tool description states that one), since a larger file is absent from
+/// every search without a trace.
+pub(super) fn disclose_coverage(output: &mut ToolData, endpoint: &octocode_github::GitHubEndpoint) {
+    // An empty index answer, or a scope the index does not cover at all,
+    // already says so.
     if output.data["coverage"]["state"].is_string() {
         return;
     }
     let partial =
         output.data["isPartial"] == true || !output.diagnostics.partial_reasons.is_empty();
-    let empty = asked_twice && output.status == Some("empty");
-    // An empty search is complete over what GitHub indexes, never over every
-    // file: the coverage note says so once, so the row states no reason.
-    if let Some(coverage) = coverage(partial, partial || empty, endpoint) {
+    if let Some(coverage) = coverage(partial, endpoint) {
         output.data["coverage"] = coverage;
     }
 }
 
+/// The reason an empty index answer states ([`index_returned_nothing`]).
+pub(crate) const INDEX_RETURNED_NOTHING: &str = "GitHub's code index returned no file; absence unproven: the index can lack a repository, a fork, a file over its size limit or a recent change";
+
+/// The coverage of a search GitHub's index answered with no file: partial,
+/// whatever form of the search was asked, since the index proves no absence
+/// (live 2026-12-16: NousResearch/hermes-agent answered `import` with
+/// nothing, complete by GitHub's own flag, while its tree held thousands of
+/// files; golang/go answered `filename:rewriteAMD64.go` with nothing for a
+/// 3 MB file its tree holds). The reason says so; the row's listing checks
+/// it.
+pub(super) fn index_returned_nothing(
+    endpoint: &octocode_github::GitHubEndpoint,
+) -> serde_json::Value {
+    let mut coverage = coverage(true, endpoint).unwrap_or_else(|| json!({}));
+    coverage["reason"] = json!(INDEX_RETURNED_NOTHING);
+    coverage
+}
+
+/// A page's `coverage`: `state` `partial` when `partial` (a page states
+/// complete coverage only over a file read whole, never over the index),
+/// beside the host's `indexLimit` where it differs from github.com's.
 pub(super) fn coverage(
     partial: bool,
-    state: bool,
     endpoint: &octocode_github::GitHubEndpoint,
 ) -> Option<serde_json::Value> {
     let mut coverage = serde_json::Map::new();
-    if state {
-        coverage.insert(
-            "state".into(),
-            json!(if partial { "partial" } else { "complete" }),
-        );
+    if partial {
+        coverage.insert("state".into(), json!("partial"));
     }
     let limit = index_max_file_bytes(endpoint);
     if limit != GITHUB_COM_INDEX_MAX_FILE_BYTES {
@@ -356,7 +366,7 @@ pub(super) fn skeleton(
     disclose_completeness(&mut value, query, data, (current, more), false);
     let mut output = ToolData::from(value);
     disclose_incomplete(&mut output, data);
-    disclose_coverage(&mut output, endpoint, data.asked_twice);
+    disclose_coverage(&mut output, endpoint);
     let row = octocode_runtime_base::response::rows::finish_row(
         0,
         output.data,

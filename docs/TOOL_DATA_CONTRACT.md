@@ -28,14 +28,14 @@ Read the compact fields when present. Richer results keep the original fields de
 | `structureSearch` | For a complete `files` search with `entryType:"file"`, `entries` lists the files within the input path. Its length is the file count. |
 | `ghGetHistoryItem` | Resolve grouped paths against their directory. A rename with ambiguous punctuation uses an object. Keep `previousPath` as given, even inside a group. Use `hunks` for headers and `hunkCount` for a summary. |
 | `ghSearchHistory` | When `columns` is present, map `alerts` cells to names in order. Missing trailing cells are absent. Keep explicit nulls. `prTitles` uses `7: title`. A numeric issue or PR with facts and no date or author can start directly with `7 merged@… base=main` or `7 closed`. Split at the first `: ` to preserve punctuation inside the title. |
-| `localFetch`, `ghGetFileContent` | In `hits`, cite the number before each colon directly. A jump between hit lines marks a gap. An optional leading index ends at `--`. Inside `source`, `text` spans `startLine` through `endLine` inclusive, counting blank lines. The optional `selectedLines` array lists absolute hit or selected line numbers. All other lines are context. If the list is absent, all lines are selected. The optional `preface` inside `source` holds the exact outline or hit index and separator outside the line span. Short reads, gaps and standalone outlines can keep numbered `content`. |
+| `localFetch`, `ghGetFileContent` | `content` keeps the numbered rows the CLI prints ([read content](#read-content)) for whole files, ranges, `block`, context and every page: cite the number before each `:` or `-` directly. A `matchString` read without context or `block` can put its hit rows in `hits` instead, without the `--` lines: there a jump between hit lines marks a gap. An optional leading index ends at `--`. |
 | Native `graphQuery` (CLI only) | `columns` names each cell in `rows` in order. A short row omits trailing fields. An explicit `null` is a value. |
 
 GitHub clients can also see these forms in lean JSON.
 
 - For complete tree batches, read a common revision from `shared.data.commitSha` when the rows omit it. The row index and directory remain specific to each query. A recursive listing can omit its summary when every file size and both entry counts can be reconstructed. Count each folder once and never add its child count to the bytes.
 - Treat `matchKeys` as a line locator. Multiple members can share one line. Read its text to confirm which member matched.
-- A complete file read can put an exact declaration index in `scopes` beside `hits`. Treat it as the leading `[hits]` section ending at `--`. For disjoint ranges, each element of `sources` follows the existing `source` rules. Start at that block’s own `startLine` and include blank lines. The space between blocks is unread.
+- A complete file read can put an exact declaration index in `scopes` beside `hits`. Treat it as the leading `[hits]` section ending at `--`.
 - `issueTitles` uses the same `7: title` form as `prTitles`. When `baseRef` appears beside a PR list, it applies to every PR on that page. Read branch names from that field or from the row header. Text inside a title is never a branch field.
 
 ## Reading GitHub evidence
@@ -48,9 +48,11 @@ provider searches.
 
 For an implementation, give `ghGetFileContent` the selected path and the search
 result's `commitSha` as `ref`. Use `block:true` with a name or a one-line range.
-Check the reported span and exits. When a range cuts a recognized declaration,
-a warning identifies unread lines and a related read can recover the missing
-source. The absence of a warning does not establish completeness, especially
+Check the reported span and exits. When a range stops inside a recognized
+declaration, wherever it starts, a warning names the declaration's span and its
+unread lines before and after the range, and a related read at the same commit
+returns them. A read that reaches a declaration's last line gets no warning for
+it. The absence of a warning does not establish completeness, especially
 when no syntax tree is available. For quotes or comments use `view:"content"`.
 
 In CLI text, a PR title selection prints `number: title` or

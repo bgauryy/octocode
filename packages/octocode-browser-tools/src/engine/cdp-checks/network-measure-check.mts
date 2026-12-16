@@ -5,7 +5,18 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Session } from '../cdp-connection.mjs';
+import { closedAt } from '../error-message.mjs';
 import { observeTargetEvents } from '../target-events.mjs';
+import {
+  captureBound,
+  captureGaps,
+  captureSetup,
+  noGaps,
+  printCaptureGaps,
+  stopCapture,
+  windowSettled,
+} from './live-har-wait.mjs';
+import { requestSessions } from './request-sessions.mjs';
 
 /** One request (or redirect hop) seen through CDP Network events. */
 type RequestRecord = {
@@ -57,49 +68,56 @@ function classify(url: string) {
   }
 }
 
-/** The hermetic fixture: a JSON API answer, a 404, and every other request passed through. */
+/**
+ * The hermetic fixture: a JSON API answer, a 404, and every other request passed through. A reply
+ * the closed connection could not carry is not an error of its own: the capture names the closure.
+ */
 function fulfillFixture(cdp: Session) {
-  cdp.on('Fetch.requestPaused', async ({ requestId, request }) => {
-    if (request.url.includes('/api/measure')) {
-      await cdp.send('Fetch.fulfillRequest', {
-        requestId,
-        responseCode: 200,
-        responsePhrase: 'OK',
-        responseHeaders: [
-          { name: 'content-type', value: 'application/json' },
-          { name: 'access-control-allow-origin', value: '*' },
-        ],
-        body: Buffer.from(API_BODY).toString('base64'),
-      });
-    } else if (request.url.includes('/missing')) {
-      await cdp.send('Fetch.fulfillRequest', {
-        requestId,
-        responseCode: 404,
-        responsePhrase: 'Not Found',
-        responseHeaders: [
-          { name: 'content-type', value: 'text/plain' },
-          { name: 'access-control-allow-origin', value: '*' },
-        ],
-        body: Buffer.from('missing').toString('base64'),
-      });
-    } else {
-      await cdp.send('Fetch.continueRequest', { requestId });
-    }
-  });
+  cdp.on('Fetch.requestPaused', ({ requestId, request }) =>
+    answerFixture(cdp, requestId, request.url).catch((error: unknown) => {
+      if (closedAt(error) === undefined) throw error;
+    })
+  );
+}
+
+async function answerFixture(cdp: Session, requestId: string, url: string) {
+  const fulfill = (responseCode: number, phrase: string, type: string, body: string) =>
+    cdp.send('Fetch.fulfillRequest', {
+      requestId,
+      responseCode,
+      responsePhrase: phrase,
+      responseHeaders: [
+        { name: 'content-type', value: type },
+        { name: 'access-control-allow-origin', value: '*' },
+      ],
+      body: Buffer.from(body).toString('base64'),
+    });
+  if (url.includes('/api/measure'))
+    await fulfill(200, 'OK', 'application/json', API_BODY);
+  else if (url.includes('/missing'))
+    await fulfill(404, 'Not Found', 'text/plain', 'missing');
+  else await cdp.send('Fetch.continueRequest', { requestId });
 }
 
 export async function run(cdp: Session) {
-  await cdp.send('Runtime.enable');
-  await cdp.send('Network.enable');
-  await cdp.send('Page.enable');
-  await cdp.send('Log.enable');
-
   const existing = process.env.MEASURE_EXISTING === '1';
   const measureUrl = process.env.MEASURE_URL || null;
   const useFixture = !existing && !measureUrl;
+  const navUrl = measureUrl || (useFixture ? FIXTURE : null);
+  const waitMs = Number(process.env.NET_WAIT_MS || (navUrl ? 1500 : 2000));
+  // Chrome's answers beyond the window (setup, worker audits, cleanup) wait no later than this.
+  const boundMs = captureBound('NET_TIMEOUT_MS');
+  const deadline = Date.now() + waitMs + boundMs;
+  // A setup call unanswered at the bound spends it: the rest is not sent and the window skipped.
+  const setup = captureSetup(cdp, deadline);
+
+  await setup.send('Runtime.enable');
+  await setup.send('Network.enable');
+  await setup.send('Page.enable');
+  await setup.send('Log.enable');
 
   if (useFixture) {
-    await cdp.send('Fetch.enable', {
+    await setup.send('Fetch.enable', {
       patterns: [
         { urlPattern: '*example.test/api/measure*', requestStage: 'Request' },
         { urlPattern: '*example.test/missing*', requestStage: 'Request' },
@@ -109,8 +127,7 @@ export async function run(cdp: Session) {
   }
 
   const records = new Map<string, RequestRecord>();
-  const requestKey = (requestId: string, meta: { sessionId?: string }) =>
-    JSON.stringify([meta.sessionId || null, requestId]);
+  const sessions = requestSessions();
   const history: RequestRecord[] = [];
   const startedAt = Date.now();
   const finish = (rec: RequestRecord, timestamp: number | undefined) => {
@@ -137,14 +154,15 @@ export async function run(cdp: Session) {
       },
       meta: { sessionId?: string } = {}
     ) => {
-      const prior = records.get(requestKey(requestId, meta));
+      const key = sessions.announce(requestId, meta.sessionId);
+      const prior = records.get(key);
       if (prior && redirectResponse) {
         prior.status = redirectResponse.status;
         prior.redirectURL = request.url;
         finish(prior, timestamp);
         history.push(prior);
       }
-      records.set(requestKey(requestId, meta), {
+      records.set(key, {
         requestId,
         hop: prior ? prior.hop + 1 : 0,
         url: request.url,
@@ -163,7 +181,7 @@ export async function run(cdp: Session) {
   cdp.on(
     'Network.responseReceived',
     ({ requestId, response, type, timestamp }, meta = {}) => {
-      const rec = records.get(requestKey(requestId, meta));
+      const rec = records.get(sessions.keyOf(requestId, meta.sessionId));
       if (!rec) return;
       rec.status = response.status;
       rec.mimeType = response.mimeType;
@@ -177,7 +195,7 @@ export async function run(cdp: Session) {
   cdp.on(
     'Network.loadingFinished',
     ({ requestId, timestamp, encodedDataLength }, meta = {}) => {
-      const rec = records.get(requestKey(requestId, meta));
+      const rec = records.get(sessions.keyOf(requestId, meta.sessionId));
       if (rec) {
         finish(rec, timestamp);
         rec.encodedDataLength = encodedDataLength;
@@ -187,7 +205,8 @@ export async function run(cdp: Session) {
   cdp.on(
     'Network.loadingFailed',
     ({ requestId, errorText, blockedReason, timestamp }, meta = {}) => {
-      const rec: RequestRecord = records.get(requestKey(requestId, meta)) || {
+      const key = sessions.keyOf(requestId, meta.sessionId);
+      const rec: RequestRecord = records.get(key) || {
         requestId,
         hop: 0,
         url: 'unknown',
@@ -198,7 +217,7 @@ export async function run(cdp: Session) {
       rec.errorText = errorText;
       rec.blockedReason = blockedReason;
       finish(rec, timestamp);
-      records.set(requestKey(requestId, meta), rec);
+      records.set(key, rec);
     }
   );
   const progress = setInterval(
@@ -209,24 +228,40 @@ export async function run(cdp: Session) {
     1000
   );
 
-  const targetEvents = await observeTargetEvents(cdp);
-  const navUrl = measureUrl || (useFixture ? FIXTURE : null);
+  const targetEvents = setup.spent()
+    ? undefined
+    : await observeTargetEvents(cdp, ['Network'], undefined, setup.bound);
+  setup.adopt(targetEvents?.unanswered() ?? []);
+  let gaps = noGaps();
+  let ran = false;
   try {
     if (navUrl) {
-      const navigation = await cdp.send('Page.navigate', { url: navUrl });
-      if (navigation.errorText) throw new Error(navigation.errorText);
-      await new Promise(r =>
-        setTimeout(r, Number(process.env.NET_WAIT_MS || 1500))
+      const navigation = await setup.send<{ errorText?: string }>(
+        'Page.navigate',
+        { url: navUrl }
       );
-    } else {
-      await new Promise(r =>
-        setTimeout(r, Number(process.env.NET_WAIT_MS || 2000))
-      );
+      if (navigation?.errorText) throw new Error(navigation.errorText);
+    }
+    if (!setup.spent()) {
+      setup.begin('window');
+      await new Promise(r => setTimeout(r, waitMs));
+      ran = true;
     }
   } finally {
+    setup.begin('stop');
     clearInterval(progress);
-    await targetEvents.stop();
+    if (targetEvents) {
+      // Shared workers are checked against their own resource timing while still attached.
+      gaps = await captureGaps(targetEvents, sessionId =>
+        [...history, ...records.values()]
+          .filter(record => record.sessionId === sessionId)
+          .map(record => record.url)
+      );
+      gaps = await stopCapture(targetEvents, gaps);
+    }
+    gaps = setup.gaps(gaps);
   }
+  printCaptureGaps(gaps);
   const rows = [...history, ...records.values()];
   for (const row of rows) if (!row.complete) row.ms = Date.now() - row.start;
   const failures = rows.filter(r => r.failed || (r.status ?? 0) >= 400);
@@ -262,6 +297,16 @@ export async function run(cdp: Session) {
   health -= Math.min(30, slow.length * 5);
   health = Math.max(0, Math.round(health));
 
+  // A shared worker missed, a related source unobserved, a setup call unanswered or the
+  // connection closed: the window's coverage is not whole.
+  const setupUnanswered = gaps.unanswered.filter(
+    call => call.phase === 'setup'
+  ).length;
+  const incomplete =
+    gaps.sharedWorkersNotCaptured.length +
+    gaps.unobserved.length +
+    setupUnanswered +
+    (gaps.connectionClosed ? 1 : 0);
   const summary = {
     url: cdp.targetInfo?.url || null,
     counts: {
@@ -276,12 +321,21 @@ export async function run(cdp: Session) {
       pending: pending.length,
       redirects: history.length,
       monitorMs: Date.now() - startedAt,
-      targetEvents: targetEvents.coverage(),
+      boundMs,
+      // The window ran in full on an open connection, every related source was observed and
+      // setup was answered.
+      settled: windowSettled(ran, gaps),
+      targetEvents: targetEvents?.coverage() ?? null,
+      ...gaps,
     },
     byKind,
     byStatus,
     health:
-      rows.length && !pending.length && !targetEvents.coverage().errors.length
+      rows.length &&
+      !pending.length &&
+      targetEvents &&
+      !targetEvents.coverage().errors.length &&
+      !incomplete
         ? health
         : null,
     findings,
@@ -320,9 +374,9 @@ export async function run(cdp: Session) {
     collectedAt: new Date().toISOString(),
   };
 
-  if (pending.length || !rows.length)
+  if (pending.length || !rows.length || incomplete)
     console.log(
-      `[FINDING] NET_INCOMPLETE pending=${pending.length} observed=${rows.length}; observation window does not prove full-page coverage`
+      `[FINDING] NET_INCOMPLETE pending=${pending.length} observed=${rows.length}${incomplete ? ` sharedWorkersNotCaptured=${gaps.sharedWorkersNotCaptured.length} unobserved=${gaps.unobserved.length}${setupUnanswered ? ` unanswered=${setupUnanswered}` : ''}${gaps.connectionClosed ? ` connectionClosedIn=${gaps.connectionClosed.phase}` : ''}` : ''}; observation window does not prove full-page coverage`
     );
   const artifact = join(cdp.outputDir, 'network-measure.json');
   writeFileSync(artifact, `${JSON.stringify(summary, null, 2)}\n`, {

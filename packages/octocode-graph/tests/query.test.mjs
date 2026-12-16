@@ -399,10 +399,10 @@ test('offline stdin returns one result per question and continues after a query 
   const q = ['files x.mjs','unknown','impact x.mjs y.mjs'];
   const proc = spawnSync(process.execPath,[cli,out,'--stdin','--json'],{input:q.join('\r\n\r\n'),encoding:'utf8'});
   assert.equal(proc.status,1,proc.stderr);
-  // The CLI answers exactly as runQuery, with the stale-file warning every surface adds (withStaleness).
-  const { editedSince, withStaleness } = await import('../src/runtime/query.ts');
-  const edited = editedSince(D, join(out, 'data.json'));
-  assert.deepEqual(proc.stdout.trim().split('\n').map(s=>JSON.parse(s)),q.map(s=>withStaleness(runQuery(D,s),edited)));
+  // The CLI answers exactly as runQuery, with the source-change warning every surface adds (withStaleness).
+  const { sourceChanges, withStaleness } = await import('../src/runtime/query.ts');
+  const changes = sourceChanges(D, join(out, 'data.json'));
+  assert.deepEqual(proc.stdout.trim().split('\n').map(s=>JSON.parse(s)),q.map(s=>withStaleness(runQuery(D,s),changes)));
 });
 
 test('search ranks names by how they match, then by call sites received; every match is reachable', () => {

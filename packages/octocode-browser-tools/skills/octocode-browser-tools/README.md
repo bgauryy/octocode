@@ -77,7 +77,7 @@ The skill ships no standalone scripts; it drives the package MCP tools and CLI (
 | `open`, `tabs`, `cleanup` | Launch/reuse Chrome, Firefox, or Safari, attach remote/default browsers, list tabs or manage isolated tab groups, and stop/prune session resources. |
 | `wait`, `run`, `flow` | Timer or DOM/JS/`networkIdle` `wait`, 16-op `run` plans (with OOPIF refs, `act.cache` DOM/Shadow self-repair, `act.preview`, and `SNAPSHOT_FIND`), and 59 parametrized `flow`s (`pwa-*`, `extension-*`, `logpoint-*`, `screencast-*`, `save-storage-state`, `clipboard-*`, `web-vitals-a11y`, gestures). |
 | `check`, `cdp`, `protocol`, `schema` | 29 DevTools `check` recipes (`dev-check`, `coverage`, `source-map`, `storage-dump`, `trace-capture`), single `cdp` calls, live `protocol` reflection, and `schema` (inputs + 20 `topic` guides). |
-| `query`, `session`, `proxy`, `script`, `helper` | Lossless `query` pagination, durable `session`s, token-protected `proxy`, consent-gated `script`, and offline saved-evidence `helper`s. |
+| `query`, `session`, `proxy`, `script`, `helper` | Lossless `query` pagination, durable `session`s, token-protected `proxy`, consent-gated `script` (returns `run(cdp)`'s JSON value as `result`), and offline saved-evidence `helper`s. |
 
 ## Troubleshooting
 

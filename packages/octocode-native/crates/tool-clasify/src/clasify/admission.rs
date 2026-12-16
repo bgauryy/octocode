@@ -112,7 +112,7 @@ impl Plan {
     /// The window each first-round request was priced at whole: no request
     /// of the model was taken here yet, so nothing bounds the provider's own
     /// prompt below it ([`crate::judgment::Evaluator::tokens_at_most`]).
-    fn whole_windows(&self) -> Option<u64> {
+    pub(super) fn whole_windows(&self) -> Option<u64> {
         self.window
             .filter(|&window| self.first > 0 && self.tokens >= self.first.saturating_mul(window))
     }

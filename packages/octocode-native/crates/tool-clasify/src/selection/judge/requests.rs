@@ -468,7 +468,7 @@ pub(super) fn pack<'v>(
         let hit = HitSize {
             path,
             lines: &lines,
-            chars: crate::selection::serialized_chars(state),
+            chars: crate::row_units::serialized_chars(state),
             line_bytes: group.new_line_bytes(&lines),
             questions: if known { &[] } else { &sizes },
         };

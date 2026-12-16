@@ -49,6 +49,9 @@ impl RequestStats {
 pub struct ProviderStats {
     pub github: Arc<RequestStats>,
     pub packages: Arc<RequestStats>,
+    /// Classification provider requests (clasify and ranked reads), and the
+    /// evaluations answered from an identical earlier one.
+    pub classification: Arc<RequestStats>,
 }
 
 #[cfg(test)]

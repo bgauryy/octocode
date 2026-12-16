@@ -126,6 +126,42 @@ const advertising = (server: Registrar): Registrar => ({
   },
 });
 
+type CommandRun = (typeof spec.commands)[number]['run'];
+/**
+ * `/cli --json` prints one shape on stdout, success or failure: `{structuredContent}` as MCP
+ * returns it. A failed call's payload (MCP's `isError` structured content; a failure without one
+ * gets `{summary, ok: false, error}`) goes to stdout, and the rethrown error carries only the
+ * human summary to stderr and the call's exit code.
+ */
+async function jsonFailureOnStdout(
+  run: CommandRun,
+  input: Parameters<CommandRun>[0],
+  context: Parameters<CommandRun>[1],
+  stdout: (text: string) => void
+) {
+  try {
+    return await run(input, context);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const own = (error as { structuredContent?: unknown } | undefined)
+      ?.structuredContent;
+    const structuredContent =
+      own !== null && typeof own === 'object' && !Array.isArray(own)
+        ? (own as Record<string, unknown>)
+        : { summary: `Failed: ${message}`, ok: false, error: message };
+    stdout(JSON.stringify({ structuredContent }));
+    const exitCode = (error as { exitCode?: unknown } | undefined)?.exitCode;
+    throw Object.assign(
+      Error(
+        typeof structuredContent.summary === 'string'
+          ? structuredContent.summary
+          : message
+      ),
+      typeof exitCode === 'number' ? { exitCode } : {}
+    );
+  }
+}
+
 export async function main(argv = process.argv.slice(2)) {
   const isMcp = argv[0] === '--mcp' || argv[0] === 'mcp';
   if (!isMcp) {
@@ -174,23 +210,31 @@ export async function main(argv = process.argv.slice(2)) {
       });
     }
     const compact = argv.includes('--json');
+    const stdout = (text: string) =>
+      process.stdout.write(
+        `${JSON.stringify(
+          JSON.parse(text, (_key, value, context) =>
+            typeof value === 'number' && context?.source
+              ? JSON.rawJSON(context.source)
+              : value
+          )
+        )}\n`
+      );
     return runCli(
-      { ...spec, name: `${spec.name} /cli` },
+      {
+        ...spec,
+        name: `${spec.name} /cli`,
+        commands: compact
+          ? spec.commands.map(command => ({
+              ...command,
+              run: (input, context) =>
+                jsonFailureOnStdout(command.run, input, context, stdout),
+            }))
+          : spec.commands,
+      },
       argv,
       compact
-        ? {
-            stdout: text =>
-              process.stdout.write(
-                `${JSON.stringify(
-                  JSON.parse(text, (_key, value, context) =>
-                    typeof value === 'number' && context?.source
-                      ? JSON.rawJSON(context.source)
-                      : value
-                  )
-                )}\n`
-              ),
-            stderr: text => process.stderr.write(text),
-          }
+        ? { stdout, stderr: text => process.stderr.write(text) }
         : undefined
     );
   }

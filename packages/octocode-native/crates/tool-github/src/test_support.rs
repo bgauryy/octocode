@@ -21,6 +21,10 @@ pub fn repository_rows(data: &serde_json::Value) -> Vec<serde_json::Value> {
     crate::gh_search_repo::lines::rows(data)
 }
 
+/// The coverage reason of a code search GitHub's index answered with no
+/// file: the index proves no absence.
+pub const INDEX_RETURNED_NOTHING: &str = crate::gh_search_code::INDEX_RETURNED_NOTHING;
+
 /// A history page's rows of `collection` as the objects they spell: each
 /// line read back, with the page's one repository.
 pub fn history_rows(data: &serde_json::Value, collection: &str) -> Vec<serde_json::Value> {

@@ -67,6 +67,28 @@ async fn read_with_budget(server: &MockServer, row: Value, page_chars: Option<us
     data
 }
 
+/// A read of `row` with `stats` among its sections. The generated query
+/// admits `stats` on a pull request only, so the row parses without it and
+/// the request then reads it: the read a contract admitting `stats` on a
+/// commit or comparison parses. Continuations are read with [`read`]: none
+/// carries `stats`.
+async fn read_with_stats(server: &MockServer, mut row: Value) -> Value {
+    if let Some(sections) = row.get_mut("sections").and_then(Value::as_array_mut) {
+        sections.retain(|section| section != "stats");
+        if sections.is_empty() {
+            row.as_object_mut().map(|fields| fields.remove("sections"));
+        }
+    }
+    let provider = mock_provider(server, RetryPolicy::default());
+    let context = fixture_context(Duration::from_secs(10), 4 << 20);
+    let mut request = HistoryItemRequest::from_row(row).expect("valid row");
+    request.sections = request.sections.with(super::sections::Section::Stats);
+    execute(&provider, &request, &context, &Passthrough)
+        .await
+        .expect("history item")
+        .data
+}
+
 fn changed_file(name: &str) -> Value {
     json!({"filename":name,"status":"modified","additions":1,"deletions":1,
         "patch":"@@ -10,2 +10,2 @@\n keep\n-old\n+new"})

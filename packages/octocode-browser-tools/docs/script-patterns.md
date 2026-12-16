@@ -7,7 +7,8 @@ Use `script` (`{file, acknowledge: true, connection?}` on MCP and `/cli`) only w
 Your module exports `async function run(cdp)`:
 
 - **Provided API**: `cdp.send(method, params, sessionId?)`, `cdp.on(event, fn)`, `cdp.off(event, fn)`, `await cdp.protocol()`, `cdp.targetInfo`, `cdp.outputDir`, and `cdp.saveArtifact(name, data, format?)` (`"json"` default, `"text"`, or `"binary"`, refusing overwrites and printing a lossless `artifact` paging command).
-- **Sandbox boundary**: Runs under `node --permission` with loopback-only networking, no child processes or workers, reads restricted to staged helpers (`<cwd>/.octocode/octocode-browser-tools/tmp/helpers/`), and writes restricted to `cdp.outputDir`, session metadata, and runner `TMPDIR`.
+- **Return value**: What `run(cdp)` returns comes back as the reply's `result`, serialized with `JSON.stringify` and never cut. A reply that would pass 16,000 bytes carries `resultBytes` and a `next.read` `query` call instead; follow its `next` pages to read the whole value. Printed output stays in `stdout` (JSON-only output becomes `data`). Returning nothing adds no `result`. A value JSON cannot encode (a cycle, a `BigInt`, a function) fails the call with that reason. The value is page data, so the reply is marked `untrustedContent: true`.
+- **Sandbox boundary**: Runs under `node --permission` with networking limited to the connected browser's loopback port (other DevTools listeners need their own consent; a selected tab already on another browser's DevTools endpoint is refused before the module loads, [tabs-and-policy.md](tabs-and-policy.md#attach-attach-true)), no child processes or workers, reads restricted to staged helpers (`<cwd>/.octocode/octocode-browser-tools/tmp/helpers/`), and writes restricted to `cdp.outputDir`, session metadata, and runner `TMPDIR`.
 
 ## Timing, composition, and cleanup
 

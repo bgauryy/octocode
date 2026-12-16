@@ -50,7 +50,7 @@ Attaches before `Network.enable` and optional `NETEVENTS_URL`, recording `NETEVE
 - `network-events.jsonl`: `{n, t, sessionId, frameId?, kind: "websocket"|"sse"|"http", type, requestId, url, ...}`. Earlier open WebSockets do not replay `webSocketCreated`.
 - `payloads/<n>.txt` (WS text / SSE) and `.bin` (binary WS frames) store full unclipped payloads; treat payload sidecars as secrets.
 - `Authorization`, `Cookie`, `Set-Cookie`, and `Proxy-Authorization` values become `[redacted N chars]`; `request-extra` / `response-extra` record cookie names/flags/blockReasons only. Redirect-ambiguous ExtraInfo events retain `url: null, urlAssociation: "unresolved-redirect-hop"` (and `304` wire statuses can pair with cached `200` logical statuses).
-- `network-events-coverage.json` records `targetEvents` (attached child sessions, pause/resume, domain errors) and `filteredOut` counts for `NETEVENTS_MATCH` / `NETEVENTS_KINDS`.
+- `network-events-coverage.json` records `targetEvents` (attached child sessions, pause/resume, domain errors), `filteredOut` counts for `NETEVENTS_MATCH` / `NETEVENTS_KINDS`, and `settled` (the window ran in full, every related source was observed, no setup call went unanswered); a setup call unanswered within `NETEVENTS_TIMEOUT_MS` is listed in `unanswered` and the recipe returns what it captured ([capture gaps](evidence-files.md#what-saves-what)).
 
 ## `network-conditions`
 

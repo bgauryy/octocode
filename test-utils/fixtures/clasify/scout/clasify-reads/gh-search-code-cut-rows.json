@@ -1,0 +1,478 @@
+{
+ "query": {
+  "owner": "psf",
+  "repo": "requests",
+  "ref": "76dfda3dbbe33933fa68700320ad889a3b97aa6a",
+  "keywords": [
+   "timeout"
+  ],
+  "contextLines": {
+   "before": 3,
+   "after": 3
+  }
+ },
+ "data": {
+  "commitSha": "76dfda3dbbe33933fa68700320ad889a3b97aa6a",
+  "partialReasons": [
+   "hitLinesNotListed"
+  ],
+  "files": [
+   {
+    "path": "src/requests/exceptions.py",
+    "declarations": [
+     "82-88:class"
+    ],
+    "matches": [
+     "79-    \"\"\"An SSL error occurred.\"\"\"",
+     "80-",
+     "81-",
+     "82:class Timeout(RequestException):",
+     "83-    \"\"\"The request timed out.",
+     "84-",
+     "85-    Catching this error will catch both",
+     "86:    :exc:`~requests.exceptions.ConnectTimeout` and"
+    ],
+    "matchedLines": [
+     87,
+     91,
+     98
+    ],
+    "readHits": "readHits"
+   },
+   {
+    "path": "docs/api.rst",
+    "matches": [
+     "32-.. autoexception:: requests.ConnectionError",
+     "33-.. autoexception:: requests.HTTPError",
+     "34-.. autoexception:: requests.TooManyRedirects",
+     "35:.. autoexception:: requests.ConnectTimeout",
+     "36:.. autoexception:: requests.ReadTimeout",
+     "37:.. autoexception:: requests.Timeout",
+     "38-.. autoexception:: requests.JSONDecodeError",
+     "39-",
+     "40-"
+    ]
+   },
+   {
+    "path": "docs/user/quickstart.rst",
+    "matches": [
+     "537:    >>> requests.get('https://github.com/', timeout=0.001)",
+     "538-    Traceback (most recent call last):",
+     "539-      File \"<stdin>\", line 1, in <module>"
+    ],
+    "matchedLines": [
+     529,
+     533,
+     540,
+     545,
+     547,
+     548,
+     562
+    ],
+    "readHits": "readHits"
+   },
+   {
+    "path": "src/requests/api.py",
+    "matches": [
+     "41-        defining the content type of the given file and ``custom_headers`` a dict-like object containing additional headers",
+     "42-        to add for the file.",
+     "43-    :param auth: (optional) Auth tuple to enable Basic/Digest/Custom HTTP Auth.",
+     "44:    :param timeout: (optional) How many seconds to wait for the server to send data"
+    ],
+    "matchedLines": [
+     45,
+     46,
+     47
+    ],
+    "readHits": "readHits"
+   },
+   {
+    "path": "src/requests/_types.py",
+    "matches": [
+     "159-        cookies: RequestsCookieJar | CookieJar | dict[str, str] | None",
+     "160-        files: FilesType",
+     "161-        auth: AuthType",
+     "162:        timeout: TimeoutType",
+     "163-        allow_redirects: bool",
+     "164-        proxies: dict[str, str] | None",
+     "165-        hooks: HooksInputType | None"
+    ],
+    "matchedLines": [
+     140
+    ],
+    "readHits": "readHits"
+   },
+   {
+    "path": "src/requests/__init__.py",
+    "matches": [
+     "171-from .api import delete, get, head, options, patch, post, put, request",
+     "172-from .exceptions import (",
+     "173-    ConnectionError,",
+     "174:    ConnectTimeout,",
+     "175-    FileModeWarning,",
+     "176-    HTTPError,",
+     "177-    JSONDecodeError,",
+     "178:    ReadTimeout,",
+     "179-    RequestException,"
+    ],
+    "matchedLines": [
+     180,
+     190,
+     194,
+     199
+    ],
+    "readHits": "readHits"
+   },
+   {
+    "path": "src/requests/status_codes.py",
+    "matches": [
+     "60-    405: (\"method_not_allowed\", \"not_allowed\"),",
+     "61-    406: (\"not_acceptable\",),",
+     "62-    407: (\"proxy_authentication_required\", \"proxy_auth\", \"proxy_authentication\"),",
+     "63:    408: (\"request_timeout\", \"timeout\"),",
+     "64-    409: (\"conflict\",),",
+     "65-    410: (\"gone\",),",
+     "66-    411: (\"length_required\",),"
+    ],
+    "matchedLines": [
+     97
+    ],
+    "readHits": "readHits2"
+   },
+   {
+    "path": "HISTORY.md",
+    "declarations": [
+     "1029-1042:section 2.8.1 (2015-10-13)"
+    ],
+    "matches": [
+     "1033-",
+     "1034--   Update certificate bundle to match `certifi` 2015.9.6.2's weak",
+     "1035-    certificate bundle.",
+     "1036:-   Fix a bug in 2.8.0 where requests would raise `ConnectTimeout`",
+     "1037-    instead of `ConnectionError`",
+     "1038--   When using the PreparedRequest flow, requests will now correctly",
+     "1039-    respect the `json` parameter. Broken in 2.8.0."
+    ],
+    "matchedLines": [
+     1297,
+     1298,
+     1313,
+     1418,
+     1624,
+     1706,
+     1831,
+     1865,
+     2000,
+     2028
+    ],
+    "readHits": "readHits2"
+   },
+   {
+    "path": "src/requests/adapters.py",
+    "matches": [
+     "79-DEFAULT_POOLBLOCK = False",
+     "80-DEFAULT_POOLSIZE = 10",
+     "81-DEFAULT_RETRIES = 0",
+     "82:DEFAULT_POOL_TIMEOUT = None",
+     "83-",
+     "84-",
+     "85-def _urllib3_request_context("
+    ],
+    "matchedLines": [
+     19,
+     24,
+     32,
+     41,
+     47,
+     132,
+     141,
+     142,
+     143,
+     144,
+     170,
+     638,
+     647,
+     648,
+     649,
+     650,
+     673,
+     681,
+     683,
+     684,
+     687,
+     688,
+     690,
+     691,
+     693,
+     706,
+     714,
+     717,
+     741,
+     742
+    ],
+    "readHits": "readHits2"
+   },
+   {
+    "path": "docs/user/advanced.rst",
+    "matches": [
+     "1108:    r = requests.get('https://github.com', timeout=5)",
+     "1109-",
+     "1110:The timeout value will be applied to both the ``connect`` and the ``read``"
+    ],
+    "matchedLines": [
+     148,
+     185,
+     1084,
+     1086,
+     1089,
+     1091,
+     1094,
+     1096,
+     1101,
+     1106,
+     1111,
+     1113,
+     1116,
+     1121,
+     1123,
+     1126,
+     1128,
+     1129,
+     1130
+    ],
+    "readHits": "readHits2"
+   },
+   {
+    "path": "src/requests/sessions.py",
+    "matches": [
+     "188-        resp: Response,",
+     "189-        req: PreparedRequest,",
+     "190-        stream: bool = False,",
+     "191:        timeout: _t.TimeoutType = None,",
+     "192-        verify: _t.VerifyType = True,",
+     "193-        cert: _t.CertType = None,",
+     "194-        proxies: dict[str, str] | None = None,"
+    ],
+    "matchedLines": [
+     295,
+     567,
+     595,
+     596,
+     597,
+     598,
+     647
+    ],
+    "readHits": "readHits2"
+   },
+   {
+    "path": "tests/test_lowlevel.py",
+    "matches": [
+     "11-",
+     "12-def echo_response_handler(sock):",
+     "13-    \"\"\"Simple handler that will take request and echo it back to requester.\"\"\"",
+     "14:    request_content = consume_socket_content(sock, timeout=0.5)",
+     "15-",
+     "16-    text_200 = (",
+     "17-        b\"HTTP/1.1 200 OK\\r\\n\""
+    ],
+    "matchedLines": [
+     43,
+     105,
+     154,
+     159,
+     165,
+     170,
+     210,
+     216,
+     221,
+     253,
+     258,
+     314,
+     324,
+     371,
+     377,
+     383,
+     410
+    ],
+    "readHits": "readHits3"
+   },
+   {
+    "path": "tests/testserver/server.py",
+    "matches": [
+     "4-import threading",
+     "5-",
+     "6-",
+     "7:def consume_socket_content(sock, timeout=0.5):",
+     "8-    chunks = 65536",
+     "9-    content = b\"\"",
+     "10-"
+    ],
+    "matchedLines": [
+     12,
+     28,
+     52,
+     54,
+     76,
+     108,
+     119,
+     120,
+     125,
+     128
+    ],
+    "readHits": "readHits3"
+   },
+   {
+    "path": "tests/test_requests.py",
+    "matches": [
+     "592-    )",
+     "593-    def test_errors(self, url, exception):",
+     "594-        with pytest.raises(exception):",
+     "595:            requests.get(url, timeout=1)",
+     "596-",
+     "597-    def test_proxy_error(self):",
+     "598-        # any proxy related error (address resolution, no route to host, etc) should result in a ProxyError"
+    ],
+    "matchedLines": [
+     17,
+     36,
+     44,
+     47,
+     62,
+     66,
+     1532,
+     1539,
+     2536,
+     2537,
+     2539,
+     2540,
+     2544,
+     2550,
+     2552,
+     2555,
+     2556,
+     2557,
+     2560,
+     2561,
+     2562,
+     2565,
+     2569,
+     2571,
+     2573,
+     2575,
+     2579,
+     2581,
+     2583,
+     2585,
+     2587,
+     2590,
+     2592,
+     2594,
+     2596,
+     2660,
+     2930,
+     2963,
+     2996,
+     3030
+    ],
+    "readHits": "readHits3"
+   },
+   {
+    "path": ".github/workflows/lint.yml",
+    "matches": [
+     "8-jobs:",
+     "9-  lint:",
+     "10-    runs-on: ubuntu-24.04",
+     "11:    timeout-minutes: 10",
+     "12-",
+     "13-    steps:",
+     "14-    - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0"
+    ]
+   },
+   {
+    "path": ".github/workflows/typecheck.yml",
+    "matches": [
+     "8-jobs:",
+     "9-  typecheck:",
+     "10-    runs-on: ubuntu-24.04",
+     "11:    timeout-minutes: 10",
+     "12-    strategy:",
+     "13-      matrix:",
+     "14-        python-version: [\"3.10\", \"3.14\"]"
+    ]
+   },
+   {
+    "path": ".github/workflows/run-tests.yml",
+    "matches": [
+     "8-jobs:",
+     "9-  build:",
+     "10-    runs-on: ${{ matrix.os }}",
+     "11:    timeout-minutes: 10",
+     "12-    strategy:",
+     "13-      fail-fast: false",
+     "14-      matrix:"
+    ]
+   },
+   {
+    "path": "README.md",
+    "declarations": [
+     "40-57:section Supported Features & Best–Practices"
+    ],
+    "matches": [
+     "50-- Automatic Content Decompression and Decoding",
+     "51-- Multi-part File Uploads",
+     "52-- SOCKS Proxy Support",
+     "53:- Connection Timeouts",
+     "54-- Streaming Downloads",
+     "55-- Automatic honoring of `.netrc`",
+     "56-- Chunked HTTP Requests"
+    ]
+   },
+   {
+    "path": "docs/index.rst",
+    "matches": [
+     "72-- HTTP(S) Proxy Support",
+     "73-- Multipart File Uploads",
+     "74-- Streaming Downloads",
+     "75:- Connection Timeouts",
+     "76-- Chunked Requests",
+     "77-- ``.netrc`` Support",
+     "78-"
+    ]
+   },
+   {
+    "path": "src/requests/models.py",
+    "matches": [
+     "28-    DecodeError,",
+     "29-    LocationParseError,",
+     "30-    ProtocolError,",
+     "31:    ReadTimeoutError,",
+     "32-    SSLError,",
+     "33-)",
+     "34-from urllib3.fields import RequestField"
+    ],
+    "matchedLines": [
+     944
+    ],
+    "readHits": "readHits3"
+   },
+   {
+    "path": "tests/test_testserver.py",
+    "matches": [
+     "119:        server = Server.basic_response_server(request_timeout=1)",
+     "120-",
+     "121-        with server as address:",
+     "122-            sock = socket.socket()"
+    ],
+    "matchedLines": [
+     117,
+     130,
+     131,
+     132,
+     154,
+     165
+    ],
+    "readHits": "readHits3"
+   }
+  ]
+ }
+}

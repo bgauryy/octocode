@@ -1,4 +1,4 @@
-import { errorMessage } from './error-message.mjs';
+import { closedError, errorMessage, unsentError } from './error-message.mjs';
 import type {
   CdpEvaluateResult,
   CdpEventParams,
@@ -95,13 +95,24 @@ export function connectCDP(
       wildcardHandlers = new Set<WildcardHandler>();
     let nextId = 1,
       closed = false,
-      opened = false;
+      opened = false,
+      /** When the connection closed (or its socket failed): every call failing for that carries it. */
+      closedAt: number | undefined;
     // A detached target never answers: fail its requests now instead of at their deadline.
     const drain = (reason: string, sessionId?: string) => {
       for (const [id, entry] of pending) {
         if (sessionId !== undefined && entry.sessionId !== sessionId) continue;
         clearTimeout(entry.timer);
         entry.reject(new Error(reason));
+        pending.delete(id);
+      }
+    };
+    /** The connection is gone: every call still unanswered fails, marked with when it closed. */
+    const drainClosed = (reason: string) => {
+      const at = (closedAt ??= Date.now());
+      for (const [id, entry] of pending) {
+        clearTimeout(entry.timer);
+        entry.reject(closedError(reason, at, true));
         pending.delete(id);
       }
     };
@@ -116,7 +127,13 @@ export function connectCDP(
           options: { timeoutMs?: number } = {}
         ): Promise<R> {
           if (closed)
-            return Promise.reject(new Error('Session already closed'));
+            return Promise.reject(
+              closedError(
+                'Session already closed',
+                closedAt ?? Date.now(),
+                false
+              )
+            );
           const deadline = options.timeoutMs ?? timeoutMs;
           if (!Number.isSafeInteger(deadline) || deadline < 1)
             return Promise.reject(new Error('Invalid CDP request timeout'));
@@ -146,7 +163,7 @@ export function connectCDP(
             } catch (error) {
               clearTimeout(timer);
               pending.delete(id);
-              rejectRequest(error);
+              rejectRequest(unsentError(errorMessage(error), error));
             }
           }) as Promise<R>;
         },
@@ -171,7 +188,7 @@ export function connectCDP(
         close() {
           if (closed) return;
           closed = true;
-          drain('Session closed');
+          drainClosed('Session closed');
           handlers.clear();
           wildcardHandlers.clear();
           socket.close();
@@ -276,12 +293,12 @@ export function connectCDP(
         'message' in event && typeof event.message === 'string'
           ? event.message
           : 'WebSocket error';
-      drain(`WebSocket error: ${message}`);
+      drainClosed(`WebSocket error: ${message}`);
       if (!opened) reject(new Error(`WebSocket error: ${message}`));
     };
     socket.onclose = () => {
       closed = true;
-      drain('WebSocket closed unexpectedly');
+      drainClosed('WebSocket closed unexpectedly');
       handlers.clear();
       wildcardHandlers.clear();
       if (!opened) reject(new Error('WebSocket closed before opening'));

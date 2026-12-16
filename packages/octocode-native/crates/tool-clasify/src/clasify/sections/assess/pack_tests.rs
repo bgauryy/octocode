@@ -24,7 +24,7 @@ fn sections(count: usize) -> Session {
                 "target": {"range": {"lines": {"startLine": first, "endLine": last}}, "text": text},
                 "context": []
             });
-            unit.chars = crate::selection::serialized_chars(&unit.state);
+            unit.chars = crate::row_units::serialized_chars(&unit.state);
             unit.cells = vec![None, None];
             unit
         })

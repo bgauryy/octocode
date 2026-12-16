@@ -7,7 +7,8 @@ use serde_json::{Map, Value, json};
 /// symbol row's span string) as the object every other hit is, `{line,
 /// value, …}`, so the text prints it as it printed the object; any other
 /// item as it is. Where the marks set context lines apart, the file's hit
-/// lines are its `matchedLines`, as the text prints a file's hits from it.
+/// lines are its `matchedLines` (the listed `N:` lines first, then those the
+/// row states it left unlisted), as the text prints a file's hits from it.
 pub(super) fn hit_objects(tool: octocode_runtime_base::id::ToolId, structured: &mut Value) {
     use octocode_runtime_base::id::ToolId;
     use octocode_runtime_base::response::numbered::{Mark, numbered_row};
@@ -48,12 +49,23 @@ pub(super) fn hit_objects(tool: octocode_runtime_base::id::ToolId, structured: &
                     *hit = object;
                 }
             }
-            if context
-                && let Some(file) = file.as_object_mut()
-                && !file.contains_key("matchedLines")
-            {
+            // The listed hits, then any the row states beside them (a cut
+            // row's `matchedLines` names only the hits it leaves unlisted):
+            // the text sets each listed line apart by the reply's own mark
+            // and still names every unlisted hit.
+            if context && let Some(file) = file.as_object_mut() {
                 selected.dedup();
-                file.insert("matchedLines".into(), json!(selected));
+                let stated = file.get("matchedLines").and_then(Value::as_array);
+                let unlisted = stated
+                    .into_iter()
+                    .flatten()
+                    .filter(|line| line.as_u64().is_none_or(|line| !selected.contains(&line)));
+                let lines: Vec<Value> = selected
+                    .iter()
+                    .map(|line| json!(line))
+                    .chain(unlisted.cloned())
+                    .collect();
+                file.insert("matchedLines".into(), Value::Array(lines));
             }
         }
     }

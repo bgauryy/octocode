@@ -687,12 +687,44 @@ export async function resolveAndParseSourceMap(
   };
 }
 
-export async function createSourceMapResolver(cdp: Session) {
+/**
+ * Resolves generated positions through each parsed script's source map. `deadline` (epoch ms)
+ * bounds the Debugger setup calls: none waits for its answer past it. With `setup` (a capture's
+ * setup, which shares its bound), the Debugger calls go through it instead: one unanswered there is
+ * named by that setup, and the resolver still returns, without maps for scripts it never saw.
+ * On a reused tab Debugger.enable replays the scripts of the document already loaded: once the
+ * caller marks where its document begins (`documentStarts`, before it navigates), `loads`,
+ * `settle` and `loading` cover only the scripts parsed after that mark.
+ */
+export async function createSourceMapResolver(
+  cdp: Session,
+  {
+    deadline,
+    setup,
+  }: {
+    deadline?: number;
+    setup?: { send(method: string, params?: object): Promise<unknown> };
+  } = {}
+) {
   const parsedMaps = new Map<string, PositionMap | null>();
 
   const stats = { withMap: 0, withoutMap: 0, loaded: 0, failed: 0 };
 
-  const loadPromises: Promise<void>[] = [];
+  /** Each map load, by the order its script was parsed in. */
+  const loadPromises: { order: number; load: Promise<void> }[] = [];
+  /** Script URL and parse order of each source map still loading, by script id. */
+  const loading = new Map<string, { url: string; order: number }>();
+  let scriptsParsed = 0;
+  /** Scripts parsed from this order on belong to the checked document. */
+  let documentFrom = 0;
+  const current = () =>
+    loadPromises
+      .filter(entry => entry.order >= documentFrom)
+      .map(entry => entry.load);
+  const bound = () =>
+    deadline === undefined
+      ? undefined
+      : { timeoutMs: Math.max(1, deadline - Date.now()) };
 
   const scriptParsed = (event: ScriptParsed) => {
     const { scriptId, url, sourceMapURL } = event;
@@ -702,6 +734,8 @@ export async function createSourceMapResolver(cdp: Session) {
     }
 
     stats.withMap++;
+    const order = scriptsParsed++;
+    loading.set(scriptId, { url: url || `script ${scriptId}`, order });
 
     const loadMap = async () => {
       try {
@@ -721,27 +755,60 @@ export async function createSourceMapResolver(cdp: Session) {
       } catch {
         stats.failed++;
         parsedMaps.set(scriptId, null);
+      } finally {
+        loading.delete(scriptId);
       }
     };
 
-    loadPromises.push(loadMap());
+    loadPromises.push({ order, load: loadMap() });
   };
   // Enabling Debugger replays scripts that already exist in this target.
   cdp.on('Debugger.scriptParsed', scriptParsed);
   try {
-    await cdp.send('Debugger.enable', {});
-    await cdp.send('Debugger.setSkipAllPauses', { skip: true });
+    if (setup) {
+      await setup.send('Debugger.enable');
+      await setup.send('Debugger.setSkipAllPauses', { skip: true });
+    } else {
+      await cdp.send('Debugger.enable', {}, undefined, bound());
+      await cdp.send(
+        'Debugger.setSkipAllPauses',
+        { skip: true },
+        undefined,
+        bound()
+      );
+    }
   } catch (error) {
     cdp.off('Debugger.scriptParsed', scriptParsed);
     throw error;
   }
 
   return {
-    async settle(timeoutMs = 8000) {
+    /**
+     * Marks where the checked document begins (call it before navigating): scripts parsed so far
+     * (Debugger.enable's replay of the document already in the tab) are no longer waited for or
+     * listed; their maps still resolve stacks logged before the check.
+     */
+    documentStarts() {
+      documentFrom = scriptsParsed;
+    },
+
+    /** Settles once every source map of the checked document seen so far loaded or failed. */
+    loads: () => Promise.allSettled(current()),
+
+    /**
+     * Waits until every source map of the checked document seen so far loaded or failed, or
+     * `timeoutMs` passed; without `timeoutMs`, until each answered. `loading()` names what is
+     * still loading after it.
+     */
+    async settle(timeoutMs?: number) {
+      if (timeoutMs === undefined) {
+        await Promise.allSettled(current());
+        return;
+      }
       let timer: NodeJS.Timeout | undefined;
       try {
         await Promise.race([
-          Promise.allSettled(loadPromises),
+          Promise.allSettled(current()),
           new Promise(r => {
             timer = setTimeout(r, timeoutMs);
           }),
@@ -749,6 +816,21 @@ export async function createSourceMapResolver(cdp: Session) {
       } finally {
         if (timer) clearTimeout(timer);
       }
+    },
+
+    /**
+     * Script URLs of the checked document whose source map is still loading, each once: their
+     * positions stay generated. A reused tab parses the same script again under a new id when it
+     * loads the page again.
+     */
+    loading() {
+      return [
+        ...new Set(
+          [...loading.values()]
+            .filter(entry => entry.order >= documentFrom)
+            .map(entry => entry.url)
+        ),
+      ];
     },
 
     resolve(scriptId: string, line: number, col: number) {

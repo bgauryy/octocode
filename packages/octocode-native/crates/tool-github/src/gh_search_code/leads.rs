@@ -236,6 +236,115 @@ pub(super) fn file_scope_read(query: &GhSearchCodeQuery, file: &str) -> Option<V
     Some(Continuation::related_query(read).build())
 }
 
+/// The ghStructure listing that checks an empty index answer at `folder`
+/// (the row's folder, a file's parent, else `""`, the root), at the row's
+/// ref, from the row's own values alone. A folder the row searched
+/// (`searched`) is listed by what the row asked of a path: its `include`,
+/// `exclude` and `testCode` (both tools read them by one rule, relative to
+/// the listed path), and with no `include` the names it asked for
+/// ([`name_globs`]), which list at every depth. A file's parent is listed as
+/// it is: the file's own read checks the file. A listing the filters would
+/// make invalid (a name past a glob's length) lists the folder as it is.
+pub(super) fn scope_listing(
+    query: &GhSearchCodeQuery,
+    folder: &str,
+    searched: bool,
+) -> Option<Value> {
+    let repo = query.repo.as_deref()?;
+    let mut listing = json!({
+        "operation": "tree",
+        "owner": query.owner.as_str(),
+        "repo": repo.as_str(),
+        "path": folder,
+    });
+    if let Some(reference) = requested_ref(query) {
+        listing["ref"] = json!(reference);
+    }
+    let plain = listing.clone();
+    if searched {
+        let include = if query.include.is_empty() {
+            name_globs(query)
+        } else {
+            query.include.clone()
+        };
+        if !include.is_empty() {
+            listing["include"] = json!(include);
+        }
+        if !query.exclude.is_empty() {
+            listing["exclude"] = json!(query.exclude);
+        }
+        if let Some(test_code) = query.test_code {
+            listing["testCode"] = json!(test_code);
+        }
+    }
+    let valid = |row: &Value| {
+        octocode_runtime_base::contracts::validate(
+            ToolId::GhStructure.as_str(),
+            json!({ "queries": [row] }),
+        )
+        .is_ok()
+    };
+    let row = if valid(&listing) { listing } else { plain };
+    Some(Continuation::related(ToolId::GhStructure, row).build())
+}
+
+/// The file names a row asked for, as `include` globs that match at any
+/// depth: its `nameContains` and, for a search of paths alone, each keyword
+/// that names a path (not code), each a substring, each with every
+/// extension the row names. Globs are ORed, so a listing of several names
+/// lists each one's files. Empty when the row names none: extensions alone
+/// name no file, and a content search is checked by reading the files its
+/// scope lists.
+fn name_globs(query: &GhSearchCodeQuery) -> Vec<String> {
+    let paths_alone = !query
+        .match_in
+        .contains(&GhSearchCodeQueryMatchInItem::Content);
+    let keywords = if paths_alone && !super::code_output::path_mode_given_code(query) {
+        super::query::wanted(query)
+    } else {
+        Vec::new()
+    };
+    let mut names: Vec<String> = Vec::new();
+    for name in query
+        .name_contains
+        .iter()
+        .map(|name| name.as_str())
+        .chain(keywords)
+    {
+        let name = name.trim().trim_matches('/');
+        if name.is_empty() {
+            continue;
+        }
+        let literal = octocode_engine::search::glob::literal(name);
+        // A glob with a `/` reads the path below the listed one: `**/`
+        // keeps it at any depth, as one without a `/` is.
+        let glob = if name.contains('/') {
+            format!("**/*{literal}*")
+        } else {
+            format!("*{literal}*")
+        };
+        if !names.contains(&glob) {
+            names.push(glob);
+        }
+    }
+    let extensions: Vec<String> = query
+        .extensions
+        .iter()
+        .map(|extension| octocode_engine::search::glob::literal(extension.as_str()))
+        .collect();
+    if extensions.is_empty() {
+        return names;
+    }
+    names
+        .iter()
+        .flat_map(|name| {
+            extensions
+                .iter()
+                .map(move |extension| format!("{name}.{extension}"))
+        })
+        .collect()
+}
+
 /// The read of a file the index did not search at the requested ref: the
 /// query's `path` and `filename` name one file of a repo-scoped search.
 pub(super) fn unsearched_ref_read(query: &GhSearchCodeQuery) -> Option<Value> {

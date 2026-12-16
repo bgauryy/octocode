@@ -30,6 +30,8 @@ use serde_json::json;
 
 use octocode_contract_types::{GhSearchCodeQuery, GhSearchCodeQueryMatchInItem};
 
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use page_facts::INDEX_RETURNED_NOTHING;
 #[cfg(test)]
 use page_facts::index_max_file_bytes;
 use page_facts::{
@@ -557,7 +559,7 @@ async fn one_search(
     }
     // A page read from the file its path names used no index.
     if data.read.is_none() {
-        disclose_coverage(&mut output, provider.transport.endpoint(), data.asked_twice);
+        disclose_coverage(&mut output, provider.transport.endpoint());
     }
     octocode_runtime_base::response::result::finish_calls(&mut output.data);
     Ok(output)

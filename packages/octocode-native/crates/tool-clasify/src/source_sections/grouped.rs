@@ -14,7 +14,7 @@ pub(crate) const GROUP_KIND: &str = "declarations";
 /// (`target_chars`), the same share a section's supporting context gets. Whole
 /// pages at the full grain made every file under one section's size a single
 /// page, which no answer could narrow.
-const PAGE_SHARE: usize = 4;
+pub(super) const PAGE_SHARE: usize = 4;
 
 /// [`visit`], with consecutive byte-contiguous sections merged while their
 /// combined target stays within a page, [`PAGE_SHARE`] of the grain (a

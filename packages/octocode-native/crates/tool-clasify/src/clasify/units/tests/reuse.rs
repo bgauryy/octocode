@@ -48,3 +48,16 @@ fn a_units_row_that_reused_an_answer_warns_and_a_fresh_one_does_not() {
     );
     assert_eq!(reused["usage"]["calls"], 0, "{reused}");
 }
+
+/// A reuse notice counts evaluations, one provider request's answers each,
+/// never the answers it held: a packed request reused whole is one.
+#[test]
+fn a_reuse_notice_counts_evaluations_not_answers() {
+    for count in [1_u64, 3] {
+        let notice = crate::judgment::reuse::notice(count, 5).expect("a notice");
+        let counted = octocode_engine::text::counted(count, "evaluation", "evaluations");
+        assert!(notice.contains(&counted), "{notice}");
+        assert!(!notice.contains(" answer reused"), "{notice}");
+    }
+    assert!(crate::judgment::reuse::notice(0, 5).is_none());
+}

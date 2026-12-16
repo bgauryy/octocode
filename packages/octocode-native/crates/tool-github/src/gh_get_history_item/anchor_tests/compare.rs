@@ -363,6 +363,57 @@ async fn compare_without_sections_is_the_summary_row() {
     );
 }
 
+/// `stats` names the comparison's facts (SHAs, `aheadBy`, `behindBy`,
+/// `changedFileCount`). Alone it is the summary row. Beside one list, the
+/// first page states the other list's count and opens it from its first
+/// item, as the summary does: a commits read gains the file count and
+/// `next.files`, a files read `next.commits` (`aheadBy` counts them).
+#[tokio::test]
+async fn compare_stats_state_the_summary_counts_beside_a_list() {
+    let server = MockServer::builder().start().await;
+    let files = json!([changed_file("src/a.rs"), changed_file("docs/b.md")]);
+    let changed = files.as_array().map_or(0, Vec::len);
+    mount_long_compare(&server, files).await;
+    let asked = json!({"operation":"compare","owner":"o","repo":"r","baseRef":BASE,"headRef":HEAD});
+    let with = |sections: Value| {
+        let mut row = asked.clone();
+        row["sections"] = sections;
+        row
+    };
+    let summary = read(&server, asked.clone()).await;
+    assert_eq!(
+        read_with_stats(&server, with(json!(["stats"]))).await,
+        summary
+    );
+    let commits = read(&server, with(json!(["commits"]))).await;
+    assert!(commits.get("changedFileCount").is_none(), "{commits}");
+    let stated = read_with_stats(&server, with(json!(["stats", "commits"]))).await;
+    assert_eq!(stated["changedFileCount"], changed, "{stated}");
+    assert_eq!(stated["commits"], commits["commits"], "{stated}");
+    assert_eq!(stated["aheadBy"], 337, "{stated}");
+    let open = &stated["next"]["files"]["input"]["queries"][0];
+    assert_eq!(open["sections"], json!(["files"]), "{stated}");
+    let listed = read(&server, open.clone()).await;
+    assert_eq!(
+        listed["files"].as_array().map(Vec::len),
+        Some(changed),
+        "{listed}"
+    );
+    let file_read = read_with_stats(&server, with(json!(["stats", "files"]))).await;
+    assert_eq!(file_read["changedFileCount"], changed, "{file_read}");
+    let open = &file_read["next"]["commits"]["input"]["queries"][0];
+    assert_eq!(open["sections"], json!(["commits"]), "{file_read}");
+    assert!(open.get("page").is_none(), "{file_read}");
+    // A later commit page states the list it continues, nothing else.
+    let later = read(
+        &server,
+        stated["next"]["nextPage"]["input"]["queries"][0].clone(),
+    )
+    .await;
+    assert!(later.get("changedFileCount").is_none(), "{later}");
+    assert!(later["next"].get("files").is_none(), "{later}");
+}
+
 /// At GitHub's file cap the summary's file count is a floor: the files
 /// section says so and the row claims no `changedFileCount`.
 #[tokio::test]
