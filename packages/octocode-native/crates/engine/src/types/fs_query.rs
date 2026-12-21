@@ -57,6 +57,8 @@ pub struct FileSystemQueryOptions {
     pub extensions: Option<Vec<String>>,
     /// Rust regex against basename.
     pub regex: Option<String>,
+    /// Rust regex against the slash-separated path below the walk root.
+    pub path_regex: Option<String>,
     /// List only files or only directories (other entries are still walked).
     pub entry_type: Option<EntryType>,
     /// `true` matches only empty files and directories, `false` only the

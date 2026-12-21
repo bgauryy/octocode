@@ -32,7 +32,7 @@ impl Terms {
     }
 }
 
-/// `engine` as a lead states it: literal text is what an unsent one means.
+/// Omit the default literal engine for localSearch leads.
 pub fn named_engine(engine: RegexEngine) -> Option<RegexEngine> {
     (engine != RegexEngine::Literal).then_some(engine)
 }
@@ -61,7 +61,8 @@ pub fn match_read(
             ranges: Vec::new(),
             read_progress: None,
             ref_: target.reference.map(TryInto::try_into).transpose().ok()?,
-            regex_engine: named_engine(terms.regex_engine),
+            // An omitted engine lets the file reader retry literal misses as regexes.
+            regex_engine: Some(terms.regex_engine),
             repo: target.repo.try_into().ok()?,
             view: None,
         }

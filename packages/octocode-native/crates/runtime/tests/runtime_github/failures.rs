@@ -49,9 +49,9 @@ async fn malformed_remote_regex_keeps_the_original_error() {
         (
             json!(["^example", "source("]),
             "success",
-            "matchString[1] as `source\\(`",
+            "matchString[1] `source(` as `source\\(`",
         ),
-        (json!(["("]), "empty", "matchString[0] as `\\(`"),
+        (json!(["("]), "empty", "matchString[0] `(` as `\\(`"),
     ] {
         let out = call(&runtime, "ghGetFileContent", json!({"owner":"a","repo":"b","path":"README.md","ref":sha,"matchString":patterns,"regexEngine":"rust"})).await.expect("runs");
         assert_eq!(row_status(&out), status, "{}", out.structured_content);

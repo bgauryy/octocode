@@ -150,7 +150,7 @@ async fn gh_file_read_on_a_missing_repository_reports_repository_access() {
     assert_eq!(data["errorCode"], "notFound", "{data}");
     assert_eq!(
         data["error"],
-        "Repository ghost/nope not found, or private and not accessible to this token",
+        "Repository ghost/nope not found, or private and not accessible to this call",
         "{data}"
     );
     assert!(
@@ -298,7 +298,7 @@ async fn a_missing_repository_row_is_the_same_on_every_repository_tool() {
         );
         assert_eq!(
             data["error"],
-            "Repository ghost/nope not found, or private and not accessible to this token",
+            "Repository ghost/nope not found, or private and not accessible to this call",
             "{tool}: {data}"
         );
         assert_eq!(

@@ -34,40 +34,9 @@ pub(super) struct Coverage {
     /// The warning for an include/exclude glob with a `..` segment, which
     /// never matches: globs match paths under `path`.
     pub(super) parent_glob: Option<String>,
-    /// Warnings naming the fields the row's other fields leave without
-    /// effect ([`inert_fields`]).
-    pub(super) inert: Vec<String>,
     /// The walk stopped before it reached every path (a cap other than a
     /// binary cut, which only ends one file's content).
     pub(super) walk_cut: bool,
-}
-
-/// The fields set to a non-default value that the row's other fields leave
-/// without effect, one warning per reason: context lines in a view that
-/// lists no lines, and include/exclude globs when `path` is one file (it is
-/// searched whatever the globs).
-fn inert_fields(query: &LocalSearchQuery, root_is_file: bool) -> Vec<String> {
-    let set = |fields: &[(&'static str, bool)]| {
-        fields
-            .iter()
-            .filter(|(_, set)| *set)
-            .map(|(name, _)| *name)
-            .collect::<Vec<_>>()
-    };
-    let have = |fields: &[&str]| if fields.len() == 1 { "has" } else { "have" };
-    let mut warnings = Vec::new();
-    let globs = set(&[
-        ("include", !local_search_query::include(query).is_empty()),
-        ("exclude", !local_search_query::exclude(query).is_empty()),
-    ]);
-    if root_is_file && !globs.is_empty() {
-        warnings.push(format!(
-            "{} {} no effect: path is one file, searched whatever the globs.",
-            globs.join(", "),
-            have(&globs)
-        ));
-    }
-    warnings
 }
 
 /// Each file that grew while it was searched, under `root`, with the bytes
@@ -165,8 +134,7 @@ impl Coverage {
                 .as_deref()
                 .filter(|files| !files.is_empty())
                 .map(|files| grown_file_list(files, output_root)),
-            scope_miss: !root.is_file()
-                && stats.files_searched == 0
+            scope_miss: stats.files_searched == 0
                 && skip_hint.is_none()
                 && (!local_search_query::include(query).is_empty()
                     || !local_search_query::exclude(query).is_empty()),
@@ -184,7 +152,6 @@ impl Coverage {
                 local_search_query::include(query),
                 local_search_query::exclude(query),
             ),
-            inert: inert_fields(query, root.is_file()),
             walk_cut: stats.capped == Some(true)
                 && (stats.cap_reasons.is_empty()
                     || stats
@@ -221,7 +188,6 @@ impl Coverage {
     pub(super) fn warnings(&self, layout: &Layout, shown_redacted: usize) -> Vec<String> {
         let mut warnings = vec![];
         warnings.extend(self.parent_glob.clone());
-        warnings.extend(self.inert.iter().cloned());
         if shown_redacted > 0 && !layout.list {
             warnings.push(octocode_runtime_base::security::redacted_mark());
         }
@@ -247,7 +213,7 @@ impl Coverage {
         }
         if self.binary_cut {
             warnings.push(format!(
-                "binaryFileSkipped: {} searched only up to the first NUL byte.",
+                "binaryFileSkipped: {} searched only up to the first NUL byte. Use contextLines (-C) around hits before it.",
                 self.binary_files
             ));
         }

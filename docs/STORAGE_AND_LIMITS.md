@@ -39,6 +39,20 @@ To use memory mode for a project, put this in `.octocode/.octocoderc` and restar
 
 A GitHub search answer is reused for 5 minutes and a pull-request read for 1 minute when GitHub's own cache lifetime does not cover the repeat; a reply served from such a reuse states `observedAt`, the time GitHub gave it, so later changes are not shown.
 
+### Narrow a read without downloading it again
+
+Keep the same endpoint, credentials, repository and revision while [selecting evidence](OCTOCODE_TOOLS.md#select-paths-then-search-text). Pin a commit when comparing answers. Use a new search after an edit or when a fresh view matters. Treat `observedAt` as the time of the evidence.
+
+| What is already available | What to do next |
+| --- | --- |
+| GitHub search results or a directory | Reuse the same search and narrow the returned paths with `pathRegex` where supported. Changing the provider query or following another page may need another request. |
+| A file or a commit patch | Use `ranges` for known source lines. Use `matchString` and an explicit `regexEngine` for selected text. Reading different windows can reuse the same source bytes. |
+| A PR file list | A complete, fresh inventory can serve another files-only request with a different path or status filter. Missing old names, incomplete lists, hunk headers and patch text can require REST reads. |
+| A pinned Git history | A repeated `ghSearchHistory` diff reuses counts while checking current access on each page. Omitted and explicit literal engines share counts. Changing the terms or engine can require new transfers. |
+| Many files to search repeatedly | Materialize a selected tree when persistent storage is available. Use local search on those paths. A sparse tree covers only the files it holds. |
+
+A continuation resumes one selection. To change the filter, start a new query with the same source locator. A fresh provider cache hit can still return a large reply. Measure provider requests, reply size and the model’s input minus cached input separately.
+
 ### Turn off result reuse
 
 `storage.cache` (`OCTOCODE_CACHE`, default `true`) decides whether a call can reuse what an earlier call computed. With `storage.cache = false`, every call computes its answer again: it reads no saved provider answer, outline, symbol, index or graph checkpoint, from memory or disk, and saves none. Cursors still page: the pages a call issues for its own `next` calls stay where `storage.mode` keeps them. `storage.mode` alone decides whether `ghCloneRepo` and `materialize: true` run. Some session state is not a reused result, so it is kept: language servers an MCP session already started and how they were found, the GitHub credential, refused credentials, learned model context limits, and clones.

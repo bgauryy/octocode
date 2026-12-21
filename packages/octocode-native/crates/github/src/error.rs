@@ -23,7 +23,8 @@ pub enum ProviderErrorKind {
     Configuration,
     CredentialStoreUnavailable,
     Server,
-    /// HTTP 451: the resource is blocked for legal reasons; retrying cannot help.
+    /// The resource is named right and not served, for a reason the message
+    /// states (a legal block, an expired log): no retry or correction helps.
     Unavailable,
     /// Any other unmapped non-2xx status; the status code is in the message.
     HttpStatus,
@@ -140,6 +141,9 @@ pub enum ProviderErrorReason {
     UserNotFound,
     /// An explicit branch, tag, or SHA does not exist in the repository.
     RefNotFound,
+    /// Two commits to compare are there but share no ancestor, so GitHub
+    /// computes no comparison of them.
+    UnrelatedHistories,
     /// A pull-request number names an issue.
     PullRequestIsIssue,
     /// A file read named binary content, which is never returned as text.
@@ -219,6 +223,16 @@ impl ProviderError {
             self.kind,
             ProviderErrorKind::Cancelled | ProviderErrorKind::Timeout
         )
+    }
+
+    /// GitHub terminated a GraphQL query that exceeded its execution window
+    /// (HTTP 502 or 504): the identical document will time out again, while a
+    /// REST fallback can still serve the read.
+    #[must_use]
+    pub const fn is_graphql_timeout(&self) -> bool {
+        matches!(self.kind, ProviderErrorKind::Server)
+            && !self.retryable
+            && matches!(self.status, Some(502 | 504))
     }
 }
 impl std::fmt::Display for ProviderError {

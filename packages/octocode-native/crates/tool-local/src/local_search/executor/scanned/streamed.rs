@@ -321,13 +321,19 @@ pub(super) fn scan_stream(
             options.include.as_deref().unwrap_or_default(),
         ),
     );
-    let recorder = Arc::new(crate::local_search::walked::Recorder::new(
-        Arc::clone(&walk),
-        paths.clone(),
-        root.clone(),
-        local_search_query::include_ignored(query) != Some(true),
-        octocode_engine::memory::MEMORY.limit(),
-    ));
+    let recorder = Arc::new(
+        crate::local_search::walked::Recorder::new(
+            Arc::clone(&walk),
+            paths.clone(),
+            root.clone(),
+            local_search_query::include_ignored(query) != Some(true),
+            octocode_engine::memory::MEMORY.limit(),
+        )
+        .with_file_globs(
+            options.include.as_deref().unwrap_or_default(),
+            options.exclude.as_deref().unwrap_or_default(),
+        ),
+    );
     let start = resume.start_row as usize;
     if resume.from > 0 || start > 0 {
         recorder.abandon();

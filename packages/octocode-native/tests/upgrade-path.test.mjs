@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { join } from 'node:path';
 import {
-  binPath, fallbackVerdict, findTarballs, graphResultIds, graphVerdict, isolatedEnv, launcherPackage, parseArgs, parseDaemons, parseFrom,
-  quoteWin,
+  binPath, fallbackVerdict, fileIdentity, findTarballs, graphResultIds, graphVerdict, isolatedEnv, LAUNCHER_BIN, LAUNCHERS, moduleAncestor,
+  packageDir, packStem, parseArgs, parseDaemons, parseFrom, quoteWin, shimTarget, socketFits,
 } from '../scripts/upgrade-path-lib.mjs';
 
 const answer = ids => JSON.stringify({ results: [{ index: 0, data: { results: ids.map(id => ({ id })) } }] });
@@ -17,19 +19,27 @@ const NAMES = [
 
 test('parseArgs keeps the CI interface and rejects unknown flags', () => {
   const options = parseArgs(['--packages', 'pkgs', '--from', 'octocode-mcp@19.1.0', '--json', 'out.json']);
-  assert.deepEqual(options, { packages: 'pkgs', from: { 'octocode-mcp': '19.1.0' }, json: 'out.json', keep: false, help: false });
-  assert.deepEqual(parseArgs(['--packages', 'p', '--json', 'o']).from, {});
+  assert.deepEqual(options, {
+    packages: 'pkgs', from: { name: 'octocode-mcp', version: '19.1.0', spec: 'octocode-mcp@19.1.0' }, json: 'out.json', keep: false, help: false,
+  });
+  assert.equal(parseArgs(['--packages', 'p', '--json', 'o']).from, null);
   assert.throws(() => parseArgs(['--packages', 'p']), /--json are required/);
   assert.throws(() => parseArgs(['--packages', 'p', '--json', 'o', '--publish']), /unknown argument '--publish'/);
   assert.throws(() => parseArgs(['--packages', '--json', 'o']), /--packages needs a value/);
 });
 
-test('parseFrom accepts the one package and rejects other names', () => {
-  assert.deepEqual(parseFrom('octocode-mcp@19.1.0'), { 'octocode-mcp': '19.1.0' });
-  assert.deepEqual(parseFrom(' octocode-mcp@1.0.0-rc.1 , '), { 'octocode-mcp': '1.0.0-rc.1' });
+test('parseFrom keeps the launcher spec as given and rejects other names', () => {
+  assert.deepEqual(parseFrom('octocode-mcp@19.1.0'), { name: 'octocode-mcp', version: '19.1.0', spec: 'octocode-mcp@19.1.0' });
+  assert.deepEqual(parseFrom(' octocode-mcp@1.0.0-rc.1 '), { name: 'octocode-mcp', version: '1.0.0-rc.1', spec: 'octocode-mcp@1.0.0-rc.1' });
+  // The name is never guessed from the version: a spec npm cannot resolve fails at its install.
+  assert.equal(parseFrom('octocode-mcp@20.3.2').name, 'octocode-mcp');
+  assert.deepEqual(parseFrom('@octocodeai/octocode-mcp@20.3.2'), {
+    name: '@octocodeai/octocode-mcp', version: '20.3.2', spec: '@octocodeai/octocode-mcp@20.3.2',
+  });
+  for (const name of LAUNCHERS) assert.equal(parseFrom(`${name}@1.2.3`).spec, `${name}@1.2.3`);
   assert.throws(() => parseFrom('octocode-mcp'), /must be/);
-  assert.deepEqual(parseFrom('@octocodeai/octocode-mcp@20.3.2'), { 'octocode-mcp': '20.3.2' });
   assert.throws(() => parseFrom('@octocodeai/octocode-mcp'), /must be/);
+  assert.throws(() => parseFrom('octocode-mcp@19.1.0,@octocodeai/octocode-mcp@20.3.2'), /must be/);
   assert.throws(() => parseFrom('octocode-graph@1.0.0'), /must be <@octocodeai\/octocode-mcp\|octocode-mcp>@<version>/);
   assert.throws(() => parseFrom('left-pad@1.0.0'), /must be/);
 });
@@ -37,6 +47,7 @@ test('parseFrom accepts the one package and rejects other names', () => {
 test('findTarballs picks the package and the host platform at one version', () => {
   assert.deepEqual(findTarballs(NAMES, 'darwin-arm64'), {
     version: '20.2.0',
+    launcher: 'octocode-mcp',
     mcp: 'octocode-mcp-20.2.0.tgz',
     platform: 'octocodeai-octocode-native-darwin-arm64-20.2.0.tgz',
   });
@@ -48,20 +59,100 @@ test('findTarballs picks the package and the host platform at one version', () =
   assert.throws(() => findTarballs(NAMES.slice(1), 'darwin-arm64'), /one octocode-mcp tarball, found none/);
 });
 
-test('findTarballs matches the scoped pack name and the legacy one', () => {
+test('findTarballs names the launcher package from its pack file name', () => {
   const scoped = ['octocodeai-octocode-mcp-20.3.2.tgz', 'octocodeai-octocode-native-darwin-arm64-20.3.2.tgz'];
   assert.deepEqual(findTarballs(scoped, 'darwin-arm64'), {
     version: '20.3.2',
+    launcher: '@octocodeai/octocode-mcp',
     mcp: 'octocodeai-octocode-mcp-20.3.2.tgz',
     platform: 'octocodeai-octocode-native-darwin-arm64-20.3.2.tgz',
   });
-  assert.equal(findTarballs(['octocode-mcp-19.1.0.tgz', 'octocodeai-octocode-native-darwin-arm64-19.1.0.tgz'], 'darwin-arm64').mcp,
-    'octocode-mcp-19.1.0.tgz');
+  const legacy = findTarballs(['octocode-mcp-19.1.0.tgz', 'octocodeai-octocode-native-darwin-arm64-19.1.0.tgz'], 'darwin-arm64');
+  assert.deepEqual([legacy.launcher, legacy.mcp], ['octocode-mcp', 'octocode-mcp-19.1.0.tgz']);
+  for (const name of LAUNCHERS) {
+    const found = findTarballs([`${packStem(name)}-1.0.0.tgz`, 'octocodeai-octocode-native-linux-x64-gnu-1.0.0.tgz'], 'linux-x64-gnu');
+    assert.equal(found.launcher, name);
+  }
+  assert.throws(() => findTarballs([...scoped, 'octocode-mcp-20.3.2.tgz'], 'darwin-arm64'), /one octocode-mcp tarball, found/);
+  assert.throws(() => findTarballs(['xoctocodeai-octocode-mcp-20.3.2.tgz', scoped[1]], 'darwin-arm64'), /found none/);
 });
 
-test('launcherPackage names the scoped package from v20 and the legacy one before', () => {
-  assert.equal(launcherPackage('20.3.2'), '@octocodeai/octocode-mcp');
-  assert.equal(launcherPackage('19.1.0'), 'octocode-mcp');
+test('packStem is the npm pack file-name stem of a package', () => {
+  assert.equal(packStem('@octocodeai/octocode-mcp'), 'octocodeai-octocode-mcp');
+  assert.equal(packStem('octocode-mcp'), 'octocode-mcp');
+});
+
+test('socketFits holds the warm-server socket to the sockaddr_un limit of the platform', () => {
+  const socketLength = dir => join(dir, 'octocode-501', `serve-${'0'.repeat(16)}.sock`).length;
+  // The longest temp dir whose socket path still leaves room for its NUL: 103 bytes on macOS, 107 on Linux.
+  const longest = limit => `/${'d'.repeat(limit - 1 - socketLength('/') - 1)}`;
+  assert.equal(socketLength(longest(104)), 103);
+  assert.equal(socketLength(longest(108)), 107);
+  assert.equal(socketFits(longest(104), 501, 'darwin'), true);
+  assert.equal(socketFits(`${longest(104)}x`, 501, 'darwin'), false);
+  assert.equal(socketFits(`${longest(104)}x`, 501, 'linux'), true);
+  assert.equal(socketFits(longest(108), 501, 'linux'), true);
+  assert.equal(socketFits(`${longest(108)}x`, 501, 'linux'), false);
+});
+
+test('shimTarget accepts the bin of the named package only', { skip: process.platform === 'win32' && 'posix symlink shims' }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'upgrade-shim-'));
+  try {
+    const install = (name, bin) => {
+      const pkg = packageDir(dir, name, 'project');
+      mkdirSync(join(pkg, 'out'), { recursive: true });
+      writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name, bin }));
+      writeFileSync(join(pkg, 'out', 'cli'), '#!/usr/bin/env node\n');
+      return pkg;
+    };
+    const scoped = install('@octocodeai/octocode-mcp', 'out/cli');
+    const legacy = install('octocode-mcp', { [LAUNCHER_BIN]: 'out/cli' });
+    const bin = binPath(dir, LAUNCHER_BIN, 'project');
+    mkdirSync(join(dir, 'node_modules', '.bin'), { recursive: true });
+    assert.match(shimTarget(bin, scoped, '@octocodeai/octocode-mcp').note, /missing/);
+    symlinkSync(join(scoped, 'out', 'cli'), bin);
+    assert.equal(shimTarget(bin, scoped, '@octocodeai/octocode-mcp').ok, true);
+    // The same command from the other launcher package is not this package's bin.
+    assert.equal(shimTarget(bin, legacy, 'octocode-mcp').ok, false);
+    rmSync(legacy, { recursive: true });
+    assert.match(shimTarget(bin, legacy, 'octocode-mcp').note, /octocode-mcp is not installed/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('moduleAncestor finds the nearest node_modules a run under a directory would resolve from', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'upgrade-modules-'));
+  try {
+    const nested = join(dir, 'a', 'b', 'c');
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(join(dir, 'node_modules'));
+    assert.equal(moduleAncestor(nested), dir);
+    mkdirSync(join(dir, 'a', 'node_modules'));
+    assert.equal(moduleAncestor(nested), join(dir, 'a'));
+    assert.equal(moduleAncestor(join(dir, 'a')), join(dir, 'a'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('fileIdentity tells a rewritten file with the same bytes from the same file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'upgrade-file-'));
+  try {
+    const file = join(dir, 'bin');
+    writeFileSync(file, 'same bytes');
+    const first = fileIdentity(file);
+    assert.equal(fileIdentity(file).ino, first.ino);
+    rmSync(file);
+    writeFileSync(join(dir, 'other'), 'keeps the old inode in use');
+    writeFileSync(file, 'same bytes');
+    const second = fileIdentity(file);
+    assert.equal(second.sha256, first.sha256);
+    assert.equal(second.path, first.path);
+    assert.equal(fileIdentity(join(dir, 'missing')), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('isolatedEnv replaces homes, caches, prefix and temp, and drops tokens and Octocode settings', () => {
@@ -111,6 +202,10 @@ test('parseDaemons keeps only serve processes whose socket is under the run root
 
 test('graphVerdict accepts the same answer or a clear rebuild error, never a crash or other data', () => {
   assert.deepEqual(graphResultIds(`noise\n${answer(['b', 'a'])}\n`), ['a', 'b']);
+  // 20.3.2 and later answer with `rows`.
+  const rows = JSON.stringify({ results: [{ index: 0, data: { target: { id: 't' }, rows: [{ id: 'src/main.ts#main' }] } }] });
+  assert.deepEqual(graphResultIds(rows), ['src/main.ts#main']);
+  assert.equal(graphVerdict({ status: 0, stdout: rows, stderr: '' }, ['src/main.ts#main']).kind, 'same-data');
   assert.equal(graphResultIds('not json'), null);
   assert.equal(graphVerdict({ status: 0, stdout: answer(['m']), stderr: '' }, ['m']).kind, 'same-data');
   assert.equal(graphVerdict({ status: 0, stdout: answer(['x']), stderr: '' }, ['m']).kind, 'wrong-data');

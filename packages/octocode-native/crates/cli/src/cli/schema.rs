@@ -311,6 +311,23 @@ pub(super) fn tool_view(
     let Some(tool) = tool_entry(presentation, name) else {
         return Err(unknown_tool(machine, ToolPackage::default(), name));
     };
+    match view {
+        // The tool-flow guide and the host routing hint describe the whole
+        // surface: there is no per-tool form of them.
+        Some(catalog @ ("flow" | "routing")) => {
+            return Err(usage(format!(
+                "--view {catalog} describes the whole surface: run `{} schema --view {catalog}` without a tool name.",
+                ToolPackage::for_name(name).cli()
+            )));
+        }
+        Some("full") => {
+            if select.is_some() {
+                return Err(usage("--select requires the query view and a tool name"));
+            }
+            return full_view(machine, name, tool);
+        }
+        _ => {}
+    }
     if view == Some("output") {
         if select.is_some() {
             return Err(usage("--select requires the query view and a tool name"));
@@ -320,7 +337,7 @@ pub(super) fn tool_view(
     let view = view.unwrap_or("query");
     if tool["views"].get(view).is_none() {
         return Err(usage(
-            "A tool's views: query (default), variants or output; catalog views: `octocode-mcp schema --view full|flow|routing` without a tool.",
+            "A tool's views: query (default), variants, output or full (all three); flow and routing are catalog views: `octocode-mcp schema --view flow|routing` without a tool.",
         ));
     }
     let mut value = match select {
@@ -378,6 +395,23 @@ pub(super) fn tool_view(
         ToolPackage::for_name(name).cli()
     ));
     Ok(value)
+}
+
+/// `--view full` of one tool: its query, variants and output views together.
+fn full_view(machine: &Value, name: &str, tool: &Value) -> Result<Value, SchemaError> {
+    let views = ["query", "variants", "output"]
+        .into_iter()
+        .map(|view| Ok((view.to_owned(), tool_view(machine, name, Some(view), None)?)))
+        .collect::<Result<serde_json::Map<String, Value>, SchemaError>>()?;
+    Ok(json!({
+        "tool": name,
+        "title": tool["title"],
+        "summary": tool["summary"],
+        "availability": tool_entry(machine, name)
+            .map(|entry| entry["availability"].clone())
+            .unwrap_or_else(|| json!({ "enabled": false })),
+        "views": views,
+    }))
 }
 
 /// Whether the catalog's runtime keeps files on disk (`persistentStorage`);

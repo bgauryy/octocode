@@ -149,6 +149,7 @@ impl GitHubTransport {
                 .project(
                     &repository_document(fields),
                     json!({"owner":owner,"repo":repo}),
+                    true,
                     context,
                 )
                 .await?
@@ -182,7 +183,7 @@ impl GitHubTransport {
             return Ok(None);
         };
         let page = self
-            .project(&projection.document(), variables, context)
+            .project(&projection.document(), variables, after.is_none(), context)
             .await?
             .and_then(|data| pull_page(data, r, projection, after));
         if after.is_some() && page.is_none() {
@@ -196,10 +197,11 @@ impl GitHubTransport {
 
     /// Never turn a partial GraphQL answer into a successful empty page.
     /// Transport failures (including rate limits) retain their retry policy.
-    async fn project(
+    pub(crate) async fn project(
         &self,
         document: &str,
         variables: Value,
+        fallback: bool,
         context: &RequestContext,
     ) -> Result<Option<Value>, ProviderError> {
         let mut response = match self
@@ -208,10 +210,11 @@ impl GitHubTransport {
         {
             Ok(page) => page,
             Err(error)
-                if matches!(
-                    error.kind,
-                    ProviderErrorKind::NotFound | ProviderErrorKind::Decode
-                ) =>
+                if (fallback && error.is_graphql_timeout())
+                    || matches!(
+                        error.kind,
+                        ProviderErrorKind::NotFound | ProviderErrorKind::Decode
+                    ) =>
             {
                 return Ok(None);
             }

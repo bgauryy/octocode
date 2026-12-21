@@ -37,6 +37,7 @@ import {
   confirmBrowser,
   confirmTabLoaded,
   heldSelection,
+  keptTabNote,
   listTargets,
   selectionVia,
   stealthThenNavigate,
@@ -550,7 +551,8 @@ async function executeWarmCommand(
           );
           if (visualGroup) await installOctocodeTabUx(cdp, visualGroup);
         }
-        if (openedTabId) await confirmTabLoaded(cdp, logErr);
+        // Its finding goes to stdout, where the reply reads findings.
+        if (openedTabId) await confirmTabLoaded(cdp, logOut);
         const currentUrl = await stealthThenNavigate(cdp, pendingNavigate, {
           log: logOut,
           note: logErr,
@@ -593,7 +595,7 @@ async function executeWarmCommand(
         logErr(
           `[CDP_RUNNER] Tab ${openedTabId} ${closed ? 'closed' : 'already gone'}`
         );
-      }
+      } else if (openedTabId) logOut(keptTabNote(openedTabId));
     }
   } finally {
     process.argv = prevArgv;

@@ -17,6 +17,59 @@ async fn mount_pr(server: &MockServer, files: Value) {
 }
 
 #[tokio::test]
+async fn pr_file_filters_alone_return_the_scoped_inventory() {
+    let server = MockServer::builder().start().await;
+    mount_pr(
+        &server,
+        json!([
+            {"filename":"a.rs","status":"modified","additions":1,"deletions":1,"sha":HEAD},
+            {"filename":"b.rs","status":"added","additions":1,"deletions":0,"sha":HEAD}
+        ]),
+    )
+    .await;
+    for filter in [
+        json!({"include":["a.rs"]}),
+        json!({"pathRegex":"^a[.]rs$"}),
+        json!({"fileStatus":["modified"]}),
+    ] {
+        let mut query = json!({"owner":"o","repo":"r","operation":"pullRequest","number":1});
+        query
+            .as_object_mut()
+            .expect("query")
+            .extend(filter.as_object().expect("filter").clone());
+        let out = read(&server, query).await;
+        let files = out["pullRequests"][0]["files"].to_string();
+        assert!(files.contains("a.rs") && !files.contains("b.rs"), "{out}");
+    }
+}
+
+#[tokio::test]
+async fn pr_stats_omit_the_preview_only_when_the_body_is_whole() {
+    let window = super::super::DEFAULT_TEXT_WINDOW;
+    for length in [window, window + 1] {
+        let server = MockServer::builder().start().await;
+        let body = "α".repeat(length);
+        mount_json(
+            &server,
+            "/api/v3/repos/o/r/pulls/1",
+            200,
+            json!({"number":1,"title":"Fix","state":"open","body":body,"user":{"login":"ada"},
+                "head":{"sha":HEAD},"base":{"sha":BASE},"created_at":"2024-01-01T00:00:00Z"}),
+        )
+        .await;
+        let out = read(
+            &server,
+            json!({"operation":"pullRequest","owner":"o","repo":"r","number":1,
+                "sections":["stats","body"]}),
+        )
+        .await;
+        let pr = &out["pullRequests"][0];
+        assert_eq!(pr["body"], "α".repeat(window));
+        assert_eq!(pr["bodyPreview"].is_string(), length > window);
+    }
+}
+
+#[tokio::test]
 async fn pr_incomplete_renamed_patch_reads_both_paths_in_patch_and_hunk_views() {
     let server = MockServer::builder().start().await;
     mount_pr(
@@ -298,6 +351,40 @@ async fn pr_match_string_miss_offers_the_unfiltered_read() {
     assert!(calls.iter().all(|call| call.kind == "related"));
 }
 
+#[tokio::test]
+async fn pr_file_scope_miss_keeps_a_matching_body_successful() {
+    let server = MockServer::builder().start().await;
+    mount_json(
+        &server,
+        "/api/v3/repos/o/r/pulls/1",
+        200,
+        json!({"number":1,"title":"Fix","state":"open","body":"Fix the parser",
+            "user":{"login":"ada"},"head":{"sha":HEAD},"base":{"sha":BASE},
+            "changed_files":1,"created_at":"2024-01-01T00:00:00Z"}),
+    )
+    .await;
+    mount_json(
+        &server,
+        "/api/v3/repos/o/r/pulls/1/files",
+        200,
+        json!([{"filename":"src/a.rs","status":"modified","additions":1,"deletions":1,
+            "patch":"@@ -1 +1 @@\n-old\n+new"}]),
+    )
+    .await;
+    let out = read(
+        &server,
+        json!({"operation":"pullRequest","owner":"o","repo":"r","number":1,
+            "sections":["body","patches"],"include":["docs/"],"matchString":["parser"]}),
+    )
+    .await;
+    assert_eq!(out["pullRequests"][0]["body"], "Fix the parser", "{out}");
+    assert_ne!(out["status"], "empty", "{out}");
+    assert!(
+        out["warnings"].to_string().contains("include matched 0"),
+        "{out}"
+    );
+}
+
 /// A PR `include` that matched no changed file is an empty row whose lead
 /// reads the whole file inventory to copy a path from; there is no literal
 /// to drop.
@@ -358,6 +445,30 @@ async fn pr_include_miss_offers_the_file_inventory() {
     );
     assert!(inventory.get("include").is_none(), "{inventory}");
     checks::assert_leads_valid(&out);
+
+    // Dropping only the text filter would leave the same empty path scope.
+    let miss = read(
+        &server,
+        json!({"operation":"pullRequest","owner":"o","repo":"r","number":1,
+            "sections":["patches"],"pathRegex":"^docs/","matchString":["new"]}),
+    )
+    .await;
+    assert_eq!(miss["status"], "empty", "{miss}");
+    assert!(
+        miss["warnings"].to_string().contains("pathRegex matched 0"),
+        "{miss}"
+    );
+    let published = published(ToolId::GhGetHistoryItem, &miss);
+    assert_eq!(checks::leads(&published).len(), 1, "{miss}");
+    let retry = &checks::related_call(&miss, "ghGetHistoryItem", |_| true)["input"]["queries"][0];
+    assert_eq!(retry, inventory, "{miss}");
+    let recovered = read(&server, retry.clone()).await;
+    assert!(
+        recovered["pullRequests"][0]["files"]
+            .to_string()
+            .contains("src/a.rs"),
+        "{recovered}"
+    );
 }
 
 /// Comment text is the text GitHub shows: an HTML comment in a discussion

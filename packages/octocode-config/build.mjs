@@ -32,7 +32,8 @@ const shared = {
   sourcemap: true,
 };
 
-// Library entry: imported by Octocode packages.
+// Library entry: self-contained ESM file (octocode-browser-tools copies dist/index.js directly).
+// Consumers that bundle from source can alias @octocodeai/config to src/index.ts for tree-shaking.
 await esbuild.build({
   ...shared,
   entryPoints: ['src/index.ts'],

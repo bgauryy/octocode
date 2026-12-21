@@ -268,7 +268,7 @@ fn execution_hint(code: ErrorCode) -> Option<&'static str> {
             "Refresh tool discovery and check availability. Use an available tool that answers the same question, or report the missing capability."
         }
         ErrorCode::MissingConfiguration => {
-            "Correct the missing configuration named in the error, then retry; report unavailable coverage until it is configured."
+            "Set the missing configuration named in the error (inspect with octocode-mcp config --json); until then report coverage unavailable. Do not retry unchanged."
         }
         ErrorCode::CapabilityUnavailable | ErrorCode::LanguageUnsupported => {
             "Check the source or document outline. Text matches alone cannot verify semantic identity."
@@ -354,3 +354,6 @@ fn provider_hint(code: ErrorCode) -> Option<&'static str> {
         _ => return None,
     })
 }
+
+#[cfg(test)]
+mod tests;

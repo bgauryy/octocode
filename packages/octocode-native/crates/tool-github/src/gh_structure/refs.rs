@@ -592,7 +592,31 @@ pub(super) async fn languages(
     )
     .await?;
     let named = renamed.as_ref().map_or(query, |(_, canonical)| canonical);
-    let mut value = json!({ "owner": named.owner, "repo": named.repo, "languages": languages });
+    let mut value = json!({
+        "owner": named.owner,
+        "repo": named.repo,
+        "unit": "bytes",
+        "languages": languages,
+    });
+    // The bytes are the default branch's: name it and the commit it stands
+    // at when the endpoints answer, without failing a languages-only mock or
+    // call.
+    if let Ok(branch) =
+        default_branch(provider, query.owner.as_str(), query.repo.as_str(), context).await
+    {
+        if let Ok(sha) = provider
+            .resolve_reference(
+                query.owner.as_str(),
+                query.repo.as_str(),
+                Some(&branch),
+                context,
+            )
+            .await
+        {
+            value["commitSha"] = Value::from(sha);
+        }
+        value["defaultBranch"] = Value::from(branch);
+    }
     if let Some((warning, _)) = renamed {
         push_warning_front(&mut value, warning);
     }

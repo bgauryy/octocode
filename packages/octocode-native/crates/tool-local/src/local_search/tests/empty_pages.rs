@@ -136,3 +136,79 @@ fn a_missing_path_beside_a_broken_pattern_says_to_quote_it() {
     assert!(hint("(unclosed"));
     assert!(!hint("closed"));
 }
+
+/// No shell expands a glob in the path, so it names no file: the reply
+/// offers one call, the same search of exactly the files the glob names.
+#[test]
+fn a_glob_in_the_path_offers_the_search_of_the_files_it_names() {
+    let root = tempfile::tempdir().expect("fixture");
+    for file in [
+        "top.rs",
+        "src/a.rs",
+        "src/b.ts",
+        "src/[slug]/a.rs",
+        "src/sub/c.rs",
+        "src/sub/deep/d.rs",
+        "src/other/c.rs",
+    ] {
+        let path = root.path().join(file);
+        fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+        fs::write(path, "needle\n").expect("file");
+    }
+    let (policy, security) = policy_for(root.path());
+    let search = |path: &str| {
+        search_in(
+            &ls_query(
+                serde_json::json!({
+                    "path": root.path().join(path), "matchString": ["needle"], "view": "files",
+                }),
+                None,
+            ),
+            &policy,
+            &security,
+            None,
+        )
+    };
+    for (glob, names) in [
+        ("*.rs", &["top.rs"][..]),
+        ("src/*.rs", &["src/a.rs"]),
+        ("src/{a,b}.*", &["src/a.rs", "src/b.ts"]),
+        ("src/[slug]/*.rs", &["src/[slug]/a.rs"]),
+        ("src/*/c.rs", &["src/other/c.rs", "src/sub/c.rs"]),
+        ("src/su*", &["src/sub/c.rs", "src/sub/deep/d.rs"]),
+        ("src/sub/*", &["src/sub/c.rs", "src/sub/deep/d.rs"]),
+        ("src/**/c.rs", &["src/other/c.rs", "src/sub/c.rs"]),
+    ] {
+        let error = search(glob).expect_err(glob);
+        assert_eq!(error.code, ErrorCode::NotFound, "{glob}");
+        let calls = error.calls.expect(glob);
+        let calls = calls
+            .as_object()
+            .expect("calls")
+            .values()
+            .collect::<Vec<_>>();
+        assert_eq!(calls.len(), 1, "{glob}: {calls:?}");
+        assert_eq!(calls[0]["tool"], "localSearch", "{glob}: {calls:?}");
+        let query: LocalSearchQuery =
+            serde_json::from_value(calls[0]["input"]["queries"][0].clone()).expect("a query");
+        let found = search_in(&query, &policy, &security, None).expect(glob);
+        let mut paths = found
+            .files
+            .iter()
+            .map(|file| file.path.replace('\\', "/"))
+            .collect::<Vec<_>>();
+        paths.sort();
+        assert_eq!(paths, names, "{glob}: {query:?}");
+    }
+    // A missing folder before the glob is the mistake to show.
+    let error = search("sorc/*.rs").expect_err("missing");
+    let calls = error.calls.expect("recovery");
+    assert!(
+        calls
+            .as_object()
+            .expect("calls")
+            .values()
+            .all(|call| call["tool"] == "structureSearch"),
+        "{calls}"
+    );
+}

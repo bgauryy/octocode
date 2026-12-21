@@ -48,12 +48,27 @@ pub fn compose_for_storage(
         }
     }
     out.push_str(body);
-    for block in listed("blocks") {
+    append_blocks(&mut out, parts, enabled);
+    out
+}
+
+/// Hosts can repeat the startup text for each discovered tool. Preserve the
+/// enabled names and mandatory tool-specific rules in that shorter surface.
+pub fn compose_discovery(presentation: &Value, names: &[&str]) -> Option<String> {
+    let parts = &presentation["instructions"];
+    let mut out = parts["discovery"]
+        .as_str()?
+        .replace("{tools}", &names.join(", "));
+    append_blocks(&mut out, parts, |name| names.contains(&name));
+    Some(out)
+}
+
+fn append_blocks(out: &mut String, parts: &Value, enabled: impl Fn(&str) -> bool) {
+    for block in parts["blocks"].as_array().into_iter().flatten() {
         if block["tool"].as_str().is_some_and(&enabled) {
             out.push_str(block["text"].as_str().unwrap_or_default());
         }
     }
-    out
 }
 
 #[cfg(test)]

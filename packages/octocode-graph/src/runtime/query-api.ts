@@ -385,6 +385,14 @@ export function runQuery(D: QueryData, text: unknown): QueryResult {
           summary: error.message,
         };
       if (!(error instanceof QueryError)) throw error;
+      const { redirect } = error;
+      if (redirect && error.arg && words.includes(error.arg)) {
+        const arg = error.arg;
+        return attempt(
+          words.map(t => (t === arg ? redirect.to : t)),
+          [...notes, redirect.note]
+        );
+      }
       const unknown = !error.candidates.length && error.arg ? error.arg : null;
       const plain = unknown === null ? null : bare(unknown);
       // Each retry drops one name's punctuation for good (bare is idempotent), so the retries end.
@@ -564,103 +572,6 @@ function rowLine(r: Row) {
   return `${location}${tags.length ? `  ${tags.join('  ')}` : ''}`;
 }
 
-/**
- * A page's rows as printed: without a field every row restates, which the legend line names once with the rule
- * that rebuilds it. Each rule holds for the whole page or is not used: a row with a `symbol` states its `id` unless
- * every such row's `symbol` is `id#…` (no `id` holding a `#`); a row with an `id` states its `label` unless every
- * such row's is the last segment of `id`; a `loc` states its `path` unless every `loc` on the page is at `id`; a
- * row with a `symbol` states its `name` unless every such row's `symbol` is `id#name` or `id#Parent.name` (an
- * overload's with `@<n>` after it); a row states its `rank` unless every row's is its number in the answer; and
- * `chunk` unless every row shares it.
- */
-function leanRows(rows: unknown[], from: number) {
-  type Fields = Record<string, unknown>;
-  const isRow = (row: unknown): row is Fields =>
-    !!row && typeof row === 'object' && !Array.isArray(row);
-  const objects = rows.filter(isRow);
-  const text = (value: unknown) => (typeof value === 'string' ? value : null);
-  const plainId = (row: Fields) => {
-    const id = text(row.id);
-    return id !== null && !id.includes('#') ? id : null;
-  };
-  const bySymbol = objects.filter(row => text(row.symbol) !== null);
-  const located = objects.filter(row => isRow(row.loc));
-  const rules = {
-    id: bySymbol.every(row => {
-      const id = plainId(row);
-      return id !== null && text(row.symbol)!.startsWith(`${id}#`);
-    }),
-    label: objects
-      .filter(row => text(row.id) !== null)
-      .every(row => row.label === text(row.id)!.split('/').pop()),
-    locPath: located.every(
-      row => text(row.id) !== null && (row.loc as Fields).path === row.id
-    ),
-    name: bySymbol.every(row => {
-      const id = plainId(row);
-      const symbol = text(row.symbol)!;
-      return (
-        id !== null &&
-        typeof row.name === 'string' &&
-        symbol.startsWith(`${id}#`) &&
-        symbol
-          .slice(id.length + 1)
-          .replace(/@\d+$/, '')
-          .split('.')
-          .pop() === row.name
-      );
-    }),
-    rank: rows.every((row, at) => isRow(row) && row.rank === from + at + 1),
-  };
-  const chunks = new Set(objects.map(row => row.chunk));
-  const chunk =
-    objects.length > 1 &&
-    objects.length === rows.length &&
-    chunks.size === 1 &&
-    typeof objects[0].chunk === 'string'
-      ? objects[0].chunk
-      : null;
-  const left = new Set<string>();
-  const drop = (row: Fields, field: string, rule: string) => {
-    if (field in row) {
-      delete row[field];
-      left.add(rule);
-    }
-  };
-  const printed = rows.map(entry => {
-    if (!isRow(entry)) return entry;
-    const row = { ...entry };
-    if (rules.id && text(row.symbol) !== null)
-      drop(row, 'id', 'id (symbol before #)');
-    // A row without an `id` keeps its `label`: nothing rebuilds it.
-    if (rules.label && text(entry.id) !== null)
-      drop(row, 'label', 'label (the last segment of id)');
-    if (rules.locPath && isRow(row.loc)) {
-      const loc = { ...row.loc };
-      drop(loc, 'path', 'loc.path (id)');
-      row.loc = loc;
-    }
-    if (rules.name && text(row.symbol) !== null)
-      drop(
-        row,
-        'name',
-        'name (the last . segment of symbol after id#, before an overload @n)'
-      );
-    if (rules.rank) drop(row, 'rank', 'rank (the row number)');
-    if (chunk !== null) delete row.chunk;
-    return row;
-  });
-  // The rule that rebuilds `id` comes first: the others read it.
-  const named = [...left].sort(
-    (a, b) => Number(b.startsWith('id ')) - Number(a.startsWith('id '))
-  );
-  const legend = [
-    ...(named.length ? [`omit ${named.join(', ')}`] : []),
-    ...(chunk !== null ? [`chunk ${JSON.stringify(chunk)} on every row`] : []),
-  ].join('; ');
-  return { printed, legend: legend ? `rows ${legend}` : null };
-}
-
 /** Plain text of a result: the summary, every row with its location, links or candidates. */
 export function formatResult(r: QueryResult) {
   const lines = [`${r.ok ? '' : 'error: '}${r.summary ?? r.error ?? ''}`];
@@ -726,13 +637,13 @@ export function formatResult(r: QueryResult) {
     for (const [field, value] of Object.entries(r)) {
       if (described.has(field) || value === undefined) continue;
       if (Array.isArray(value)) {
-        const { printed, legend } =
-          field === 'rows'
-            ? leanRows(value, page.from)
-            : { printed: value, legend: null };
-        if (legend) lines.push(`  ${legend}`);
-        for (const entry of printed)
-          lines.push(`  ${field}: ${JSON.stringify(entry)}`);
+        // Rows read like a short answer's rows; a value that is not a row keeps its exact JSON.
+        for (const entry of value)
+          lines.push(
+            field === 'rows' && entry && typeof entry === 'object'
+              ? `  ${rowLine(entry as Row)}`
+              : `  ${field}: ${JSON.stringify(entry)}`
+          );
       } else lines.push(`  ${field}: ${JSON.stringify(value)}`);
     }
     lines.push(

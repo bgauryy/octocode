@@ -36,8 +36,8 @@ pub use npmrc::npm_authorization;
 use octocode_contract_types::{ArtifactSearchQuery, ArtifactType, ErrorCode};
 pub use pins::{Pin, exact_pins};
 pub use release_ref::{
-    CheckFailure, CommitCheck, CommitFuture, FailedTags, ReleaseTag, ReleaseTags, TagCommitFuture,
-    TagCommitsFuture, TagRefsFuture, TreeFiles, TreeFilesFuture,
+    CheckFailure, CommitCheck, CommitFuture, FailedTags, FileTextFuture, ReleaseTag, ReleaseTags,
+    TagCommitFuture, TagCommitsFuture, TagRefsFuture, TreeFiles, TreeFilesFuture,
 };
 pub use types::alias_groups;
 pub use types::{

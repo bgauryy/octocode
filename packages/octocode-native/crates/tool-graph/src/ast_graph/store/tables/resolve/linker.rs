@@ -27,6 +27,14 @@ pub(crate) struct Linker<'r> {
     /// `macro_rules!`): the only targets of a macro invocation, and never of a
     /// call. A C-family `#define` is not one: a call reaches it.
     pub(crate) is_macro: &'r dyn Fn(u32) -> bool,
+    /// The scope a definition writes before its name (`Widget` of C++
+    /// `int Widget::paint() {}`), by declaration node.
+    pub(crate) owners: &'r HashMap<u32, &'r str>,
+    /// C-family nodes whose scope the parse does not settle: a file parsed
+    /// past a syntax error, where a declaration may sit in a scope it was not
+    /// written in, and a function a macro declares (`TEST_F(Fixture, name) {}`),
+    /// which may expand to a member.
+    pub(crate) unsettled: &'r HashSet<u32>,
     /// Data members whose written type is a function type
     /// (`GraphFactDeclaration::function_typed`), by declaration node.
     pub(crate) function_typed: &'r HashSet<u32>,
@@ -84,6 +92,12 @@ pub(crate) struct Site<'s> {
     /// namespace, even when an imported module shares its name
     /// (`driver.events.f()` beside `use crate::driver`).
     pub(crate) value_qualifier: bool,
+    /// The name is written bare at `caller`, so the scopes around it bind it.
+    /// Not for a name cut from a written path, or one another scope wrote.
+    /// The written argument count of a syntax-looked-up call: it breaks a tie
+    /// among same-name candidates of one scope, never widens or narrows the scope.
+    pub(crate) arguments: Option<u32>,
+    pub(crate) scoped: bool,
 }
 
 impl Site<'_> {
@@ -188,11 +202,17 @@ impl Linker<'_> {
         self.global(site, head)
     }
 
-    /// A declaration of the caller's own file; receiver calls prefer members
-    /// of the caller's own container.
+    /// A declaration of the caller's own file: the one a bare name's enclosing
+    /// scopes bind, or, for a receiver no enclosing type settled, one of the
+    /// name, members of the caller's own container first.
     fn local(&self, site: &Site) -> Option<Linked> {
-        let receiver = site.receiver();
-        if site.typed() || !(site.qualifier.is_empty() || receiver) {
+        if site.typed() {
+            return None;
+        }
+        if site.qualifier.is_empty() {
+            return self.enclosing(site);
+        }
+        if !site.receiver() {
             return None;
         }
         let local = site.accepted(site.index.by_name.get(site.name)?.iter().copied());
@@ -206,9 +226,7 @@ impl Linker<'_> {
         let siblings = local
             .iter()
             .copied()
-            .filter(|id| {
-                receiver && container != NONE && self.nodes[*id as usize].parent == container
-            })
+            .filter(|id| container != NONE && self.nodes[*id as usize].parent == container)
             .collect::<Vec<_>>();
         let targets = if siblings.is_empty() { local } else { siblings };
         let confidence = confidence_for(&targets, Confidence::High);

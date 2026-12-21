@@ -92,6 +92,9 @@ fn ref_chain<'a>(mut schema: &'a Value, defs: &'a Value) -> Vec<&'a Value> {
         .and_then(|reference| reference.strip_prefix("#/$defs/"))
         .and_then(|name| {
             defs.get(name).or_else(|| {
+                if !name.contains(['/', '~']) {
+                    return super::contract_def(name);
+                }
                 super::parsed_contract()
                     .ok()
                     .and_then(|contract| contract.get("$defs"))

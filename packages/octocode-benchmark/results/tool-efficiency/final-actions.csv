@@ -1,0 +1,319 @@
+model,access,question,action,tool,bytes,queries,cursor,errors,codes,notFound,empty,partial,warnings,outOfRange,oversized,cliErrorText,retry,duplicate,replay,priorBytes,revisedBytes,priorEstimatedTokens,revisedEstimatedTokens
+gpt-6.3-astra,gh,Q1,1,gh,842,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q2,1,gh,158,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q2,2,gh,1318,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q2,3,gh,63,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q3,1,gh,2534,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q4,1,gh,761,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q4,2,gh,2686,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q4,3,gh,144,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q5,1,gh,3567,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q5,2,gh,13845,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q5,3,gh,3012,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q6,1,gh,369,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q6,2,gh,332,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q6,3,gh+npm,1866,,0,1,,0,0,0,0,0,0,1,0,0,,,,,
+gpt-6.3-astra,gh,Q6,4,gh,295,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q7,1,gh,1901,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q7,2,gh,755,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q7,3,gh,739,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q8,1,gh,758,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q9,1,gh,2872,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q10,1,gh+npm,1500,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q10,2,gh,1428,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q11,1,gh,1866,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q11,2,gh,1025,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q12,1,gh,715,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q12,2,gh,2452,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q13,1,gh,1372,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q13,2,gh,601,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q13,3,gh,1146,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q13,4,gh,105,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q14,1,gh,875,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q15,1,gh,9113,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q15,2,gh,892,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q16,1,gh,301,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q16,2,gh,1102,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q17,1,gh,6253,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q17,2,gh,346,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q18,1,gh,1731,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q19,1,gh,1829,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q19,2,gh,1533,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q20,1,gh,4162,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q21,1,gh,747,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q21,2,gh,3853,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q21,3,gh,10264,,0,1,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q21,4,gh,3124,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q21,5,gh,226,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q22,1,gh,1422,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q22,2,gh,694,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q23,1,gh,3973,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q23,2,gh,296,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q24,1,gh,1779,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q24,2,gh,1187,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q25,1,gh,4548,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q25,2,gh,2932,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q26,1,gh,70,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q26,2,gh,382,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q26,3,gh,482,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q26,4,gh,815,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q26,5,gh,214,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q27,1,gh,11639,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q28,1,gh,1782,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q28,2,gh,2314,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q28,3,gh,144,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q28,4,gh,216,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q28,5,gh,119,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q28,6,gh,3670,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q28,7,gh,2378,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q28,8,gh,1184,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q28,9,gh,1704,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q28,10,gh,5379,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q28,11,gh,3377,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q29,1,gh,900,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q29,2,gh,669,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q29,3,gh,7200,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q29,4,gh,1632,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q30,1,gh,3650,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,gh,Q30,2,gh,3473,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,v20,Q1,1,ghGetFileContent,968,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,968,968,295,295
+gpt-6.3-astra,v20,Q2,1,ghSearchRepo,103,1,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,v20,Q2,2,ghGetFileContent,1459,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,1459,1459,528,528
+gpt-6.3-astra,v20,Q2,3,ghGetFileContent,1303,3,0,0,,0,1,0,0,0,0,0,0,0,same evidence,1303,1303,427,427
+gpt-6.3-astra,v20,Q3,1,ghGetHistoryItem,3413,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,3413,3413,1077,1077
+gpt-6.3-astra,v20,Q3,2,ghGetFileContent,327,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,327,327,113,113
+gpt-6.3-astra,v20,Q4,1,ghGetFileContent,902,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,902,902,233,233
+gpt-6.3-astra,v20,Q4,2,ghGetFileContent,3440,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,3440,3440,897,897
+gpt-6.3-astra,v20,Q4,3,ghGetFileContent,1552,1,0,0,,0,0,0,1,0,0,0,0,0,same evidence,1552,1552,418,418
+gpt-6.3-astra,v20,Q5,1,ghGetHistoryItem,747,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,747,747,252,252
+gpt-6.3-astra,v20,Q5,2,ghGetHistoryItem,3774,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,3774,3774,952,952
+gpt-6.3-astra,v20,Q5,3,ghGetHistoryItem,7799,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,7799,7799,2157,2157
+gpt-6.3-astra,v20,Q5,4,ghGetHistoryItem,3452,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,3452,3452,913,913
+gpt-6.3-astra,v20,Q5,5,ghGetFileContent,7940,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,7940,7940,2432,2432
+gpt-6.3-astra,v20,Q5,6,ghGetFileContent,2140,2,0,0,,0,0,0,6,0,0,0,0,0,batched continuations,2600,2140,750,666
+gpt-6.3-astra,v20,Q6,1,ghGetFileContent,674,3,0,0,,0,0,0,0,0,0,0,0,0,same evidence,674,674,211,211
+gpt-6.3-astra,v20,Q6,2,ghGetFileContent,410,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,410,410,138,138
+gpt-6.3-astra,v20,Q6,3,ghSearchRepo,68,1,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,v20,Q6,4,ghGetFileContent,1153,2,0,0,,0,0,0,2,0,0,0,0,0,batched continuations,1268,1153,373,352
+gpt-6.3-astra,v20,Q7,1,ghGetFileContent,2474,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,2474,2474,790,790
+gpt-6.3-astra,v20,Q7,2,ghGetFileContent,923,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,923,923,333,333
+gpt-6.3-astra,v20,Q8,1,ghGetFileContent,915,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,915,915,240,240
+gpt-6.3-astra,v20,Q9,1,ghGetFileContent,2204,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,2204,2204,522,522
+gpt-6.3-astra,v20,Q10,1,ghSearchRepo,135,1,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,v20,Q10,2,ghGetFileContent,1660,4,0,0,,0,0,0,0,0,0,0,0,0,same evidence,1660,1660,557,557
+gpt-6.3-astra,v20,Q10,3,ghGetFileContent,774,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,774,774,250,250
+gpt-6.3-astra,v20,Q11,1,ghGetFileContent,2897,4,0,0,,0,0,0,0,0,0,0,0,0,same evidence,2897,2897,825,825
+gpt-6.3-astra,v20,Q11,2,ghGetFileContent,1950,2,0,0,,0,0,0,1,0,0,0,0,0,same evidence,1950,1950,590,590
+gpt-6.3-astra,v20,Q12,1,ghGetFileContent,1665,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,1665,1665,484,484
+gpt-6.3-astra,v20,Q12,2,ghGetFileContent,601,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,601,601,196,196
+gpt-6.3-astra,v20,Q13,1,ghSearchHistory,945,2,0,0,,0,0,0,1,0,0,0,0,0,,,,,
+gpt-6.3-astra,v20,Q13,2,ghSearchHistory,411,1,1,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,v20,Q13,3,ghGetHistoryItem,2470,1,0,0,,0,0,0,1,0,0,0,0,0,same evidence,2470,2470,719,719
+gpt-6.3-astra,v20,Q14,1,ghGetFileContent,974,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,974,974,356,356
+gpt-6.3-astra,v20,Q15,1,ghGetHistoryItem,3719,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,3719,3719,1027,1027
+gpt-6.3-astra,v20,Q15,2,ghGetFileContent,277,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,277,277,80,80
+gpt-6.3-astra,v20,Q16,1,ghGetFileContent,461,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,461,461,161,161
+gpt-6.3-astra,v20,Q16,2,ghGetFileContent,352,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,352,352,128,128
+gpt-6.3-astra,v20,Q16,3,ghGetFileContent,385,1,0,0,,0,1,0,1,0,0,0,0,0,same evidence,385,385,115,115
+gpt-6.3-astra,v20,Q17,1,ghGetFileContent,5984,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,5984,5984,1617,1617
+gpt-6.3-astra,v20,Q17,2,ghGetFileContent,1020,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,1020,1020,299,299
+gpt-6.3-astra,v20,Q18,1,ghGetFileContent,1332,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,1332,1332,495,495
+gpt-6.3-astra,v20,Q19,1,ghGetFileContent,3431,4,0,0,,0,0,0,0,0,0,0,0,0,same evidence,3431,3431,913,913
+gpt-6.3-astra,v20,Q19,2,ghGetFileContent,1778,3,0,0,,0,0,0,2,0,0,0,0,0,batched continuations,1893,1778,596,575
+gpt-6.3-astra,v20,Q20,1,ghGetFileContent,3575,2,0,0,,0,0,0,1,0,0,0,0,0,same evidence,3575,3575,1004,1004
+gpt-6.3-astra,v20,Q20,2,ghGetFileContent,1556,2,0,0,,0,0,0,3,0,0,0,0,0,batched continuations,1671,1556,465,444
+gpt-6.3-astra,v20,Q21,1,ghGetFileContent,1223,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,1223,1223,353,353
+gpt-6.3-astra,v20,Q21,2,ghGetFileContent,2362,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,2362,2362,654,654
+gpt-6.3-astra,v20,Q21,3,ghGetFileContent,7796,1,0,0,,0,0,0,2,0,0,0,0,0,batched continuations,7911,7796,2354,2333
+gpt-6.3-astra,v20,Q21,4,ghGetFileContent,1819,1,0,0,,0,0,0,2,0,0,0,0,0,same evidence,1819,1819,530,530
+gpt-6.3-astra,v20,Q21,5,ghGetFileContent,732,1,0,0,,0,0,0,1,0,0,0,0,0,same evidence,732,732,225,225
+gpt-6.3-astra,v20,Q21,6,ghGetFileContent,2674,2,0,0,,0,1,0,0,0,0,0,0,0,same evidence,2674,2674,762,762
+gpt-6.3-astra,v20,Q21,7,ghGetFileContent,1341,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,1341,1341,426,426
+gpt-6.3-astra,v20,Q21,8,ghGetFileContent,2422,1,0,0,,0,0,0,1,0,0,0,0,0,same evidence,2422,2422,708,708
+gpt-6.3-astra,v20,Q21,9,ghGetFileContent,1035,1,0,0,,0,0,0,2,0,0,0,0,0,same evidence,1035,1035,330,330
+gpt-6.3-astra,v20,Q21,10,ghGetFileContent,590,3,0,0,,0,0,0,0,0,0,0,0,0,same evidence,590,590,180,180
+gpt-6.3-astra,v20,Q21,11,ghGetFileContent,1584,2,0,0,,0,0,0,2,0,0,0,0,0,batched continuations,1699,1584,515,494
+gpt-6.3-astra,v20,Q22,1,ghGetHistoryItem,7918,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,7918,7918,3309,3309
+gpt-6.3-astra,v20,Q22,2,ghGetHistoryItem,1406,1,0,0,,0,0,0,1,0,0,0,0,0,same evidence,1406,1406,404,404
+gpt-6.3-astra,v20,Q23,1,ghGetFileContent,3739,1,0,0,,0,0,0,1,0,0,0,0,0,same evidence,3739,3739,1377,1377
+gpt-6.3-astra,v20,Q23,2,ghGetFileContent,421,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,421,421,142,142
+gpt-6.3-astra,v20,Q24,1,ghSearchCode,2528,1,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,v20,Q24,2,ghGetFileContent,1341,2,0,0,,0,0,0,2,0,0,0,0,0,batched continuations,1456,1341,369,348
+gpt-6.3-astra,v20,Q25,1,ghGetHistoryItem,750,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,750,750,259,259
+gpt-6.3-astra,v20,Q25,2,ghGetHistoryItem,6635,1,0,0,,0,0,0,1,0,0,0,0,0,same evidence,6635,6635,2020,2020
+gpt-6.3-astra,v20,Q25,3,ghGetHistoryItem,3177,1,1,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,v20,Q25,4,ghGetHistoryItem,2247,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,2247,2247,610,610
+gpt-6.3-astra,v20,Q26,1,ghStructure,141,1,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,v20,Q26,2,ghGetFileContent,229,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,229,229,76,76
+gpt-6.3-astra,v20,Q26,3,ghStructure,444,1,0,0,,0,1,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,v20,Q26,4,ghStructure,803,2,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,v20,Q26,5,ghStructure,618,2,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,v20,Q26,6,ghGetFileContent,897,2,0,0,,0,1,0,0,0,0,0,0,0,same evidence,897,897,284,284
+gpt-6.3-astra,v20,Q26,7,ghGetFileContent,892,3,0,0,,0,0,0,0,0,0,0,0,0,same evidence,892,892,322,322
+gpt-6.3-astra,v20,Q27,1,ghGetFileContent,7868,3,0,0,,0,0,0,0,0,0,0,0,0,same evidence,7868,7868,2299,2299
+gpt-6.3-astra,v20,Q27,2,ghGetFileContent,1382,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,1382,1382,384,384
+gpt-6.3-astra,v20,Q28,1,ghGetFileContent,7513,4,0,0,,0,2,0,0,0,0,0,0,0,same evidence,7513,7513,1897,1897
+gpt-6.3-astra,v20,Q28,2,ghStructure,1016,1,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,v20,Q28,3,ghGetFileContent,6320,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,6320,6320,1806,1806
+gpt-6.3-astra,v20,Q28,4,ghGetFileContent,4335,4,0,0,,0,1,0,0,0,0,0,0,0,same evidence,4335,4335,1130,1130
+gpt-6.3-astra,v20,Q28,5,ghGetFileContent,7654,4,0,0,,0,0,0,4,0,0,0,0,0,batched continuations,7769,7654,1923,1902
+gpt-6.3-astra,v20,Q28,6,ghGetFileContent,1218,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,1218,1218,364,364
+gpt-6.3-astra,v20,Q29,1,ghStructure,436,1,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.3-astra,v20,Q29,2,ghGetFileContent,7741,2,0,0,,0,0,0,3,0,0,0,0,0,same evidence,7741,7741,2308,2308
+gpt-6.3-astra,v20,Q29,3,ghGetFileContent,2618,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,2618,2618,629,629
+gpt-6.3-astra,v20,Q30,1,ghGetFileContent,6887,4,0,1,notFound,1,0,0,0,0,0,0,0,0,same evidence,6887,6887,1903,1903
+gpt-6.3-astra,v20,Q30,2,ghGetFileContent,5052,4,0,0,,0,0,0,0,0,0,0,0,0,same evidence,5052,5052,1306,1306
+gpt-6.2-sol,gh,Q1,1,gh,947,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q2,1,gh,23853,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q2,2,gh,267,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q3,1,gh,3522,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q3,2,gh,436,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q3,3,gh,659,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q4,1,gh,2224,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q4,2,gh,2870,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q5,1,gh,45334,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q5,2,gh,5021,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q6,1,gh,446,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q6,2,gh+npm,433,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q6,3,gh+npm,400,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q6,4,gh,110,,0,0,,0,0,0,0,0,0,1,0,0,,,,,
+gpt-6.2-sol,gh,Q7,1,gh,760,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q7,2,gh,2353,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q7,3,gh,1168,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q8,1,gh,971,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q9,1,gh,2252,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q10,1,gh,2230,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q10,2,gh,1642,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q10,3,gh,721,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q11,1,gh,4448,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q11,2,gh,7535,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q11,3,gh,131,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q12,1,gh,795,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q12,2,gh,2510,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q13,1,gh,446,,0,1,,0,0,0,0,0,0,1,0,0,,,,,
+gpt-6.2-sol,gh,Q13,2,gh,8640,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q13,3,gh,3104,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q14,1,gh,3386,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q15,1,gh,9522,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q15,2,gh,515,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q16,1,gh+npm,430,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q17,1,gh,6253,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q17,2,gh,1014,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q18,1,gh,1212,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q18,2,gh+npm,309,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q19,1,gh,1675,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q19,2,gh,3811,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q20,1,gh,1670,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q20,2,gh,9682,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q21,1,gh,1792,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q21,2,gh,8014,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q21,3,gh,19059,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q21,4,gh,5668,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q22,1,gh,7655,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q22,2,gh,309,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q23,1,gh,1630,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q23,2,gh,4545,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q24,1,gh,2171,,0,1,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q24,2,gh,1642,,0,1,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q24,3,gh,804,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q25,1,gh,11220,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q25,2,gh,2898,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q25,3,gh,733,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q26,1,gh,269,,0,1,,1,0,0,0,0,0,1,0,0,,,,,
+gpt-6.2-sol,gh,Q26,2,gh,1519,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q26,3,gh,995,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q26,4,gh,575,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q27,1,gh,9485,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q28,1,gh,2697,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q28,2,gh,5171,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q28,3,gh,5751,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q28,4,gh,6424,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q28,5,gh,2714,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q28,6,gh,1966,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q29,1,gh,1031,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q29,2,gh,9567,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q29,3,gh,6699,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q30,1,gh,9329,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,gh,Q30,2,gh,5004,,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,v20,Q1,1,ghGetFileContent,1897,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,1897,1897,579,579
+gpt-6.2-sol,v20,Q2,1,ghSearchRepo,888,1,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,v20,Q2,2,ghSearchRepo,103,1,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,v20,Q2,3,ghSearchCode,450,1,0,0,,0,1,1,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,v20,Q2,4,ghGetFileContent,20827,2,0,0,,0,0,0,1,0,0,0,0,0,same evidence,20827,20827,6697,6697
+gpt-6.2-sol,v20,Q2,5,ghGetFileContent,4476,3,0,0,,0,0,0,3,0,0,0,0,0,batched continuations,4706,4476,1360,1318
+gpt-6.2-sol,v20,Q2,6,ghGetFileContent,3597,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,3597,3597,1268,1268
+gpt-6.2-sol,v20,Q3,1,ghGetHistoryItem,3413,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,3413,3413,1077,1077
+gpt-6.2-sol,v20,Q3,2,ghGetFileContent,2061,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,2061,2061,581,581
+gpt-6.2-sol,v20,Q4,1,ghGetFileContent,3001,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,3001,3001,784,784
+gpt-6.2-sol,v20,Q4,2,ghGetFileContent,3631,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,3631,3631,1031,1031
+gpt-6.2-sol,v20,Q4,3,ghGetFileContent,3575,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,3575,3575,937,937
+gpt-6.2-sol,v20,Q4,4,ghGetFileContent,2651,1,0,0,,0,0,0,4,0,0,0,0,0,batched continuations,2996,2651,810,747
+gpt-6.2-sol,v20,Q5,1,ghGetHistoryItem,747,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,783,747,269,252
+gpt-6.2-sol,v20,Q5,2,ghGetHistoryItem,22999,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,22999,22999,6198,6198
+gpt-6.2-sol,v20,Q5,3,ghGetFileContent,5825,3,0,0,,0,0,0,12,0,0,0,0,0,batched continuations,6745,5825,1982,1814
+gpt-6.2-sol,v20,Q6,1,ghGetFileContent,1887,3,0,0,,0,0,0,0,0,0,0,0,0,same evidence,1887,1887,593,593
+gpt-6.2-sol,v20,Q6,2,ghSearchRepo,552,2,0,1,notFound,1,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,v20,Q6,3,ghGetFileContent,918,3,0,0,,0,0,0,0,0,0,0,0,0,same evidence,918,918,303,303
+gpt-6.2-sol,v20,Q6,4,ghGetFileContent,2339,3,0,0,,0,0,0,0,0,0,0,0,0,same evidence,2339,2339,758,758
+gpt-6.2-sol,v20,Q7,1,ghGetFileContent,1489,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,1489,1489,534,534
+gpt-6.2-sol,v20,Q7,2,ghGetFileContent,2474,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,2474,2474,790,790
+gpt-6.2-sol,v20,Q8,1,ghGetFileContent,2391,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,2391,2391,676,676
+gpt-6.2-sol,v20,Q9,1,ghGetFileContent,5853,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,5853,5853,1357,1357
+gpt-6.2-sol,v20,Q10,1,ghGetFileContent,4958,3,0,0,,0,0,0,0,0,0,0,0,0,same evidence,4958,4958,1637,1637
+gpt-6.2-sol,v20,Q10,2,ghSearchRepo,642,1,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,v20,Q11,1,ghGetFileContent,6904,4,0,0,,0,0,0,0,0,0,0,0,0,same evidence,6904,6904,2050,2050
+gpt-6.2-sol,v20,Q11,2,ghGetFileContent,3093,4,0,0,,0,0,0,1,0,0,0,0,0,same evidence,3093,3093,949,949
+gpt-6.2-sol,v20,Q12,1,ghGetFileContent,2937,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,2937,2937,847,847
+gpt-6.2-sol,v20,Q13,1,ghSearchHistory,1449,2,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,v20,Q13,2,ghSearchHistory,847,2,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,v20,Q13,3,ghGetHistoryItem,1452,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,1488,1452,485,468
+gpt-6.2-sol,v20,Q13,4,ghGetHistoryItem,420,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,420,420,164,164
+gpt-6.2-sol,v20,Q14,1,ghGetFileContent,2490,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,2490,2490,887,887
+gpt-6.2-sol,v20,Q14,2,ghGetFileContent,1160,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,1160,1160,453,453
+gpt-6.2-sol,v20,Q15,1,ghGetHistoryItem,11848,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,12070,11848,3456,3403
+gpt-6.2-sol,v20,Q15,2,ghGetFileContent,863,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,863,863,237,237
+gpt-6.2-sol,v20,Q16,1,ghSearchRepo,321,2,0,0,,0,0,0,1,0,0,0,0,0,,,,,
+gpt-6.2-sol,v20,Q16,2,ghGetFileContent,989,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,989,989,345,345
+gpt-6.2-sol,v20,Q16,3,ghGetFileContent,657,2,0,1,notFound,1,1,0,1,0,0,0,0,0,same evidence,729,657,235,199
+gpt-6.2-sol,v20,Q16,4,ghGetFileContent,1507,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,1507,1507,563,563
+gpt-6.2-sol,v20,Q17,1,ghGetFileContent,7291,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,7291,7291,1999,1999
+gpt-6.2-sol,v20,Q17,2,ghGetFileContent,350,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,350,350,100,100
+gpt-6.2-sol,v20,Q18,1,ghGetFileContent,2008,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,2008,2008,795,795
+gpt-6.2-sol,v20,Q19,1,ghGetFileContent,6134,4,0,0,,0,0,0,0,0,0,0,0,0,same evidence,6134,6134,1977,1977
+gpt-6.2-sol,v20,Q19,2,ghGetFileContent,1260,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,1260,1260,417,417
+gpt-6.2-sol,v20,Q20,1,ghGetFileContent,5232,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,5232,5232,1520,1520
+gpt-6.2-sol,v20,Q21,1,ghGetFileContent,7189,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,7189,7189,1935,1935
+gpt-6.2-sol,v20,Q21,2,ghGetFileContent,10981,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,10981,10981,3013,3013
+gpt-6.2-sol,v20,Q21,3,ghGetFileContent,10864,2,0,0,,0,0,0,2,0,0,0,0,0,batched continuations,10979,10864,2978,2957
+gpt-6.2-sol,v20,Q21,4,ghGetFileContent,12079,3,0,0,,0,1,0,3,0,0,0,0,0,batched continuations,12309,12079,3445,3403
+gpt-6.2-sol,v20,Q22,1,ghGetHistoryItem,9033,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,9033,9033,3769,3769
+gpt-6.2-sol,v20,Q22,2,ghGetHistoryItem,555,1,0,0,,0,0,0,1,0,0,0,0,0,same evidence,555,555,194,194
+gpt-6.2-sol,v20,Q23,1,ghGetFileContent,7949,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,7949,7949,3058,3058
+gpt-6.2-sol,v20,Q23,2,ghGetFileContent,640,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,640,640,221,221
+gpt-6.2-sol,v20,Q24,1,ghSearchCode,976,1,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,v20,Q24,2,ghGetFileContent,3106,4,0,0,,0,0,0,3,0,0,0,0,0,same evidence,3106,3106,870,870
+gpt-6.2-sol,v20,Q25,1,ghGetHistoryItem,1090,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,1090,1090,339,339
+gpt-6.2-sol,v20,Q25,2,ghGetHistoryItem,3339,1,0,0,,0,0,0,2,0,0,0,0,0,same evidence,3339,3339,961,961
+gpt-6.2-sol,v20,Q25,3,ghGetHistoryItem,1884,1,0,0,,0,0,0,1,0,0,0,0,0,same evidence,1884,1884,620,620
+gpt-6.2-sol,v20,Q25,4,ghGetFileContent,1052,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,1052,1052,273,273
+gpt-6.2-sol,v20,Q26,1,ghStructure,551,2,0,1,notFound,1,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,v20,Q26,2,ghGetFileContent,1020,2,0,2,invalidInput|notFound,1,0,0,0,0,0,0,0,0,same evidence,1020,1020,316,316
+gpt-6.2-sol,v20,Q26,3,ghSearchHistory,660,1,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,v20,Q26,4,ghSearchRepo,102,1,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,v20,Q26,5,ghGetFileContent,229,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,229,229,76,76
+gpt-6.2-sol,v20,Q26,6,ghStructure,808,2,0,0,,0,1,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,v20,Q26,7,ghSearchCode,260,1,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,v20,Q26,8,ghStructure,709,4,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,v20,Q26,9,ghStructure,182,1,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,v20,Q26,10,ghGetFileContent,547,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,547,547,156,156
+gpt-6.2-sol,v20,Q27,1,ghGetFileContent,9115,3,0,0,,0,0,0,0,0,0,0,0,0,same evidence,9115,9115,2667,2667
+gpt-6.2-sol,v20,Q28,1,ghStructure,2944,1,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,v20,Q28,2,ghSearchCode,4517,1,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,v20,Q28,3,ghGetFileContent,18792,5,0,1,notFound,1,0,0,0,0,0,0,0,0,same evidence,18792,18792,4999,4999
+gpt-6.2-sol,v20,Q28,4,ghGetFileContent,12178,5,0,0,,0,0,0,7,0,0,0,0,0,separate page walk,,,,
+gpt-6.2-sol,v20,Q28,5,ghStructure,59,1,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,v20,Q28,6,ghGetFileContent,952,1,0,0,,0,0,0,0,0,0,0,0,0,same evidence,952,952,259,259
+gpt-6.2-sol,v20,Q29,1,ghStructure,308,1,0,0,,0,0,0,0,0,0,0,0,0,,,,,
+gpt-6.2-sol,v20,Q29,2,ghGetFileContent,18379,2,0,0,,0,0,0,1,0,0,0,0,0,same evidence,18379,18379,4723,4723
+gpt-6.2-sol,v20,Q30,1,ghGetFileContent,15853,3,0,0,,0,0,0,0,0,0,0,0,0,separate revision pin,,,,
+gpt-6.2-sol,v20,Q30,2,ghGetFileContent,3431,2,0,0,,0,0,0,0,0,0,0,0,0,same evidence,3431,3431,911,911

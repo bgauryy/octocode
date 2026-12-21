@@ -1,0 +1,363 @@
+## Q1   X = mcp   Y = gh
+
+| Answer | Quality | Depth | Rationale |
+|---|---:|---:|---|
+| X | 10/10 | 5/5 | Correctly names the file, `getParametrizedRoute()`, and the two returned fields, `re` and `groups`. Its commit-pinned citation matches the supplied excerpt and shows the export, helper call, and return object. |
+| Y | 10/10 | 5/5 | Gives the same correct facts and cites the same commit and lines. “Route parameter metadata” is an acceptable description of `groups`. |
+
+**Tie.** The two source checks agree on all requested facts. The cited excerpt verifies which helper is called, but it does not show the helper’s declaration. The historical check confirms that the helper is unexported at `69ddf917`; independently confirming that detail at `b1679ee` would require checking the declaration there.
+
+## Q2   X = gh   Y = mcp
+
+| Answer | Quality | Depth | Decisive reason |
+|---|---:|---:|---|
+| **X** | **10/10** | **4/5** | Correctly identifies `sindresorhus/is`, TypeScript, and `main`. Its NO is bounded to the pinned commit and backed by an exact-name search across all three `source/` files. That search is sufficient for the requested spelling. The evidence chain would be stronger if it explicitly tied the distribution entry points to the TypeScript build and confirmed that no external or wildcard re-export could supply the name. |
+| **Y** | **8/10** | **3/5** | Gets the same central facts right and better documents the build and export forms. But it reports searching only `index.ts` and `types.ts`, omitting `utilities.ts`, and does not establish that the omitted file cannot contribute to the public surface. The supplied checks support the NO; Y’s own evidence does not fully establish it. |
+
+**Source checks:** No material conflict. The shown `export type { … } from './types.ts'` is a local, explicit re-export, consistent with the check that there is no wildcard or external-package re-export. The supplied checks corroborate both answers’ negative search results. For manual verification of the full chain, check `tsconfig.json` and the complete export declarations at the pinned SHA; Y also leaves its repository metadata claim without a direct citation.
+
+**Preference: X.** It explains how the repository was found and searches the complete source directory. Y’s more detailed export examples do not close its search-coverage gap.
+
+## Q3   X = gh   Y = mcp
+
+| Answer | Quality | Depth | Rationale |
+|---|---:|---:|---|
+| **X** | **10/10** | **5/5** | Correctly locates `route` on `Scaffold` in `src/flask/sansio/scaffold.py` and traces it to `add_url_rule`. It explains that the commit added exactly five shortcuts that delegate to the existing `route` with `methods=[method]`, and that passing `methods` to a shortcut raises `TypeError`. The revision-pinned implementation and tests support the explanation. |
+| **Y** | **10/10** | **5/5** | Correctly identifies the same file and owner and uses the historical code and tests to establish the five shortcuts, their delegation to the existing decorator, and the `TypeError` guard. It does not name `add_url_rule`, but delegation to `route` is enough to explain the behavior the commit introduced. |
+
+The supplied checks agree on the requested facts. The two scaffold paths refer to different revisions, not conflicting evidence. Neither answer makes a material unsupported inference or cites a line range that needs manual verification against the supplied snapshots. If “current” means live `main` rather than the supplied snapshot, that would need a separate check for both answers.
+
+**Preference: X, narrowly.** It makes the distinction between adding shortcuts and changing the underlying registration path more explicit. Both fully answer the question.
+
+## Q4   X = mcp   Y = gh
+
+| Answer | Quality | Depth | Rationale |
+|---|---:|---:|---|
+| **X** | **9/10** | **4/5** | Correctly traces the dependency, import and aliases, transport selection, and `transport.request()` call to upstream `RedirectableRequest` in `index.js`. It identifies both methods and explains the redirect limit and next hop. Its call chain skips `_onNativeResponse`, the callback that connects the native request to `_processResponse()`, and it does not cite the upstream export that exposes the wrappers. |
+| **Y** | **9/10** | **4/5** | Correctly identifies the same dependency, Axios branch, upstream type, and methods, and explains that redirect processing updates the options before issuing the next request. It leaves the native response callback implicit, omits the redirect-limit check, and does not cite the upstream wrapper export. Its constructor-call citation supports the instantiation, but starts after the enclosing `request()` declaration. |
+
+**Source checks:** The Axios line-number differences are explained by the different commits, not by a factual conflict. The revision-matched excerpts support the claims both answers make. Neither makes a material unsupported inference; X’s abbreviated call chain should be read as a sequence, not as a direct call from `_performRequest()` to `_processResponse()`. The upstream export is supported by the historical check at the same upstream SHA, but neither answer cites it.
+
+**Preference: X, narrowly.** Both answer the core question, but X gives a fuller citation for the wrapped `request()` and explicitly identifies the redirect-limit check.
+
+## Q5   X = mcp   Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 9/10 | 5/5 |
+| Y | 8/10 | 4/5 |
+
+**X:** The async unmount and invalid-slot fallback cases are two distinct fixes, each tied to changed code at the PR head. X correctly explains that `runtime-core` records and removes a placeholder for adopted SSR DOM before a render effect exists, while `runtime-vapor` retains the SSR start node, removes the adopted range when no block exists yet, and cleans up the unresolved instance. The two Suspense bullets are variants of one scenario; the slot case independently meets the two-scenario requirement. The main omission is the concrete anchor fix: Vapor inserts its own anchor synchronously and returns the boundary supplied by core.
+
+**Y:** The dynamic-component example is concrete: the cited test checks the empty text anchor, dynamic-component marker, and trailing sibling in order. The async teardown explanation is also correct, and the pure-Vapor TODO is accurately scoped. But Y does not connect the dynamic-component result to core passing `nextNode` and Vapor inserting its own anchor immediately. Its slot citation verifies the regression behavior, not the changed cleanup logic; the supplied `removeRenderedContent` and still-invalid update hunks provide that missing link.
+
+**Source checks:** No material conflict appears at `2c2b92d5`. The dynamic-component test excerpt supports the asserted node order and absence of a mismatch warning, but does not by itself establish the anchor-insertion mechanism. For direct line-level verification of that mechanism, check the Vapor `mount` hunk identified in the historical summary; the supplied line excerpts show the hydration call and return, not the insertion itself.
+
+**Preference: X.** It provides the stronger code-to-behavior chain for two distinct fixes and explains the cross-runtime handoff more directly.
+
+## Q6   X = gh   Y = mcp
+
+| Answer | Quality | Depth | Rationale |
+|---|---:|---:|---|
+| **X** | **10/10** | **4/5** | Correctly traces Express’s `router: "^2.2.0"` dependency to `pillarjs/router` and identifies `next(err)` in `index.js` as the function that advances the stack. It correctly distinguishes v2.2.0’s `matchLayer` wrapper from the direct `Layer.prototype.match` call on the checked upstream head. Its `v2.3.0` tag citation needs manual verification: the checks establish the code at `d4f4d863` and the package version there, not that the tag resolves to that code. |
+| **Y** | **10/10** | **5/5** | Gives the same correct trace and pins both implementations to checked commits. Its v2.2.0 citations cover `next(err)`, the stack walk, and the `matchLayer` wrapper; its upstream-head citations show the direct call in `index.js` and the matcher definition in `lib/layer.js`. |
+
+**Source-check caveat:** There is no substantive conflict. The helper differs by revision, and both answers account for that. The supplied checks are historical snapshots, so they do not independently establish that the moving branch heads are unchanged. Likewise, Express’s dependency range does not establish which router version a particular installation resolved; neither answer claims it does.
+
+**Preference: Y**, because its citations verify both implementations at the exact checked commits.
+
+## Q7   X = mcp   Y = gh
+
+| Answer | Quality | Depth | Decisive reason |
+|---|---:|---:|---|
+| X | 10/10 | 4/5 | Correctly identifies the Context-backed factory, names the APIs, explains that `useRef` retains one store per provider instance, and cites `peerDependenciesMeta.react.optional: true`. Its `store.ts` link covers the factory and Context wiring but omits lines 1–2, where the Zustand hook alias is declared. |
+| Y | 10/10 | 4/5 | Gets the same material facts right. Its `store.ts` link also includes the import lines, directly supporting the API names and alias. The provider and manifest citations support the instance lifetime and optional-peer verdict. |
+
+**Evidence limits:** The historical and newer checks agree on the requested facts. The provider line numbers differ by revision, and both answers cite the correct range for their revision. The code establishes **one store per provider instance**, not exactly one provider instance per HTTP request. Both answers use “per-request” in the intended isolation sense; a literal one-to-one request guarantee would require checking where the provider is mounted. The newer manifest excerpt confirms optional-peer status but does not independently show the absence of a separate `dependencies.react` entry; verifying that stronger claim would require the full manifest at the cited revision.
+
+**Preference: Y, narrowly.** It reaches the same conclusion as X, but its pinned source range directly covers all the named imports.
+
+## Q8   X = gh   Y = mcp
+
+| Answer | Quality | Depth | Rationale |
+|---|---:|---:|---|
+| X | 10/10 | 5/5 | Correctly identifies `WorkbenchKeybindingService`, its base `AbstractKeybindingService`, both files, and the public `dispatchEvent` method. The commit-pinned citations support the full chain and show that the DOM `keydown` listener calls `_dispatch` directly. |
+| Y | 10/10 | 5/5 | Identifies the same classes, files, and public method at the same revision. It quotes the implementation showing that `dispatchEvent` delegates to `_dispatch`. The DOM listener path is extra context, not a requirement. |
+
+The source checks do not conflict: the line numbers and the DOM listener’s `_dispatch` arguments differ between revisions, but the requested facts agree. All citations match the supplied excerpts. The newer excerpts show the direct `_dispatch` call but not its declaration, so X’s description of it as `protected` is corroborated by the historical check rather than independently verified at X’s revision.
+
+**Slight preference for X:** It distinguishes the public dispatch API from the path taken by actual workbench `keydown` events. Both answers fully address the question.
+
+## Q9   X = mcp   Y = gh
+
+| Answer | Quality | Depth | Rationale |
+|---|---:|---:|---|
+| X | 10/10 | 5/5 | Gives the complete documented order, including Routing and Instance Logger, and correctly identifies `context.onRequest` and `onRequestHookRunner`. Its pinned citations directly support all requested claims, including the null check it describes. |
+| Y | 10/10 | 5/5 | Gives the same complete order and implementation details. Its quoted code also shows `runPreParsing` being passed as the continuation and called directly when `context.onRequest` is `null`. |
+
+**Verdict: Tie.** Both answers fully support the requested facts at revision `780cf49b`. Y shows more of the surrounding control flow, but that detail is not required to answer the question.
+
+The source checks agree on the requested facts. The `lib/route.js` line numbers differ between revisions, but both answers cite the correct range for their revision. No unsupported inference or citation requiring manual verification affects either rating.
+
+## Q10   X = mcp   Y = gh
+
+| Answer | Quality | Depth | Rationale |
+|---|---:|---:|---|
+| X | 9/10 | 5/5 | Correctly identifies `axios/axios` and JavaScript as the dominant language. Its pinned citations establish that `main` and `exports["."].default.require` both point to `./dist/node/axios.cjs`, and that Rollup builds that bundle from `lib/axios.js`. It explains that `exports` takes precedence over `main`, but not why ordinary Node `require()` selects the nested `default.require` branch. |
+| Y | 9/10 | 5/5 | Establishes the same facts with matching pinned evidence and explicitly traces `require('axios')` to the bundle and its source. Like X, it identifies the correct condition without explaining why the earlier conditions do not match. Its claimed `npm view` confirmation is not independently verified by the supplied checks, but the repository identity is. |
+
+The source checks agree on the requested facts. The different language totals and Rollup line numbers are from different snapshots, not contradictions. The run-date check confirms the JavaScript byte count and supports X’s percentage, but does not independently confirm either answer’s exact TypeScript and HTML counts. The live languages URL would need a captured response to verify those historical counts.
+
+**Tie.** Both answers substantiate the full entry chain at the cited revision and have the same minor explanatory gap.
+
+## Q11   X = mcp   Y = gh
+
+| Answer | Quality | Depth | Decisive reason |
+|---|---:|---:|---|
+| **X** | **10/10** | **5/5** | Traces the async export through the cached service, `child_process.spawn()`, and `common.createChannel()`, then follows the build request over stdin/stdout to Go’s `runService()` and `api.Build()`. Its citations show both the `sendRequest()` call and the packet write, establishing that the core build runs in the child executable. |
+| **Y** | **9/10** | **4/5** | Gets the process boundary and all explicitly requested files, functions, and streams right. It omits the cached-service fast path, making setup sound as though it always launches a child. Its citations show the build request being constructed and the channel encoding packets, but stop short of the line that passes that specific request to `sendRequest()`. |
+
+Both answers cite the revision used in the supplied checks, and there are no material source conflicts or unsupported conclusions. For Y, the missing link is confirmed by `lib/shared/common.ts:991` in the supplied excerpt. Its Go dispatch citation starts at line 233; including line 231 would also show the `case "build"` label directly.
+
+**Prefer X:** both answers locate the core build correctly, but X explains service reuse and more directly documents how the build request reaches the child.
+
+## Q12   X = gh   Y = mcp
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 9/10 | 4/5 |
+| Y | 9/10 | 4/5 |
+
+**X** correctly locates the constructor, quotes both `ObjectSetPrototypeOf` calls, and traces `once()` through validation, wrapper creation, registration via `on` → `addListener` → `_addListener`, and removal via `removeListener` before the original callback runs. It mentions `wrapper.listener` but does not explain that it lets callers remove the once-listener using the original callback.
+
+**Y** gets the same implementation and delegation chain right, with the same omission about `wrapper.listener`. Neither answer identifies `_events` as the storage or explicitly says that `checkListener` checks for a function. Both correctly identify the implementation file, though neither notes that `lib/stream.js` only re-exports the constructor.
+
+**Evidence:** The supplied `c0a259d` excerpts corroborate all cited ranges in both answers. The line shifts from `72bf3926` are revision differences, not conflicts. The excerpts show the call to `_addListener` and the assignment to `wrapper.listener`, but not the storage implementation or `removeListener`’s matching logic. Those details, along with the validator body and public re-export, would need manual verification at `c0a259d` for a complete same-revision evidence chain.
+
+**Preference: tie.** Both answers establish the requested wiring and delegation with equivalent evidence and omissions.
+
+## Q13   X = mcp   Y = gh
+
+| Answer | Quality | Depth | Rationale |
+|---|---:|---:|---|
+| **X** | **10/10** | **4/5** | Correctly identifies issue #15389, merged PR #15433, the signed multiplication in `getBitOffsetFromArgument()`, the `i64` threshold of \(2^{57}\), and both changed files with **+18/−3** total. It names the verified merge commit and links the diff, but does not show the threshold calculation or point to the regression-test lines that confirm it. |
+| **Y** | **10/10** | **4/5** | Gets all the same requested facts right. Its file-metadata citation directly supports the per-file counts, and its description of the pre-multiplication checks matches the patch. Like X, it gives the threshold without showing the calculation or citing the specific test lines. |
+
+The supplied checks do not conflict, and neither answer makes a material unsupported inference. The threshold follows from \(\lfloor\texttt{LLONG\_MAX}/64\rfloor+1=2^{57}\). For a line-level audit, the citations to check manually are the `src/bitops.c` hunk for the operation and check order, and the `tests/unit/bitfield.tcl` hunk for the exact offset.
+
+**Preference: tie.** X makes the merge revision easier to trace; Y makes the file statistics easier to verify. Both fully answer the question.
+
+## Q14   X = gh   Y = mcp
+
+| Answer | Quality | Depth | Decisive evidence |
+|---|---:|---:|---|
+| X | 10/10 | 5/5 | Cites the exact fields showing that `vite` is a peer, that `peerDependenciesMeta.vite.optional` is explicitly `false`, and that the complete `dependencies` block has no `vite` entry. Correctly distinguishes the development declaration from a regular dependency. |
+| Y | 10/10 | 5/5 | Supports the same conclusion with the same commit-pinned fields. Its additional statement that the development declaration uses the same range matches the supplied line 221. |
+
+**Source checks:** The historical snapshot and the check at the answers’ cited revision agree on all requested facts. The excerpt at the cited revision omits the enclosing block headers for the peer metadata and development entries; those headers would need manual verification for a standalone audit. The historical check corroborates both field paths, and neither answer makes an unsupported inference about installation behavior.
+
+**Verdict: Tie.** Both fully answer the question and provide the same evidence for the required-peer classification.
+
+## Q15   X = gh   Y = mcp
+
+| Answer | Quality | Depth | Decisive finding |
+|---|---:|---:|---|
+| **X** | **10/10** | **4/5** | Correctly reports that #5179 was merged on August 3, 2026, and identifies array returns (including async returns), `src/jsx/base.ts`, issue #5177, and alternative PR #5178. It also correctly confirms that #5178 was closed without merging. The pinned PR-head excerpt proves the direct array handling, but does not show the promise resolver’s body or the TypeScript declarations that support the additional claims. |
+| **Y** | **10/10** | **4/5** | Covers all requested facts and pins the implementation to the verified merge commit. The cited excerpt directly proves synchronous array handling and shows promises being delegated to a helper, but does not show how that helper handles resolved arrays. Y identifies #5178 as the PR meant to be closed, but does not confirm its actual disposition. |
+
+**Source checks:** There is no material conflict. The earlier open state and the verified merged state describe different times, and the PR-head and merge-commit excerpts agree on the implementation. “Merged” adequately states the status; neither answer claims the wrong base branch. The supplied checks corroborate the PR-description and metadata claims, though the answers’ GitHub links would need manual inspection for the exact wording and metadata. The resolver and type-change hunks are the places to verify what the pinned excerpts do not show.
+
+**Preference: X, narrowly.** Both answer the question correctly, but X also tells the reader what actually happened to the competing PR.
+
+## Q16   X = gh   Y = mcp
+
+| Answer | Quality | Depth | Decisive evidence |
+|---|---:|---:|---|
+| X | 10/10 | 4/5 | Correctly traces ESLint → Espree → Acorn, cites both `dependencies` fields at the checked revisions, and shows ESLint selecting Espree. The Acorn manifest entry establishes the dependency, but X does not cite the implementation showing that Espree builds its parser on Acorn. |
+| Y | 10/10 | 5/5 | Supports the same complete answer and closes the implementation gap with a revision-pinned citation to `acorn.Parser.extend()` in Espree. |
+
+The historical and independent checks use different commits but agree on both dependency fields and version ranges. All cited lines are supported by the supplied checks; no citation needs manual verification for the requested claims.
+
+**Prefer Y.** Both answers are equally correct and complete, but Y directly verifies that Acorn is Espree’s parser foundation, not merely a declared dependency.
+
+## Q17   X = mcp   Y = gh
+
+| Answer | Quality | Depth | Decisive evidence |
+|---|---:|---:|---|
+| X | 10/10 | 5/5 | Correctly identifies `patchFetch`, both wrapper layers and their files, `React.cache`, and the URL-plus-request-fields key. It traces a miss to promise storage and a hit to promise reuse and response cloning. It lists exactly the three bypasses and explicitly distinguishes `options.signal` from a signal on an existing `Request`. |
+| Y | 10/10 | 5/5 | Covers the same full chain with revision-pinned citations, including the filtered headers, the bare-string fast path, and the exact predicates for all three bypasses. It does not spell out the existing-`Request` signal nuance, but its predicate is precise and complete. |
+
+**Source checks:** There is no substantive conflict between the historical snapshot and the supplied checks at `b1679ee0`, the revision both answers cite. The line shifts are revision differences. No citation needs manual verification to settle a requested fact. The directly supported effect on a hit is that the dedupe layer does not call `originalFetch` again; Y’s “avoiding another network request” is shorthand, not proof that the first call reached the network.
+
+**Verdict: Tie.** Both answers are complete and well supported. X’s extra signal clarification is useful, but Y states the same rule exactly.
+
+## Q18   X = gh   Y = mcp
+
+| Answer | Quality | Depth | Decisive point |
+|---|---:|---:|---|
+| **X** | **9/10** | **5/5** | Reports every occurrence and absence correctly, with complete section citations at the stated commit. It distinguishes all three install classes, but “consumers are not required to install Sass” does not explicitly say that Vite does not auto-install the optional peer. |
+| **Y** | **9/10** | **5/5** | Reports the same correct matrix, with exact entry citations and a full-section citation supporting the absences. It more explicitly contrasts consumer-provided Sass with an optional dependency that the package manager can install automatically. |
+
+Both omit two details from the source checks: an absent optional Sass peer does not trigger a missing-peer warning, and `fsevents` is macOS-only. “Supported platforms” is accurate but less specific.
+
+**Revision and evidence:** The Sass dev range differs between the snapshots: `^1.108.2` at `86bf3067` versus `^1.109.0` at `e89f649`. Both answers use the correct range for their cited revision. Their manifest citations match the supplied excerpt; none needs manual verification for section membership. The manifest establishes the dependency classifications, not the package-manager behavior or `fsevents` platform restriction independently; the supplied checks support those interpretations.
+
+**Preference: Y, narrowly.** Its explicit contrast between consumer-provided optional peers and automatically installable optional dependencies better answers the consumer-install question.
+
+## Q19   X = gh   Y = mcp
+
+| Answer | Quality | Depth | Decisive point |
+|---|---:|---:|---|
+| **X** | **9/10** | **4/5** | Correctly traces both JavaScript paths to their distinct native dispatch functions and explains the callback error (`err.code`) versus the synchronous exception (`err.status`). It names the internal calls but leaves their binding registrations implicit. |
+| **Y** | **9/10** | **4/5** | Gets the same dispatch and error behavior right and names the async `exithandler()`. Its cited range shows error construction and callback delivery, but not the handler declaration or its registration on `close`. It also leaves the binding registrations implicit. |
+
+The supplied excerpts at `c0a259d3` support the central claims in both answers. Neither explicitly identifies `_handle` as a `Process` from `internalBinding('process_wrap')` or `spawn_sync` as coming from `internalBinding('spawn_sync')`. Neither contrasts the environment event loop with the sync runner’s private loop. Those are omissions, not errors.
+
+**Source checks:** There is no substantive conflict between the revisions; the JavaScript line numbers moved. One citation in the historical check is imprecise: line 517 is the sync `uv_spawn()` call, not evidence by itself of the subsequent blocking wait. Verifying the wait and the binding registrations at `c0a259d3` would require source beyond the cited excerpts. Y’s `exithandler()` attribution likewise needs a wider citation, though it agrees with the historical check.
+
+**Preference: tie.** Both establish the requested distinction with the same level of revision-specific evidence, and neither fully documents the JS-to-native binding link.
+
+## Q20   X = gh   Y = mcp
+
+| Answer | Quality | Depth | Decisive reason |
+|---|---:|---:|---|
+| X | 9/10 | 5/5 | Correctly traces `getExecOutput()` through `exec()` and `ToolRunner.exec()` to `child_process.spawn()`, naming all three spawn helpers. It explains per-stream decoding, forwarding the original buffer when a callback is present, flushing, and the three return fields. It does not explicitly say that other supplied listeners pass through unchanged. |
+| Y | 9/10 | 5/5 | Correctly traces the same chain and explicitly notes that other supplied listeners are preserved. Its spawn excerpt leaves `fileName` unexplained, omitting `_getSpawnFileName()`, and its forwarding description does not explicitly say the original callback is invoked only if supplied. |
+
+**Source checks:** The historical summary swaps the stdout and stderr wrapper line references relative to the excerpts at `01538f29`. Both answers cite ranges that cover both wrappers, so the discrepancy does not affect either score. The supplied excerpts support the main chain at the cited revision. For a strict same-revision audit, the `child_process` import and `ExecOutput` interface declaration would need manual verification; the excerpts show the spawn call and returned object, but not those declarations.
+
+**Preference: X, narrowly.** Y is clearer about preserving other listeners, but X gives the complete spawn-helper sequence and explicitly describes the optional callback behavior.
+
+## Q21   X = gh   Y = mcp
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 8/10 | 4/5 |
+| Y | 9/10 | 4/5 |
+
+**X** gets the central result right: 13 public overloads, one implementation returning `new ReactAgent(params)`, and `createAgentState()` feeding the LangGraph `StateGraph`. It shows the core loop and correctly identifies the exit as the first `after_agent` hook to execute, or `END`. Its expanded graph is less complete: it does not enumerate the registered middleware node names or show the conditional jumps from the other hook chains. It also labels `after_model → model_request` as a jump, although the router can take that edge without a configured jump when structured-response processing needs another model pass.
+
+**Y** gives the same correct construction trace, lists the exact registered node names, and covers middleware jumps more broadly. Its main gap is that it groups termination targets together: `before_agent` and the final executing `after_model` hook map a termination jump to the configured exit, whereas `before_model` and the sequence routers can target `END` directly. It also leaves the reverse `after_agent` order implicit. Neither answer explicitly shows that, with no tools and no `after_model` hooks, the model has a fixed edge to the exit rather than a conditional one.
+
+**Source checks:** Both answers’ key citations are supported by the supplied `a0e1669c` excerpts; none needs manual verification for the requested claims. The historical check’s overload range ends at line 660, while the declaration at `a0e1669c` runs through line 669; the count is still 13. The historical structured-response summary is also narrower than the `a0e1669c` constructor, which can enable the output field through `wrapModelCall` even without an explicit response format. Neither answer relies on that summary.
+
+**Preference: Y.** Its exact node names and broader coverage of hook routing make the graph more complete, though neither answer fully spells out the per-hook conditional edges.
+
+## Q22   X = gh   Y = mcp
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 8/10 | 2/5 |
+| Y | 9/10 | 3/5 |
+
+**X** correctly reports **61 ahead, 0 behind** and distinguishes the range’s cumulative changes from a single commit’s changes relative to its parent. It gives a SHA, a `lib/` path, and a concrete hunk rather than relying on a commit title. However, the supplied checks corroborate neither `227c788e…`’s membership in the range nor the quoted `setKeepAlive` patch. Both citations need manual verification; the checks do not contradict them.
+
+**Y** also gets the counts right, and its 119-file figure matches the range check. The independent snapshot at `4918457a…` confirms that `lib/core/AxiosError.js` contains the added non-enumerable `cause` definition. That gives Y stronger evidence, but the snapshot does not verify the removed assignment, the exact hunk header, or range membership. The cited parent SHA and five-file count also need manual verification. Y correctly distinguishes the aggregate comparison from the parent-relative patch.
+
+**Source-check caveat:** The merge base being `v1.18.0` explains why the head is zero commits behind, but it does not establish that the intervening history is linear; it could contain merges. Neither answer repeats that inference. Both could be more precise by stating that the aggregate patch runs from the merge base to the head.
+
+**Preference: Y.** Its added code is independently corroborated at the cited SHA, while X’s hunk is only cited. Neither answer’s chosen SHA is independently confirmed as a member of the range by the supplied checks.
+
+## Q23   X = mcp   Y = gh
+
+| Answer | Quality | Depth | Decisive reason |
+|---|---:|---:|---|
+| **X** | **9/10** | **5/5** | Correctly traces and quotes every call through the final callback, and backs up the descriptor lookup with the `fd_pos` definition. It also explains the null position for streams and the exact nonnegative writeback condition. It does not spell out the distinct offset error cases or mention the matching `file_end_write()` from the historical check. |
+| **Y** | **9/10** | **5/5** | Independently supports the full requested call chain with revision-pinned quotes, including both permission hooks and the final `write_iter` call. It leaves the descriptor-position mechanics less explicit: it names `file_ppos()` but does not explain the stream case or what `CLASS(fd_pos, f)(fd)` expands to. Like X, it summarizes the offset errors and omits `file_end_write()`. |
+
+**Decisive point:** Both answers correctly reject the question’s reversed premise. `vfs_write()` calls the older `->write` directly when present and uses `new_sync_write()` only when `->write` is absent and `->write_iter` is present. Neither callback means `-EINVAL`.
+
+**Source checks:** Both answers cite the same full commit; their abbreviated SHAs differ only in length. The historical and independent checks give different line numbers for the `file_operations` members, but X’s citation matches its own revision. The historical summary also compresses the offset rules: at the answers’ revision, `-EOVERFLOW` is specific to the negative-position branch for unsigned-offset files when `count >= -pos`; a nonnegative position whose sum with `count` becomes negative returns `-EINVAL` if unsigned offsets are not supported. Neither answer contradicts that code, but neither makes the distinction explicit. X’s stream claim is supported by the historical check, though its cited helper range does not show the body of `file_ppos()`; that body would need manual verification at the pinned revision.
+
+**Preference: X, narrowly.** Both prove the dispatch chain, but X gives a more precise and better-supported account of descriptor resolution and position handling.
+
+## Q24   X = mcp   Y = gh
+
+| Answer | Quality | Depth |
+|---|---:|---:|
+| X | 9/10 | 4/5 |
+| Y | 9/10 | 4/5 |
+
+**X** correctly identifies the default export, its four-parameter signature, and all three direct calls with their exact arguments at `ff6f6289`. It also makes the sharper compatibility distinction: JavaScript tolerates an extra argument, so dropping the fourth formal parameter does not by itself stop these calls from running. But discarding `config` changes the error context on the malformed-URL path at all three sites. X leaves that consequence at “could change” and omits the downstream reach through `getUri`, Node HTTP, and `resolveConfig` for XHR and Fetch.
+
+**Y** independently gets the same signature, calls, and argument lists right. It correctly concludes that a behavior-preserving optional trailing parameter is compatible everywhere and that no caller is exempt merely because of arity. It identifies the fourth argument’s role but does not explicitly distinguish removing the formal parameter from losing the error context it supplies. It also omits the downstream reach.
+
+**Evidence and source checks:** The historical and later line numbers differ because the revisions differ; the supplied excerpts confirm the cited declaration and all three calls at `ff6f6289`. The historical key’s blanket statement that dropping `config` breaks all three needs qualification: the break is in error behavior, not call syntax. The exhaustive search is documented only for the historical SHA, so both answers’ completeness claims need a pinned-tree check at `ff6f6289`. The indirect XHR and Fetch links are likewise documented only at the historical SHA in the supplied checks.
+
+**Preference: X, narrowly.** Both answer the central question equally well, but X more precisely explains the difference between a signature edit JavaScript accepts and a behavioral regression callers can observe.
+
+## Q25   X = mcp   Y = gh
+
+| Answer | Quality | Depth | Assessment |
+|---|---:|---:|---|
+| **X** | **10/10** | **4/5** | Correctly identifies `README.md`, names DigitalBrainJS, quotes ashstrc’s direct reply, and cites the matching final hunk, `@@ -681,6 +686,15 @@`. It shows both parts of the correction: HTTP/2 is experimentally supported, and `httpVersion` and `http2Options` are adapter-specific rather than categorically ignored. The pinned PR-head excerpt matches the merged README on those lines. |
+| **Y** | **9/10** | **4/5** | Correctly identifies the same request, reply, file, and hunk. Its merge-pinned citations also verify the explicit redirect limitation in the lower hunk. But it names the objection that `httpVersion` was described as ignored without showing the landed sentence that answers that part of the objection. |
+
+**Evidence caveat:** Both answers link the correct inline reply, but neither establishes that it was the *final* resolution. The supplied checks show that jasonsaayman repeated the objection after that reply; the April 6 follow-up and approval close the review chain. The inline links are corroborated by the supplied comment IDs, though opening them would require manual verification. The PR `/files` links are not hunk-specific; the exact hunk headers and pinned README ranges make the excerpts traceable.
+
+The supplied checks agree on the upper wording at PR head and merge. They also distinguish the author’s claim that the emoji was restored from what landed: the emoji is on the new upper heading, not the lower heading the reviewer commented on. Neither answer misstates that distinction.
+
+**Prefer X.** It shows the landed wording that addresses both parts of the selected objection. Y’s lower-hunk citation is useful, but it does not replace the missing options sentence.
+
+## Q26   X = mcp   Y = gh
+
+| Answer | Quality | Depth | Decisive point |
+|---|---:|---:|---|
+| **X** | **8/10** | **3/5** | Correctly identifies `docs/`, the move to `zustandjs/zustand-website`, and all six middleware. It also avoids attributing the list to `create.md`. But its in-repository account uses the older flat layout at `v5.0.8` and omits the later, verified `docs/learn/` and `docs/reference/` layout and `docs/reference/apis/create.md` path. The tag-specific claims need manual verification; the older layout is not wrong merely because it differs from a later revision. |
+| **Y** | **10/10** | **4/5** | Connects the move notice to the verified pre-migration tree, identifies **Learn** and **Reference**, and gives the correct in-repository `create.md` path. It also cites the website middleware index for all six names rather than treating the `create` page as their source. The evidence is not quite complete at the website revision. |
+
+**Source checks:** The `5d66d53b` tree and the `e76346b3` move notice describe different revisions, so they do not conflict. The move notice confirms the relocation, not Y’s claim that `README.md` and `bear.jpg` are the only remaining entries. For both answers, the supplied website `_meta.json` confirms the six middleware names, but not the navigation file or the website `create.md` path and contents. Those citations need manual verification, as do X’s `v5.0.8` tree and page links and Y’s individual website middleware page links. The supplied check directly verifies the absence of a middleware list only in the pre-migration `create.md`.
+
+**Preference: Y.** It gives the verified pre-migration answer within `pmndrs/zustand` while explaining where the documentation moved. X gets the middleware result right but leaves out the later in-repository structure.
+
+## Q27   X = mcp   Y = gh
+
+| Answer | Quality | Depth | Decisive evidence |
+|---|---:|---:|---|
+| X | 10/10 | 5/5 | Names and cites the correct entry file, lists all 23 React-specific runtime exports, and traces all 10 core classes and 27 other core runtime exports through the wildcard re-export. Its total of 60 checks out. |
+| Y | 10/10 | 5/5 | Covers the same complete runtime surface and supports both links in the chain with revision-pinned citations: the React entry’s wildcard re-export and the core entry’s named exports. A numerical total was not required. |
+
+**Source-check difference:** Both answers use `40991b16`, where the supplied core entry explicitly exports `subscribeToSnapshot` at line 20. Its absence from the historical `18b1aded` inventory is a revision difference, not an error in either answer.
+
+No material inference is unsupported. The supplied excerpts substantiate the citations for the requested export lists. The package manifest mapping is shown only for the historical snapshot; verifying that mapping independently at `40991b16` would require checking the manifest at that revision.
+
+**Verdict: Tie.** Both answers are complete and equally well supported for the requested scope.
+
+## Q28   X = gh   Y = mcp
+
+| Answer | Quality | Depth | Decisive reason |
+|---|---:|---:|---|
+| **X** | **9/10** | **4/5** | Correctly identifies the session-history interface, the list of message dictionaries, token-triggered middle-turn summarization, and the two curated-memory lists with their 2,200/1,375-character limits. Its pinned citations support the core claims. It explains loading but omits how curated memory is retrieved for the model through a frozen system-prompt snapshot. Its compression citation covers the signature and docstring, not the summary assembly itself. |
+| **Y** | **10/10** | **4/5** | Covers the requested facts and closes both gaps: it explains frozen prompt injection and cites the code that selects, summarizes, and reassembles the middle of the conversation. It also distinguishes the token trigger from a fixed transcript-size limit. The evidence is weaker at the persistence backend: the cited lines show interface declarations and calls, not the concrete SQLite implementation. |
+
+**Source checks:** Both answers cite `53720f7b`, so the checks at that revision govern. The older snapshot’s 75% small-window description differs from the newer code’s conditional 85% safeguard; neither answer imports the older percentage. The newer load code also confirms that an oversized curated file is kept with a warning: the character limit rejects oversized additions rather than automatically evicting or truncating entries. Neither answer makes that distinction fully explicit, though both correctly show the write check.
+
+**Manual verification:** Y’s SQLite attribution needs a citation to the concrete backend. Its `read_transcript()` and `read_conversation()` references establish the interface, while the cited `hermes_state.py` lines show actual delegation and conversion to message dictionaries. Those lines do not establish SQLite.
+
+**Preference: Y.** It gives a more complete account of how curated memory reaches the model and supports summarization with implementation lines, not just the method description.
+
+## Q29   X = mcp   Y = gh
+
+| Answer | Quality | Depth | Decisive assessment |
+|---|---:|---:|---|
+| **X** | **9/10** | **5/5** | Correctly identifies OAuth 2.1 and the versioned authorization spec, and traces discovery, the authorization-code exchange with PKCE, and Bearer token presentation. The discovery quote is exact, but X leaves the fallback URL implicit: it appears in the challenge example, not as an explicit endpoint-path-then-root fallback. |
+| **Y** | **9/10** | **5/5** | Covers the same core flow and explicitly states that `authorization_servers` must list at least one server and that the client validates the selected issuer’s metadata. It also omits the concrete fallback URLs. Its closing phrase “every protected MCP HTTP request” is narrower than the spec’s “every HTTP request from client to server,” which Y quotes correctly in the body. |
+
+**Source checks:** The independent excerpts at `4f018122…`, the commit both answers cite, support the full chain and agree with the historical snapshot on the relevant claims. Both reproduce the exact `Authorization: Bearer <access-token>` line and the client discovery requirement. No key citation needs manual verification against the supplied excerpts. X’s statement that the user authenticates is not explicit in the cited diagram, which says the user authorizes and describes user interaction as conditional. Y adds a period to the quoted query-string prohibition without changing its meaning.
+
+**Preference: X, narrowly.** Both answer the question at essentially the same level, but X gives a concrete `WWW-Authenticate` example and keeps the every-request requirement consistent in its summary.
+
+## Q30   X = gh   Y = mcp
+
+| Answer | Quality / 10 | Depth / 5 |
+|---|---:|---:|
+| X | 9 | 5 |
+| Y | 9 | 4 |
+
+**X:** Correctly identifies Mojo, locates the top-level documentation, and cites the exact lines naming Mojom and defining message pipes. It distinguishes creating a typed pipe from bootstrapping the first cross-process connection. Its strongest evidence is the revision-pinned Chromium code showing the browser sending an invitation and the child accepting it and extracting pipe endpoints. The pipe definition is accurate in substance, but the blockquote silently shortens “a queue of incoming messages” to “a queue of messages.” The layer comparison would also be sharper if it explicitly said that the lower layer carries untyped bytes and handles.
+
+**Y:** Correctly covers the same core mechanism, quotes the pipe definition accurately, and gives a well-supported `BrowserInterfaceBroker` example of transferring an endpoint over an existing connection. Its bootstrap citation establishes how Mojo invitations work in general, but does not trace that mechanism to Chromium’s browser-to-child launch code. “Exchanged” is also imprecise: the cited API describes the sender attaching handles and the recipient extracting them, not a two-way exchange. Like X, Y leaves the raw bytes-and-handles distinction implicit.
+
+**Source checks:** The two snapshots show no material conflict on the requested facts. The supplied launch-code excerpts support X’s send, accept, and extract claims, but do not show the browser-side attachment call. Y’s cited broker lines establish transfer and receipt, not the subsequent binding to an implementation. Those details would need adjacent source lines for direct verification.
+
+**Preference: X, narrowly.** Both answers get the requested mechanism right, but X more directly substantiates that Chromium uses the documented bootstrap mechanism for its child processes.

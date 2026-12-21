@@ -5,6 +5,7 @@ export default defineConfig({
   server: { sourcemapIgnoreList: () => true },
   test: {
     environment: 'node',
+    pool: 'threads',
     globals: true,
     include: ['tests/**/*.test.ts'],
     // Temp home, no credentials, dead proxy, guarded fetch and child processes.

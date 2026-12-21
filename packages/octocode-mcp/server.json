@@ -1,9 +1,8 @@
 {
-  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.bgauryy/octocode-mcp",
   "title": "Octocode MCP - AI Context Platform",
   "description": "AI code research platform. Search, analyze, and extract insights from any GitHub repository.",
-  "status": "active",
   "repository": {
     "url": "https://github.com/bgauryy/octocode",
     "source": "github"
@@ -20,7 +19,7 @@
       "environmentVariables": [
         {
           "name": "GITHUB_TOKEN",
-          "description": "GitHub token. Optional: sign in once with `npx -y @octocodeai/octocode-mcp auth login` (or `gh auth login`) and the server uses that login; set this only to pass a token directly, as in CI. Without any token, GitHub tools run anonymously: 60 requests an hour, public repositories, no code search.",
+          "description": "GitHub token. Optional: sign in once with `npx -y @octocodeai/octocode-mcp auth login` (or `gh auth login`) and the server uses that login; set this only to pass a token directly, as in CI. Without any token, GitHub tools run anonymously: 60 requests an hour, public repositories, no code search, job logs or security alerts.",
           "isRequired": false,
           "isSecret": true
         },

@@ -10,19 +10,21 @@ The routes the server instructions serve, generated from core (`node skills/comm
 |---|---|
 | local first: layout, names → structureSearch tree/symbols. Siblings → parent, maxDepth 1 | `structureSearch` |
 | localSearch → localFetch read(path, ranges) | `localSearch`, `localFetch` |
-| definitions, callers, uses → lspSearch at hit line. "every caller" needs it | `lspSearch` |
+| defs, callers, uses → lspSearch at hit line. "every caller" needs it; a saved graph can be stale | `lspSearch` |
+| overview → structureSearch tree, README | `structureSearch`, `localFetch` |
+| recent → ghSearchHistory; uncommitted → git diff | `ghSearchHistory` |
 | Unknown repo → ghSearchRepo | `ghSearchRepo` |
-| Indexed text or paths → ghSearchCode | `ghSearchCode` |
+| Indexed text → ghSearchCode | `ghSearchCode` |
 | ghSearchCode → ghGetFileContent(path, ref=commitSha, ranges) | `ghSearchCode`, `ghGetFileContent` |
-| Tags, siblings (parent), recursive paths → ghStructure | `ghStructure` |
-| why, when, who → ghSearchHistory (path for one file) → ghGetHistoryItem | `ghSearchHistory`, `ghGetHistoryItem` |
-| first release with change → ghSearchHistory commit → ghStructure refs → ghGetHistoryItem compare | `ghSearchHistory`, `ghStructure`, `ghGetHistoryItem` |
-| package: artifactSearch → ghStructure at its release ref → ghGetFileContent | `artifactSearch`, `ghStructure`, `ghGetFileContent` |
+| Tags, siblings (parent), recursive tree → ghStructure | `ghStructure` |
+| why, when, who → ghSearchHistory (path for one file) → ghGetHistoryItem. Jobs use operation:"workflowRun", runId. | `ghSearchHistory`, `ghGetHistoryItem` |
+| first release → ghSearchHistory commit → ghStructure refs → ghGetHistoryItem compare (aheadBy>0, behindBy=0: head has base) | `ghSearchHistory`, `ghStructure`, `ghGetHistoryItem` |
+| artifactSearch resolve → ghGetFileContent manifest + entry at commitSha. Check name/version | `artifactSearch`, `ghGetFileContent` |
 | securityCheck before using or recommending a package, GitHub Action, commit or repo | `securityCheck` |
-| dependents, cycles, impact, issues → graphBuild (writes .octocode/graph) → graphQuery | `graphBuild`, `graphQuery` |
+| dependents, cycles, impact, issues → graphBuild → graphQuery | `graphBuild`, `graphQuery` |
 | files only, many reads in another repo → ghStructure materialize:true → localSearch | `ghStructure`, `localSearch`, `localFetch` |
 | Git checkout or a whole repo → ghCloneRepo → localSearch | `ghCloneRepo`, `localSearch` |
-| keep hits by meaning, long files or images (if source listed) → clasify source:{tool, query} → next.read | `clasify` |
+| keep hits by meaning, files/images (if source listed) → clasify source:{tool, query} → next.read | `clasify` |
 | URLs → clasify source:{url} → next.read | `clasify`, `localFetch` |
 
 Prefer the local checkout for code and GitHub for discussion. Trace `entry → transformations → state → output → consumers`; change tools when the next claim needs different evidence. Batch independent queries, wait for dependent results, and reuse observed paths, lines and refs.

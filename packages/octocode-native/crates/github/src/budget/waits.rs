@@ -11,7 +11,8 @@ use std::time::Duration;
 pub enum ClientWaitKind {
     QuotaPacing,
     SecondaryLimit,
-    RetryAfter,
+    /// Before a retry: the `retry-after` GitHub sent, else the client's backoff.
+    Retry,
     Spacing,
 }
 

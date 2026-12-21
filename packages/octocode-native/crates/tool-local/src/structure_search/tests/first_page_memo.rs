@@ -90,3 +90,51 @@ fn a_cut_listing_is_not_reused_for_a_larger_limit() {
     let unlimited = run(&root.0, json!({"operation":"files","path":root.0})).expect("unlimited");
     assert_eq!(names(&unlimited).len(), 10, "{unlimited}");
 }
+
+#[test]
+fn cache_bypass_neither_serves_nor_seeds_a_repeated_first_page() {
+    use super::super::listing::listing_walks;
+    use octocode_io::memo::with_cache_bypass;
+
+    let root = Fixture::new();
+    root.write("one.rs", "x\n");
+    let read = || run(&root.0, json!({"operation": "files", "path": root.0})).expect("files");
+    let first = with_cache_bypass(true, read);
+    let before = listing_walks();
+    assert_eq!(read(), first);
+    assert!(listing_walks() > before, "bypass primed a fresh listing");
+
+    let warm = listing_walks();
+    assert_eq!(read(), first);
+    assert_eq!(listing_walks(), warm, "enabled repeat missed");
+    assert_eq!(with_cache_bypass(true, read), first);
+    assert!(listing_walks() > warm, "bypass reused a listing");
+}
+
+/// Two clients can share a worker and workspace under different home policies.
+/// Each should walk only once, even when the two listings happen to agree.
+#[test]
+fn repeated_first_page_survives_an_interleaved_policy() {
+    use super::super::listing::listing_walks;
+    let root = Fixture::new();
+    root.write("one.rs", "x\n");
+    let (a, security) = simple_policy(&root.0);
+    let b = simple_policy(&root.0).0.closing(&root.0.join("other-home"));
+    let read = |policy: &PathPolicy| {
+        execute_row(
+            json!({"operation": "files", "path": root.0}),
+            policy,
+            &security,
+            &NeverCancel,
+        )
+        .expect("files")
+    };
+    let start = listing_walks();
+    let first = read(&a);
+    assert_eq!(read(&b), first);
+    let warm = listing_walks();
+    assert_eq!(warm - start, 2, "one cold walk per policy");
+    assert_eq!(read(&a), first);
+    assert_eq!(read(&b), first);
+    assert_eq!(listing_walks() - warm, 0, "one policy displaced the other");
+}

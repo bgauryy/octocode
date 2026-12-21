@@ -89,6 +89,13 @@ pub(super) fn probe_command(
             Ok(false) if octocode_engine::deep_stack::caller_stopped() => {
                 break Err(ProbeError::Stopped);
             }
+            #[cfg_attr(
+                octocode_clippy_ratchet,
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "Polls child exit under `caller_stopped()` cancellation check on every iteration"
+                )
+            )]
             Ok(false) => std::thread::sleep(PROBE_POLL),
             Err(error) => break Err(ProbeError::Wait(error)),
         }
@@ -115,6 +122,13 @@ pub(super) fn probe_command(
 }
 
 /// How often a running probe checks whether it exited or its caller stopped.
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "Cancellation-checked process-exit poll interval, not a timeout"
+    )
+)]
 pub(crate) const PROBE_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// Why probing a language-server command could not determine availability.

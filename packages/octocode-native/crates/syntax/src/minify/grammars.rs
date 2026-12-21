@@ -96,12 +96,19 @@ const COMPACT_ONLY: &[CompactOnly] = &[
     },
 ];
 
+pub(super) fn has_grammar(extension: &str) -> bool {
+    languages::find_entry(extension).is_some()
+        || COMPACT_ONLY
+            .iter()
+            .any(|row| row.extensions.contains(&extension))
+}
+
 /// The grammars that may read a file with `extension`, in order: the
 /// registry's owner, then any registry grammar that also parses it (a `.h` of
 /// C++ is not C), else a compact-only row. None for assembly: its comments
 /// are the assembler's (`;` starts one in NASM and separates statements in
 /// GAS and Go, `#` starts one in GAS and is the preprocessor in a `.S`
-/// file), so no grammar may strip them and the view is whitespace only.
+/// file), so no grammar may strip them and the view stays exact.
 pub(super) fn for_extension(extension: &str) -> Vec<Grammar> {
     let registry = |entry: &'static languages::LanguageEntry| Grammar {
         language: &entry.language,

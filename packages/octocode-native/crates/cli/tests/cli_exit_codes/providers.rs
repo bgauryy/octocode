@@ -178,7 +178,7 @@ async fn clasify_exits_by_worst_row_outcome_and_states_its_ceiling() {
             output.status.code(),
             Some(expected),
             "{input}: {}",
-            String::from_utf8_lossy(&output.stdout)
+            ended(&output)
         );
     }
     // A one-shot memory runtime answers without an immutable source handle.
@@ -362,6 +362,6 @@ async fn interrupted_call_exits_130() -> Result<(), String> {
     let status = tokio::task::spawn_blocking(move || child.wait().unwrap())
         .await
         .unwrap();
-    assert_eq!(status.code(), Some(130));
+    assert_eq!(status.code(), Some(130), "{}", super::status(status));
     Ok(())
 }

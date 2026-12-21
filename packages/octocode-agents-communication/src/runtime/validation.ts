@@ -169,7 +169,16 @@ export function validate(schema: Schema, value: unknown, location = ''): void {
   };
   if (has(schema, 'allOf') && !asArray(schema.allOf).every(matches)) fail('does not satisfy allOf');
   if (has(schema, 'anyOf') && !asArray(schema.anyOf).some(matches)) fail('does not satisfy anyOf');
-  if (has(schema, 'oneOf') && asArray(schema.oneOf).filter(matches).length !== 1) fail('must match exactly one alternative');
+  if (has(schema, 'oneOf') && asArray(schema.oneOf).filter(matches).length !== 1) {
+    // Only name fields when the alternatives are exactly single-key requirements.
+    const choices = asArray(schema.oneOf).map(branch => {
+      if (!isObject(branch) || Object.keys(branch).length !== 1) return undefined;
+      const keys = asArray(branch.required);
+      return keys.length === 1 && typeof keys[0] === 'string' ? keys[0] : undefined;
+    });
+    const hint = choices.length && choices.every(Boolean) ? `. Use one of ${choices.join(', ')} per object.` : '';
+    fail(`must match exactly one alternative${hint}`);
+  }
   if (has(schema, 'not') && matches(schema.not!)) fail('matches a forbidden alternative');
   if (has(schema, 'if')) {
     const branch = matches(schema.if!) ? 'then' : 'else';

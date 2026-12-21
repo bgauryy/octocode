@@ -137,3 +137,50 @@ async fn an_answer_that_does_not_decode_is_a_decode_error_and_not_retried() {
         assert_eq!(memory.len(), 0, "not kept");
     }
 }
+
+/// A history read must retain the decoder's header when it takes the
+/// pagination and validator headers. Error classification needs it too.
+#[tokio::test]
+async fn compressed_history_reads_decode_both_patch_json_and_missing_ref_errors() {
+    let server = MockServer::start().await;
+    let files = serde_json::json!([{"filename":"lib.rs","patch":"@@ -1 +1 @@\n-old\n+new"}]);
+    Mock::given(path("/api/v3/repos/a/b/pulls/1/files"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-encoding", "gzip")
+                .insert_header(
+                    "link",
+                    format!(
+                        "<{}/api/v3/repos/a/b/pulls/1/files?page=2>; rel=\"next\"",
+                        server.uri()
+                    ),
+                )
+                .set_body_bytes(gzipped(files.to_string().as_bytes())),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(path("/api/v3/repos/a/b/commits/gone"))
+        .respond_with(
+            ResponseTemplate::new(422)
+                .insert_header("content-encoding", "gzip")
+                .set_body_bytes(gzipped(br#"{"message":"No commit found for SHA: gone"}"#)),
+        )
+        .mount(&server)
+        .await;
+    let (transport, _, _) = keeping(&server);
+    let page = transport
+        .history_item(
+            &["repos", "a", "b", "pulls", "1", "files"],
+            &[],
+            &request("t"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.value, files);
+    assert!(page.has_more);
+    let error = transport
+        .history_item(&["repos", "a", "b", "commits", "gone"], &[], &request("t"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.reason, Some(crate::ProviderErrorReason::RefNotFound));
+}

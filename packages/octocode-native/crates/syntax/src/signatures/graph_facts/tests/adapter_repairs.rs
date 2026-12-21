@@ -295,7 +295,7 @@ fn every_installed_call_adapter_has_a_positive_and_declaration_only_control() {
         ("cu", "void run(){ work(); }"),
         ("cs", "class C { void run(){ work(); } }"),
         ("scala", "object C { def run() = work() }"),
-        ("asm", "start:\n nop\n"),
+        ("asm", "start:\n bl work\n"),
     ];
     for entry in languages::all_entries() {
         let (ext, source) = cases

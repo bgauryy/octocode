@@ -7,6 +7,7 @@ use super::dispute;
 use super::ecosystem::{self, Ecosystem};
 use super::global;
 use super::record::SecurityAdvisory;
+use super::repository_name::{self, Settled, Unmatched};
 use super::source::{Confirmed, SourceResult, Target, View, ask_all, into_row, names_release};
 use super::summary;
 use super::trust::{self, Registered, Trust};
@@ -57,6 +58,10 @@ struct Notes {
     pinned: Vec<Pin>,
     /// No registry reads this ecosystem: the name and version went to OSV as given.
     unconfirmed: bool,
+    /// No source has the name, so the empty answer is none about it.
+    unmatched: Option<Unmatched>,
+    /// The repository asked, when GitHub redirects it to the one checked.
+    redirected_from: Option<String>,
     /// What the registry states of the confirmed version, for the trust read.
     registered: Option<Registered>,
     /// The confirmed version's release date and the registry's latest stable.
@@ -119,6 +124,7 @@ async fn target_of(
                 resume: Some(token.to_owned()),
                 release: package.release.map(str::to_owned),
                 import: None,
+                path: None,
             },
             Notes {
                 unconfirmed: ecosystem::registry(package.ecosystem)?.is_none(),
@@ -158,9 +164,16 @@ impl EarlyGlobal {
     }
 }
 
-pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, ArtifactError> {
-    ecosystem::check_release(package.ecosystem, package.release)?;
-    let (confirmed, mut notes) = target_of(package, net).await?;
+pub(super) async fn run(asked: &Package<'_>, net: &Net<'_>) -> Result<Value, ArtifactError> {
+    ecosystem::check_release(asked.ecosystem, asked.release)?;
+    let named = repository_name::named(asked.ecosystem, asked.name, asked.version)?;
+    let package = &Package {
+        name: &named.name,
+        version: named.version.as_deref(),
+        ..*asked
+    };
+    let (mut confirmed, mut notes) = target_of(package, net).await?;
+    confirmed.path.clone_from(&named.path);
     let resumed = package.resume.is_some();
     // GitHub's read of the source repository and the registry's latest release
     // do not depend on OSV's answer.
@@ -238,6 +251,31 @@ pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, A
     let (confirmed, results) = match osv_failed {
         None => ask_unlisted(package, confirmed, &mut notes, results, net).await,
         Some(_) => (confirmed, results),
+    };
+    let needs_release = ecosystem::needs_release(package.ecosystem)?;
+    // An empty answer about a name no registry confirmed stands only once a
+    // source is known to have the name. A distribution release answers for
+    // its own ([`release_named`]), and a version asked with none is not
+    // evaluated at all.
+    let unsettled = osv_failed.is_none()
+        && notes.unconfirmed
+        && confirmed.release.is_none()
+        && !(needs_release && confirmed.version.is_some())
+        && results
+            .iter()
+            .all(|result| result.resume.is_none() && result.advisories.is_empty())
+        && !early_read.as_ref().is_some_and(global::Global::lists_name);
+    let (confirmed, results, osv_failed) = if unsettled {
+        match settled(confirmed.clone(), results, &mut notes, net).await {
+            Ok((confirmed, results)) => (confirmed, results, None),
+            // OSV failed after its empty first answer: it did not answer.
+            Err(error) if !resumed && error.code != ErrorCode::NotFound => {
+                (confirmed, Vec::new(), Some(error))
+            }
+            Err(error) => return Err(error),
+        }
+    } else {
+        (confirmed, results, osv_failed)
     };
     notes.trust = trust;
     match latest {
@@ -363,7 +401,7 @@ pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, A
         }
     }
     let compared = notes.trust.as_ref().is_some_and(Trust::compared_in_full);
-    let needs_release = ecosystem::needs_release(package.ecosystem)?;
+    let unmatched = notes.unmatched.take();
     let (mut data, mut answer) = respond(
         package,
         &confirmed,
@@ -371,10 +409,18 @@ pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, A
         &results,
         &upgrade,
         needs_release,
+        unmatched.as_ref(),
     );
     if let Some(github) = &github {
         github.apply(&mut data);
         octocode_runtime_base::response::result::finish_calls(&mut data);
+    }
+    if let Some(unmatched) = &unmatched {
+        let now = octocode_runtime_base::civil_date::unix_millis();
+        unmatched.apply(
+            &mut data,
+            &octocode_runtime_base::civil_date::date_millis(now),
+        );
     }
     if let Some(error) = &osv_failed {
         let answered = github
@@ -426,7 +472,31 @@ pub(super) async fn run(package: &Package<'_>, net: &Net<'_>) -> Result<Value, A
             )],
         );
     }
-    Ok(in_view(package, data, &upgrade, &answer))
+    Ok(in_view(asked, data, &upgrade, &answer))
+}
+
+/// The target and OSV's answer once an empty one is known to be of a name a
+/// source has ([`repository_name::settle`]): asked again under GitHub's own
+/// spelling of a repository, kept with the reason when nothing tells, and the
+/// failed lookup of a repository GitHub does not show.
+async fn settled(
+    mut confirmed: Confirmed,
+    results: Vec<SourceResult>,
+    notes: &mut Notes,
+    net: &Net<'_>,
+) -> Result<(Confirmed, Vec<SourceResult>), ArtifactError> {
+    match repository_name::settle(&confirmed, net).await? {
+        Settled::Known => {}
+        Settled::Missing => return Err(repository_name::missing(&confirmed)),
+        Settled::Unmatched(unmatched) => notes.unmatched = Some(unmatched),
+        Settled::Spelled { name, moved } => {
+            let asked = std::mem::replace(&mut confirmed.name, name);
+            notes.redirected_from = moved.then_some(asked);
+            let results = ask_all(&Target::Package(confirmed.clone()), net).await?;
+            return Ok((confirmed, results));
+        }
+    }
+    Ok((confirmed, results))
 }
 
 /// The databases that dispute a listed advisory, read for `details` only:
@@ -731,15 +801,20 @@ async fn upgrade_for(confirmed: &Confirmed, results: &[SourceResult], net: &Net<
                 named = stable;
             }
         }
-        let probe = Target::Package(Confirmed {
-            ecosystem: confirmed.ecosystem,
-            name: confirmed.name.clone(),
-            version: Some(named.clone()),
-            resume: None,
-            release: confirmed.release.clone(),
-            import: confirmed.import.clone(),
-        });
-        let answers = match ask_all(&probe, net).await {
+        // A record's fix may be short of its patch (`3`), as no version asked
+        // is: it is checked as the whole version it stands for.
+        let answers = match repository_name::checked_at(confirmed.ecosystem, &named) {
+            Ok(version) => {
+                let probe = Target::Package(Confirmed {
+                    version: Some(version),
+                    resume: None,
+                    ..confirmed.clone()
+                });
+                ask_all(&probe, net).await
+            }
+            Err(error) => Err(error),
+        };
+        let answers = match answers {
             Ok(answers) if answers.iter().all(|result| result.resume.is_none()) => answers,
             _ => {
                 return Upgrade::none(format!(
@@ -747,10 +822,11 @@ async fn upgrade_for(confirmed: &Confirmed, results: &[SourceResult], net: &Net<
                 ));
             }
         };
-        let at_named = answers
-            .into_iter()
-            .flat_map(|result| result.advisories)
-            .collect::<Vec<_>>();
+        let (mut at_named, mut unmatched) = (Vec::new(), Vec::new());
+        for result in answers {
+            at_named.extend(result.advisories);
+            unmatched.extend(result.unmatched);
+        }
         let ids = at_named
             .iter()
             .map(|row| row.id.as_str())
@@ -786,10 +862,17 @@ async fn upgrade_for(confirmed: &Confirmed, results: &[SourceResult], net: &Net<
             .iter()
             .find(|row| listed.iter().any(|known| known.id == row.id))
         {
-            return Upgrade::none(format!(
-                "No upgrade named: OSV still lists {} at {named}, the highest listed fix.",
-                still.id
-            ));
+            return Upgrade::none(if unmatched.contains(&still.id) {
+                format!(
+                    "No upgrade named: the ranges of {} could not be compared with {named}, the highest listed fix.",
+                    still.id
+                )
+            } else {
+                format!(
+                    "No upgrade named: OSV still lists {} at {named}, the highest listed fix.",
+                    still.id
+                )
+            });
         }
         // Each step goes strictly higher, and the call's budget bounds the walk.
         match upgrade::candidate(&named, &at_named, order) {
@@ -1130,6 +1213,7 @@ async fn confirm(
                 resume: None,
                 release: package.release.map(str::to_owned),
                 import: None,
+                path: None,
             },
             Notes {
                 unconfirmed: true,
@@ -1167,6 +1251,7 @@ async fn confirm(
                     resume: None,
                     release: package.release.map(str::to_owned),
                     import: None,
+                    path: None,
                 },
                 Notes {
                     absent: Some(error),
@@ -1199,6 +1284,7 @@ async fn confirm(
                 resume: None,
                 release: package.release.map(str::to_owned),
                 import: None,
+                path: None,
             },
             Notes {
                 unconfirmed: true,
@@ -1221,6 +1307,7 @@ async fn confirm(
             resume: None,
             release: package.release.map(str::to_owned),
             import: go_import(artifact),
+            path: None,
         },
         Notes {
             absent: None,
@@ -1228,6 +1315,8 @@ async fn confirm(
             unlisted_clear: false,
             unregistered_name: None,
             unconfirmed: false,
+            unmatched: None,
+            redirected_from: None,
             pinned: exact_pins(artifact),
             registered: Some(Registered::of(artifact)),
             current_published_at: artifact.published_at.clone(),
@@ -1596,6 +1685,7 @@ fn respond(
     results: &[SourceResult],
     upgrade: &Upgrade,
     needs_release: bool,
+    unmatched: Option<&Unmatched>,
 ) -> (Value, answer::Answer) {
     let name = confirmed.name.as_str();
     let version = confirmed.version.as_deref();
@@ -1621,6 +1711,7 @@ fn respond(
         needs_release && confirmed.release.is_none() && version.is_some() && facts.count == 0;
     facts.pinned_dependencies = notes.pinned.len();
     facts.registry_unconfirmed = notes.unconfirmed;
+    facts.name_unmatched = unmatched.map(Unmatched::why);
     // A version the registry does not hold is still named in the records
     // OSV returned for the package: one listing it does affect it.
     if version.is_none()
@@ -1711,7 +1802,20 @@ fn respond(
     answer::read_disputing(&mut data, results);
     pinned_calls(&mut data, package, &notes.pinned);
     module_call(&mut data, package, shown, version, &facts);
+    if let Some(requested) = facts.unresolved {
+        repository_name::offer_ref(&mut data, confirmed, requested);
+    }
     paging::push_warnings(&mut data, notes.prerelease_warning);
+    paging::push_warnings(
+        &mut data,
+        notes.redirected_from.map(|asked| {
+            format!(
+                "GitHub redirects {} to {}: the advisories filed under that name were checked.",
+                answer::typed(&asked),
+                answer::typed(name)
+            )
+        }),
+    );
     // Stated once per call however many rows it holds for.
     paging::push_warnings(&mut data, answer::unconfirmed_warning(&facts));
     paging::push_warnings(
@@ -1791,7 +1895,8 @@ fn respond(
         }
     }
     if let Some(resume) = results.iter().find_map(|result| result.resume.as_ref()) {
-        let mut next = package_row(package, name, version.or(facts.unresolved));
+        let name = repository_name::carried(confirmed);
+        let mut next = package_row(package, &name, version.or(facts.unresolved));
         summary::carry(package.view, &mut next);
         next.insert("resume".into(), json!(resume.token));
         octocode_runtime_base::response::collection::insert_row_walk(

@@ -24,22 +24,39 @@ Renew before expiry: renewal never revives an expired lease, and an expired iden
 
 ## Request, progress, and final answer
 
-Send a message as parts. Set `replyRequired:true` when the recipient owes a correlated result; it defaults to `false`. The payload is opaque to the runtime. Task objective, constraints, evidence references, and progress are shared as text, JSON data, URLs, or named artifacts, but none of those fields trigger implicit validation or side effects.
+See [communication flows](COMMUNICATION_FLOWS.md) for labelled parts, filtered reads and a clarification with two outstanding requests.
 
-`Receive → inspect all parts → do the authorized work → complete with outcome and reply → sender reads and acknowledges the answer`.
+Send one owner a request when you need one decision. Name the action, scope, expected result and evidence. Use `parts` for text, JSON data or URL references. The runtime treats content as data. Use the [two-session setup](../README.md#start-with-the-cli) and replace each ID below with the numeric ID you read.
 
 ```sh
-agent send_message '{"to":"api-reviewer","parts":[{"text":"Review the src/api.ts response change for compatibility. Return risks and supporting evidence."}],"replyRequired":true,"reasoning":"Resolve API review before handoff","key":"api-review-1","contextId":"api-review"}'
+# Coordinator
+agent send_message '{"to":"api-reviewer","parts":[{"text":"Compare the exported names in src/api.ts with HEAD. Report removed names and cite the diff. Do not edit."}],"replyRequired":true,"reasoning":"Check API compatibility","key":"api-review-1","contextId":"api-review"}'
+
+# Reviewer — inspect all parts and check the diff before answering.
 agent inbox '{"after":0}'
-# Use the message id from inbox, after checking the requested work:
-agent complete '{"message":MESSAGE_ID,"outcome":"completed","reply":[{"text":"No breaking change. Evidence: exports remain unchanged at src/api.ts:42."}]}'
-# A handled notice or answer needs no reply or outcome:
-agent complete '{"messages":[FYI_ID,ANSWER_ID]}'
+agent complete '{"message":REQUEST_ID,"outcome":"completed","reply":[{"text":"No exported names were removed. The diff against HEAD only changes the body of parse at src/api.ts:42. Runtime behavior remains untested."}]}'
+
+# Coordinator — match replyTo to the request, then acknowledge the answer.
+agent inbox '{"after":0}'
+agent complete '{"messages":[ANSWER_ID]}'
 ```
 
-Request outcomes are `completed`, `failed`, `rejected`, or `canceled`. A fetched `{recordId:16,data:{messageId:1,...}}` uses `message:1`, never `recordId:16`. An unfinished request stays pending. A send receipt proves storage, a transport receipt only proves the adapter's reported submission, acknowledgement records handling, and the outcome records the recipient's report; none establishes correctness or approval.
+| Situation | What to send |
+| --- | --- |
+| New evidence changes the next step | Send the change and its effect under the same `contextId` with a new key. Skip routine updates. |
+| Blocked on a decision | Keep the request pending. Ask the sender one specific question. Set `replyRequired:true` on that new request if you need a correlated answer. |
+| Work ends | Use `complete` with one message ID, an outcome (`completed`, `failed`, `rejected` or `canceled`) and a reply. Give the finding, supporting evidence and limits. |
+| Handled notices or answers | Batch their IDs in `messages`. An unanswered request rejects the entire batch. Separate the listed requests and retry only the handled notices and answers. |
 
-Progress is a new message with the same `contextId` and a new idempotency key; it does not answer or acknowledge the request. A request that needs input can remain pending while the recipient sends another message to ask. Explicit `replyRequired` and `wake` are independent: action schedules delivery, while only `replyRequired` controls the completion contract. No message payload implicitly copies recipients, transfers leases, pins or rewrites evidence, or changes expiry policy.
+Use `item.id` from `inbox` or `data.messageId` from `fetch`. For `{recordId:16,data:{messageId:1}}` use `message:1`. Match the final answer by `replyTo` and sender, since several requests can share one `contextId`.
+
+A send receipt confirms storage. A transport receipt reports submission. An acknowledgement records handling. An outcome reports the recipient’s conclusion. Verify the evidence separately and obtain any required approval.
+
+### Reuse evidence across hosts
+
+- **Local review** — Include the worktree, branch, base commit, path and lines. For uncommitted changes, share the relevant diff or an immutable document when available. A second worktree cannot reconstruct those edits from a commit.
+- **GitHub review** — Use a [permalink to the exact commit and lines](https://docs.github.com/en/repositories/working-with-files/using-files/getting-permanent-links-to-files). State what the receiver should verify. A URL part does not fetch content or grant access.
+- **Interrupted work** — If record writes are enabled, save a checkpoint with the goal, completed work and next step. Notify the next owner directly. A checkpoint neither sends mail nor transfers a lease.
 
 ## Purpose, limits, and retries
 
@@ -56,8 +73,9 @@ A committed write can produce a later error. A new tool-call ID creates a differ
 `subscribe {"topics":["api"]}` replaces subscriptions; `[]` clears them.
 Send `{topic:"api",parts:[{text:"…"}],reasoning}` to current subscribers.
 Use `send_message` with `to:"*"` for all current active peers, excluding the sender. Set `replyRequired:true` only when each recipient is expected to return a result.
-Wake and reply requirements are explicit message fields; fanout recipients are fixed at send time.
-Recipients are fixed at send time. Later joiners receive no old fanout.
+Check `recipients` before waiting. A zero count means nobody can answer. A retry with the same key preserves the original audience. After confirming a peer is available, send a new request with a new key. If `recipientOffline` is true, the direct message already exists. Check presence and history before sending anything else.
+
+`wake` controls scheduling. Requests default to `action`, notices to `passive`. Final replies use `action` and need no answer. Waking an idle host requires a capable adapter.
 `share_document` accepts up to 1 MiB UTF-8; pass large JSON on stdin with `-`. Names are immutable: choose a new name for a revision; an ADR revision sets `supersedes` to the published document it replaces. Usage scopes (request, turn, cumulative) are alternatives, never summed; absent counts are unknown, not zero.
 
 Command forms: [command reference](COMMANDS.md). Uncertain delivery and backups: [operations](OPERATIONS.md).

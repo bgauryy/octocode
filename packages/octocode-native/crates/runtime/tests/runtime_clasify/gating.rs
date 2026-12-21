@@ -4,7 +4,7 @@ use super::{content_row, noul, provider};
 use crate::support::{Run as _, Workspace, clasify_runtime, provider_env};
 use octocode_contract_types::ErrorCode;
 use octocode_test_support::json_fixture;
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[tokio::test]
 async fn retired_jev_vendor_key_does_not_enable_clasify() {
@@ -275,8 +275,8 @@ async fn a_reader_scope_field_refusal_says_dropping_it_judges_the_whole_file() {
             "clasify".into(),
             json!({"queries":[{"operation":"evaluate",
                 "source":{"tool":"ghGetFileContent","query":{"owner":"a","repo":"b",
-                    "path":"agent/context_compressor.py","matchString":["compress"],
-                    "contextLines":{"before":0,"after":2}}},
+                    "path":"agent/context_compressor.py","ref":"b692dd16","matchString":["compress"],
+                    "contextLines":{"before":0,"after":2},"regexEngine":"rust"}},
                 "questions":{"q":noul("This part decides how far history is compressed.")}}]}),
         )
         .await
@@ -291,6 +291,37 @@ async fn a_reader_scope_field_refusal_says_dropping_it_judges_the_whole_file() {
         "source.query.ranges",
     ] {
         assert!(shown.contains(said), "{said}: {shown}");
+    }
+    // E3 (round 7): the example is the caller's own row with only the
+    // refused fields removed: the same file (owner, repo, path, ref) and the
+    // same questions, never placeholders or core's example question.
+    let example = error
+        .payload
+        .as_ref()
+        .and_then(|payload| payload["details"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .find_map(|line| line.strip_prefix("Example: "))
+        .map(|line| serde_json::from_str::<Value>(line).expect("example request"))
+        .unwrap_or_else(|| panic!("an example: {shown}"));
+    let row = &example["queries"][0];
+    assert_eq!(
+        row["source"],
+        json!({"tool":"ghGetFileContent","query":{"owner":"a","repo":"b",
+            "path":"agent/context_compressor.py","ref":"b692dd16"}}),
+        "{example}"
+    );
+    assert_eq!(
+        row["questions"],
+        json!({"q":noul("This part decides how far history is compressed.")}),
+        "{example}"
+    );
+    for field in row.as_object().expect("row").keys() {
+        assert!(
+            ["operation", "source", "questions", "view"].contains(&field.as_str()),
+            "{field} is not the caller's: {example}"
+        );
     }
     assert!(
         server

@@ -7,7 +7,6 @@ const {
   readSync,
   realpathSync,
 } = require('fs');
-const { spawnSync } = require('child_process');
 
 /**
  * Every published platform package, the one source for them:
@@ -79,13 +78,16 @@ function platformPackageName(suffix) {
 }
 
 const LDD_PATH = '/usr/bin/ldd';
-const LDD_HEAD_BYTES = 8192;
+const LDD_HEAD_BYTES = 4096;
 const MUSL_LOADER_ARCH = { x64: 'x86_64', arm64: 'aarch64' };
+
+let cachedDefaultKey = null;
+let cachedDefaultSuffix = null;
 
 function readLddHeader(filePath = LDD_PATH) {
   const fd = openSync(filePath, 'r');
   try {
-    const buf = Buffer.alloc(LDD_HEAD_BYTES);
+    const buf = Buffer.allocUnsafe(LDD_HEAD_BYTES);
     const bytesRead = readSync(fd, buf, 0, buf.length, 0);
     return buf.subarray(0, bytesRead).toString('utf8');
   } finally {
@@ -124,6 +126,17 @@ function muslFromLdd(system) {
 function isMusl(system = {}) {
   const platform = system.platform ?? process.platform;
   if (platform !== 'linux') return false;
+  const arch = system.arch ?? process.arch;
+  const loaderArch = MUSL_LOADER_ARCH[arch];
+  const hasCustomProbes =
+    'readLdd' in system ||
+    'realpathLdd' in system ||
+    'report' in system ||
+    'exists' in system ||
+    'probe' in system;
+  if (!hasCustomProbes && loaderArch && existsSync(`/lib/ld-musl-${loaderArch}.so.1`)) {
+    return true;
+  }
   const fromLdd = muslFromLdd(system);
   if (fromLdd !== null) return fromLdd;
   const report = system.report ?? process.report?.getReport?.();
@@ -134,15 +147,13 @@ function isMusl(system = {}) {
   ) {
     return true;
   }
-  const arch = system.arch ?? process.arch;
-  const loaderArch = MUSL_LOADER_ARCH[arch];
   const fileExists = system.exists ?? existsSync;
   if (loaderArch && fileExists(`/lib/ld-musl-${loaderArch}.so.1`)) {
     return true;
   }
   const probe =
     system.probe ??
-    spawnSync('ldd', ['--version'], {
+    require('child_process').spawnSync('ldd', ['--version'], {
       encoding: 'utf8',
       timeout: 5_000,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -153,7 +164,24 @@ function isMusl(system = {}) {
     .includes('musl');
 }
 
-function getPlatformSuffix(system = {}) {
+function getPlatformSuffix(system) {
+  const useDefaultCache =
+    system === undefined ||
+    (typeof system === 'object' &&
+      system !== null &&
+      Object.keys(system).length === 0);
+  if (useDefaultCache) {
+    const key = `${process.platform}:${process.arch}`;
+    if (key === cachedDefaultKey) return cachedDefaultSuffix;
+    const suffix = resolvePlatformSuffix({});
+    cachedDefaultKey = key;
+    cachedDefaultSuffix = suffix;
+    return suffix;
+  }
+  return resolvePlatformSuffix(system);
+}
+
+function resolvePlatformSuffix(system = {}) {
   const platform = system.platform ?? process.platform;
   const arch = system.arch ?? process.arch;
   const libc =

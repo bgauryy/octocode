@@ -345,3 +345,27 @@ fn match_strings_never_match_the_placeholders_a_redaction_wrote() {
         );
     }
 }
+
+#[test]
+fn auto_view_uses_redacted_bytes_for_both_decisions() {
+    let fixture = Fixture::new();
+    let paths = Paths(fixture.0.clone());
+    let path = fixture.0.join("settings.js");
+    let line = "    call('SECRET'); // a long comment to remove\n";
+    fixture.write("settings.js", line.repeat(8));
+    for fields in [
+        json_fixture(r#"{"view":"auto"}"#),
+        json_fixture(r#"{"view":"auto","ranges":[{"startLine":1,"endLine":2}]}"#),
+    ] {
+        let whole = fields.get("ranges").is_none();
+        let result = fetch(&qj(&path, fields), &paths);
+        assert_eq!(result.view.is_some(), whole, "{result:?}");
+        let text = result.content.expect("source");
+        assert!(!text.contains("SECRET"));
+        assert_eq!(
+            text.matches("[REDACTED]").count(),
+            if whole { 8 } else { 2 }
+        );
+        assert_eq!(text.contains("long comment"), !whole);
+    }
+}

@@ -111,7 +111,7 @@ async fn exact_lookup_states_its_release_ref_on_the_row() {
             .await
             .expect("lookup succeeds");
         assert!(data.get("related").is_none(), "{data}");
-        // An exact lookup has one row: no pagination, no request echo.
+        // An exact lookup has one row and no pagination.
         assert!(data.get("pagination").is_none(), "{data}");
         assert!(data.get("type").is_none(), "{data}");
         // An unchecked registry ref is labeled as the registry's claim on
@@ -126,8 +126,8 @@ async fn exact_lookup_states_its_release_ref_on_the_row() {
         assert!(!row.contains_key("sourceRef"), "{data}");
         assert_eq!(row["verification"], "registryRef", "{data}");
         assert!(row.keys().all(|key| key != "gitHead"), "{data}");
-        // The request names the package: the row does not restate it.
-        assert!(!row.contains_key("packageName"), "{data}");
+        assert_eq!(row["packageName"], query["packageName"], "{data}");
+        assert_eq!(row["version"], "1.31.0", "{data}");
     }
 }
 

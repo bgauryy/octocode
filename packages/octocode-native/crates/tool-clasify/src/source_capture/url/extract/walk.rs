@@ -60,9 +60,8 @@ impl<'a> Walker<'a> {
                 self.current.push(text);
                 return;
             }
-            Data::Element { name, .. } => name.local.as_ref(),
+            Data::Element { name, .. } => name.as_str(),
             Data::Document => "",
-            Data::Other => return,
         };
         let kind = kind(local);
         match kind {

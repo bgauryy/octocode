@@ -210,6 +210,18 @@ pub(crate) struct WrittenImport<'a> {
     pub(crate) alias: Option<&'a str>,
 }
 
+/// A Python or Rust import by the place it is written in: it binds in the
+/// function, class or inline module that holds it.
+pub(crate) struct ScopedImport<'a> {
+    /// The name it binds (`*`: every name of the module).
+    pub(crate) local: &'a str,
+    pub(crate) specifier: &'a str,
+    pub(crate) target: Option<&'a str>,
+    pub(crate) line: u32,
+    /// The declaration whose body holds it, found once.
+    pub(super) scope: std::cell::OnceCell<Option<u32>>,
+}
+
 /// Per-file import bindings, built once so each call site is O(1).
 pub(crate) struct FileBindings<'a> {
     /// Local name → `(target file, name exported there)` for linked imports.
@@ -245,6 +257,8 @@ pub(crate) struct FileBindings<'a> {
     /// `static a.b.C.*`, `Acme.Util`), each with the declaration whose body
     /// holds it (`None` at file level) and its alias (C# `using H = …`).
     pub(crate) written_imports: Vec<WrittenImport<'a>>,
+    /// Python and Rust imports: the languages that write them in any body.
+    pub(crate) scoped_imports: Vec<ScopedImport<'a>>,
 }
 
 impl<'a> FileBindings<'a> {
@@ -268,6 +282,24 @@ impl<'a> FileBindings<'a> {
                         specifier: import.specifier.as_str(),
                         scope: import.scope_id.as_deref(),
                         alias: import.local_name.as_deref(),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            scoped_imports: if matches!(language, "python" | "rust") {
+                facts
+                    .imports
+                    .iter()
+                    .map(|import| ScopedImport {
+                        local: import
+                            .local_name
+                            .as_deref()
+                            .unwrap_or(&import.imported_name),
+                        specifier: &import.specifier,
+                        target: import.target.as_deref(),
+                        line: import.line,
+                        scope: std::cell::OnceCell::new(),
                     })
                     .collect()
             } else {

@@ -4,6 +4,25 @@ const PY: &str = "import os\n\ndef first(a):\n    x = 1\n    return a\n\n\ndef s
 
 mod recovery;
 
+#[test]
+fn broad_matches_resolve_overlapping_and_tied_owners_in_one_pass() {
+    let spans = [(6, 8), (1, 10), (5, 7), (7, 7), (14, 18), (14, 18)];
+    let hits: Vec<_> = (1..=20).collect();
+    let reads = std::cell::Cell::new(0);
+    let owners = hit_owners(&spans, &hits, |&span| {
+        reads.set(reads.get() + 1);
+        span
+    });
+    for (&hit, owner) in hits.iter().zip(owners) {
+        let expected = declarations::innermost_by(&spans, hit, |&span| span);
+        assert_eq!(
+            owner.map(std::ptr::from_ref),
+            expected.map(std::ptr::from_ref)
+        );
+    }
+    assert!(reads.get() <= spans.len(), "{} lookups", reads.get());
+}
+
 /// The lines a block widens up over are comments in the file's own
 /// grammar, attributes and decorators: a Python `#` comment leads its
 /// def, a Rust line that merely starts with `--` does not lead its fn.
@@ -453,6 +472,24 @@ fn a_call_site_inside_a_returned_declaration_is_not_named() {
     assert!(warnings.is_empty(), "{warnings:?}");
 }
 
+#[test]
+fn call_site_context_that_already_shows_the_caller_needs_no_widening() {
+    let source = PY.replace("return 1", "return first(1)");
+    let mut warnings = vec![];
+    let caller = LineRange { start: 8, end: 11 };
+    let windows = widen_matches(
+        &source,
+        "m.py",
+        &[3, 10],
+        vec![LineRange { start: 1, end: 4 }, caller.clone()],
+        &mut warnings,
+        &mut vec![],
+        &mut NextCalls::default(),
+    );
+    assert_eq!(windows[1], caller);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
 /// A call-site hit keeps its window when a declaration hit exists; the
 /// widened declaration is named.
 #[test]
@@ -804,4 +841,75 @@ fn a_callback_call_is_a_block() {
         .map(|block| block.symbol_name.as_str())
         .collect();
     assert_eq!(names, ["adds", "protocol"]);
+}
+
+/// A container with a field, a one-line method and a method with a body, in
+/// each language: the block of a member is the member as written, never the
+/// container around it.
+const MEMBERS: &[(&str, &str)] = &[
+    (
+        "m.ts",
+        "class Model {\n  private size = 1;\n  /** Reads it. */\n  get(): number { return this.size; }\n  grow(): void {\n    const step = 2;\n    this.size += step;\n  }\n}\n",
+    ),
+    (
+        "m.rs",
+        "impl Model {\n    const SIZE: u8 = 1;\n    /// Reads it.\n    fn get(&self) -> u8 { self.size }\n    fn grow(&mut self) {\n        const STEP: u8 = 2;\n        self.size += STEP;\n    }\n}\n",
+    ),
+];
+
+/// The block a `ranges` read from `line` on alone, and a match read of a hit
+/// there, return.
+fn blocks_at(path: &str, source: &str, line: usize) -> [LineRange; 2] {
+    let mut ranges = widen_ranges(
+        source,
+        path,
+        vec![LineRange {
+            start: line,
+            end: super::local_fetch_query::OPEN_END,
+        }],
+        &mut vec![],
+        &mut vec![],
+        &mut NextCalls::default(),
+    );
+    let mut matches = widen_matches(
+        source,
+        path,
+        &[line],
+        vec![LineRange {
+            start: line,
+            end: line,
+        }],
+        &mut vec![],
+        &mut vec![],
+        &mut NextCalls::default(),
+    );
+    [ranges.remove(0), matches.remove(0)]
+}
+
+#[test]
+fn a_one_line_member_is_its_own_block_not_its_whole_container() {
+    for (path, source) in MEMBERS {
+        for (line, block) in [
+            // The field, the documented method from its doc line and from
+            // its name line.
+            (2, (2, 2)),
+            (3, (3, 4)),
+            (4, (3, 4)),
+            // A constant local to a body is read with the body it is in, and
+            // the container's head still reads the container.
+            (6, (5, 8)),
+            (7, (5, 8)),
+            (1, (1, 9)),
+        ] {
+            let expected = LineRange {
+                start: block.0,
+                end: block.1,
+            };
+            assert_eq!(
+                blocks_at(path, source, line),
+                [expected.clone(), expected],
+                "{path}:{line}"
+            );
+        }
+    }
 }

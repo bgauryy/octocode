@@ -24,13 +24,24 @@ impl KeyState {
             return;
         };
         let resource = crate::budget::rate_limit_resource(headers, fallback_resource);
-        let paces = Group::paces_bucket(&resource);
+        let shares = Group::shares_bucket(&resource);
         self.facts()
             .buckets
             .insert(resource, Bucket { remaining, reset });
-        if remaining == 0 || paces {
+        if remaining == 0 || shares {
             self.persist();
         }
+    }
+
+    /// Whether the reported `graphql` quota still leaves points after `planned`
+    /// optional requests (`remaining > planned`), so optional batches go to
+    /// REST instead of exhausting the quota needed by required GraphQL reads.
+    /// `true` before any response reports the bucket or once its window resets.
+    pub(crate) fn graphql_covers(&self, planned: usize) -> bool {
+        let needed = u64::try_from(planned).unwrap_or(u64::MAX);
+        self.facts()
+            .quota(Group::Graphql, now_ms())
+            .is_none_or(|bucket| bucket.remaining > needed)
     }
 
     /// A row that needs `searches` sends (one per extension) is refused
@@ -92,6 +103,13 @@ impl KeyState {
 
     /// How long GitHub says a pull request's REST read stands, once known and
     /// when it allows reuse.
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "Converts GitHub's own Cache-Control `max-age` seconds into a Duration"
+        )
+    )]
     pub(crate) fn pull_request_lifetime(&self) -> Option<Duration> {
         self.facts()
             .pull_request_max_age
@@ -187,7 +205,14 @@ impl KeyState {
         cooled: &mut Duration,
         queued: &mut Duration,
     ) -> Result<OwnedSemaphorePermit, ProviderError> {
-        const TICK: Duration = Duration::from_millis(25);
+        const TICK: Duration = octocode_io::lock::LOCK_POLL;
+        #[cfg_attr(
+            octocode_clippy_ratchet,
+            expect(
+                clippy::disallowed_methods,
+                reason = "Polls under `is_cancelled()` and `deadline` checks on every iteration"
+            )
+        )]
         let sleep = |pause: Duration, cause: &mut Duration| {
             let started = Instant::now();
             std::thread::sleep(pause);

@@ -807,6 +807,14 @@ const byPagerank = (I: QueryIndex) => (a: string, b: string) =>
   (metricOf(I, b, 'pagerank') ?? 0) - (metricOf(I, a, 'pagerank') ?? 0) ||
   (a < b ? -1 : 1);
 
+// What a cycle search covered: the files and walked import edges (the cycles stat counts cycles, not coverage).
+const scanned = (I: QueryIndex) => ({
+  filesScanned: I.G.n,
+  edgesScanned: I.G.out.offsets[I.G.n],
+});
+const coverageText = (I: QueryIndex) =>
+  `assessed ${plural(I.G.n, 'file')} and ${plural(I.G.out.offsets[I.G.n], 'import edge')}`;
+
 // Every dependency cycle the build measured (metrics.cycles), largest first, each with all its members; `cycle <file>`
 // then walks one ring through a member.
 function cycleList(I: QueryIndex): OpResult {
@@ -829,10 +837,10 @@ function cycleList(I: QueryIndex): OpResult {
     rows,
     edges: [],
     nodes: [...files],
-    stats: { cycles: cycles.length, files: files.size },
+    stats: { cycles: cycles.length, files: files.size, ...scanned(I) },
     summary: cycles.length
       ? `${plural(cycles.length, 'dependency cycle')} over ${plural(files.size, 'file')}, largest first; \`cycle <file>\` walks one ring through a member`
-      : 'no dependency cycle in this graph',
+      : `no dependency cycle in this graph; ${coverageText(I)}`,
   };
 }
 
@@ -855,10 +863,15 @@ function walkedCycles(I: QueryIndex): OpResult {
     rows,
     edges: [],
     nodes: [...files],
-    stats: { cycles: rows.length, files: files.size, load: I.load },
+    stats: {
+      cycles: rows.length,
+      files: files.size,
+      load: I.load,
+      ...scanned(I),
+    },
     summary: rows.length
       ? `${plural(rows.length, `${I.load} dependency cycle`)} over ${plural(files.size, 'file')} (imports that ${I.load === 'eager' ? 'run while the importer loads' : 'run'}), largest first`
-      : `no ${I.load} dependency cycle in this graph`,
+      : `no ${I.load} dependency cycle in this graph; ${coverageText(I)}`,
   };
 }
 
@@ -1097,7 +1110,7 @@ function symbolCalls(
   { args }: QueryArgs,
   dir: 'callers' | 'callees'
 ): OpResult {
-  const sym = resolveSymbol(I, args[0]);
+  const sym = resolveSymbol(I, args[0], { definition: true });
   const { byId: symbols } = I.symbols();
   const [mine, other] =
     dir === 'callers'

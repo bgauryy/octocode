@@ -55,6 +55,9 @@ pub struct LocalFetchResult {
     pub continues_line: Option<usize>,
     pub match_ranges: Vec<LineRange>,
     pub matched_lines: Vec<usize>,
+    /// A widened selection can have pages containing only surrounding lines.
+    /// On these pages an empty hit list is significant to the gutter writer.
+    pub context_only: bool,
     /// JSON and TOML sources: each matched line's key path (`matchKeys`).
     pub match_keys: Vec<(usize, String)>,
     /// The declarations a `block:true` match read widened hits to.
@@ -123,6 +126,7 @@ impl LocalFetchResult {
             continues_line: None,
             match_ranges: vec![],
             matched_lines: vec![],
+            context_only: false,
             match_keys: vec![],
             blocks: vec![],
             unmatched: vec![],
@@ -344,7 +348,9 @@ impl LocalFetchResult {
         // Hit identity is not derivable from the text when the page shows
         // context: it can contain only context, including text identical to a
         // hit. When every shown line is a hit, the line numbers say it.
-        if (self.selected_match_count.is_some() || !self.matched_lines.is_empty())
+        if (self.context_only
+            || self.selected_match_count.is_some()
+            || !self.matched_lines.is_empty())
             && !self.every_shown_line_is_a_hit()
         {
             map.serialize_entry("matchedLines", &self.matched_lines)?;

@@ -9,14 +9,15 @@ use std::path::{Path, PathBuf};
 /// allowed to call `Memo::new(` directly.
 const UPPER_MEMO_OWNERS: [&str; 2] = ["runtime-base/src/cache.rs", "tools-shared/src/page_memo.rs"];
 
-/// Files in lower crates (`engine`, `lsp`) allowed to construct
+/// Files in lower crates (`engine`, `syntax`, `lsp`) allowed to construct
 /// `Memo::new(&...MEMORY)` directly (because they sit below `tools-shared`).
-const LOWER_MEMO_OWNERS: [&str; 13] = [
+const LOWER_MEMO_OWNERS: [&str; 14] = [
     "engine/src/process_env/global_ignore.rs",
     "engine/src/search/walk/rule_files.rs",
     "engine/src/search/trigram_index.rs",
     "syntax/src/structural/octo/matching.rs",
     "syntax/src/structural/files/kept.rs",
+    "syntax/src/signatures/js_oxc/hot_facts.rs",
     "syntax/src/signatures/js_oxc/nesting.rs",
     "lsp/src/managed.rs",
     "lsp/src/pool.rs",
@@ -53,12 +54,13 @@ fn is_test_source(crate_rel: &str) -> bool {
         || crate_rel.ends_with("/parses.rs")
 }
 
-/// Allowed byte-read ceilings (not entry-count caps!) inside files that also
-/// own a `Memo` / `PageMemo`.
-const ALLOWED_READ_LIMIT_CONSTS: [&str; 3] = [
+/// Allowed byte-read or per-value sample ceilings (not store entry-count caps!)
+/// inside files that also own a `Memo` / `PageMemo`.
+const ALLOWED_READ_LIMIT_CONSTS: [&str; 4] = [
     "const MAX_GIT_CONFIG_BYTES:",
     "const MAX_TOKEN_BYTES:",
     "const MAX_CARGO_TOML_BYTES:",
+    "const MAX_BODIES:",
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {

@@ -165,3 +165,45 @@ async fn mount_nodes_for(server: &MockServer, ids: [&str; 3]) {
         .mount(server)
         .await;
 }
+
+/// GitHub's `mergeCommit` names the test merge on a pull request merged
+/// before April 2016; the same request reads the merged event, whose commit
+/// is the one that landed. Neither known: the row states no commit.
+#[tokio::test]
+async fn an_old_merged_row_states_the_commit_of_its_merged_event() {
+    let (landed, test_merge) = ("a".repeat(40), "f".repeat(40));
+    for (event, stated) in [
+        (json!({"oid": landed}), json!(landed)),
+        (Value::Null, Value::Null),
+    ] {
+        let server = MockServer::builder().start().await;
+        mount_json(
+            &server,
+            "/api/v3/search/issues",
+            200,
+            json!({"total_count": 1, "incomplete_results": false, "items": [
+                {"number": 1, "node_id": "PR_a", "title": "old", "state": "closed",
+                    "user": {"login": "dev"}, "created_at": "2013-01-01T00:00:00Z",
+                    "pull_request": {"merged_at": "2013-01-24T01:06:40Z"}}]}),
+        )
+        .await;
+        mount_json_post(
+            &server,
+            json!({"data": {"nodes": [{"id": "PR_a", "mergeCommit": {"oid": test_merge},
+                "mergedEvent": {"nodes": [{"commit": event}]}}]}}),
+        )
+        .await;
+        let data = search(&server, json!(["mergeCommitSha"])).await;
+        assert_eq!(column(&data, "mergeCommitSha"), [stated], "{data}");
+        assert!(!data.to_string().contains(&test_merge), "{data}");
+    }
+}
+
+async fn mount_json_post(server: &MockServer, answer: Value) {
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+        .expect(1)
+        .mount(server)
+        .await;
+}

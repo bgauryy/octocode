@@ -25,14 +25,15 @@ const {
   renameSync,
   rmSync,
   statSync,
-  writeFileSync,
   writeSync,
 } = require('fs');
 const http = require('node:http');
 const https = require('node:https');
 const nodePath = require('node:path');
+const { Readable, Transform, Writable } = require('node:stream');
+const { pipeline } = require('node:stream/promises');
 const tls = require('node:tls');
-const { gunzipSync } = require('zlib');
+const { createGunzip } = require('zlib');
 const {
   NATIVE_BINARY,
   PLATFORMS,
@@ -44,6 +45,8 @@ const DEFAULT_REGISTRY = 'https://registry.npmjs.org/';
 const METADATA_TIMEOUT_MS = 30_000;
 const TARBALL_TIMEOUT_MS = 300_000;
 const MAX_DECOMPRESSED_TAR_BYTES = 256 * 1024 * 1024;
+const MAX_COMPRESSED_TARBALL_BYTES = MAX_DECOMPRESSED_TAR_BYTES;
+const MAX_TAR_META_BYTES = 64 * 1024;
 const MAX_REDIRECTS = 10;
 const STALE_TMP_MS = 10 * 60 * 1000;
 const STALE_LOCK_MS = 5 * 60 * 1000;
@@ -269,32 +272,36 @@ function requestViaProxy(targetUrlStr, init, settings) {
     signal?.addEventListener('abort', onAbort, { once: true });
 
     const handleResponse = res => {
-      const chunks = [];
-      res.on('data', chunk => chunks.push(chunk));
-      res.on('error', err => finish(err));
-      res.on('end', () => {
-        const body = Buffer.concat(chunks);
-        const status = res.statusCode ?? 0;
-        const headers = new Headers();
-        for (const [k, v] of Object.entries(res.headers)) {
-          if (Array.isArray(v)) {
-            for (const item of v) headers.append(k, item);
-          } else if (v !== undefined) {
-            headers.set(k, v);
-          }
+      const status = res.statusCode ?? 0;
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(res.headers)) {
+        if (Array.isArray(v)) {
+          for (const item of v) headers.append(k, item);
+        } else if (v !== undefined) {
+          headers.set(k, v);
         }
-        finish(null, {
-          ok: status >= 200 && status < 300,
-          status,
-          url: targetUrlStr,
-          headers,
-          json: async () => JSON.parse(body.toString('utf8')),
-          arrayBuffer: async () =>
-            body.buffer.slice(
-              body.byteOffset,
-              body.byteOffset + body.byteLength
-            ),
+      }
+      const collectBody = () =>
+        new Promise((resBody, rejBody) => {
+          const chunks = [];
+          res.on('data', chunk => chunks.push(chunk));
+          res.on('error', rejBody);
+          res.on('end', () => resBody(Buffer.concat(chunks)));
         });
+      finish(null, {
+        ok: status >= 200 && status < 300,
+        status,
+        url: targetUrlStr,
+        headers,
+        body: res,
+        json: async () => JSON.parse((await collectBody()).toString('utf8')),
+        arrayBuffer: async () => {
+          const body = await collectBody();
+          return body.buffer.slice(
+            body.byteOffset,
+            body.byteOffset + body.byteLength
+          );
+        },
       });
     };
 
@@ -448,13 +455,19 @@ async function get(
   );
 }
 
-function verifyIntegrity(bytes, integrity, url) {
+function parseExpectedSha512(integrity, url) {
   const safeUrl = sanitizeUrl(url);
   const expected = String(integrity ?? '')
     .split(/\s+/)
     .find(entry => entry.startsWith('sha512-'));
   if (!expected)
     throw new Error(`registry metadata for ${safeUrl} has no sha512 integrity`);
+  return expected;
+}
+
+function verifyIntegrity(bytes, integrity, url) {
+  const safeUrl = sanitizeUrl(url);
+  const expected = parseExpectedSha512(integrity, url);
   const actual = `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
   if (actual !== expected)
     throw new Error(
@@ -475,6 +488,261 @@ function paxPath(data) {
     if (match) return match[1];
   }
   return null;
+}
+
+function isUnsafeTarPath(name) {
+  if (!name || name.startsWith('/') || name.includes('\0')) return true;
+  return name.split(/[\\/]/).includes('..');
+}
+
+function writeAllSync(fd, buffer, offset, length) {
+  let written = 0;
+  while (written < length) {
+    written += writeSync(fd, buffer, offset + written, length - written);
+  }
+}
+
+/**
+ * Streaming tar extractor that writes only the matching regular file (`wanted`)
+ * directly to `stagedPath`, rejecting symlinks/hardlinks/traversal and ignoring
+ * all other archive entries without buffering the archive in memory.
+ */
+function createTarFileExtractor(wanted, stagedPath) {
+  const wantedNormalized = wanted.replace(/^(?:\.\/)+/, '');
+  const headerBuf = Buffer.allocUnsafe(512);
+  let headerFilled = 0;
+  let state = 'HEADER';
+  let remaining = 0;
+  let pendingPadding = 0;
+  let override = null;
+  let metaType = null;
+  let metaChunks = [];
+  let fd = null;
+  let foundFile = false;
+
+  const closeFd = () => {
+    if (fd !== null) {
+      const toClose = fd;
+      fd = null;
+      closeSync(toClose);
+    }
+  };
+
+  return {
+    push(chunk) {
+      let pos = 0;
+      while (pos < chunk.length && state !== 'DONE') {
+        if (state === 'HEADER') {
+          const need = 512 - headerFilled;
+          const take = Math.min(need, chunk.length - pos);
+          chunk.copy(headerBuf, headerFilled, pos, pos + take);
+          headerFilled += take;
+          pos += take;
+          if (headerFilled < 512) continue;
+          headerFilled = 0;
+
+          if (headerBuf.every(byte => byte === 0)) {
+            state = 'DONE';
+            break;
+          }
+          const sizeText = cString(headerBuf, 124, 136).trim();
+          if (sizeText && !/^[0-7]+$/.test(sizeText)) {
+            state = 'DONE';
+            break;
+          }
+          const size = sizeText ? Number.parseInt(sizeText, 8) : 0;
+          if (!Number.isSafeInteger(size) || size < 0) {
+            state = 'DONE';
+            break;
+          }
+          const type = String.fromCharCode(headerBuf[156] || 0x30);
+          const prefix = cString(headerBuf, 345, 500);
+          const rawName =
+            override ??
+            (prefix
+              ? `${prefix}/${cString(headerBuf, 0, 100)}`
+              : cString(headerBuf, 0, 100));
+          const name = rawName.replace(/^(?:\.\/)+/, '');
+          const padding = (512 - (size % 512)) % 512;
+
+          if (type === 'x' || type === 'L') {
+            if (size > MAX_TAR_META_BYTES) {
+              override = null;
+              remaining = size + padding;
+              state = remaining > 0 ? 'SKIP' : 'HEADER';
+            } else if (size === 0) {
+              override = null;
+              remaining = padding;
+              state = remaining > 0 ? 'SKIP' : 'HEADER';
+            } else {
+              metaType = type;
+              metaChunks = [];
+              remaining = size;
+              pendingPadding = padding;
+              state = 'META';
+            }
+            continue;
+          }
+
+          override = null;
+          if (
+            !foundFile &&
+            (type === '0' || type === '\0') &&
+            !isUnsafeTarPath(name) &&
+            name === wantedNormalized
+          ) {
+            fd = openSync(stagedPath, 'wx', 0o755);
+            if (size === 0) {
+              closeFd();
+              foundFile = true;
+              state = 'DONE';
+            } else {
+              remaining = size;
+              pendingPadding = padding;
+              state = 'FILE_DATA';
+            }
+          } else {
+            remaining = size + padding;
+            state = remaining > 0 ? 'SKIP' : 'HEADER';
+          }
+        } else if (state === 'META') {
+          const take = Math.min(remaining, chunk.length - pos);
+          metaChunks.push(Buffer.from(chunk.subarray(pos, pos + take)));
+          pos += take;
+          remaining -= take;
+          if (remaining === 0) {
+            const metaBuf = Buffer.concat(metaChunks);
+            metaChunks = [];
+            override =
+              metaType === 'x'
+                ? paxPath(metaBuf)
+                : cString(metaBuf, 0, metaBuf.length);
+            remaining = pendingPadding;
+            pendingPadding = 0;
+            state = remaining > 0 ? 'SKIP' : 'HEADER';
+          }
+        } else if (state === 'FILE_DATA') {
+          const take = Math.min(remaining, chunk.length - pos);
+          writeAllSync(fd, chunk, pos, take);
+          pos += take;
+          remaining -= take;
+          if (remaining === 0) {
+            closeFd();
+            foundFile = true;
+            state = 'DONE';
+          }
+        } else if (state === 'SKIP') {
+          const take = Math.min(remaining, chunk.length - pos);
+          pos += take;
+          remaining -= take;
+          if (remaining === 0) {
+            state = 'HEADER';
+          }
+        }
+      }
+    },
+    end() {
+      if (state === 'FILE_DATA' && remaining > 0) {
+        foundFile = false;
+      }
+      closeFd();
+    },
+    close() {
+      closeFd();
+    },
+    found() {
+      return foundFile;
+    },
+  };
+}
+
+/**
+ * Stream a gzipped npm tarball response through SHA-512 hashing, bounded gunzip,
+ * and streaming tar extraction directly into `stagedPath`, validating the
+ * SHA-512 digest before returning.
+ */
+async function streamTarballToFile({
+  response,
+  integrity,
+  tarballUrl,
+  wanted,
+  stagedPath,
+}) {
+  const expected = parseExpectedSha512(integrity, tarballUrl);
+  const safeUrl = sanitizeUrl(tarballUrl);
+  const hash = createHash('sha512');
+  const gunzip = createGunzip();
+  const extractor = createTarFileExtractor(wanted, stagedPath);
+  let compressedBytes = 0;
+  let uncompressedBytes = 0;
+
+  const source = response.body
+    ? typeof response.body.getReader === 'function'
+      ? Readable.fromWeb(response.body)
+      : response.body
+    : Readable.from([Buffer.from(await response.arrayBuffer())]);
+
+  const compressedMeter = new Transform({
+    transform(chunk, _encoding, callback) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      compressedBytes += buf.length;
+      if (compressedBytes > MAX_COMPRESSED_TARBALL_BYTES) {
+        callback(
+          new Error(
+            `tarball ${safeUrl} exceeds ${MAX_COMPRESSED_TARBALL_BYTES} bytes`
+          )
+        );
+        return;
+      }
+      hash.update(buf);
+      callback(null, buf);
+    },
+  });
+
+  const tarSink = new Writable({
+    write(chunk, _encoding, callback) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      uncompressedBytes += buf.length;
+      if (uncompressedBytes > MAX_DECOMPRESSED_TAR_BYTES) {
+        callback(
+          new Error(
+            `decompressed tarball ${safeUrl} exceeds ${MAX_DECOMPRESSED_TAR_BYTES} bytes`
+          )
+        );
+        return;
+      }
+      try {
+        extractor.push(buf);
+        callback();
+      } catch (error) {
+        callback(error);
+      }
+    },
+    final(callback) {
+      try {
+        extractor.end();
+        callback();
+      } catch (error) {
+        callback(error);
+      }
+    },
+  });
+
+  try {
+    await pipeline(source, compressedMeter, gunzip, tarSink);
+  } finally {
+    extractor.close();
+  }
+
+  const actual = `sha512-${hash.digest('base64')}`;
+  if (actual !== expected) {
+    throw new Error(
+      `integrity mismatch for ${safeUrl}: expected ${expected}, got ${actual}`
+    );
+  }
+  if (!extractor.found()) {
+    throw new Error(`${safeUrl} holds no ${wanted}`);
+  }
 }
 
 /** One regular file from an uncompressed tar archive, or null when absent or malformed. */
@@ -764,22 +1032,19 @@ async function performFetch({
       budget(TARBALL_TIMEOUT_MS),
       requestOptions
     );
-    const tarball = Buffer.from(await tarballResponse.arrayBuffer());
-    verifyIntegrity(tarball, metadata.dist.integrity, tarballUrl);
-
-    const binary = extractTarFile(
-      gunzipSync(tarball, { maxOutputLength: MAX_DECOMPRESSED_TAR_BYTES }),
-      `package/${file}`
-    );
-    if (!binary)
-      throw new Error(`${sanitizeUrl(tarballUrl)} holds no package/${file}`);
 
     const staged = nodePath.join(
       dir,
       `.${file}.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}.tmp`
     );
     try {
-      writeFileSync(staged, binary, { mode: 0o755 });
+      await streamTarballToFile({
+        response: tarballResponse,
+        integrity: metadata.dist.integrity,
+        tarballUrl,
+        wanted: `package/${file}`,
+        stagedPath: staged,
+      });
       if (process.platform !== 'win32') {
         chmodSync(staged, 0o755);
       }

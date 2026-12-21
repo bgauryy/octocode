@@ -1,11 +1,19 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { finishRun, pruneRuns, RUNS, STAGES, startRun } from './gates.mjs';
+import {
+  CROSS_TARGETS,
+  finishRun,
+  pruneRuns,
+  RUNS,
+  STAGES,
+  startRun,
+} from './gates.mjs';
 import { ROOT } from './lib/workspaces.mjs';
 
 const DEV = fileURLToPath(new URL('./dev.mjs', import.meta.url));
@@ -73,6 +81,70 @@ test('every dev task a gate runs is a task the runner lists', () => {
 test('heavy target/-locking Cargo writers run in disjoint stages instead of contending on .cargo-lock', () => {
   const stages = ['build:dev', 'docs:rust', 'check', 'test:rust'].map(stageOf);
   assert.equal(new Set(stages).size, stages.length);
+});
+
+test('check:cross type-checks a Windows and a Linux target that PLATFORMS defines, in target dirs no other gate writes', () => {
+  const { PLATFORMS } = createRequire(import.meta.url)(
+    path.join(ROOT, 'packages', 'octocode-native', 'bin', 'platform.cjs')
+  );
+  const cross = gates.find(gate => gate.name === 'check:cross');
+  assert.ok(cross, 'the gate set type-checks the cross targets');
+  const [command, [script, ...args]] = cross.run;
+  assert.equal(command, 'node');
+  assert.equal(
+    script,
+    path.join(
+      ROOT,
+      'packages',
+      'octocode-native',
+      'scripts',
+      'build-native.cjs'
+    )
+  );
+  assert.deepEqual(args, [
+    '--check',
+    ...CROSS_TARGETS.flatMap(target => ['--target', target]),
+  ]);
+  for (const target of CROSS_TARGETS) assert.ok(PLATFORMS[target], target);
+  assert.deepEqual(
+    CROSS_TARGETS.map(target => PLATFORMS[target].os).toSorted(),
+    ['linux', 'win32'],
+    'one target outside unix, one unix target other than macOS'
+  );
+  // build-native gives each --target its own target/platforms/<platform>/ dir; no other gate passes one.
+  for (const other of gates.filter(gate => gate !== cross)) {
+    assert.ok(!other.run[1].includes('--target'), other.name);
+  }
+  assert.notEqual(stageOf(cross.name), stageOf('test:rust'));
+  assert.ok(
+    !cross.needs,
+    'a missing cross tool fails the gate, never skips it'
+  );
+});
+
+test("check:cross's summary names each failed platform with its first error line", () => {
+  const { fact } = gates.find(gate => gate.name === 'check:cross');
+  const table = [
+    'platform        result  seconds  first error',
+    'win32-x64-msvc  failed  41.3     error[E0425]: cannot find value `x` (crates/a/src/b.rs:3:5)',
+    'linux-x64-gnu   failed  0.1      cargo-zigbuild is missing: cargo install --locked cargo-zigbuild',
+    'build-native: 2 of 2 platform(s) failed in 41.4s',
+  ].join('\n');
+  const note = fact(`[win32-x64-msvc] failed: cargo exited 101\n\n${table}\n`);
+  assert.match(
+    note,
+    /win32-x64-msvc · failed · 41\.3 · error\[E0425\].*crates\/a\/src\/b\.rs:3:5/
+  );
+  assert.match(
+    note,
+    /linux-x64-gnu · failed · 0\.1 · cargo-zigbuild is missing: cargo install --locked cargo-zigbuild/
+  );
+  assert.equal(
+    fact(
+      'platform  result\nlinux-x64-gnu  ok  9.0\nbuild-native: 2 platform(s) ok in 9.1s\n'
+    ),
+    'build-native: 2 platform(s) ok in 9.1s'
+  );
 });
 
 test('mcp tests run in stage 2 right after config tests', () => {

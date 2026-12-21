@@ -28,6 +28,13 @@ async fn an_exact_lookup_of_a_renamed_repository_warns() {
     )
     .await;
     assert_eq!(listed(&out.data)[0]["repo"], "new", "{}", out.data);
+    assert!(
+        out.data["repositories"][0]
+            .as_str()
+            .is_some_and(|line| line.split_whitespace().next() == Some("o/new")),
+        "a direct lookup must keep the canonical owner in the row: {}",
+        out.data
+    );
     // The row and the warning name the repository as it is now; no lead.
     assert!(out.data.get("related").is_none(), "{}", out.data);
     assert_eq!(

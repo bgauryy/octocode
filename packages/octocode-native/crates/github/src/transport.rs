@@ -75,6 +75,8 @@ pub struct RequestSpec {
     /// The repository file this request reads when its URL names none (a blob).
     /// Included in [`evidence::request_key`] and exposed by [`requested_file`].
     file: Option<String>,
+    /// A GraphQL request ([`Self::graphql`]).
+    graphql: bool,
     sharing: GraphQlSharing,
     /// A GraphQL read that is part of a search's answer (repositories counted
     /// by a query, facts of the pull requests a search page lists): kept and
@@ -102,6 +104,7 @@ impl RequestSpec {
             body: None,
             headers: HeaderMap::new(),
             file: None,
+            graphql: false,
             sharing: GraphQlSharing::None,
             reads_search: false,
             reads_objects: false,
@@ -116,6 +119,7 @@ impl RequestSpec {
             body: Some(body),
             headers: HeaderMap::new(),
             file: None,
+            graphql: true,
             sharing: GraphQlSharing::None,
             reads_search: false,
             reads_objects: false,
@@ -146,6 +150,10 @@ impl RequestSpec {
     pub(crate) fn kept_by_caller(mut self) -> Self {
         self.kept_by_caller = true;
         self
+    }
+
+    pub(super) fn is_graphql(&self) -> bool {
+        self.graphql
     }
 
     fn cacheable_graphql(&self) -> bool {
@@ -289,16 +297,52 @@ pub struct GraphQlError {
 }
 
 impl GraphQlError {
-    pub(crate) fn is_rate_limited(&self) -> bool {
-        self.error_type.as_deref() == Some("RATE_LIMITED")
-            || self.extensions.get("type").and_then(Value::as_str) == Some("RATE_LIMITED")
-            || self.message.contains("RATE_LIMITED")
+    fn classifiers(&self) -> impl Iterator<Item = &str> {
+        [
+            self.error_type.as_deref(),
+            self.extensions.get("type").and_then(Value::as_str),
+            self.extensions.get("code").and_then(Value::as_str),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|value| !value.is_empty())
     }
 
-    /// A secondary limit named on HTTP 200, as GitHub documents it may be
-    /// (Octokit tests the same words on a GraphQL error's message).
+    pub(crate) fn is_not_found(&self) -> bool {
+        self.classifiers()
+            .any(|kind| kind.eq_ignore_ascii_case("NOT_FOUND"))
+    }
+
+    pub(crate) fn is_rate_limited(&self) -> bool {
+        let mut kinds = self.classifiers().peekable();
+        if kinds.peek().is_some() {
+            kinds.any(|kind| kind.eq_ignore_ascii_case("RATE_LIMITED"))
+        } else {
+            self.message.contains("RATE_LIMITED")
+        }
+    }
+
+    /// A secondary limit named on HTTP 200: typed when `type` or `extensions`
+    /// classifies the error (sub-classifying `RATE_LIMITED` by GitHub's
+    /// secondary-limit wording), or matched on `message` when untyped.
     pub(crate) fn is_secondary_limit(&self) -> bool {
-        super::budget::names_secondary_limit(&self.message)
+        let mut kinds = self.classifiers().peekable();
+        if kinds.peek().is_none() {
+            return super::budget::names_secondary_limit(&self.message);
+        }
+        let mut rate_limited = false;
+        for kind in kinds {
+            if kind.eq_ignore_ascii_case("SECONDARY_RATE_LIMITED")
+                || kind.eq_ignore_ascii_case("SECONDARY_RATE_LIMIT")
+                || kind.eq_ignore_ascii_case("ABUSE_DETECTED")
+            {
+                return true;
+            }
+            if kind.eq_ignore_ascii_case("RATE_LIMITED") {
+                rate_limited = true;
+            }
+        }
+        rate_limited && super::budget::names_secondary_limit(&self.message)
     }
 
     /// Octokit plugin-retry retries this GraphQL failure like a 500.
@@ -316,6 +360,32 @@ pub struct GraphQlPage {
     pub data: Option<Value>,
     #[serde(default)]
     pub errors: Vec<GraphQlError>,
+}
+
+impl GraphQlPage {
+    pub(crate) fn has_limit_error(&self) -> bool {
+        self.errors
+            .iter()
+            .any(|error| error.is_secondary_limit() || error.is_rate_limited())
+    }
+
+    /// Whether `data` holds a non-null top-level alias outside every transient
+    /// error's `path` (when every transient error names a top-level field).
+    pub(crate) fn has_unfaulted_data(&self) -> bool {
+        let Some(fields) = self.data.as_ref().and_then(Value::as_object) else {
+            return false;
+        };
+        let mut faulted_roots = Vec::new();
+        for error in self.errors.iter().filter(|error| error.is_transient()) {
+            let Some(root) = error.path.first().and_then(Value::as_str) else {
+                return false;
+            };
+            faulted_roots.push(root);
+        }
+        fields
+            .iter()
+            .any(|(alias, value)| !value.is_null() && !faulted_roots.contains(&alias.as_str()))
+    }
 }
 
 /// The HTTP client a transport for `endpoint` uses: a loopback API is
@@ -447,6 +517,18 @@ impl GitHubTransport {
                 let wait = block.wait(now_ms());
                 block.circuit.is_none() && context.wait_limit().takes(wait)
             })
+    }
+
+    /// Whether [`Self::graphql_available`] holds and the reported `graphql`
+    /// bucket still covers `planned` optional requests while leaving quota for
+    /// required GraphQL reads (`remaining > planned`); `true` before any
+    /// response reports the bucket or once its window resets.
+    #[must_use]
+    pub fn graphql_covers(&self, context: &RequestContext, planned: usize) -> bool {
+        self.graphql_available(context)
+            && self
+                .key_state(context.resolved_credential())
+                .graphql_covers(planned)
     }
 }
 

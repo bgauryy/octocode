@@ -108,9 +108,13 @@ test('an unanswered cleanup call is named as a capture gap', HANG, async t => {
       })
     ),
   }));
+  // The cleanup call spent the bound: the page read after it is not sent, and is named too.
   assert.deepEqual(
-    observed.unanswered.map(call => [call.phase, call.method]),
-    [['stop', 'Target.setAutoAttach']]
+    observed.unanswered.map(call => [call.phase, call.method, call.by]),
+    [
+      ['stop', 'Runtime.evaluate', 'capture'],
+      ['stop', 'Target.setAutoAttach', 'relatedTargets'],
+    ]
   );
   // Cleanup comes after the window: what the window saw stays settled.
   assert.equal(observed.settled, true);
@@ -239,13 +243,14 @@ test(
     const { report } = saved;
     assert.deepEqual(report.unresolvedSourceMaps, [SCRIPT]);
     assert.equal(report.counts.unresolvedSourceMaps, 1);
-    // No wait of the check ran on past its bound (timers may fire a little late), the
-    // screenshot's included: the maps spent the bound, so it was skipped, and the report says why.
+    // No wait of the check ran on past its bound (timers may fire a little late). The maps are
+    // optional work, done after the core evidence: they spent the bound, yet the screenshot,
+    // read before them, is kept.
     assert.ok(
       endedAt - started < timeoutMs * 1.5,
       `the check ended ${endedAt - started} ms after it started`
     );
-    assert.equal(report.screenshot, null);
-    assert.match(report.screenshotSkipped, /DEV_TIMEOUT_MS/);
+    assert.ok(report.screenshot, JSON.stringify(report));
+    assert.equal(report.screenshotSkipped, undefined);
   }
 );

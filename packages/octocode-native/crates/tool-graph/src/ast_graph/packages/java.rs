@@ -1,6 +1,6 @@
 //! Java imports: a class by its package path under any source root, and what an
 //! import no scanned file answers says about where the class is.
-use super::{BareTarget, PackageIndex, PackageLink, closeness};
+use super::{BareTarget, PackageIndex, PackageLink, below_root, closeness};
 
 impl PackageIndex {
     pub(super) fn resolve_java(&self, spec: &str, importer: &str) -> PackageLink {
@@ -15,7 +15,13 @@ impl PackageIndex {
                 .files_by_dir
                 .keys()
                 .filter(|dir| *dir == &tail || dir.ends_with(&format!("/{tail}")))
-                .max_by_key(|dir| closeness(dir, importer));
+                .max_by_key(|dir| closeness(dir, importer))
+                .or_else(|| {
+                    // The scan root lies inside the package path.
+                    let inner = below_root(&self.root_names, &tail)?;
+                    let inner = if inner.is_empty() { "." } else { &inner };
+                    self.files_by_dir.get_key_value(inner).map(|(dir, _)| dir)
+                });
             return match best {
                 Some(dir) => {
                     let files = self.package_files(dir, ".java");
@@ -45,7 +51,11 @@ impl PackageIndex {
             if let Some(file) = best {
                 return PackageLink::Files(vec![file.clone()]);
             }
-            if let Some(file) = self.below_root_names(&tail) {
+            let below = below_root(&self.root_names, &tail).and_then(|file| {
+                let known = self.java_by_name.get(file.rsplit('/').next()?)?;
+                known.iter().find(|known| **known == file).cloned()
+            });
+            if let Some(file) = below {
                 return PackageLink::Files(vec![file]);
             }
         }
@@ -61,25 +71,6 @@ impl PackageIndex {
             segments[..=class.min(segments.len() - 1)].join("/")
         );
         self.java_unscanned(&package, &file)
-    }
-
-    /// The scanned file a Java class path names when the scan root lies inside
-    /// its package path (`com/acme/B.java` under a scan of `.../com/acme`).
-    fn below_root_names(&self, tail: &str) -> Option<String> {
-        let mut below = String::new();
-        self.java_root_names.iter().find_map(|name| {
-            below = if below.is_empty() {
-                name.clone()
-            } else {
-                format!("{name}/{below}")
-            };
-            let file = tail.strip_prefix(&below)?.strip_prefix('/')?;
-            self.java_by_name
-                .get(file.rsplit('/').next()?)?
-                .iter()
-                .find(|known| known.as_str() == file)
-                .cloned()
-        })
     }
 
     /// How an import no scanned file answers links: internal when the scan

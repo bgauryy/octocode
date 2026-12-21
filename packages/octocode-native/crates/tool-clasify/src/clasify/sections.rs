@@ -9,6 +9,12 @@ use octocode_runtime_base::execution::ExecutionContext;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+/// A sections plan applies the allowance independently on each page.
+/// Use the same description when pricing the plan and when judging it.
+pub(super) fn page_bound(max: u64) -> String {
+    format!("maxRequests ({max}) holds each page, not the walk")
+}
+
 mod assess;
 mod budget;
 mod capture;
@@ -317,19 +323,10 @@ pub(super) fn run(
     {
         session.source_disclosures = Some(disclosures);
     }
-    // Without maxRequests a plan sends one request per resource it names;
-    // sections past that are a price nobody accepted, so nothing is sent.
-    let named = input["resources"]
-        .as_object()
-        .map_or(0, serde_json::Map::len);
-    if row.max_requests.is_none() {
-        let plan = assess::plan_of(&session, &assess::pending(&session), dispatcher);
-        let named = u64::try_from(named).unwrap_or(u64::MAX);
-        if let Err(over) = super::admission::admit(None, plan, named, evaluator.retry_room()) {
-            return Ok(Outcome {
-                output: super::reply::over_budget(row, &over, runtime.can_resume),
-            });
-        }
+    if let Some(over) = unaccepted_price(row, input, &session, dispatcher) {
+        return Ok(Outcome {
+            output: super::reply::over_budget(row, &over, runtime.can_resume),
+        });
     }
     session.max_requests = row.max_requests;
     session.github_identity = dispatcher.retained_github_identity(context)?;
@@ -342,6 +339,80 @@ pub(super) fn run(
     let key = runtime.sessions.key(&runtime.access, &session.id);
     let _process_lock = runtime.sessions.transaction_lock(&key, context)?;
     assess_and_save(&mut session, 0, dispatcher, context, runtime, shared, gate)
+}
+
+/// Without `maxRequests` a plan sends one request per resource it names;
+/// sections past that are a price nobody accepted, so nothing is sent.
+fn unaccepted_price(
+    row: &Row,
+    input: &Value,
+    session: &Session,
+    dispatcher: &dyn SourceReader,
+) -> Option<Box<super::reply::OverBudget>> {
+    if row.max_requests.is_some() {
+        return None;
+    }
+    let named = input["resources"]
+        .as_object()
+        .map_or(0, serde_json::Map::len);
+    let plan = assess::plan_of(session, &assess::pending(session), dispatcher);
+    let named = u64::try_from(named).unwrap_or(u64::MAX);
+    super::admission::admit(None, plan, named, dispatcher.evaluator().retry_room()).err()
+}
+
+/// What a fresh row's first page sends, planned over its sources' text with
+/// nothing sent or saved.
+pub(super) struct FirstPage {
+    pub price: super::reply::Price,
+    /// The sections that price judges, of the plan's `sections`.
+    pub judged: usize,
+    pub sections: usize,
+    /// Every section as it is sent.
+    pub states: Vec<Value>,
+    pub notices: Vec<String>,
+}
+
+/// [`FirstPage`] of `row`, as [`run`] would start it: the whole plan's price
+/// when the live row refuses it. `None` when no source holds a section.
+pub(super) fn first_page(
+    row: &Row,
+    input: &Value,
+    dispatcher: &dyn SourceReader,
+    context: &ExecutionContext,
+) -> Result<Option<FirstPage>, ClassificationError> {
+    let budget = Budget::new(dispatcher.limits().selection);
+    let (mut session, notices, _) = capture::create(
+        row,
+        input,
+        dispatcher,
+        context,
+        octocode_engine::memory::MEMORY.limit(),
+        &budget.captures,
+    )?;
+    let sections = assess::pending(&session).len();
+    if sections == 0 {
+        return Ok(None);
+    }
+    let (judged, price) = match unaccepted_price(row, input, &session, dispatcher) {
+        Some(over) => (sections, over.price),
+        None => {
+            session.max_requests = row.max_requests;
+            assess::first_batch(&session, &budget, dispatcher)
+        }
+    };
+    let states = session
+        .resources
+        .iter()
+        .flat_map(|resource| &resource.units)
+        .map(|unit| unit.state.clone())
+        .collect();
+    Ok(Some(FirstPage {
+        price,
+        judged,
+        sections,
+        states,
+        notices,
+    }))
 }
 
 /// Replaying a saved evaluation spends nothing and keeps its evidence,

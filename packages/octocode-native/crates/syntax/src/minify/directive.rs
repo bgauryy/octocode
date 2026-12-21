@@ -5,6 +5,19 @@
 /// The comment openers of the linked grammars, longest first.
 const OPENERS: &[&str] = &["///", "//!", "//", "/**", "/*!", "/*", "#", ";"];
 
+/// Documentation comments have syntactic meaning even with prose as the
+/// first word. Preserve safety justifications alongside the unsafe code.
+pub(super) fn keep(comment: &str) -> bool {
+    (comment.starts_with("///") && !comment.starts_with("////"))
+        || comment.starts_with("//!")
+        || (comment.starts_with("/**") && !comment.starts_with("/**/"))
+        || comment.starts_with("/*!")
+        || comment
+            .strip_prefix("//")
+            .is_some_and(|body| body.trim_start().starts_with("SAFETY:"))
+        || is_directive(comment)
+}
+
 /// Whether `comment` is read by a tool. Its first word decides:
 /// - Go's directive form, `go/ast` `isDirective` (`go_directive`);
 /// - `@word` (`@ts-ignore`, `@flow`, `@__PURE__`), `#word` (a cgo
@@ -34,7 +47,10 @@ pub(super) fn is_directive(comment: &str) -> bool {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
         && (word.ends_with(':') || word.contains('-'));
-    go_directive(body.trim_end())
+    word.split(':')
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case("noqa"))
+        || go_directive(body.trim_end())
         || sigil('@')
         || sigil('#')
         || sigil('+')

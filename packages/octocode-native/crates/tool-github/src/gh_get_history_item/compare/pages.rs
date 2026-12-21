@@ -9,9 +9,8 @@ use crate::gh_get_history_item::patch_hop::files_only;
 use crate::gh_get_history_item::pr_menu::{base_public_query, remove_key};
 use crate::gh_get_history_item::util::{array, str_at};
 use crate::gh_get_history_item::window::WindowState;
-use crate::gh_get_history_item::{HistoryItemRequest, ItemOperation, validation};
+use crate::gh_get_history_item::{HistoryItemRequest, ItemOperation};
 use crate::gh_shared::commit;
-use octocode_github::ProviderError;
 use octocode_runtime_base::response::paging::push_warnings;
 use serde_json::{Value, json};
 
@@ -143,29 +142,31 @@ pub(super) fn attach_file_page(
     files: Option<Value>,
     merge_base: Option<&str>,
     query: &HistoryItemRequest,
+    scope: Option<&FileScope>,
     file_limit: bool,
-) -> Result<FilePage, ProviderError> {
+    stats: bool,
+) -> FilePage {
     let all_files = array(files.unwrap_or(json!([])));
     let all_count = all_files.len();
-    let scope = FileScope::from_query(query).map_err(|message| validation(&message))?;
     let first_window =
         gh_get_history_item_query::char_offset(query).is_none_or(|offset| offset == 0);
     let unmatched = scope
-        .as_ref()
         .filter(|_| first_window)
         .and_then(|scope| empty_scope_warning(&all_files, Some(scope), query, !file_limit));
     let include_diff = query.include_diff();
     let needle = patch_needle(query);
     let mut files = FileFilter {
         needle: needle.as_deref(),
-        scope: scope.as_ref(),
+        scope,
     }
     .page(all_files, WindowState::COMPLETE, query, include_diff);
     // The whole comparison's count, also when the page lists every file:
     // its rows group by directory, so the count a claim cites is the field.
     // At GitHub's cap the count is only a floor: the file page's
     // `countScope` says so and no count is claimed.
-    if !include_diff && !file_limit {
+    // A patch read normally omits totals. Explicit first-page stats must
+    // preserve the summary count even when the patches have a filter.
+    if (!include_diff || stats) && !file_limit {
         out["changedFileCount"] = json!(all_count);
     }
     // The page's own count fact: at the cap its total is a floor.
@@ -197,5 +198,5 @@ pub(super) fn attach_file_page(
             out["status"] = json!("empty");
         }
     }
-    Ok(page)
+    page
 }

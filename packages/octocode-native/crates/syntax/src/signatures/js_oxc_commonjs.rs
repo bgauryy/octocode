@@ -361,7 +361,14 @@ fn collect_load_sites(
         loads.push(GraphFactCommonJs {
             specifier,
             line: li.range(call.span).start.line + 1,
-            kind: "commonjs-require".to_owned(),
+            // Inside a function body the load runs when the function does:
+            // lazy, as an `import()` is.
+            kind: if is_deferred(call.span.start) {
+                "dynamic-import"
+            } else {
+                "commonjs-require"
+            }
+            .to_owned(),
             binding: binding.to_owned(),
             reason: reason.map(str::to_owned),
             bindings: Vec::new(),

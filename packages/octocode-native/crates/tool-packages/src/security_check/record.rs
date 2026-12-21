@@ -623,11 +623,7 @@ pub(super) fn advisory(
         // UTC whole seconds, the one date form (OSV states fractions).
         published_at: text(fields.get("published")).map(|at| super::repository::whole_seconds(&at)),
         modified_at: text(fields.get("modified")).map(|at| super::repository::whole_seconds(&at)),
-        fixed_in: if names_one_package(&own) {
-            fixed_in(&own)
-        } else {
-            Vec::new()
-        },
+        fixed_in: common_fixes(packages(&own).iter().map(|entries| fixed_in(entries))),
         withdrawn: text(fields.get("withdrawn")).map(|at| super::repository::whole_seconds(&at)),
         also_affects: also_affects(&other),
         disputed_by: Vec::new(),
@@ -668,17 +664,37 @@ pub(super) fn cvss_type(vector: &str) -> &'static str {
     }
 }
 
-/// Whether `own` entries name one package: only then is one list of fixed
-/// versions an unambiguous fix. A record that affects several packages states
-/// each package's fix in its `affected` entries and in the answer.
-fn names_one_package(own: &[&Value]) -> bool {
-    let mut names = own
-        .iter()
-        .filter_map(|entry| entry.pointer("/package/name").and_then(Value::as_str))
-        .collect::<Vec<_>>();
-    names.sort_unstable();
-    names.dedup();
-    names.len() <= 1
+/// `own` entries by the package they name, in record order.
+fn packages<'a>(own: &[&'a Value]) -> Vec<Vec<&'a Value>> {
+    let name = |entry: &Value| entry.pointer("/package/name").cloned();
+    let mut packages: Vec<Vec<&Value>> = Vec::new();
+    for entry in own {
+        match packages.iter_mut().find(|known| {
+            known
+                .first()
+                .is_some_and(|first| name(first) == name(entry))
+        }) {
+            Some(known) => known.push(entry),
+            None => packages.push(vec![entry]),
+        }
+    }
+    packages
+}
+
+/// The fixed versions of every package alike, else none: one list is an
+/// unambiguous fix only when each package of the record has it. A record whose
+/// packages are fixed apart states each one's fix in its `affected` entries and
+/// in the answer.
+pub(super) fn common_fixes(packages: impl Iterator<Item = Vec<String>>) -> Vec<String> {
+    let mut packages = packages;
+    let Some(first) = packages.next() else {
+        return Vec::new();
+    };
+    if packages.all(|other| other == first) {
+        first
+    } else {
+        Vec::new()
+    }
 }
 
 /// `fixed` events of version ranges. A `GIT` range's `fixed` is a commit, not a

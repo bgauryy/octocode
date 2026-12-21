@@ -12,7 +12,7 @@ Nothing here changes user-level host settings; hooks live in host configuration,
 | Cursor | `sessionStart`, `beforeSubmitPrompt`, tool events; `sessionEnd` leaves | `postToolUse`/`postToolUseFailure` `additional_context` | `beforeSubmitPrompt` only validates |
 | Antigravity | `SessionStart`, `PreInvocation`, `PostToolUse` | `PreInvocation`/`PostInvocation` `injectSteps[].systemMessage.systemMessage` | `PostToolUse` returns `{}` and renews presence only; `Stop` returns `{decision:"allow"}`; session-start context carries binding only |
 | Grok Build | `SessionStart`, `UserPromptSubmit`, tool events; `SessionEnd` leaves | `PostToolUse`/`PostToolUseFailure` `hookSpecificOutput.additionalContext` | Session-start and prompt-hook output is discarded |
-| OpenCode | Existing session ID via server/SDK | `POST /session/:id/message` with `noReply:true` | No shell hook needed when the server is reachable |
+| OpenCode | Existing session ID via server/SDK | Passive prompt with `resume:false` on v2 or `noReply:true` on the original API | No shell hook needed when the server is reachable |
 
 **Antigravity** ([hooks reference](https://antigravity.google/docs/hooks)): uses named hook groups in `.agents/hooks.json` or `~/.gemini/config/hooks.json` with camelCase `conversationId`, `workspacePaths` and `hookEventName`. `SessionStart` injects initial binding context once via `injectSteps`; `PreInvocation` injects new peer messages and directory changes before each model call (returning `{}` when idle so injected conversation steps never repeat); `PostToolUse` renews presence only because Antigravity ignores `PostToolUse` stdout beyond `{}`.
 
@@ -26,6 +26,8 @@ Nothing here changes user-level host settings; hooks live in host configuration,
 **Claude/Codex** use snake-case `session_id`, `cwd`, and `hook_event_name`; parent hooks ignore `agent_id` child events. Each participating child needs a separate binding. Codex previews and emitted context share a 5,000 limit; the adapter bounds UTF-8 bytes conservatively and sends full-body DB references when needed. Batches that still exceed the limit defer remaining items to a later event. Recover bodies by returned references. See [Claude hooks](https://code.claude.com/docs/en/hooks) and [Codex hooks](https://learn.chatgpt.com/docs/hooks).
 
 ## OpenCode: direct API before hooks
+
+On OpenCode 2.0.32 the original session URL returns the web interface. The adapter recognizes HTML during read-only preflight, validates `data.id` and `data.location.directory` from `/api/session/:id`, and defers any session listed in `/api/session/active`. It sends one `POST /api/session/:id/prompt` with `text` and `resume`. [OpenCode’s API](https://opencode.ai/docs/build/api) returns a queued message. Check the session, user message ID and exact text before recording submission. An uncertain write never triggers an automatic fallback POST.
 
 The [server API](https://opencode.ai/docs/server/) accepts `noReply`; in [the inspected source](https://github.com/anomalyco/opencode/blob/16c56fe5ecc3305028d1f0a9cff5806e51c9d480/packages/opencode/src/session/prompt.ts) `createUserMessage` runs before the `noReply` return, so the message is stored without a model turn (passive delivery, like Codex injection). Keep DB stage/confirm/complete around it, never send peer text as a `system` override, and reply through the CLI/DB.
 
@@ -67,7 +69,9 @@ To share this identity with MCP, initialize with the same `vendor` and exact `ve
 
 ## Identity context generations
 
-Provider-neutral, Claude/Codex/Cursor/Octocode hooks emit binding context once at session start, Grok on the first supported post-tool event; flags are relative to host cwd, with `--database` omitted for the default DB. Later batches carry only new data. A host can supply a stable new `context_generation` after reset/compaction; repeats with no messages stay silent. No model turn starts, and elapsed time implies no reset.
+Session start supplies the binding. Grok supplies it on the first supported post-tool event. Flags are relative to the host working directory. The default database needs no flag. Later batches carry only new data.
+
+After a reset, a bridge can supply a new stable `context_generation`. Repeated events with the same generation and no changes stay silent. When this field is absent, [Codex](https://developers.openai.com/codex/hooks/) and [Claude Code](https://code.claude.com/docs/en/hooks) use `SessionStart` with `source` set to `compact`, `clear` or `resume`. Each such event restores the binding and current peer directory, even after multiple compactions in one session. The hook starts no turn and replays no mail. Use the inbox to recover unfinished work.
 
 Without an eligible message or new generation, hooks take a read-only path and skip the writer lock; creation, renewal, delivery and teardown stay transactional.
 
@@ -75,7 +79,7 @@ Without an eligible message or new generation, hooks take a read-only path and s
 
 Hooks add bounded peer changes: IDs, names, declared tasks, availability. Publish a short task and `available`, `busy` or `blocked` via `join`, `heartbeat` or `set_status` (default `unknown`). These are peer data, not capabilities.
 
-- Hooks emit changes once per stored view; plain heartbeats stay silent; a new `context_generation` restores the directory too.
+- Hooks emit changes once per stored view. Plain heartbeats stay silent. [Context resets](#identity-context-generations) restore the directory.
 - `removedFromView` may mean pagination displaced a row: check `peers` before you infer departure. Follow `next`; `refresh` means a change may lie past the cached page. Views hold at most 16 rows, 3,000-byte row budget (one complete row always fits).
 - Pi inserts directory notices without a turn; native recipients get changes with their next delivery; managed workers also get an initial directory. No roster change wakes an idle host; `peers` is the current lookup.
 

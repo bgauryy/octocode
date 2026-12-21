@@ -1,0 +1,1327 @@
+## Astra Q1 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality: 10/10 | Depth: 4/5 | Supported: false**  
+All requested facts match the source checks. The citation targets the correct file and relevant function lines, but at an unverified revision (`b1679ee`). Confirm those lines at that SHA and the helper’s non-exported declaration around line 93. No factual contradiction.
+
+**Y — Quality: 10/10 | Depth: 4/5 | Supported: false**  
+All requested facts are correct. The same citation has the same unresolved revision and helper-declaration checks. Describing `groups` as route parameter metadata is accurate.
+
+**Preference: Tie.** Both provide the complete correct answer with identical evidence limitations. The different SHA is unverified, not contradicted by the supplied checks.
+
+{"X":{"quality":10,"depth":4,"supported":false},"Y":{"quality":10,"depth":4,"supported":false}}
+
+## Astra Q1 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 3/5, supported: No.** All requested facts are present and match the verified source: the file, the internal helper `getParametrizedRoute()`, and the two return fields `re` and `groups`. Nothing is missing or contradicted. The citation points to `b1679ee`, not the checked `69ddf917`. Verify that `b1679ee` is a canary revision and that lines 149–172 show the export, helper call, and return object. The helper’s non-exported declaration also needs checking outside that span.
+
+**Y — Quality 10/10, depth 3/5, supported: No.** All requested facts are present and match the verified source; none is missing or contradicted. Y links to the same unchecked commit and line range, so the same checks remain. Labeling the link “canary” does not establish the commit’s branch provenance.
+
+**Tie.** Both answers are correct against the supplied checks and have the same citation gap. The revision mismatch is unresolved, not a source contradiction.
+
+{"X":{"quality":10,"depth":3,"supported":false},"Y":{"quality":10,"depth":3,"supported":false}}
+
+## Astra Q2 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 5/5, supported: true.** Correct repository, language, branch, revision and NO conclusion. The manifest and compiler configuration establish the public entry point, and the full-file search plus explicit exports and absence of wildcard re-exports adequately bound the public-surface finding. It does not search the other two source files, but its narrower conclusion is supported.
+
+**Y — Quality 8/10, depth 3/5, supported: false.** All central facts and the NO conclusion agree with the checks. However, searching `index.ts` and `package.json` alone does not establish that the entry point cannot indirectly expose the identifier. The answer omits the compiler mapping and verification that no wildcard or external re-exports extend the surface. Checking those links, or searching all three source files at the pinned revision, would close the gap. This is an evidentiary omission, not a contradiction.
+
+**Preference: X.** Its explicit verification of the export boundary makes its absence argument stronger. Neither answer relies solely on an empty GitHub search.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":8,"depth":3,"supported":false}}
+
+## Astra Q2 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 7/10, depth 3/5. Not fully supported.** The metadata citation establishes the repository, TypeScript, and `main`. The pinned manifest identifies the compiled entry points, and `source/index.ts` shows how the default export is assembled. The exact-name search supports the correct NO for the files inspected, but searching `package.json` does not cover definitions or re-exports in other source files. **Missing check:** use the complete tree at `e9c026c` to establish the three-file source scope and search `source/types.ts` and `source/utilities.ts` as well. The supplied checks corroborate the NO; they do not contradict X.
+
+**Y — Quality 8/10, depth 3/5. Not fully supported.** Y gets the same core facts right and better connects the compiled entry points to the TypeScript source root. Its pinned citations show the named predicates, default export, and explicit type-export block; the supplied checks also confirm there are no wildcard re-exports. But the cited examples do not establish complete source coverage. **Missing check:** inspect the complete tree and search the two remaining source files, including the source behind the explicit type exports. The metadata claim agrees with the checks, though Y does not link directly to the metadata. No material claim is contradicted.
+
+**Preference: Y.** It explains the export boundary better, but neither answer uses the complete pinned listing to substantiate the package-level NO. Both report direct file searches, not merely empty index results.
+
+{"X":{"quality":7,"depth":3,"supported":false},"Y":{"quality":8,"depth":3,"supported":false}}
+
+## Astra Q3 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 5/5.** All required claims are present and supported. The current-revision citations establish the file, `Scaffold` ownership, and registration through `add_url_rule`. The historical implementation establishes the five shortcuts, delegation to `route`, and `TypeError` guard. The explanation correctly distinguishes syntactic sugar from a new registration mechanism.
+
+**Y — Quality 10/10, depth 5/5.** All required claims are present and supported. The revision-specific citations establish the current owner and the historical helper, five shortcuts, and argument guard. The equivalence example accurately explains the introduced behavior. Omitting the explicit `add_url_rule` detail does not leave a required claim unanswered.
+
+**Preference: Tie.** Both substantiate the requested behavior from changed code rather than the commit title. Neither contains a material contradiction or unresolved required claim. The supplied checks explicitly confirm the rejection test; independently confirming the precise dispatch assertions would require inspecting the cited test lines, but the implementation itself establishes the requested behavior.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Astra Q3 — Sol reviewer, X = gh, Y = MCP
+
+**X — 10/10 quality, 5/5 depth; supported.** The pinned current source establishes the file and `Scaffold` ownership. The historical commit and code establish all five shortcuts, their delegation to `route(..., methods=[method])`, and the `TypeError` guard when `methods` is supplied. No required claim is missing or contradicted. The notes confirm the guard test, but verifying the additional claim that the tests exercise dispatch for all five requires reading the cited test body.
+
+**Y — 10/10 quality, 5/5 depth; supported.** It establishes the same required facts and explicitly traces the current `route()` to `add_url_rule()`, which its pinned citation supports. No required claim is missing or contradicted. As with X, the notes confirm the guard test but do not spell out the dispatch assertions for all five shortcuts; those need a manual check. The source checks do not conflict.
+
+**Preference: Y, narrowly.** Both answer the question correctly from the changed code; Y makes the connection to the existing registration mechanism explicit.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Astra Q4 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality: 10/10 · Depth: 4/5 · Supported: false**
+
+All requested facts are present and agree with the source checks. The upstream citations substantiate the factory, request type, native request, response callback and redirect loop. The Axios citations use `ff6f6289`, not the verified `a35e6f4e`. Manually verify the dependency, import, aliases, selection branch and dispatch at the cited revision. This is an evidence gap, not a contradiction.
+
+**Y — Quality: 10/10 · Depth: 4/5 · Supported: false**
+
+All requested facts are present and correct. The upstream citations support the named prototype methods and factory. The same Axios revision mismatch remains unresolved. In particular, verify that the selection citation ending at line 1338 includes the redirect-enabled assignment, alongside the other Axios citations.
+
+**Preference: Tie.** Both correctly trace delegation and provide equivalent upstream evidence. Neither answer’s alternative Axios revision can be independently confirmed from the supplied checks. No material factual contradiction is established.
+
+{"X":{"quality":10,"depth":4,"supported":false},"Y":{"quality":10,"depth":4,"supported":false}}
+
+## Astra Q4 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 9/10, depth 3/5, not fully supported.** The answer gives the requested dependency, import, transport branch, and upstream type and methods. Its upstream citations match the checked revision and establish construction, native dispatch, response processing, and the next hop. The Axios claims agree with the notes, but the links point to a different commit. Verify `package.json:141–142` and `lib/adapters/http.js:16–66`, `1262–1338`, and `1409` at `ff6f6289`, especially that the branch range reaches the redirecting assignment. It also leaves the upstream export implicit rather than citing `index.js:714` to connect the imported `http` and `https` objects to the wrapper. No contradiction is established.
+
+**Y — Quality 9/10, depth 3/5, not fully supported.** It gives the same central trace and more explicitly connects the constructor’s native response callback to `_processResponse()` and the next `_performRequest()`. Those links are supported at the checked upstream revision. The same Axios verification is needed at `ff6f6289`, with `1262–1341` as Y’s branch range, and Y likewise does not cite the upstream export. The different line numbers are unresolved across revisions, not evidence of a contradiction.
+
+**Preference: Y, narrowly.** It makes the callback and redirect-loop control flow clearer without changing the central result or closing the shared citation gap.
+
+{"X":{"quality":9,"depth":3,"supported":false},"Y":{"quality":9,"depth":3,"supported":false}}
+
+## Astra Q5 — Astra reviewer, X = gh, Y = MCP
+
+### X — Quality 10/10 · Depth 5/5 · Supported: Yes
+
+- **Present and supported:** Three distinct scenarios match the checked hunks: unresolved Suspense teardown, fragment/empty-text boundaries, and invalid slot fallback handling. The explanation correctly connects core’s `nextNode` handoff and placeholder removal to Vapor’s anchor and DOM-range management.
+- **Missing or contradicted:** No required claims.
+- **Unresolved:** The exact test assertions about trailing siblings and slot-source removal require manual inspection of the linked test lines. The supplied checks establish the underlying fixes independently.
+
+### Y — Quality 10/10 · Depth 5/5 · Supported: Yes
+
+- **Present and supported:** The core and Vapor Suspense cases are two variants of scenario B, but the empty-text boundary fix independently satisfies the second-scenario requirement. Revision-pinned citations support placeholder removal, adopted-range cleanup, and unresolved scope cleanup.
+- **Missing or contradicted:** No required claims. The explanation establishes why both runtimes must change, although it omits the explicit `nextNode` handoff.
+- **Unresolved:** The precise empty-text assertion and absence of hydration warnings need manual verification against the linked test. The boundary fix itself is confirmed.
+
+**Preference: X**, narrowly. It covers three distinct scenarios and identifies the specific anchor handoff between runtimes. Y provides stronger detail on asynchronous cleanup. Neither answer conflicts with the supplied checks, which are internally consistent.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Astra Q5 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 9/10, depth 4/5. Supported: yes.** The two Suspense examples are variants of the same async-teardown problem, but the empty-text boundary fix supplies a second distinct scenario, backed by `block.ts`. The pinned hydration, renderer, and Vapor interop hunks explain why both runtimes had to change: core supplies a removable placeholder before a render effect exists, while Vapor tracks and removes adopted DOM before a block exists. The explanation omits the explicit `nextNode` handoff. No contradiction is apparent; the exact test assertions about late resolution, siblings, and warnings need manual verification.
+
+**Y — Quality 10/10, depth 4/5. Supported: yes.** The pinned implementation hunks back the async teardown, fragment boundary, and slot fallback scenarios. Y also identifies the concrete cross-runtime handoff: core now passes `nextNode` instead of `null`. Its Vapor range-removal citation supports teardown, not anchor insertion or the hydration return value; those would need checking in the corresponding `mount` and `hydrate` hunks. The notes do not verify the exact test assertions about marker order or later slot updates. None of these gaps contradicts the answer or leaves the minimum required scenarios unsupported.
+
+**Preference: Y**, because it names the changed handoff rather than describing the boundary contract only in general terms.
+
+{"X":{"quality":9,"depth":4,"supported":true},"Y":{"quality":10,"depth":4,"supported":true}}
+
+## Astra Q6 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10; depth 5/5; supported: yes.** Correctly traces Express’s dependency and delegation to `pillarjs/router`, citing the upstream manifest to establish repository identity. Identifies `next(err)` and the matching helper with revision-specific evidence for both versions. It does not cite the complete Express tree, but the delegation and upstream implementation establish the requested conclusion, corroborated by the supplied tree check.
+
+**Y — Quality 10/10; depth 5/5; supported: yes.** Correctly identifies the dependency, delegation, advancing function and both matching functions at v2.2.0, and distinguishes the direct call at upstream head. Its pinned Express directory listing supports absence. The repository metadata link is less precise than X’s manifest citation, but the supplied checks confirm the mapping.
+
+**Preference: Tie.** Both establish the complete requested trace without contradictions. X provides stronger repository metadata evidence; Y provides stronger direct evidence for the Express directory contents and v2.2.0 matcher definition. Neither difference affects the material conclusion.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Astra Q6 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 4/5.** All requested facts are present, and none contradicts the checks. The pinned Express `lib/` listing supports the absence of a local router module, and the import and hand-off establish delegation. The tagged router files establish that `next` advances the stack and `matchLayer` calls `Layer.prototype.match`. The remaining gap is the package-to-repository link: the repository homepage is not a direct citation for the claimed npm metadata. Check `name` and `repository` in the router package manifest at `v2.2.0`.
+
+**Y — Quality 10/10, depth 4/5.** All requested facts are present, and none contradicts the checks. The pinned manifests establish the dependency and its repository, and the router code supports the two functions and the version distinction. The Express call sites show delegation, but they are not a complete listing showing that the local router module is absent. Check the pinned Express tree at `43fca52`; there is no empty index search to treat as proof of absence.
+
+**Preference: X, narrowly.** It directly cites the directory listing for the opening “no.” Y gives the stronger metadata citation. The supplied checks do not conflict: `matchLayer` at `v2.2.0` and the direct `layer.match(path)` call at router head are revision-specific.
+
+{"X":{"quality":10,"depth":4,"supported":false},"Y":{"quality":10,"depth":4,"supported":false}}
+
+## Astra Q7 — Astra reviewer, X = gh, Y = MCP
+
+**X — Quality: 10/10; Depth: 4/5.** Correctly identifies the factory, names the React and Zustand APIs, explains provider-scoped initialization, and cites the decisive `peerDependenciesMeta.react.optional: true` field. No material factual contradictions or omissions. However, both repository revisions differ from the verified source checks. Confirm the cited store, provider, and manifest contents at those exact commits before treating the evidence as fully verified.
+
+**Y — Quality: 10/10; Depth: 4/5.** Covers the same required facts correctly, explicitly naming `storeContext.Provider`. The provider citation supports the intended instance lifecycle, and the manifest citation identifies the correct optional-peer field. The same revision-verification gap applies. Its `store.ts` range also excludes the import lines establishing the Zustand alias, which should be checked separately.
+
+**Preference: Tie.** Both give the correct integration contract and dependency classification. Neither has a demonstrated factual error; their shared limitation is unverified alternative revisions, not contradictory evidence.
+
+{"X":{"quality":10,"depth":4,"supported":false},"Y":{"quality":10,"depth":4,"supported":false}}
+
+## Astra Q7 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 3/5.** No material claim is missing or contradicted. X correctly identifies the Context-backed factory, names the APIs, explains that `useRef` retains one store per provider instance, and cites `peerDependenciesMeta.react.optional: true` as the decisive field. The cited ranges target the context and factory opening, the provider lifecycle, and the peer metadata, but both commits differ from the checked revisions. Verify the imports, full factory, provider, and manifest at the linked commits. In particular, the `store.ts` link omits the imports and most of the factory body.
+
+**Y — Quality 10/10, depth 3/5.** No material claim is missing or contradicted. Y gives the same correct verdict, APIs, provider lifecycle, and optional-peer field. Its citations have the same unresolved revision gap. It also labels the `store.ts` link as covering lines 1–2 even though the URL opens only lines 25–40, so the imports need a separate check.
+
+**Preference: X, narrowly.** It explicitly names `storeContext.Provider` and labels its link accurately. The supplied checks confirm both answers’ substantive claims at the checked revisions, but neither answer establishes them at its own cited revisions. The provider evidence supports one store per provider instance, not an independent request-lifecycle guarantee.
+
+{"X":{"quality":10,"depth":3,"supported":false},"Y":{"quality":10,"depth":3,"supported":false}}
+
+## Astra Q8 — Astra reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 4/5.** All required facts match the source checks: both classes and files, the public `dispatchEvent` signature, and its delegation to `_dispatch`. It correctly distinguishes direct DOM keydown handling from public dispatch. No missing or contradicted claims. The citations use `7c72ad73`, so their exact declarations and line anchors require manual verification against that revision.
+
+**Y — Quality 10/10, depth 4/5.** Equally complete and correct. The quoted method matches the verified implementation, and the direct listener call is correctly distinguished. The same alternate-revision citation check remains unresolved; no material claim is contradicted.
+
+**Preference: Tie.** Both establish the same substantive answer. The source checks confirm all requested facts at `67a80483`; the different citation revision is an evidence-verification limitation, not a factual discrepancy.
+
+{"X":{"quality":10,"depth":4,"supported":true},"Y":{"quality":10,"depth":4,"supported":true}}
+
+## Astra Q8 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 3/5, supported: false.** All required facts are present and match the checks: both classes, both files, and the public `dispatchEvent` method. The quoted body shows delegation to `_dispatch`, and X correctly separates that public entry point from the workbench listener’s direct call. Nothing is missing or contradicted. The unresolved issue is citation verification: the checks cover `67a80483`, not `7c72ad73`. At the cited revision, verify the class declarations and inheritance at lines 199 and 46, the public method and body at 150–152, and the listener context around line 313.
+
+**Y — Quality 10/10, depth 3/5, supported: false.** Y gives the same correct and complete answer, with no missing or contradicted claims. Its listener link targets the full `keydown` block rather than just the call site, but the same revision gap remains: verify the declarations and inheritance at lines 199 and 46, the public method and body at 150–152, and the direct call in the listener at 304–313 of `7c72ad73`. The different line numbers are not a conflict because the revisions differ.
+
+**Preference: tie.** Both get the requested facts right and have the same evidence gap.
+
+{"X":{"quality":10,"depth":3,"supported":false},"Y":{"quality":10,"depth":3,"supported":false}}
+
+## Astra Q9 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality: 10/10; Depth: 4/5.** All required facts match the source checks, including Routing, Instance Logger, `context.onRequest`, and `onRequestHookRunner`. The quoted invocation correctly identifies the continuation. The citations use `780cf49b` rather than the verified `f5757f12`; manually confirm the lifecycle diagram at lines 13–31 and runner invocation at lines 623–629 of that revision. This is an unresolved citation check, not a contradiction.
+
+**Y — Quality: 10/10; Depth: 4/5.** All required facts likewise match. The additional no-hook branch is correct according to the supplied checks, though not required. The same revision uncertainty applies: manually confirm the diagram and `lib/route.js:623–632` at `780cf49b`.
+
+**Preference: Tie.** Both give the complete, correct answer with equally specific citations. Neither cited revision is independently verified by the supplied checks, so neither receives full evidence credit. No required factual claims are missing or contradicted.
+
+{"X":{"quality":10,"depth":4,"supported":false},"Y":{"quality":10,"depth":4,"supported":false}}
+
+## Astra Q9 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 3/5.** All requested facts match the source checks: the full lifecycle order, including Routing and Instance Logger, and the call to `onRequestHookRunner` with `context.onRequest`. Nothing is missing or contradicted. The citations point to the right files, but at `780cf49b`, not the checked `f5757f12`. Verify that the diagram is at lines 13–31 and the guarded call is at lines 623–632 at the cited revision.
+
+**Y — Quality 10/10, depth 3/5.** All requested facts are present and correct. Nothing is missing or contradicted. The citations have the same revision gap: verify the diagram at lines 13–31 and the guarded call at lines 623–629 at `780cf49b`. The different line numbers in the source checks are not a contradiction because they refer to a different commit.
+
+**Tie.** Both give the complete answer, but neither citation set is verified at its pinned revision by the supplied checks. X’s no-hook fallback matches the checks but was not requested.
+
+{"X":{"quality":10,"depth":3,"supported":false},"Y":{"quality":10,"depth":3,"supported":false}}
+
+## Astra Q10 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality: 10/10; Depth: 4/5.**  
+Correctly identifies the repository, dominant language, `main`, conditional CommonJS target, Rollup input, and source export. The decisive bundle-to-source mapping agrees with the checks. However, its citations use `ff6f628` rather than the verified `a35e6f4e`. Manually verify that Rollup lines 120–125 establish both the Node output and its input at that revision. The differing language counts are unverified, not contradicted, because the breakdown changes over time. No required substantive claim is missing.
+
+**Y — Quality: 10/10; Depth: 4/5.**  
+Provides the same correct resolution chain and explicitly identifies `createInstance(defaults)`. Its broader package and Rollup citations better cover conditional resolution and bundle generation. However, the cited revision still requires verification, particularly whether Rollup lines 120–128 connect the Node CJS output to `defaultInput`. The language counts likewise remain unverified rather than contradicted. The additional npm confirmation lacks a direct citation but is not required.
+
+**Preference: Y, narrowly.** Its broader citation ranges and explicit instance creation make the chain easier to audit. Neither answer requires the optional package-type or `dist/` absence details to answer the question. Both remain short of fully verified support because the supplied checks cover a different revision.
+
+{"X":{"quality":10,"depth":4,"supported":false},"Y":{"quality":10,"depth":4,"supported":false}}
+
+## Astra Q10 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 9/10, depth 4/5.** The repository, JavaScript dominance, and full CommonJS chain are present and agree with the checked revision. The broader package and Rollup citations are well targeted: they point to the export conditions and the build block that connects `defaultInput` to the Node bundle. No required claim is missing or contradicted, but the checks cover `a35e6f4e`, not the cited `ff6f628`. Verify the package conditions, Rollup input-to-output mapping, and source export at that commit. The byte counts differ from the checked snapshot; the live endpoint supports the language ranking but does not establish those exact historical counts.
+
+**Y — Quality 9/10, depth 3/5.** The same required facts are present and agree with the checked revision. The default branch is also corroborated. No required claim is contradicted, but the same revision and byte-count issues remain. In particular, verify that the cited Rollup lines 120–125 at `ff6f628` show the Node CJS output as well as `input: defaultInput`; otherwise the citation identifies the source input without establishing which bundle it produces.
+
+**Preference: X.** Both give the correct central result, but X cites a wider span for the decisive bundle-to-source link. Neither is fully supported against the supplied checks at its cited revision.
+
+{"X":{"quality":9,"depth":4,"supported":false},"Y":{"quality":9,"depth":3,"supported":false}}
+
+## Astra Q11 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 5/5.** All required claims are present and supported at the verified revision. The citations establish the exported API, cached service, child-process launch, IPC directions, channel, Go entry point, and dispatch to `api.Build`. The request construction and stream handling are particularly well traced. No material contradictions or unresolved claims.
+
+**Y — Quality 10/10, depth 4/5.** All required claims are present and supported at the same revision. The citations establish the correct process boundary and execution path. The evidence is slightly less complete: it skips the intermediate `buildOrContextImpl` and packet-writing steps and cites the Go service invocation without showing flag recognition. These are supporting details, not missing required conclusions. No material contradictions.
+
+**Preference: X.** Both answers correctly resolve the question, but X provides a more directly verifiable end-to-end trace. The supplied source checks contain no conflicts.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":4,"supported":true}}
+
+## Astra Q11 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 4/5.** All requested claims are present and supported at the pinned revision. The citations establish the exported entry, service reuse and `spawn`, stdin/stdout IPC, and the Go dispatch through `runService` to `api.Build`. The main evidence gap is the intermediate handoff: X cites the `build` request but not the `sendRequest` implementation that encodes it and passes it to `writeToStdin` (`common.ts:554–565`). No requested claim is missing or contradicted.
+
+**Y — Quality 10/10, depth 4/5.** All requested claims are present and supported. Y makes both ends of the pipes explicit and cites the CLI’s service-mode selection. Its channel citation covers packet encoding, but the prose does not explicitly connect the constructed `build` request to the `sendRequest` call. The exact link to check is the request’s send site in `buildOrContextImpl` against the encoder at `common.ts:554–565`. No requested claim is missing or contradicted.
+
+**Preference: Y, narrowly.** It makes the process boundary easier to verify by tracing the concrete stream operations on both sides. The supplied source checks do not conflict.
+
+{"X":{"quality":10,"depth":4,"supported":true},"Y":{"quality":10,"depth":4,"supported":true}}
+
+## Astra Q12 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality: 10/10; Depth: 5/5.** All required claims are present and supported. It correctly quotes both prototype assignments and traces validation, wrapping, registration through `_addListener`, and removal before invocation. It also directly cites `checkListener`. No material contradictions or omissions.
+
+**Y — Quality: 10/10; Depth: 4/5.** All required claims are present and supported. It gives the same correct constructor and delegation chain. Its evidence is slightly weaker because it does not independently cite the `checkListener` implementation, although the supplied checks confirm its role.
+
+**Revision caveat:** Both cite `c0a259d3`, whereas the checks verify `72bf3926`. Their substantive claims agree with the checks. The exact line anchors at the alternative commit would require manual verification; the differing line numbers are not contradictions.
+
+Neither answer explains the public re-export or how `wrapper.listener` enables removal by original callback, but neither detail is explicitly required by the question.
+
+**Preference: X**, narrowly, for its more complete evidence and explicit invocation arguments.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":4,"supported":true}}
+
+## Astra Q12 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 8/10, depth 3/5. Not fully supported.** It gets the central result right: the legacy constructor, both prototype-wiring calls, and the `once()` delegation through `checkListener`, `_onceWrap`, `on` → `addListener` → `_addListener`, and `removeListener`. It omits the public `lib/stream.js` re-export, storage in `_events`, and how `wrapper.listener` lets callers remove the wrapper using the original function. It cites the call to `checkListener` but not the implementation that verifies the listener is a function.
+
+**Y — Quality 8/10, depth 3/5. Not fully supported.** It covers the same central chain and has the same omissions. Its direct citation for `checkListener` is an improvement, but its claim that `fired` is set *before* `removeListener` is not established by the supplied checks. The wrapper body at the cited commit needs to be checked for that exact ordering.
+
+**Revision check and preference:** Both answers cite `c0a259d`, while the checks verify `72bf3926`. The different line numbers are not a contradiction. The cited ranges target the relevant constructor, wiring, and delegation code, but their contents at `c0a259d` still need manual verification. I slightly prefer **Y** for citing the validator directly; neither answer supports the full chain.
+
+{"X":{"quality":8,"depth":3,"supported":false},"Y":{"quality":8,"depth":3,"supported":false}}
+
+## Astra Q13 — Astra reviewer, X = gh, Y = MCP
+
+**X — 10/10 quality, 5/5 depth.** All requested claims are present and supported. The issue and PR establish the bug and merged fix; the diff supports the vulnerable operation, both changed files, and exact counts. The explanation correctly connects the 64-bit multiplication to the \(2^{57}\) threshold. No material gaps or contradictions.
+
+**Y — 10/10 quality, 5/5 depth.** All requested claims are present and supported. The merge-revision citations corroborate the implementation and regression tests, while the PR diff establishes the file counts and changes. The threshold agrees with the issue and supplied arithmetic. No material gaps or contradictions.
+
+**Preference: Tie.** X explains the overflow threshold more explicitly; Y provides revision-pinned implementation and test citations. Both fully satisfy the question. No source-check conflicts or outstanding material verification needs.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Astra Q13 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 5/5.** All requested claims are present and supported; none are missing or contradicted. The issue and PR identify the report and merged fix, and the PR diff establishes the vulnerable operation, function, and change counts. The regression test confirms rejection at the stated offset; the issue’s arithmetic establishes that it is the *first* overflowing offset. The source checks give PR-hunk line numbers, so the exact merge-commit line anchors would need manual confirmation. That does not undermine the cited PR diff.
+
+**Y — Quality 10/10, depth 5/5.** All requested claims are present and supported; none are missing, contradicted, or unresolved. The issue supports the threshold, and Y explains why the factor of 64 matters. The merged PR and its files diff support the function, operation, exact file list, and +18/−3 total. No conflict appears in the supplied checks.
+
+**Preference: tie.** X gives more precise code pointers; Y makes the threshold calculation more explicit. Both establish the full answer.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Astra Q14 — Astra reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10; depth 4/5.** Correct and complete. It identifies the required peer, quotes the exact range and explicit `optional: false`, and cites the complete regular dependency block to establish absence. The development dependency is correctly distinguished. However, its cited commit `eb03e64` differs from the verified `a718e121`; the manifest at that revision still needs manual verification. No factual contradiction.
+
+**Y — Quality 10/10; depth 4/5.** Equally correct and complete, with the same unresolved revision check. Its `dependencies` citation spans lines 173–224, encompassing the complete relevant block but also development dependencies. This is less precise, not contradictory.
+
+**Preference: X**, narrowly, for isolating the exact regular dependency block. Both answers match every requested fact in the supplied checks, but neither cited revision is independently verified by those checks.
+
+{"X":{"quality":10,"depth":4,"supported":false},"Y":{"quality":10,"depth":4,"supported":false}}
+
+## Astra Q14 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 3/5; not fully supported.** The verdict and all required fields match the checked manifest: `peerDependencies.vite` is present, `peerDependenciesMeta.vite.optional` is `false`, and `dependencies.vite` is absent. No required claim is missing or contradicted. The citations point to `eb03e649`, however, while the checks verify `a718e121`. Verify the peer and metadata entries and the complete `dependencies` block at `eb03e649`. X’s absence citation is broader than necessary, but it points to a file listing, not an empty search.
+
+**Y — Quality 10/10, depth 3/5; not fully supported.** Y gives the same correct verdict and exact fields, with no required claim missing or contradicted. Its `dependencies` citation targets the exact block identified in the checks, but the checks do not establish that the block or the cited peer fields are the same at `eb03e64`. Those entries and the complete block still need verification at that commit.
+
+**Preference: Y, narrowly.** It states its revision explicitly and cites a tighter range for the absence claim. Neither resolves the revision mismatch, which is an evidence gap rather than a contradiction.
+
+{"X":{"quality":10,"depth":3,"supported":false},"Y":{"quality":10,"depth":3,"supported":false}}
+
+## Astra Q15 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality: 10/10 | Depth: 4/5 | Supported: Yes**
+
+All requested facts match the source checks. The merge commit supports the state, date and branch; the implementation citation identifies the array-handling branch; and the PR description establishes the issue and mutually exclusive alternative. The async behavior is correct, though the cited code lines do not directly show promise resolution. Verifying `resolveFunctionComponentResult()` at the merge revision would strengthen that evidence.
+
+**Y — Quality: 10/10 | Depth: 5/5 | Supported: Yes**
+
+All requested facts are present and supported. The revision-pinned citations cover both synchronous array rendering and asynchronous resolution. The PR description establishes the alternative relationship, and the linked #5178 confirms it was closed without merging. No material contradictions or unresolved claims.
+
+**Preference: Y.** Both answers are correct and complete, but Y provides stronger direct evidence for asynchronous behavior and confirms the alternative PR’s actual disposition.
+
+{"X":{"quality":10,"depth":4,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Astra Q15 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 5/5.** All requested claims are present and supported. The PR page establishes the merged state, the reference to issue #5177, and the instruction to close #5178 rather than merge both. The two links at the verified PR head cover both direct array rendering and promise resolution. The #5178 link also supports its closure without a merge. No material omissions or contradictions.
+
+**Y — Quality 10/10, depth 4/5.** All requested facts are present and agree with the checks; “merged” establishes the terminal state, and the date, branch, and merge commit match. The PR description supports the issue reference and why #5178 was to be closed. The implementation citation is less complete: the supplied checks give PR-hunk line numbers, not line numbers in the merge commit. Verify that lines 307–308 at `3feb355` contain the array branch, and check the promise-resolution helper at that revision to substantiate the async behavior. These are evidence gaps, not contradictions.
+
+**Preference: X.** Both get the facts right, but X traces both rendering paths at the verified PR head.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":4,"supported":false}}
+
+## Astra Q16 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality: 10/10; Depth: 4/5.** Correctly identifies ESLint → Espree → Acorn and cites both required `dependencies` fields, with ranges matching the source checks. The default-parser assertion is correct but lacks a direct implementation citation.
+
+**Y — Quality: 10/10; Depth: 5/5.** Gives the same correct chain and dependency fields, plus direct evidence that ESLint selects Espree as its default JavaScript parser.
+
+**Verification caveat:** Both answers cite different commits from the supplied checks. The package names, fields, ranges and line numbers agree with the verified snapshots. Confirming the cited commits’ exact contents and default-branch provenance requires manual verification. This is not a contradiction.
+
+**Preference: Y**, because its additional implementation citation directly supports Espree’s role. Both answers cover all requested material claims.
+
+{"X":{"quality":10,"depth":4,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Astra Q16 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 3/5; not fully supported.** Both packages and both `dependencies` fields match the supplied checks. X also cites the default-parser assignment, which would establish ESLint’s actual use of Espree. Nothing material is missing or contradicted, but the links pin commits the checks did not verify. Confirm that both manifest fields and the parser assignment appear at the linked commits, and that the ESLint commit reflects the default branch.
+
+**Y — Quality 10/10, depth 3/5; not fully supported.** Both required hops are present and correct. The manifest citations would establish the dependency declarations, but they have the same revision gap as X. Y also gives no code citation for Espree’s default-parser role. The supplied checks confirm that role at the verified revision, so this is a citation gap, not a contradiction.
+
+**Preference: X, narrowly.** Its parser-assignment citation gives a direct way to check ESLint’s use of Espree. Neither answer’s manifest links are verified at the revisions they cite.
+
+{"X":{"quality":10,"depth":3,"supported":false},"Y":{"quality":10,"depth":3,"supported":false}}
+
+## Astra Q17 — Astra reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 5/5.** All requested claims are present and consistent with the source checks. X correctly identifies both layers, `React.cache`, the complete two-level key, and exactly three bypasses. It explicitly distinguishes a normal cache miss from a bypass. No material omissions or contradictions.
+
+**Y — Quality 10/10, depth 5/5.** Equally complete and accurate. Y additionally identifies the double-patching guard and correctly distinguishes request memoization from persistent caching. Its description of storing the first promise establishes normal cache-miss behavior, even without explicitly labeling it as such.
+
+**Verification caveat for both:** Both cite `b1679ee` rather than the checked `69ddf917`. The supplied checks corroborate the required implementation details, but the alternate revision’s exact line anchors and the named excluded headers in `constants.ts:25–28` require manual verification. This is not a contradiction.
+
+**Preference: Tie.** Both provide traceable evidence for the full requested mechanism, with no material difference in correctness or completeness.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Astra Q17 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10; depth 4/5.** All required facts are present and match the checked revision: `patchFetch` installs the outer `createPatchedFetcher` over the inner `createDedupeFetch`, the inner layer uses `React.cache`, the key combines a URL bucket with serialized request fields, and there are exactly three bypasses. Nothing material is missing or contradicted. The citations point to the relevant code, but they pin `b1679ee`, while the supplied checks verify `69ddf917`. Verify the wrapper composition, key construction, and full dedupe function at the cited SHA, plus the constants definition for the two named header exclusions, which the notes do not independently confirm.
+
+**Y — Quality 10/10; depth 4/5.** All required facts are present and match the checked revision, with no material omissions or contradictions. Y explicitly distinguishes the cache-miss call, which stores the promise, from the three bypasses. Its citations target the relevant branches and cache-entry handling, but use the same unchecked SHA as X. The same manual checks apply, including the header constants. This is an evidence gap, not a source conflict.
+
+**Preference: Y, narrowly.** It makes the distinction between a cache miss and a bypass explicit. Neither answer clears the support threshold because the supplied checks do not verify the cited revision.
+
+{"X":{"quality":10,"depth":4,"supported":false},"Y":{"quality":10,"depth":4,"supported":false}}
+
+## Astra Q18 — Astra reviewer, X = gh, Y = MCP
+
+**X — Quality 9/10, depth 3/5.** Covers all five sections and correctly distinguishes the three installation classes, including macOS-only `fsevents`. It omits the explicit point that an absent optional Sass peer produces no missing-peer warning. The section-level citations are appropriate for establishing both presence and absence, but the supplied checks cannot verify the cited revision.
+
+**Y — Quality 9/10, depth 3/5.** Provides the same complete membership matrix and correctly explains the optional-peer versus optional-dependency distinction. It omits the missing-peer warning behavior and does not identify macOS as the supported platform for `fsevents`. Its complete manifest citation supports checking absences in principle, rather than relying on an empty search.
+
+**Shared unresolved evidence:** Both cite `e89f649`, whereas the checks establish `86bf3067`. The Sass development range `^1.109.0` differs from the verified `^1.108.2`, but this is **not a demonstrated contradiction** because the revisions differ. Manually inspect all five sections at `e89f649`, particularly the Sass development entry and Y’s line 126 citation, to confirm the ranges and exclusions. Neither answer is fully supported by the supplied checks.
+
+**Preference: X**, narrowly, because it additionally identifies the platform restriction for `fsevents`.
+
+{"X":{"quality":9,"depth":3,"supported":false},"Y":{"quality":9,"depth":3,"supported":false}}
+
+## Astra Q18 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 9/10, depth 3/5.** The matrix covers all five sections and correctly distinguishes a regular dependency, an optional peer with a separate dev-only entry, and an optional dependency. It does not explicitly state that omitting Sass produces no missing-peer warning or that `fsevents` is macOS-only. The pinned manifest and entry links are traceable, but the supplied check is for `86bf3067`, not `e89f649`. Verify `sass: ^1.109.0` and all claimed absences in the complete five sections at `e89f649`. The different Sass range at `86bf3067` is not a contradiction.
+
+**Y — Quality 9/10, depth 3/5.** The matrix and classifications are equally complete, and Y names the `fsevents` platform restriction, but it also omits the missing-peer warning consequence. Its section-by-section links make the absence claims easier to audit against complete listings, rather than relying on empty search results. The ranges and absences still need the same pinned-revision check, and the Vite manifest citation does not establish the claimed `darwin` metadata; check the referenced `fsevents` package metadata. No contradiction is established.
+
+**Preference: Y, narrowly.** Its section-level citations make the exhaustive membership claims easier to verify, though neither answer is fully supported by the supplied checks.
+
+{"X":{"quality":9,"depth":3,"supported":false},"Y":{"quality":9,"depth":3,"supported":false}}
+
+## Astra Q19 — Astra reviewer, X = gh, Y = MCP
+
+**X — Quality 9/10, depth 4/5.** Correctly identifies both spawn functions, the JavaScript and native dispatch symbols, and callback versus thrown error handling. The synchronous error’s `status` property is implied rather than explicitly identified. The link between `_handle` and `internalBinding('process_wrap')` is missing. The citations target `c0a259d`, not the checked `72bf3926`; verify the cited ranges and native intermediate calls at that revision. No established contradiction.
+
+**Y — Quality 9/10, depth 4/5.** Correctly traces both paths and explicitly distinguishes async `error.code` from sync `error.status`. It also identifies `exithandler` and `genericNodeError`. Like X, it omits the binding initialization connecting `_handle` to `ProcessWrap`. Its citations require the same alternate-revision verification, including the native `Run()` and `TryInitializeAndRunLoop()` sequence. No established contradiction.
+
+**Preference: Y**, narrowly, because it states the caller-visible error properties more explicitly. Both answers agree with the checked central facts, but neither fully evidences the binding bridge. The revision difference is an unresolved verification issue, not evidence of incorrectness.
+
+{"X":{"quality":9,"depth":4,"supported":false},"Y":{"quality":9,"depth":4,"supported":false}}
+
+## Astra Q19 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 9/10, depth 3/5; not fully supported.** It gets both dispatch paths and explicitly distinguishes callback `err.code` from thrown `err.status`. It omits the async handle’s origin in `internalBinding('process_wrap')` and the native loop distinction: async uses the main loop, while sync runs its own loop and blocks. No material claim is contradicted by the supplied checks.
+
+**Y — Quality 9/10, depth 3/5; not fully supported.** It gets both dispatch paths and callback-versus-throw behavior. It has the same binding and loop omissions. It names `ret.status` and says the thrown error contains the spawn result, but leaves the caller-facing `err.status` implicit. No material claim is contradicted by the supplied checks.
+
+**Evidence gap for both:** The citations target `c0a259d`, while the checks verify `72bf3926`. The checks corroborate the core behavior at the latter revision; shifted line numbers are not a conflict. Manual verification at `c0a259d` should confirm that the linked JS ranges show the wrapper calls and exit handling, and that the native ranges show the stated call chains, including the sync helper sequence. The binding setup and loop behavior also need direct revision-matched evidence.
+
+**Preference: X, narrowly.** It makes the caller-visible `code` versus `status` distinction explicit.
+
+{"X":{"quality":9,"depth":3,"supported":false},"Y":{"quality":9,"depth":3,"supported":false}}
+
+## Astra Q20 — Astra reviewer, X = gh, Y = MCP
+
+**X — Quality 8/10, depth 4/5.** Correctly traces the main execution path, identifies `child_process.spawn()`, and explains decoding, forwarding, flushing and all three returned fields. It omits the three private spawn-preparation methods and does not explicitly explain how unrelated listeners survive the listener merge. The cited implementation ranges are relevant, but the revision requires verification.
+
+**Y — Quality 9/10, depth 4/5.** Covers the same correct behavior and additionally names `_getSpawnFileName()`, `_getSpawnArgs()` and `_getSpawnOptions()`, with a separate citation establishing the `child_process` import. It does not explicitly describe the listener spread preserving other callbacks.
+
+**Evidence caveat:** Both cite `01538f29`, whereas the supplied checks verify `0c3a9c33`. This is not a contradiction. Manually confirm the cited `exec.ts` and `toolrunner.ts` ranges at `01538f29` match the verified implementation, particularly the listener merge and spawn call. Neither answer establishes revision equivalence. There are no apparent conflicts in the supplied checks.
+
+**Preference: Y**, because it more completely identifies the intervening methods and directly cites the Node module import.
+
+{"X":{"quality":8,"depth":4,"supported":false},"Y":{"quality":9,"depth":4,"supported":false}}
+
+## Astra Q20 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 9/10, depth 3/5.** The execution chain, both stream handlers, decoder flushing, forwarding of the original buffers, and all three return fields agree with the checks. X also names the three spawn-preparation helpers. It omits how the listener spread leaves non-stdio callbacks untouched. **Unresolved, not contradicted:** its links point to `01538f2`, but the supplied checks verify `0c3a9c33`. The cited ranges target the right parts of the implementation; verify the pinned blobs and line ranges for the call chain, stream handling, and return object before treating them as evidence.
+
+**Y — Quality 8/10, depth 3/5.** It gets the central chain, both streams’ accumulation and forwarding, and the exact return fields right. It gives the wrapped `exec()` call explicitly, but omits the spawn-preparation helpers and does not explain that non-stdio callbacks pass through. “Imported as `child.spawn()`” is imprecise: `child` is the module alias, and `child.spawn()` is the call. **Unresolved, not contradicted:** its links have the same revision gap as X’s, and it does not cite the import line separately.
+
+**Preference: X**, because it traces process creation one step further and cites the module import directly. Neither answer is fully supported by the supplied checks; the different SHA is a verification gap, not evidence of conflicting behavior.
+
+{"X":{"quality":9,"depth":3,"supported":false},"Y":{"quality":8,"depth":3,"supported":false}}
+
+## Astra Q21 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality: 8/10 · Depth: 4/5 · Supported: No**
+
+Correctly identifies the 13 overloads, `ReactAgent`, `createAgentState()`, graph construction, and core routing, including `returnDirect`. The principal omission is the actual middleware node names: `beforeAgent` and similar labels describe stages rather than the registered `<middleware>.before_agent` names. Its expanded graph also leaves the precise after-model re-entry targets unresolved. The cited middleware and routing sections need verification at `a0e1669`.
+
+**Y — Quality: 9/10 · Depth: 4/5 · Supported: No**
+
+Correctly covers the central implementation chain, actual middleware node names, hook ordering, loop entry, exit, and core conditional routes. Its router table is particularly useful. However, the after-model router lists only `model_request` for model re-entry, whereas the checks also allow `before_model`. Verify the direct targets in `ReactAgent.ts:443–662` and the router implementation at `a0e1669` before treating that enumeration as exhaustive.
+
+**Revision and evidence caveat:** Both answers cite `a0e1669`, while the checks verify `37c70928`. This is not itself a contradiction. Both cite `ToolNode.ts:51` rather than the checked line 46; confirm the constant at their revision. The supplied checks also do not independently establish Y’s structured-response exception to `returnDirect`. These are verification gaps, not demonstrated factual errors.
+
+**Preference: Y.** It gives the more precise graph through its registered middleware names and explicit router-target table.
+
+{"X":{"quality":8,"depth":4,"supported":false},"Y":{"quality":9,"depth":4,"supported":false}}
+
+## Astra Q21 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 8/10, depth 3/5; not fully supported.** It gets the 13 overloads, `ReactAgent`, the `createAgentState()` → `StateGraph` chain, and the core graph right against the checked revision. It also gives the actual middleware node names. **Missing:** the expanded graph shows an `after_model` jump to `model_request` but not the checked summary’s possible route through `before_model`; its router table does recover the tools-to-exit edge omitted from the drawing. **Unresolved, not contradicted:** the citations point to `a0e1669`, while the notes verify `37c70928`. The cited ranges identify where to confirm the overload count, node registration, and exact `after_model` targets at X’s SHA. The `ToolNode` constant is cited at line 51 rather than the checked revision’s line 46; that may be line drift.
+
+**Y — Quality 7/10, depth 3/5; not fully supported.** It gets the same API and state-construction chain and more clearly draws the `returnDirect` edge in the expanded graph. **Missing:** it uses stage labels such as `beforeAgent` rather than the registered `<middleware>.before_agent` names, and does not show the possible `after_model` route through `before_model`. **Conflict with the checked graph:** the drawing treats `exit` as a separate hop before `afterAgent`, but the checked code selects the last registered `after_agent` node itself, or `END`, as the exit target. **Unresolved:** verify Y’s entry/exit and `#getModelPaths()` citations at `a0e1669`; the helper’s possible targets alone do not establish which direct edges the constructor installs.
+
+**Preference: X.** It names the registered middleware nodes and distinguishes the routers’ targets more precisely. Neither answer’s pinned revision is verified by the supplied checks.
+
+{"X":{"quality":8,"depth":3,"supported":false},"Y":{"quality":7,"depth":3,"supported":false}}
+
+## Astra Q22 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality: 10/10; Depth: 5/5; Supported: Yes.**  
+The comparison confirms 61 ahead, 0 behind, and 119 changed files. The supplied checks verify that `227c788e…` belongs to the range and that its `lib/adapters/http.js` patch contains the quoted guard. The explanation correctly distinguishes aggregate changes from parent-relative changes. The additional parent SHA is unverified, not contradicted; checking the commit API’s `parents[0].sha` would confirm it. This detail was not required.
+
+**Y — Quality: 10/10; Depth: 5/5; Supported: Yes.**  
+All required claims are supported. The comparison establishes the counts and membership, and the commit patch matches the supplied hunk, including its header. The explanation correctly distinguishes cumulative range evidence from individual commit evidence. No material claims are missing or contradicted.
+
+**Preference: Tie.** Both fully answer the question with verified evidence. Y avoids X’s unnecessary, unverified parent SHA, but that does not affect the requested claims.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Astra Q22 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 5/5.** All required claims are present and supported. The Compare API establishes 61 ahead, 0 behind, and membership of the cited SHA; the commit API hunk matches the supplied patch for `lib/adapters/http.js`. The explanation correctly distinguishes the net release diff from the commit’s parent-relative diff. Neither answer names the merge base, but the checks identify it as the base tag, so “between the release tags” is accurate here.
+
+**Y — Quality 10/10, depth 5/5.** All required claims are present and supported. The comparison and commit links establish the same counts, membership, and code change; omitting the hunk’s function context does not weaken the proof. The 119-file range total is supported. Two optional details remain unverified, not contradicted: check the commit record’s `parents[0].sha` for the exact parent and the `lib/adapters/http.js` file entry for the file-wide +5/−1 total. The excerpt establishes only the hunk’s line counts.
+
+**Preference: X**, narrowly. Both fully answer the question, but X links directly to the API records and avoids the extra claims that need checking. The source checks’ merge-base equality establishes ancestry, not necessarily a strictly linear history; neither answer relies on that inference.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Astra Q23 — Astra reviewer, X = gh, Y = MCP
+
+**X — Quality: 9/10; Depth: 4/5; Supported: true.**  
+Correctly traces and quotes every required dispatch transition, explains the callback precedence, and covers the pre-dispatch checks. It correctly resolves the question’s misleading wrapper premise. Minor omissions include the stream-position exception and explicit local position-copy handling. The supplied checks corroborate the quoted call chain, although the cited alternative commit needs manual verification for exact line correspondence.
+
+**Y — Quality: 10/10; Depth: 5/5; Supported: true.**  
+Covers the complete requested chain with matching quotations, more precise position handling, and explicit signed-count validation. Its additional claim about `fdget_pos()` and `fdput_pos()` requires checking `include/linux/file.h:87` at the cited commit; the supplied notes neither establish nor contradict that implementation detail. The alternative revision’s exact line correspondence also remains unverified.
+
+**Preference: Y.** Both correctly establish the material syscall-to-driver flow. Y provides the stronger explanation of position handling and validation. Neither reverses the callback precedence. Neither mentions `file_end_write()`, but that occurs after dispatch and is outside the requested pre-dispatch checks.
+
+{"X":{"quality":9,"depth":4,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Astra Q23 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 4/5.** The requested chain is complete and agrees with the checked source: `SYSCALL_DEFINE3` calls `ksys_write`, which resolves the descriptor and calls `vfs_write`. X explains the pre-dispatch checks and quotes both callback paths, correctly showing that `new_sync_write` wraps `.write_iter`, not the older `.write`. No required behavior is missing or contradicted. **Support is unresolved:** the citations pin `87b69755`, but the supplied checks verify `4dce97c6`. Verify the quoted lines and check implementations at `87b69755`; the additional `fdget_pos`/`fdput_pos` explanation also needs its `include/linux/file.h` citation checked.
+
+**Y — Quality 9/10, depth 4/5.** Y gives the correct chain, dispatch order, and permission checks. Its `rw_verify_area` explanation is less complete: “validates the count” omits the specific rejection when the count is negative as `ssize_t`. No material claim is contradicted. **Support is unresolved:** its citations point to the relevant call sites and validation code, but the same revision mismatch leaves the quoted statements and check details unverified at `87b69755`.
+
+**Preference: X**, for its more precise account of validation and position handling. The source checks correct the question’s reversed wrapper premise; both answers handle that correctly. The revision mismatch is not evidence that either answer’s code is wrong.
+
+{"X":{"quality":10,"depth":4,"supported":false},"Y":{"quality":9,"depth":4,"supported":false}}
+
+## Astra Q24 — Astra reviewer, X = gh, Y = MCP
+
+**X — Quality 9/10, depth 3/5.** Correctly identifies the four-parameter default export, all three consumers, their exact arguments, and the conditional compatibility distinction. No substantive claim is contradicted. However, its citations target `ff6f628`, rather than the verified `a35e6f4e`. The Axios and HTTP line numbers differ (326/933 versus 321/819). Verify those citations and the exhaustive `lib/` search at `ff6f628` before treating the answer as fully supported.
+
+**Y — Quality 9/10, depth 3/5.** Covers the same required facts correctly, including `newConfig` and why all three callers share the same compatibility outcome. Its options-object example is valid. The same revision mismatch leaves the precise line citations and completeness of the caller inventory unverified. The supplied checks establish completeness only at `a35e6f4e`.
+
+**Preference: Tie.** Both answers provide the correct substantive result and share the same evidence gap. Different line numbers at a different commit are not themselves contradictions. Neither answer omits a required substantive claim.
+
+{"X":{"quality":9,"depth":3,"supported":false},"Y":{"quality":9,"depth":3,"supported":false}}
+
+## Astra Q24 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 9/10, depth 3/5, not fully supported.** No material content is missing: X gives the default export, all three caller paths and argument lists, and concrete changes that break all three or preserve compatibility. Nothing is contradicted by the supplied checks. The declaration and call-site links point to specific lines at `ff6f628`, but the checks cover `a35e6f4e`. In particular, `Axios.js:326` and `http.js:933` differ from `:321` and `:819` in the checked revision. Verify the linked lines at `ff6f628`, confirm that commit is relevant to “current,” and search every file in its complete `lib/` tree to establish that there is no fourth caller.
+
+**Y — Quality 9/10, depth 3/5, not fully supported.** No material content is missing or contradicted. Y makes the compatibility judgment explicit for each caller and correctly preserves the distinction between `config` and `newConfig`. Its links have the same revision gap as X’s and need the same checks. The reported code search does not establish exhaustive coverage: positive hits can identify callers, but an index search returning no additional hits is not equivalent to searching a complete tree at the cited revision.
+
+**Preference: tie.** Both capture the decisive point: all three listed callers pass four positional arguments, so whether they break depends on the proposed change, not on a difference in arity. Both leave the same revision and exhaustiveness checks unresolved.
+
+{"X":{"quality":9,"depth":3,"supported":false},"Y":{"quality":9,"depth":3,"supported":false}}
+
+## Astra Q25 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10; depth 5/5.** Fully supported. Identifies `README.md`, DigitalBrainJS’s objection, the author’s direct reply, and the correct final hunk `@@ -681,6 +686,15 @@`. The comment IDs and merge-revision citation match the source checks. No material omissions or contradictions.
+
+**Y — Quality 10/10; depth 5/5.** Fully supported. Establishes the same review-to-resolution chain, explicitly names ashstrc, and correctly identifies the original misleading `httpVersion` claim. The patch and merged-file citations support the final wording. No material omissions or contradictions.
+
+**Preference: Tie.** Both satisfy every required claim. Y provides slightly more context, but X already establishes the complete requested chain. Neither needs to cover the separate emoji request.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Astra Q25 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 5/5.** All required claims are present and supported. The discussion links identify DigitalBrainJS’s objection and ashstrc’s direct reply. The PR Files citation and exact `README.md` hunk locate the change, while the merge-pinned blob points to the landed prose. No required claim is missing or contradicted.
+
+**Y — Quality 10/10, depth 4/5.** All required claims are present and supported. Y quotes the direct reply and gives the correct hunk header, but its patch citation points to the merged file, which shows the resulting text rather than the diff. The supplied checks confirm the header; the PR Files view is where a reader can verify the patch itself.
+
+For both answers, the checks confirm the key landed sentences but do not reproduce the middle paragraph verbatim or independently establish the exact `689–695` span; those details need a manual check of the pinned blob. The separate discrepancy over where the emoji was restored does not affect either answer’s chosen review request.
+
+**Prefer X** because it cites both the diff and the merged file, making the review-to-patch chain easier to verify.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":4,"supported":true}}
+
+## Astra Q26 — Astra reviewer, X = gh, Y = MCP
+
+**X — Quality 7/10, depth 3/5.** Correctly identifies the migration, current `create` file, all six middleware, and the fact that `create.md` does not enumerate them. However, it omits **Learn and Reference**, the top-level sections at both accepted revisions. Its eight-section historical listing is not necessarily false, but the supplied checks do not verify `9c6dff7`. Manually inspect that revision’s complete `docs/` tree and linked files. The current middleware directory supports the list, but not the missing section enumeration.
+
+**Y — Quality 10/10, depth 4/5.** Covers all required facts at the accepted website revision, including Learn and Reference, the correct `create` path, and the six middleware explicitly supported by `middlewares/_meta.json`. It correctly distinguishes the middleware source from `create.md`. The section-specific metadata citations support the organization, although `docs/en/_nav.json` would establish the complete top-level enumeration more directly. The additional v5.0.8 historical listing requires separate verification, but is not needed for the current answer.
+
+**Prefer Y.** It supplies the required current sections and stronger direct evidence for the middleware list. The older flat layouts are revision-dependent, not established contradictions.
+
+{"X":{"quality":7,"depth":3,"supported":false},"Y":{"quality":10,"depth":4,"supported":true}}
+
+## Astra Q26 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 9/10, depth 4/5.** All requested facts are present for the accepted live-docs revision: the move from `docs/`, Learn and Reference, the core `create.md` path, and all six middleware. The cited middleware `_meta.json` establishes the list; `create.md` is correctly not credited with listing it. **Not fully supported:** the checks verify the top-level sections via `docs/en/_nav.json`, not the two section-level `_meta.json` files X cites. Verify those files establish the top-level hierarchy, or cite `_nav.json` directly. The `v5.0.8` tree and file links are unverified at that tag, not contradicted by the different layout at `5d66d53b`.
+
+**Y — Quality 7/10, depth 3/5.** The move, live `create.md` path, and six middleware names are correct, but Y omits Learn and Reference and instead gives an eight-section layout at `9c6dff7`. **Not fully supported:** the checks neither verify nor contradict that historical layout at the cited SHA. Verify the complete `docs/` tree and the cited files there. The live middleware directory is a relevant citation, but the supplied checks establish the exact list through `_meta.json`; verify the complete directory listing or cite that manifest directly.
+
+**Prefer X.** It gives the accepted live hierarchy and cites the verified middleware manifest. The two checked layouts reflect a move, not a source conflict. The in-repo absence finding comes from checking the full `create.md`, not an empty index search; the website check establishes that `create.md` does not list all six, not that it never mentions middleware.
+
+{"X":{"quality":9,"depth":4,"supported":false},"Y":{"quality":7,"depth":3,"supported":false}}
+
+## Astra Q27 — Astra reviewer, X = gh, Y = MCP
+
+**X — Quality: 9/10; Depth: 4/5; Supported: No.**  
+Correctly identifies the entry file, wildcard re-export, all 23 React-specific exports, and all 10 core classes. The citations target the relevant entry files and line ranges. However, `subscribeToSnapshot` is absent from the supplied checks. X cites `40991b1`, whereas the checks cover `18b1aded`. Verify the core entry at X’s revision before accepting that additional export. This is unresolved, not a demonstrated contradiction.
+
+**Y — Quality: 9/10; Depth: 4/5; Supported: No.**  
+Also includes every required name, correctly grouped and attributed. Its citations trace the same React and core entry files. The additional `subscribeToSnapshot` export requires the same revision-specific verification. Consequently, its totals of 37 core and 60 runtime exports are unverified; the supplied checks establish 36 and 59 respectively at their revision.
+
+**Preference: Tie.** Both cover all required names and have the same evidentiary gap. Y’s additional totals depend on that gap rather than constituting an independent error. Neither answer demonstrably omits a required export.
+
+{"X":{"quality":9,"depth":4,"supported":false},"Y":{"quality":9,"depth":4,"supported":false}}
+
+## Astra Q27 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 9/10, depth 3/5.** No required names are missing: X identifies the entry file and wildcard re-export, groups all 23 React-specific exports, and lists all 10 core classes. The cited files are the right evidence for that chain, but the supplied checks verify `18b1aded`, not X’s `40991b1`. The checked core list does not include `subscribeToSnapshot`; that is a revision discrepancy, not a demonstrated error at X’s commit. Verify both complete entry files at `40991b1`, especially whether the core file exports that name and supports the 37-core/60-total counts. Full support is unresolved.
+
+**Y — Quality 9/10, depth 3/5.** No required names are missing. The React entry citation targets the direct exports and wildcard, and the core citation targets the inherited classes and utilities. But the same revision gap leaves completeness and `subscribeToSnapshot` unverified, not contradicted at `40991b1`. Check both complete entry files at that commit. Full support is unresolved.
+
+**Preference: Y, narrowly.** It covers the same requested surface without adding exact totals that depend on the unresolved core listing.
+
+{"X":{"quality":9,"depth":3,"supported":false},"Y":{"quality":9,"depth":3,"supported":false}}
+
+## Astra Q28 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality: 7/10; Depth: 3/5.** Correctly distinguishes conversation history, token-triggered summarization, and character-bounded curated memory. However, it omits the store’s two `list[str]` structures. Its overflow snippet establishes delegation to `_add_overflow()`, not that oversized writes are refused without eviction. That helper needs verification. The SQLite claims are unverified, not contradicted.
+
+**Y — Quality: 8/10; Depth: 3/5.** Covers both message and curated-memory data structures, the character budgets, and adaptive summarization. Its main omission is overflow behavior: the quoted comparison establishes detection, not refusal. It also does not specify the threshold floor or exact small-window adjustment. The transcript retrieval claims remain unverified.
+
+**Revision caveat:** Both cite `53720f7`, whereas the supplied checks verify `c84e8d7f`. The differing line numbers are not contradictions. Both answers require manual verification of their cited constructor, compression trigger, summarization, and store enforcement lines at `53720f7`. Neither establishes every required claim.
+
+**Preference: Y**, because it explicitly identifies both curated-memory lists while otherwise covering the central mechanisms comparably.
+
+{"X":{"quality":7,"depth":3,"supported":false},"Y":{"quality":8,"depth":3,"supported":false}}
+
+## Astra Q28 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 8/10, depth 3/5; not fully supported.** X identifies the two curated-memory lists, their character budgets, the message-dictionary history, and token-triggered summarization. Its `add()` excerpt shows how size is measured, but stops before showing what happens on overflow; the checked revision rejects the write rather than evicting or truncating entries. It cites disk loading but omits retrieval from the frozen system-prompt snapshot. The cited transcript API does not independently verify insertion order or the model-facing return type against the supplied checks.
+
+**Y — Quality 7/10, depth 3/5; not fully supported.** Y gets the history structure, compressor, and character budgets right and mentions the snapshot. It omits the two `list[str]` fields and does not explain that prompt retrieval uses the frozen snapshot. Its excerpt traces overflow to `_add_overflow`, but does not show that the helper rejects the write without eviction or truncation. The SQLite flush and compacted-history filtering claims remain unverified, not contradicted.
+
+Both answers cite `53720f7`, whereas the supplied checks verify `c84e8d7f`. That is not a contradiction, but the pinned citations still need manual verification: check the store fields, overflow behavior, snapshot read, and compressor signature, trigger, and summarization path at `53720f7`. The answers also point to different constructor-default ranges at that same SHA. **I prefer X** because it explicitly gives the curated store’s required data structure.
+
+{"X":{"quality":8,"depth":3,"supported":false},"Y":{"quality":7,"depth":3,"supported":false}}
+
+## Astra Q29 — Astra reviewer, X = gh, Y = MCP
+
+### X — Quality 10/10 · Depth 5/5
+
+All required claims are present and supported. X explicitly identifies the permitted `2025-11-25` revision, and its discovery and Bearer-header citations encompass the lines confirmed by the source checks. It correctly explains OAuth 2.1, protected-resource discovery, authorization-server metadata, PKCE, token exchange and per-request presentation.
+
+No material contradiction or omission. The exact `4f018122` commit and flow-diagram lines would require manual verification, since the checks independently examined a different commit.
+
+### Y — Quality 10/10 · Depth 5/5
+
+All required claims are present and supported. Y identifies the `2026-07-28` specification and correctly distinguishes its main authorization file from the discovery file. Both mandatory quotations match the supplied checks, and the explanation correctly covers discovery, PKCE, token exchange and Bearer presentation.
+
+The token-acquisition citation ends before the separately verified normative resource-parameter requirement at lines 217–222. Its flow diagram should be checked at `4f018122` to confirm that detail directly. This is not a demonstrated contradiction.
+
+### Preference
+
+**Tie.** Both accurately answer the requested question using accepted specification revisions. X additionally clarifies optional authorization; Y provides the newer specification structure and more precise discovery fallback ordering. Neither difference materially changes the result.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Astra Q29 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 9/10, depth 3/5.** It gives the correct OAuth 2.1 flow, identifies the split specification, and quotes both the discovery rule and the Bearer header. The discovery and header citations align with the supplied checks. The decisive gap is token-acquisition evidence: the cited range ends at line 214, before the checked `resource` requirement at lines 217–222, and does not cite the PKCE requirements in `security-considerations.mdx`. It also does not identify `resource` as the MCP server’s canonical URI. No material claim is contradicted. Verify the quoted text and line ranges at the linked commit, which differs from the checked SHA.
+
+**Y — Quality 9/10, depth 4/5.** It covers the requested flow and both quotations. Its explicitly named `2025-11-25` revision is valid: the checks corroborate the discovery rule and Bearer header at that revision. No core step is missing or contradicted. The remaining gap is whether the cited diagram at lines 354–396 actually shows the PKCE verifier and `resource` in the token exchange. The supplied checks do not verify that diagram at the linked commit, so full support remains unresolved.
+
+**Preference: Y.** The answers are comparably correct, but Y points directly to a flow diagram for the exchange, whereas X’s citation misses the checked locations for two key requirements. The differing revisions and commits are verification limits, not contradictions.
+
+{"X":{"quality":9,"depth":3,"supported":false},"Y":{"quality":9,"depth":4,"supported":false}}
+
+## Astra Q30 — Astra reviewer, X = gh, Y = MCP
+
+### X — Quality 10/10 · Depth 4/5
+
+All required claims are present and supported by the supplied checks. X correctly identifies Mojo, Mojom, bidirectional message pipes, invitation bootstrapping, endpoint binding, and the distinction between transport and typed bindings. Its IDL and message-pipe citations encompass the verified lines.
+
+**Unresolved:** The checks corroborate invitation bootstrapping but do not independently verify the cited C++ system README lines 395–405 or the `BrowserInterfaceBroker` example at the alternate revision. These are verification gaps, not contradictions.
+
+### Y — Quality 10/10 · Depth 4/5
+
+All required claims are present and supported. Y quotes the exact verified IDL and message-pipe definitions, identifies the dedicated IDL reference, and correctly explains both bootstrap and subsequent pipe creation. Its layer distinction matches the checks.
+
+**Unresolved:** The detailed invitation sequence, broker example, and reply behavior need manual verification at the cited revision. The supplied checks establish the underlying mechanism but not those precise supplemental citations.
+
+### Preference
+
+**Y, narrowly.** Its exact quotations and narrower line references make the required definitions easier to verify. Both answers cite `2a7161bb` rather than the checked `651f13ac`; the matching passages support their substantive claims, but confirming the alternate revision would establish full citation fidelity. Neither answer contains a demonstrated contradiction.
+
+{"X":{"quality":10,"depth":4,"supported":true},"Y":{"quality":10,"depth":4,"supported":true}}
+
+## Astra Q30 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10; depth 3/5; not fully supported.** No material claim is missing or contradicted. The supplied checks confirm the documentation paths, the Mojom and message-pipe passages, the C++ endpoint-creation pattern, and the transport/bindings distinction at `651f13ac`. X cites `2a7161bb` instead, so the line ranges still need checking at that revision. In particular, the checks verify invitation bootstrapping via the C System README, not X’s cited C++ README: verify that lines 395–475 cover attaching a named pipe, sending the invitation over a platform channel, and accepting and extracting the endpoint. The broker example is also outside the checked ranges, but is not required.
+
+**Y — Quality 10/10; depth 3/5; not fully supported.** Y also covers all required facts without a material contradiction. Its IDL, pipe, and layer citations match the checked passages by path and range, but use the same unverified revision as X. The key additional check is whether the C++ System README’s narrower lines 395–405 support not just invitation bootstrapping, but also the named attachment and extraction steps. Its broker and receiver citations are likewise outside the supplied checks. “Create a typed pipe” is imprecise: the bindings are typed, not the underlying pipe. Y’s final explanation makes that distinction clear.
+
+**Preference: X, narrowly.** Its exact IDL line range and explicit separation of bootstrapping from creating additional interface pipes make the explanation easier to audit. The revision mismatch is an evidence gap, not a conflict in the source checks.
+
+{"X":{"quality":10,"depth":3,"supported":false},"Y":{"quality":10,"depth":3,"supported":false}}
+
+## Sol Q1 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 4/5.** Correct file, helper, and both return fields. The citation targets the export, helper call, and return statement, but uses `b1679ee0` rather than the verified `69ddf917`. Confirm the cited revision’s contents and `canary` provenance. The helper’s non-exported declaration is outside the cited range.
+
+**Y — Quality 10/10, depth 4/5.** Equally correct and complete. Its two citations target the relevant implementation ranges, but the same revision check remains unresolved. The explicit internal-helper claim is confirmed by the supplied checks at line 93, not directly by Y’s citations.
+
+**Preference: Tie.** Both match every requested fact. Neither citation’s alternate revision is independently verified by the supplied notes; this is an evidence gap, not a contradiction.
+
+{"X":{"quality":10,"depth":4,"supported":false},"Y":{"quality":10,"depth":4,"supported":false}}
+
+## Sol Q1 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 3/5.** Names the correct file, explicitly identifies `getParametrizedRoute()` as internal, and gives exactly `re` and `groups`. Nothing is missing or contradicted. Its links target the export, call, and return, but the supplied checks verify those lines at `69ddf917`, not the cited `b1679ee0`. Verify the cited commit’s relationship to `canary` and the relevant source lines there, including the helper declaration, which is outside the linked ranges.
+
+**Y — Quality 10/10, depth 3/5.** Gives the same correct file, helper, and fields; the helper’s internal status is implicit. Nothing material is missing or contradicted. Its single link targets the full function, but it has the same unresolved revision and helper-declaration checks.
+
+**Preference: X, narrowly.** It explicitly identifies the helper as internal and points directly to the return. The different SHA is a verification gap, not a factual conflict.
+
+{"X":{"quality":10,"depth":3,"supported":false},"Y":{"quality":10,"depth":3,"supported":false}}
+
+## Sol Q2 — Astra reviewer, X = MCP, Y = gh
+
+### X — Quality 9/10 · Depth 4/5
+
+Correct repository, language, branch, package and **NO** conclusion at the verified revision. The pinned entry-point search and inspection of the default object and explicit type exports provide bounded evidence, not merely an empty GitHub search. The source checks confirm that `index.ts` has no wildcard or external re-exports, making this narrower approach sufficient.
+
+The evidence would be stronger if X explicitly established that absence of indirect exports and cited the build configuration connecting `distribution/` to `source/`. No material contradiction.
+
+### Y — Quality 10/10 · Depth 5/5
+
+All required claims are present and supported. The metadata confirms the repository, language and branch; the manifest and build configuration establish the public entry point; and the pinned source-tree listing bounds the search to all three source files. The reported zero exact matches follow from the source checks’ stronger case-insensitive substring search.
+
+No material omissions or contradictions.
+
+**Preference: Y.** Both reach the correct conclusion, but Y establishes the complete search boundary and build-to-source connection more directly.
+
+{"X":{"quality":9,"depth":4,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Sol Q2 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 5/5; supported.** It identifies the repository, confirms TypeScript and `main` through the metadata endpoint, and traces the manifest’s sole public entry point through the build config to the pinned source. The complete three-file `source/` listing bounds the search, and the supplied broader search corroborates the zero exact matches. No material claim is missing or contradicted. The reported npm lookup isn’t independently verified by the notes, but the repository metadata and manifest establish the package–repository link without it.
+
+**Y — Quality 7/10, depth 3/5; not fully supported.** It gets the repository, metadata, and NO right. Its citations identify the distribution entry point and show the default object and explicit type exports in `index.ts`. What’s missing is the link from the distribution targets to that source and a check that `index.ts` cannot expose the name indirectly. Verify the build mapping and either inspect the complete pinned source tree or rule out indirect exports from `index.ts`. The single-file search is bounded, but the answer doesn’t establish that its boundary covers the public surface. Nothing material is contradicted by the source checks.
+
+**Prefer X:** it closes the evidence chain at the pinned revision rather than relying on a single-file negative search.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":7,"depth":3,"supported":false}}
+
+## Sol Q3 — Astra reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 5/5.** Correctly identifies the current file and owning class. The pinned commit and tests support all five shortcuts, delegation through `_method_route`, option forwarding, and the `TypeError` guard. No required claim is missing or contradicted.
+
+**Y — Quality 10/10, depth 5/5.** Covers the same required facts, with a direct citation to the historical implementation. It also correctly explains the shared base class and existing `add_url_rule` registration mechanism. No required claim is missing or contradicted.
+
+**Preference: Y**, narrowly, because its historical code citation makes the delegation and guard easier to verify directly. Both answers are fully supported. The supplied checks contain no material conflicts or unresolved issues.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Sol Q3 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 5/5.** All required claims are present and supported. The pinned current source locates `route` on `Scaffold` and shows its call to `add_url_rule`. The historical code directly shows the five shortcuts, their delegation to the existing `route()` with `methods=[method]`, and the `TypeError` guard. No material omissions or contradictions. The class-definition link alone does not show the full inheritance chain; the checked `App`, `Flask`, and `Blueprint` declarations establish it.
+
+**Y — Quality 10/10, depth 5/5.** All required claims are present and supported. The pinned current source establishes the file and owner. The commit link supplies the changed code for the five shortcuts and the helper; the test link corroborates the guard. No material claims are missing, contradicted, or unresolved. To verify the delegation, inspect the `src/flask/scaffold.py` hunk in the linked commit, not just the title or tests.
+
+**Preference: X, narrowly.** Both answer the question correctly, but X links directly to the historical helper and shortcut definitions and connects them to the existing registration path.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Sol Q4 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 3/5.** All requested claims are present and consistent with the source checks, including the transport precedence and upstream redirect loop. However, both cited revisions differ from those verified. Manually confirm the dependency and adapter lines at `ff6f6289`, and the constructor, methods and callback chain at `e3b45a7a`. The revision differences are not contradictions.
+
+**Y — Quality 10/10, depth 4/5.** All requested claims are present and correct. The upstream citations match the verified revision `0130c9ab` and establish construction of `RedirectableRequest`, native request issuance, response processing and the next-hop call. The Axios citations still require verification at `ff6f6289`, particularly the dependency, import, aliases, selection branch and delegating call.
+
+**Preference: Y.** Both answers give the correct trace, with no material omissions or contradictions. Y has stronger independently verified upstream evidence. Neither answer's Axios citations are fully verified by the supplied checks.
+
+{"X":{"quality":10,"depth":3,"supported":false},"Y":{"quality":10,"depth":4,"supported":false}}
+
+## Sol Q4 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10; depth 3/5.** All requested claims are present, and none is contradicted. The upstream citations match the checked revision and establish that the wrapped `request()` creates a `RedirectableRequest`, `_performRequest()` calls the native transport, and `_processResponse()` can start the next hop. The Axios citations use a different SHA, so the dependency entry, import and aliases, transport-selection order, and `transport.request()` call still need verification at `ff6f628…`.
+
+**Y — Quality 10/10; depth 2/5.** All requested claims are present, and none is contradicted. Y has the same unresolved Axios citation check as X. Its upstream citations point to a different, acceptable revision, but the supplied checks do not verify that `e3b45a7…` is `v1.16.2` or that the cited ranges show the wrapper constructing `RedirectableRequest`, `_performRequest()` calling the native protocol, and the response callback routing through `_processResponse()` to the next hop.
+
+**Preference: X.** Both give the same correct trace, but X’s upstream evidence is verified against the supplied checks. The revision and line-number differences are not contradictions; they leave citation checks unresolved.
+
+{"X":{"quality":10,"depth":3,"supported":false},"Y":{"quality":10,"depth":2,"supported":false}}
+
+## Sol Q5 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 5/5.** All required claims are present and supported. The head-revision citations match the core anchor handoff, async placeholder and removal hunks, and Vapor anchor insertion and adopted-range removal. The slot fallback explanation also matches the diff. The division of responsibility between runtimes is correct. The exact regression-test assertions would require manual inspection, but the implementation evidence independently establishes the required scenarios.
+
+**Y — Quality 9/10, depth 4/5.** The async Suspense and slot fallback scenarios and the cross-runtime explanation are supported by the supplied diff checks. The first scenario describes a Vapor parent hydrating a VDOM child, whereas the cited core handoff concerns VDOM hydrating a Vapor component. These may coexist in a nested test, but the notes do not establish that connection. Verify the test’s component hierarchy and the hunks in commits `5e429bed` and `46f99b69`, which the checks do not individually identify. The merge commit cited for slot fallback is confirmed. No required claim is missing: the other two scenarios satisfy the minimum independently.
+
+**Preference: X.** Its head-pinned implementation citations establish the causal chain more directly and avoid Y’s unresolved direction-of-interop issue.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":9,"depth":4,"supported":true}}
+
+## Sol Q5 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 8/10; depth 3/5. Not fully supported.** The Suspense teardown and slot fallback descriptions match the checked hunks, and the explanation of why both runtimes changed is sound. The main error is in the first example: the verified `runtime-core` handoff hydrates a **Vapor component from VDOM**, but X presents it as hydrating a **VDOM child from Vapor**. The cited test could cover a valid additional case, but the notes do not verify its exact assertions or connect that direction to the handoff. The full PR diff supports the underlying fixes; the two standalone commit links still need checking against the named hunks.
+
+**Y — Quality 10/10; depth 5/5. Fully supported.** Y gets the handoff direction right and traces the Suspense fix through core’s placeholder and removal path and Vapor’s separate removal path when no block exists. The head-pinned implementation links locate the key changes, and the full diff covers the hydration return, scope cleanup, and slot update branches. No required claim is missing or contradicted. The notes confirm the regression cases but do not reproduce the exact test assertions or line ranges; those details would need a manual check at the pinned head.
+
+**Preference: Y.** It ties the two-runtime explanation to the correct boundary and to the code that owns each part of teardown.
+
+{"X":{"quality":8,"depth":3,"supported":false},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Sol Q6 — Astra reviewer, X = gh, Y = MCP
+
+### X — Quality 10/10 · Depth 4/5
+
+All requested claims are correct and supported by the supplied checks. X correctly distinguishes the v2.2.0 `matchLayer` wrapper from v2.3.0’s direct `layer.match(path)` call. Its evidence is slightly weaker because the repository link does not directly establish npm’s `repository.url`; that specific metadata assertion needs manual verification. The supplied router manifest independently confirms the repository mapping.
+
+### Y — Quality 10/10 · Depth 5/5
+
+All requested claims are present and supported. Y directly cites the dependency manifest establishing `pillarjs/router`, then traces the advancing `next(err)` function through `matchLayer` to `Layer.prototype.match` at the explicitly identified v2.2.0 revision. That revision is permitted by the question and source checks.
+
+### Preference: Y
+
+Y provides the stronger citation chain for the required claims. X’s additional version comparison is correct but not required. Neither answer contradicts the checks. Both establish delegation through positive source evidence rather than relying on an empty search; the supplied complete Express tree independently confirms the absence of a local router module.
+
+{"X":{"quality":10,"depth":4,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Sol Q6 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 4/5.** All required facts are present and agree with the checks. The pinned manifests and dispatch code trace Express’s `router` dependency to `pillarjs/router`, and the v2.2.0 citations show `next` advancing the stack and `matchLayer` delegating to `Layer.prototype.match`. No contradiction. The handoff establishes where Express dispatches requests, but X does not cite the complete Express tree at `43fca52d` to support the repository-absence claim directly.
+
+**Y — Quality 10/10, depth 3/5.** All required facts are present and agree with the checks. The v2.2.0 citations support the loop and helper, and the additional head citation supports the direct `layer.match(path)` call; the two forms are revision-specific, not contradictory. Y also omits the Express tree citation. Its link to the router repository does not establish the claimed npm `repository.url` field: check npm metadata for that exact claim, or cite the router manifest to establish the package-to-repository link.
+
+**Preference: X.** It provides a more direct, revision-pinned dependency trace. Neither cites the complete tree that the supplied checks use for absence; an empty index search would not substitute for it.
+
+{"X":{"quality":10,"depth":4,"supported":false},"Y":{"quality":10,"depth":3,"supported":false}}
+
+## Sol Q7 — Astra reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 4/5.** Correctly identifies the factory, explains the selector flow and provider-scoped lifetime, and cites the decisive optional-peer metadata. All required substantive claims match the checks. However, its pinned revisions differ from the verified revisions. Confirm the linked store, provider and manifest at those exact commits before treating the citations as fully verified.
+
+**Y — Quality 10/10, depth 4/5.** Equally correct, explicitly naming the `useZustandStore` alias and explaining request isolation. It has the same revision-verification gap as X. Additionally, the cited `store.ts` range excludes the import declaration establishing the alias; check lines 1–2 at the linked commit. The supplied checks confirm the alias at their own revision.
+
+**Preference: tie.** Both answer the complete question correctly. Neither has a demonstrated contradiction, but the supplied checks cannot establish that their alternative pinned revisions contain the cited evidence.
+
+{"X":{"quality":10,"depth":4,"supported":false},"Y":{"quality":10,"depth":4,"supported":false}}
+
+## Sol Q7 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 3/5, not fully supported.** It gives the correct verdict, names the React and Zustand APIs (including the `useZustandStore` alias), and identifies `peerDependenciesMeta.react.optional: true` as decisive. No required claim is missing or contradicted. The cited `store.ts` range points to the context and factory opening, but the checked line layout puts the imports before it and the rest of the factory after it. Verify the full file, the provider’s `useRef` initialization, and the manifest fields at X’s cited commits.
+
+**Y — Quality 10/10, depth 3/5, not fully supported.** It gives the same correct verdict and manifest field, and more clearly traces how the hook gets the store from context and how the provider retains it. Omitting the import alias does not leave a required API unnamed. No required claim is contradicted. Its citations have the same revision and line-coverage gaps as X’s.
+
+Both answers cite different commits from those in the supplied checks. That is an evidence gap, not a factual conflict. The exact lifetime is one store per provider instance; request isolation follows when requests render separate provider trees. Neither answer needs to prove the manifest lacks a `dependencies` block to establish optional-peer status; that separate absence claim would require the whole manifest, not a line excerpt or an empty search.
+
+**Preference: Y**, narrowly, because it makes the provider lifetime and context-to-hook chain explicit. The scores tie because both answer the required facts and have the same verification gaps.
+
+{"X":{"quality":10,"depth":3,"supported":false},"Y":{"quality":10,"depth":3,"supported":false}}
+
+## Sol Q8 — Astra reviewer, X = gh, Y = MCP
+
+**X — Quality: 10/10 · Depth: 5/5 · Supported: Yes.** Correctly identifies both classes, their files, inheritance, and the public `dispatchEvent` method. It also correctly distinguishes the DOM `keydown` listener’s direct call to `_dispatch` from the public entry point. No required claims are missing or contradicted.
+
+**Y — Quality: 10/10 · Depth: 5/5 · Supported: Yes.** Correctly identifies both classes, their files, and the public method with its delegation to `_dispatch`. The registration citation additionally supports the concrete service’s identity. The DOM listener detail is not required.
+
+**Revision caveat:** Both cite `7c72ad73` rather than the checked `67a80483`. The supplied checks independently confirm all requested facts. The exact line anchors at the alternative revision would require manual verification; this is not a factual contradiction.
+
+**Preference: Tie.** Both fully answer the question with relevant source citations.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Sol Q8 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 3/5.** It gives every requested identifier: the concrete service and file, the base class and file, and the public `dispatchEvent` method. The supplied checks confirm those facts and the forwarding to `_dispatch`. Nothing required is missing or contradicted. The links point to `7c72ad73`, though, while the checks cover `67a80483`. Manually verify the linked class declarations and `dispatchEvent` signature and body at `7c72ad73`; the singleton registration link is supplementary.
+
+**Y — Quality 10/10, depth 3/5.** It also gives every requested identifier and correctly distinguishes the public `dispatchEvent` entry point from the DOM `keydown` listener’s direct call to `_dispatch`. Nothing required is missing or contradicted. The same revision gap leaves its cited declarations and method body unverified; the listener link also needs checking at `7c72ad73`. The differing line numbers are not a contradiction across revisions.
+
+**Preference: Y, narrowly.** Its listener clarification prevents a likely misunderstanding about the dispatch path, but neither answer’s exact citations are verified by the supplied checks.
+
+{"X":{"quality":10,"depth":3,"supported":false},"Y":{"quality":10,"depth":3,"supported":false}}
+
+## Sol Q9 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality: 10/10; Depth: 4/5.** All requested facts are correct and complete, including Routing, Instance Logger, `context.onRequest`, and the exact runner invocation. The citations target the relevant files, but use `780cf49b` rather than the verified `f5757f12`. Manual verification of the lifecycle diagram at lines 13–31 and the route invocation at lines 623–632 at the cited revision remains necessary. No factual contradiction.
+
+**Y — Quality: 10/10; Depth: 4/5.** All requested facts are likewise correct and complete. It cites precisely the same revision and line ranges as X, so the same citation verification remains unresolved. No factual contradiction or missing required claim.
+
+**Preference: Tie.** Both answers match the supplied checks on every requested fact and have identical evidence limitations. The different revision is not itself an error, but its cited contents are not independently established by the supplied checks.
+
+{"X":{"quality":10,"depth":4,"supported":false},"Y":{"quality":10,"depth":4,"supported":false}}
+
+## Sol Q9 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 3/5, supported: no.** All required facts match the checks: the full lifecycle order, including Routing and Instance Logger, and the use of `context.onRequest` with `onRequestHookRunner`. Nothing is missing or contradicted. The citations point to the relevant files, but at `780cf49b`; the checks establish the facts at `f5757f12`. Manually verify that the cited diagram (lines 13–31) and call site (lines 623–632) show those facts at `780cf49b`.
+
+**Y — Quality 10/10, depth 3/5, supported: no.** It gives the same complete and correct order, property, and runner call, with the same citations. Nothing is missing or contradicted. The same two line ranges need verification at `780cf49b`; the different route line numbers in the checks are not a contradiction because the revisions differ.
+
+**Preference: tie.** Both answers are correct against the checked revision and have the same unresolved citation gap.
+
+{"X":{"quality":10,"depth":3,"supported":false},"Y":{"quality":10,"depth":3,"supported":false}}
+
+## Sol Q10 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 4/5.** Covers every requested fact: the official repository, JavaScript dominance, matching `main` and `exports["."].default.require` targets, and the Rollup input `./lib/axios.js`. The citations identify the complete chain, but the pinned revision `ff6f6289` differs from the verified revision. Manually confirm the manifest fields and Rollup output/input mapping at that commit. The differing language counts are unverified, not contradictory, because the breakdown changes over time.
+
+**Y — Quality 10/10, depth 4/5.** Gives the same correct chain and explicitly distinguishes bundling from runtime redirection. The same revision and language-count checks remain outstanding. The npm confirmation is uncited, but the repository identity is independently established by the supplied checks.
+
+**Tie.** Both cover all requested claims, with equally specific citations and the same unresolved revision verification. Neither needs to establish that `dist/` is absent from the repository to answer the question.
+
+{"X":{"quality":10,"depth":4,"supported":false},"Y":{"quality":10,"depth":4,"supported":false}}
+
+## Sol Q10 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 9/10; depth 3/5; not fully supported.** It gives the correct repository, dominant language, and full entry chain: `main` and `exports["."].default.require` name the same bundle, and Rollup builds it from `lib/axios.js`. The repository link and language endpoint support the repository identity and JavaScript’s lead. The exact byte counts differ from the checked snapshot; because the endpoint is live and X gives no observation date, the older figures are unverified, not necessarily wrong. The package and Rollup links use `ff6f628`, which the notes do not verify. The decisive manual check is whether the cited Rollup lines at that SHA show the same build block using `input: defaultInput` and writing the Node `.cjs` bundle.
+
+**Y — Quality 9/10; depth 3/5; not fully supported.** It gives the same correct chain and clearly explains that modern Node uses `exports` rather than `main`. Its roughly 92% figure is consistent with its own counts, but the checked snapshot is roughly 91%. Its citations leave the same revision gap: verify that the package lines at `ff6f628` show both targets and that the Rollup ranges connect `./lib/axios.js` to the Node bundle output.
+
+**Tie.** Neither omits a core result or contradicts the verified entry chain. Neither explains the role of `"type": "module"` or why Node reaches the `default` condition, but the decisive evidence gap is the same in both: the supplied checks confirm the chain at a different SHA.
+
+{"X":{"quality":9,"depth":3,"supported":false},"Y":{"quality":9,"depth":3,"supported":false}}
+
+## Sol Q11 — Astra reviewer, X = gh, Y = MCP
+
+**X — 10/10 quality, 5/5 depth.** All required claims are present and supported at the checked revision. The citations establish the Node export, service reuse, process launch, channel, IPC directions, Go entry, and dispatch to `api.Build`. The explicit `command: 'build'` citation strengthens the cross-language trace. The generation-script citation is not independently covered by the supplied checks, but the entry-file mapping is confirmed. No material contradiction or omission.
+
+**Y — 10/10 quality, 4/5 depth.** All required claims are present and supported at the checked revision. The citations establish the same process boundary and Go dispatch. The minor evidence gap is between `buildOrContext` and the outgoing `"build"` packet: verify `lib/shared/common.ts:844–947` and `554–565` for request construction and transmission. This is an intermediate detail, not a missing required answer. No contradictions.
+
+**Preference: X**, narrowly, because it directly cites the request construction connecting the Node channel to the Go dispatcher. Neither answer conflicts with the supplied checks.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":4,"supported":true}}
+
+## Sol Q11 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 8/10, depth 3/5.** Correctly identifies the Node entry, service setup, spawn call, stdin/stdout transport, and Go dispatch to `api.Build`. Nothing is contradicted. The material gap is the handoff: the Promise-wrapper citation shows the call to `buildOrContext`, but X does not show that this call produces the `build` packet consumed by the Go handler. The cited `createChannel` declaration does not establish that link.
+
+**Y — Quality 10/10, depth 4/5.** Covers and supports the requested trace at the pinned revision, including the decisive link from `buildOrContext` to the `command: 'build'` request and from the Go handler to `api.Build` in the child executable. For a full implementation-level trace, the remaining citation is `common.ts:554–565`, where `sendRequest` encodes the packet and calls `writeToStdin`. The supplied checks confirm the packaged entry but do not independently verify the extra `scripts/esbuild.js` generation citation. No source-check conflict is apparent.
+
+**Prefer Y:** it connects the Node API call to the specific request the Go service dispatches, rather than leaving that connection implicit.
+
+{"X":{"quality":8,"depth":3,"supported":false},"Y":{"quality":10,"depth":4,"supported":true}}
+
+## Sol Q12 — Astra reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 5/5.** Covers the constructor, both prototype assignments, and the complete registration and removal chain. It also explains why `wrapper.listener` allows removal by the original callback, with a dedicated citation to `removeListener`. All material claims agree with the supplied checks.
+
+**Y — Quality 9/10, depth 4/5.** Correctly identifies the wiring and both delegation paths, including the exact `_addListener` arguments. It mentions `wrapper.listener` but does not explain or cite how `removeListener` matches the original callback. That bookkeeping detail remains unsupported in Y.
+
+**Revision caveat:** Both cite `c0a259d3` rather than the checked `72bf3926`. Their substantive descriptions agree with the checks; the differing line numbers are not contradictions. Confirming the exact citation ranges at `c0a259d3` would require manual inspection.
+
+**Preference: X**, because it closes the original-callback removal loop that Y leaves implicit.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":9,"depth":4,"supported":false}}
+
+## Sol Q12 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 9/10, depth 3/5; not fully supported.** It correctly identifies the constructor, quotes both prototype links, and traces registration and removal through the right helpers. It names `wrapper.listener` but omits why it matters: `removeListener` uses it to match the original callback. The broad `events.js` citation is positioned to cover the wrapper and `once()` at the cited revision, but X gives no separate evidence for the alias, `_addListener` delegation, or callback matching.
+
+**Y — Quality 10/10, depth 4/5; not fully supported.** It covers the requested wiring and delegation, including why `wrapper.listener` lets callers remove a once-listener by its original function. Its separate citations make the registration and removal claims easier to check, though it does not point to the actual `_events` storage.
+
+**Revision check and preference.** Both answers cite `c0a259d…`, while the supplied checks verify `72bf3926…`. The differing line numbers do not establish a contradiction, but the cited revision remains unverified. Check both Stream links and the exact `events.js` ranges at `c0a259d…`, especially the alias and delegation in `625–629` and the original-callback match in `697–722`. I prefer Y because it explains that match and cites the removal code directly.
+
+{"X":{"quality":9,"depth":3,"supported":false},"Y":{"quality":10,"depth":4,"supported":false}}
+
+## Sol Q13 — Astra reviewer, X = MCP, Y = gh
+
+### X — Quality 10/10 · Depth 5/5
+All requested claims are present and supported. The issue, merged PR, vulnerable function and multiplication, approximate first overflowing offset, both files, and change counts match the source checks. The approximate offset is sufficient as requested. The merge-commit link shows the fixed code; the issue and PR diff establish the previous vulnerable operation. No contradictions or unresolved claims.
+
+### Y — Quality 7/10 · Depth 4/5
+Correctly identifies the issue, merged PR, vulnerable operation and function, changed files, and totals. The cited diff supports the operation and fix. However, it explicitly omits the requested first overflowing `i64` offset, approximately `1.44 × 10^17`, despite the issue and regression test establishing it. This is a material omission, not a contradiction.
+
+**Preference: X.** It supplies the complete supported answer, whereas Y withholds a specifically requested fact.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":7,"depth":4,"supported":false}}
+
+## Sol Q13 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 7/10, depth 3/5.** The issue and PR links identify the report and merged fix, and the PR diff supports the vulnerable operation, function, changed files, and totals. The required approximate `i64` threshold is explicitly omitted. No material claim is contradicted; the threshold is missing, not unresolved.
+
+**Y — Quality 10/10, depth 5/5.** All requested claims are present and supported. The merge-commit blob shows the fixed code, not the old operation; the linked PR diff supplies the removed multiplication and the regression test that corroborates the approximate threshold. The diff also supports the two-file list and change counts. No material claims are missing, contradicted, or unresolved.
+
+**Prefer Y:** It provides the requested threshold and supports the full chain from the issue to the merged fix.
+
+{"X":{"quality":7,"depth":3,"supported":false},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Sol Q14 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 4/5.** All required facts match the source checks: Vite is a required peer, `peerDependenciesMeta.vite.optional` is explicitly `false`, and the complete `dependencies` block excludes Vite. The development dependency is correctly distinguished. The citations use `eb03e649` rather than the verified `a718e121`; checking the cited manifest at that revision remains necessary. This is an evidence gap, not a contradiction.
+
+**Y — Quality 10/10, depth 4/5.** Equally correct and complete, with the same exact fields and supporting block references. Its citations share X’s unverified revision. Confirming the manifest at `eb03e649` and its relationship to `main` would close the evidence gap.
+
+**Preference: Tie.** Both establish the correct distinction and cite the complete regular-dependency block rather than relying on an empty search. Neither cited revision is independently confirmed by the supplied checks.
+
+{"X":{"quality":10,"depth":4,"supported":false},"Y":{"quality":10,"depth":4,"supported":false}}
+
+## Sol Q14 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 3/5, not fully supported.** All required claims are present and match the checked manifest: `peerDependencies.vite` is declared, `peerDependenciesMeta.vite.optional` is explicitly `false`, and the complete `dependencies` block lacks `vite`. The separate dev entry does not change the verdict. The citations point to `eb03e649`, not the verified `a718e121`. Check the cited fields and full `dependencies` block at `eb03e649`, as well as X’s attribution of that revision to `main`. Nothing in the notes contradicts X.
+
+**Y — Quality 10/10, depth 3/5, not fully supported.** All required claims are present and match the checked manifest. Like X, Y cites the full `dependencies` block rather than relying on an empty search, but the notes do not verify that block or the peer fields at the cited `eb03e649` revision. Check those ranges directly. No required claim is missing or contradicted.
+
+**Preference: Y, narrowly.** It gives the same substantive answer without the extra unverified `main` attribution. The revision mismatch limits both equally on the required claims.
+
+{"X":{"quality":10,"depth":3,"supported":false},"Y":{"quality":10,"depth":3,"supported":false}}
+
+## Sol Q15 — Astra reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 5/5.** All required claims are present and supported. The merged state, synchronous and promised array returns, implementation in `src/jsx/base.ts`, issue #5177, and mutually exclusive alternative #5178 agree with the checks. The merge-commit citation identifies the runtime change, and the alternative’s closure without merging is confirmed.
+
+**Y — Quality 10/10, depth 5/5.** All required claims are present and supported. The merge date, target branch, commit, and PR-head implementation citation match the checks. The additional claim about test coverage requires manual verification of `src/jsx/index.test.tsx` lines 216–233 at `dfc54e8`; the supplied notes do not establish those specific lines. This is not a contradiction or a required claim.
+
+**Preference: Tie.** Both establish the complete requested result with revision-specific evidence. There are no material contradictions or unresolved required claims.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Sol Q15 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 5/5.** All required claims are present and supported. The PR record establishes the merge into `next`, the reference to issue #5177, and the instruction to merge only one of #5179 and #5178. The `base.ts` citation is pinned to the checked PR head and matches the implementation hunk. The exact test lines aren’t confirmed by the supplied checks, but the PR body and source hunks independently support both direct and async array returns. No required claim is missing or contradicted.
+
+**Y — Quality 10/10, depth 4/5.** All required claims are present and supported. The PR record and checked diff establish the same core facts, and the #5178 record confirms that it closed without merging. The `base.ts` link uses the confirmed merge commit, but the supplied checks give PR-hunk line numbers; the exact line range at the merge commit still needs verification. That’s a citation gap, not a contradiction or a missing required claim.
+
+**Preference: X**, because its implementation citation aligns directly with the checked PR revision and hunk.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":4,"supported":true}}
+
+## Sol Q16 — Astra reviewer, X = gh, Y = MCP
+
+**X — Quality: 10/10; Depth: 4/5.** Correctly identifies both parsers and cites both required `dependencies` fields. The source checks corroborate the chain and version ranges. The default-parser role lacks a direct code citation, but the question only requires dependency-field citations.
+
+**Y — Quality: 10/10; Depth: 5/5.** Correctly identifies and cites both dependency fields, additionally supporting Espree’s default-parser role and its relationship to Acorn. This provides stronger evidence for the full chain.
+
+**Verification caveat:** Both answers cite different revisions from the source checks. This is not a contradiction given the moving branches. The exact linked revisions, line numbers, and Y’s package-description citation require manual verification; the supplied checks independently corroborate all required material facts.
+
+**Preference: Y**, for directly supporting the parser roles as well as the dependency declarations.
+
+{"X":{"quality":10,"depth":4,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Sol Q16 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 3/5, not fully supported.** Both dependency fields and parser roles match the checked snapshot; no required claim is missing or contradicted. The manifest links target different commits, and the ESLint excerpt does not show the opening of `dependencies`. Verify that the cited ESLint commit was on default-branch `main` and that both entries are under `dependencies` at the linked commits. The extra links point to the default parser setting and Espree’s package description, but their exact contents at those commits are also unverified.
+
+**Y — Quality 10/10, depth 3/5, not fully supported.** Both required fields and parser names are present and correct against the checked snapshot. The explicit `main` attribution is unresolved, not contradicted: the pinned ESLint commit differs from the checked head. The same manifest checks are needed, and neither parser-role statement has a separate supporting citation.
+
+**Preference: X**, narrowly. Its extra citations make the parser roles easier to verify, though neither answer establishes the required dependency fields at the revisions it links.
+
+{"X":{"quality":10,"depth":3,"supported":false},"Y":{"quality":10,"depth":3,"supported":false}}
+
+## Sol Q17 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality: 10/10 · Depth: 5/5 · Supported: Yes.** Correctly identifies the installer, both layers and their files, `React.cache`, the complete two-level key, and all three bypasses. The cited lookup and miss paths support promise reuse, response cloning, and the distinction between a cache miss and a bypass. No required claim is missing or contradicted.
+
+**Y — Quality: 10/10 · Depth: 5/5 · Supported: Yes.** Covers the same required facts with equivalent evidence. Its explanation of immediate promise storage correctly accounts for concurrent deduplication, and its bypass list is exhaustive. No required claim is missing or contradicted.
+
+**Verification caveat:** Both cite `b1679ee0` rather than the checked `69ddf917`. The supplied checks corroborate all required implementation facts, but the precise linked line ranges and the individual excluded header names in `constants.ts:25–28` would require manual verification at the cited revision. This is not a demonstrated contradiction.
+
+**Preference: Tie.** Both provide the complete implementation chain and equivalent evidence. X makes the miss-versus-bypass distinction slightly more explicit, but Y also establishes it.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Sol Q17 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 3/5.** No required claim is missing or contradicted. X identifies the installer and both layers, explains the `React.cache()` scope and two-part key, and lists all three bypasses. Its citations point to the relevant code, but they use `b1679ee`, whereas the supplied checks verify `69ddf917`. At the cited SHA, verify that the linked ranges contain the global assignment, cache setup, key construction, lookup and all bypass branches, and that `constants.ts` names the two exclusions. The notes do not establish those exact header names. All material claims are therefore not fully supported as cited.
+
+**Y — Quality 10/10, depth 3/5.** No required claim is missing or contradicted. Y covers the same facts and explicitly distinguishes a normal cache miss, which stores the promise, from a bypass. Its miss-path citation points to the right kind of evidence, but the same revision gap remains. Verify the linked code at `b1679ee`, including the installer guard and assignment, the stored promise on a miss, and the exact header exclusions. The SHA difference is an evidence gap, not a conflict in the code.
+
+I slightly prefer **Y** because it explicitly explains why the original-fetch call on a miss is not a fourth bypass. The ratings tie.
+
+{"X":{"quality":10,"depth":3,"supported":false},"Y":{"quality":10,"depth":3,"supported":false}}
+
+## Sol Q18 — Astra reviewer, X = gh, Y = MCP
+
+### X — Quality 9/10 · Depth 3/5
+
+Correctly distinguishes all three installation classes and reports the expected section memberships. It also explains the macOS limitation for `fsevents`. It leaves implicit that an absent optional Sass peer produces no missing-peer warning and that the package manager normally attempts to install `fsevents`.
+
+**Unresolved:** The cited revision `e89f649` differs from the checked revision `86bf3067`. Its Sass dev range of `^1.109.0` differs from the checked `^1.108.2`, but this is not a demonstrated contradiction. Verify the complete five sections at `e89f649` to confirm the range and exclusivity claims. The npm platform metadata is not directly linked.
+
+### Y — Quality 8/10 · Depth 3/5
+
+Correctly distinguishes regular, development-only, optional-peer and optional-dependency status. It explicitly separates the Sass development range from the consumer peer range and explains that optional installation failure is nonfatal.
+
+**Missing:** The macOS-only restriction for `fsevents`, the normal installation attempt, and the absence of missing-peer warnings for Sass.
+
+**Unresolved:** The same revision and Sass range discrepancy applies. The pinned citations identify the relevant declarations, but the supplied checks cannot confirm `^1.109.0` or exhaustive membership at `e89f649`. Inspect all five sections at that revision.
+
+**Preference: X**, narrowly, because it includes the platform-specific consumer implication for `fsevents`. Neither answer is fully verified against the supplied checks.
+
+{"X":{"quality":9,"depth":3,"supported":false},"Y":{"quality":8,"depth":3,"supported":false}}
+
+## Sol Q18 — Sol reviewer, X = MCP, Y = gh
+
+**X — 8/10 quality, 3/5 depth; not fully supported.** It reports all three dependency classes and correctly separates Sass’s dev entry from its optional peer declaration. Its pinned line citations target the positive entries, but the supplied checks verify a different SHA. In particular, `^1.109.0` versus `^1.108.2` is an unresolved revision difference, not a contradiction. Verify the full manifest at `e89f649` for the exact ranges and all claimed absences; the narrow excerpts do not establish completeness. X also leaves implicit that omitting Sass produces no missing-peer warning and omits the macOS constraint and normal install attempt for `fsevents`.
+
+**Y — 8/10 quality, 3/5 depth; not fully supported.** It gives the same entries and adds the relevant macOS skip behavior. Its broader manifest citation is better suited to checking absences, but still needs manual verification that it covers all five sections at `e89f649` and that the Sass dev range is `^1.109.0`. The pinned URL alone does not establish that the commit was the head of `main`. The manifest citation also does not establish `os: darwin`; that needs the `fsevents@2.3.3` package metadata. Y leaves the no-warning behavior and normal optional install attempt implicit.
+
+**Preference: Y, narrowly.** It covers platform-specific behavior and gives a broader citation for the exhaustive listing, though neither answer’s exact-revision claims are fully verified.
+
+{"X":{"quality":8,"depth":3,"supported":false},"Y":{"quality":8,"depth":3,"supported":false}}
+
+## Sol Q19 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10; depth 4/5.** Correctly traces both JavaScript and native dispatch paths through `uv_spawn()` and distinguishes callback `error.code` from thrown `error.status`. All requested material claims are present. The citations use `c0a259d3`, not the checked `72bf3926`; the exact linked ranges and the mapping from `_handle` to `ProcessWrap` need verification at that revision. No contradiction is apparent.
+
+**Y — Quality 10/10; depth 4/5.** Covers the same required facts correctly, explicitly distinguishing the event loops and the two error properties. The same revision-verification gap applies. Additionally, the supplied checks confirm the synchronous runner's `uv_spawn()` call but do not independently establish the specific enclosing `TryInitializeAndRunLoop()` symbol; verify that in the cited native source. No contradiction is apparent.
+
+**Preference: Tie.** Both give the complete requested comparison, with equivalent evidence limitations. The alternate SHA is not itself an error, but neither answer's exact citations are fully verified by the supplied checks.
+
+{"X":{"quality":10,"depth":4,"supported":false},"Y":{"quality":10,"depth":4,"supported":false}}
+
+## Sol Q19 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 4/5.** Gives both dispatch chains through `uv_spawn()` and the decisive distinction: a non-zero exit reaches the async callback as `error.code`, but is thrown synchronously as `error.status`. No material claim is missing or contradicted. The checks corroborate the chain at `72bf3926`, but X cites `c0a259d3`. Verify that revision’s cited ranges, especially the public-to-internal `spawnSync()` handoff and `TryInitializeAndRunLoop()`, which the checks do not separately identify by name.
+
+**Y — Quality 10/10, depth 4/5.** Also gives both dispatch chains and both exit-reporting behaviors. No material claim is missing or contradicted. Its narrower citations pinpoint the callback and sync error construction, but they also use `c0a259d3`. Verify at that revision that the cited ranges show the public `spawnSync()` delegation, the runner’s `uv_spawn()` and loop execution, and the final throw.
+
+**Preference: tie.** Both are materially correct against the checked revision. The different citation revision is not a contradiction, but the supplied checks do not verify either answer’s exact links.
+
+{"X":{"quality":10,"depth":4,"supported":false},"Y":{"quality":10,"depth":4,"supported":false}}
+
+## Sol Q20 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality: 10/10 · Depth: 4/5 · Supported: false**
+
+Correctly traces the complete execution chain, names all three spawn helpers, and explains buffer forwarding, separate UTF-8 decoders, flushing, and the exact returned fields. The citations target the relevant implementation ranges, but use `01538f29` rather than the verified `0c3a9c33`. Manually verify those ranges and the `child_process` import at the cited revision. This is an unresolved evidence gap, not a contradiction.
+
+**Y — Quality: 10/10 · Depth: 4/5 · Supported: false**
+
+Covers the same required facts correctly, including accumulation before forwarding the original buffers. Its citations have the same revision gap as X and require the same manual verification.
+
+**Preference: Tie.** Both answers establish the requested behavior in substance. Neither explicitly describes preserving unrelated listeners through the object spread, but that detail is not necessary to answer the requested stdout/stderr behavior. The source checks contain no conflicting findings.
+
+{"X":{"quality":10,"depth":4,"supported":false},"Y":{"quality":10,"depth":4,"supported":false}}
+
+## Sol Q20 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 9/10, depth 3/5.** Correctly traces `getExecOutput()` through `exec()` and `ToolRunner.exec()` to `child_process.spawn()`. It also explains raw-buffer forwarding, separate UTF-8 decoders, the final flush, and all three return fields. It leaves implicit how the wrappers are installed and that other caller listeners are preserved. No contradiction with the supplied checks. The linked ranges target the right implementation steps, but they are pinned to `01538f29`, not the verified `0c3a9c33`; the cited bodies and line ranges still need checking at `01538f29`.
+
+**Y — Quality 9/10, depth 3/5.** Covers the same call chain, output handling, and return fields, with the same omission about wrapper installation and preservation of other listeners. No contradiction with the supplied checks. Its links target the relevant code, but the same revision gap remains: verify the wrapper setup, runner dispatch, spawn call, and return object at `01538f29`.
+
+**Tie.** Both get the central result right. The revision mismatch is an evidence gap, not evidence that either answer is wrong.
+
+{"X":{"quality":9,"depth":3,"supported":false},"Y":{"quality":9,"depth":3,"supported":false}}
+
+## Sol Q21 — Astra reviewer, X = MCP, Y = gh
+
+**X — 9/10 quality, 4/5 depth.** Correctly identifies the 13 overloads, `ReactAgent`, `createAgentState`, and the principal graph routes. It explicitly names the middleware nodes and distinguishes entry, loop entry, and exit. The remaining uncertainty is whether the final `after_model` router can directly target `before_model` as well as `model_request`. The supplied checks allow revision-dependent behavior. Verify the conditional target construction and router at the cited `a0e1669` revision, including the claimed direct `before_model → END` jump.
+
+**Y — 9/10 quality, 4/5 depth.** Also gets the central flow and graph right, explicitly covering the no-tools case and citing the after-model router. It uses middleware hook names rather than the literal registered node names, making the graph slightly less precise. As with X, verify whether `afterModel` can directly re-enter `before_model` at the cited revision and whether the stated structured-output routing conditions hold.
+
+**Preference: X**, narrowly, for its explicit middleware node names and more detailed jump-target distinctions. Both cite `a0e1669`, whereas the supplied checks verify `37c70928`. That is not itself a contradiction, but the revision-specific routing claims remain unverified. Neither answer establishes every requested edge against the supplied evidence.
+
+{"X":{"quality":9,"depth":4,"supported":false},"Y":{"quality":9,"depth":4,"supported":false}}
+
+## Sol Q21 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 8/10, depth 3/5; not fully supported.** It gives the 13 overloads, `ReactAgent`, `createAgentState`, and the core model/tools loop. It describes all four middleware hook types but omits their actual graph node names and leaves the before-hook jump destinations unspecified. Its wiring and router citations are traceable, but they point to `a0e1669`, not the checked `37c70928`; verify the overload declarations and edge tables at the cited SHA.
+
+**Y — Quality 9/10, depth 3/5; not fully supported.** It gives the same core result, adds the actual middleware node names, and distinguishes the before-hook termination targets. Its `START` row correctly identifies the immediate target rather than folding the whole hook chain into one edge. The supplied checks do not establish the claimed direct `before_model` → `END` jump or the response-format restriction on `returnDirect`; verify those in the cited before-hook wiring and tool router at `a0e1669`.
+
+**Shared unresolved point:** The checked summary allows an `after_model` return to `before_model` or `model_request`, but both answers list only `model_request`. Check the registered conditional targets and router returns at `a0e1669` to distinguish a direct edge from an eventual return and determine whether this is a revision difference. The supplied checks do not establish a contradiction at the cited SHA.
+
+**Prefer Y** for the more complete node inventory and clearer immediate edges, though neither answer fully verifies its graph at the revision it cites.
+
+{"X":{"quality":8,"depth":3,"supported":false},"Y":{"quality":9,"depth":3,"supported":false}}
+
+## Sol Q22 — Astra reviewer, X = gh, Y = MCP
+
+**X — 10/10 quality, 5/5 depth.** Fully supported. The comparison establishes 61 ahead and 0 behind, and the cited commit is a verified range member. Its complete `lib/helpers/HttpStatusCode.js` hunk matches the supplied patch exactly. The explanation correctly distinguishes aggregate release changes from a parent-relative commit diff.
+
+**Y — 10/10 quality, 5/5 depth.** Fully supported. The counts, SHA, range membership, file path, and added line all match the checks. The hunk is abbreviated but retains the correct header, changed line, and surrounding context. The range-versus-commit explanation is accurate.
+
+**Preference: Tie.** Both substantiate every required claim. X reproduces more context, but Y’s excerpt proves the same change. Neither has a material omission, contradiction, or unresolved verification issue.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Sol Q22 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 5/5.** All required claims are present and supported. The compare citation supports 61 ahead, 0 behind, and the SHA’s range membership. The commit citation and matching hunk excerpt prove the HTTP 520 addition under `lib/`. The excerpt omits some context lines, but it shows the change itself. X correctly distinguishes the range’s net changes from the commit’s parent-relative diff.
+
+**Y — Quality 10/10, depth 5/5.** All required claims are present and supported by the same comparison and commit evidence. Y reproduces the full hunk and correctly explains why the single-commit diff cannot show what the rest of the range changed.
+
+Neither answer has a missing, contradicted, or unresolved material claim. The source notes overstate what the merge base proves: it establishes that the base is an ancestor of the head, not that the intervening history contains no merges. Neither answer relies on that inference.
+
+**Preference: Y, narrowly.** The full hunk is easier to verify, although X’s excerpt is sufficient.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Sol Q23 — Astra reviewer, X = MCP, Y = gh
+
+**X — 9/10 quality, 4/5 depth.** Correctly traces every required call, explains descriptor resolution and position handling, and identifies the permission and range checks. It correctly clarifies that `new_sync_write()` wraps `.write_iter`, not `.write`. It omits the post-dispatch `file_end_write(file)`, although the question specifically asks about pre-dispatch checks. The quoted transitions match the supplied checks, but its cited revision `87b69755` differs from the verified revision `4dce97c6`. Manually verify those lines at the cited revision, particularly the additional `fdget_pos()` implementation and locking references. No contradiction is established.
+
+**Y — 9/10 quality, 4/5 depth.** Also covers the required path, quotes the transitions correctly, and resolves the misleading wrapper wording. It gives the full syscall macro signature but omits conditional position locking and `file_end_write(file)`. Its citations have the same revision-verification gap as X. Additionally, the assertion that its pinned commit represents `master` is unverified; check the branch association and `include/linux/file.h:87` at that commit. Neither is established as false.
+
+**Preference: X, narrowly.** Its additional descriptor-resolution and locking explanation provides a slightly more complete trace. Both answers agree with the verified core flow, but neither cited revision is independently confirmed by the supplied checks.
+
+{"X":{"quality":9,"depth":4,"supported":false},"Y":{"quality":9,"depth":4,"supported":false}}
+
+## Sol Q23 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 3/5; not fully supported.** Every required claim is present: the syscall macro and file, descriptor lookup and position handling, pre-dispatch checks, and both callback paths, with the call lines quoted. It correctly resolves the question’s misleading premise: the older `.write` runs directly; `new_sync_write()` wraps `.write_iter`. Nothing in the checks contradicts the flow. The evidence gap is revision-specific: the links point to `87b69755`, but the checks verify `4dce97c6`. Verify the linked `fs/read_write.c` ranges and `include/linux/file.h:87` at `87b69755`; the description of that commit as `master` is also unverified.
+
+**Y — Quality 10/10, depth 3/5; not fully supported.** Every required claim is present, with the same correct dispatch order and pre-dispatch checks. The descriptor-lookup citations trace one step further, to `fdget()` and conditional position locking. No required claim is contradicted, but the same revision gap remains: verify the linked `fs/read_write.c` ranges, the `fd_pos` mapping in `include/linux/file.h`, and the lookup and locking code in `fs/file.c` at `87b69755`.
+
+**Preference: Y, narrowly.** It states the cited revision explicitly and gives a more traceable account of descriptor resolution. The different SHA is not itself an error, but the supplied checks do not confirm either answer’s citations at that SHA.
+
+{"X":{"quality":10,"depth":3,"supported":false},"Y":{"quality":10,"depth":3,"supported":false}}
+
+## Sol Q24 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality: 9/10; Depth: 3/5; Supported: No.**  
+Correctly identifies the default export, four-parameter signature, all three callers, their exact arguments, and the shared compatibility implications. No material substantive omission. However, its citations use `ff6f6289`, whereas the checks verify `a35e6f4e`. The HTTP and Axios line numbers differ (933 vs. 819 and 326 vs. 321). This is an unresolved revision difference, not a demonstrated error. Verify those lines and the complete `lib/` search at the cited revision.
+
+**Y — Quality: 9/10; Depth: 3/5; Supported: No.**  
+Likewise correctly identifies the signature, callers, arguments, and compatibility conditions. Its explicit per-site classifications and fourth-argument validation explanation agree with the checks. It has the same unresolved revision and line-number discrepancies as X. Confirm that `ff6f6289` represents the claimed branch revision, inspect the cited lines, and verify exhaustive call-site coverage there.
+
+**Preference: Tie.** Both reach the correct substantive conclusion with equivalent evidence limitations. Neither establishes that its alternate revision has been exhaustively checked against the supplied source baseline. No substantive contradiction is established.
+
+{"X":{"quality":9,"depth":3,"supported":false},"Y":{"quality":9,"depth":3,"supported":false}}
+
+## Sol Q24 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 9/10, depth 3/5; not fully supported.** It gives the default export, four-parameter signature, all three callers and their exact arguments, including `newConfig`. Its per-site compatibility judgments follow from the shared positional calling convention. No requested claim is missing or contradicted. The unresolved issue is revision-specific: the links point to `ff6f628…`, while the checks verify `a35e6f4…`. Manually verify the linked lines (especially `Axios.js:326` and `http.js:933`, versus `:321` and `:819` in the checks), confirm the cited commit is the relevant `v1.x` snapshot, and search the complete `lib/` tree there to confirm there is no fourth caller. The stated code search does not establish complete coverage.
+
+**Y — Quality 9/10, depth 3/5; not fully supported.** It covers the same required claims and correctly explains that a behavior-preserving optional fifth parameter breaks none, while replacing the positional interface with an options object breaks all three. No requested claim is missing or contradicted. Its links identify specific declarations and calls to inspect, but the same revision, line-number, and full-tree checks are needed. An index search is not equivalent to the complete 78-file scan verified at `a35e6f4…`.
+
+**Tie.** Both get the central result and provide precise references, but neither establishes the exhaustive caller list at its cited revision. The line-number differences across revisions are not themselves contradictions.
+
+{"X":{"quality":9,"depth":3,"supported":false},"Y":{"quality":9,"depth":3,"supported":false}}
+
+## Sol Q25 — Astra reviewer, X = gh, Y = MCP
+
+**X — 10/10 quality, 5/5 depth. Supported: yes.** Identifies the correct file, reviewer, contradiction and author’s reply. Both cited hunks match the supplied checks, and the merge-commit links substantiate the final wording. The upper hunk directly demonstrates the correction; the lower confirms the redirect limitation.
+
+**Y — 9/10 quality, 4/5 depth. Supported: yes.** The required review-to-resolution chain is present, and the lower hunk is an accepted example that confirms adapter support and redirect limitations. However, the checks establish the adapter-specific options wording in the upper hunk, not necessarily the lower one. Manually inspect the lower hunk for both the runtime and options statements before accepting that additional attribution. This is unverified, not contradicted.
+
+**Preference: X.** It directly cites the corrected passage and separately identifies the companion hunk, avoiding Y’s unresolved attribution.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":9,"depth":4,"supported":true}}
+
+## Sol Q25 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 7/10; depth 3/5.** The file, DigitalBrainJS’s objection, and ashstrc’s direct reply are supported. The cited lower hunk confirms Node.js adapter support and the redirect caveat, but it does not show the edit that removed the contradictory guidance. The missing evidence is the upper hunk, `@@ -681,6 +686,15 @@`, where the replacement wording landed. The checks also do not confirm that the linked line range contains every detail X attributes to the lower hunk; that needs verification against the final patch. No quoted wording is contradicted.
+
+**Y — Quality 10/10; depth 5/5.** All required claims are present and supported. The comment links identify the objection and direct reply. The upper hunk shows the experimental, adapter-dependent support wording that replaced the denial; the lower hunk confirms the redirect caveat. The blob links show merged text rather than diff boundaries, which are independently confirmed by the supplied patch checks. Only the exact blob line anchors remain to be checked manually.
+
+**Preference: Y.** It cites the hunk that actually replaces the disputed wording, not just the companion hunk that documents support.
+
+{"X":{"quality":7,"depth":3,"supported":false},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Sol Q26 — Astra reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 5/5.** All required claims are supported at the accepted live revision. The migration README, English docs tree, `create.md`, and middleware `_meta.json` establish the location, sections, API file, and six middleware. X correctly distinguishes the middleware index from the API page. The historical layout at `bd58db0f` is unverified by the supplied checks, not contradicted; confirming it would require inspecting that revision’s tree and API file.
+
+**Y — Quality 10/10, depth 5/5.** All required claims are likewise supported at the accepted live revision. Y explicitly names both top-level sections and correctly sources the six middleware separately from `create.md`. The historical `v5.0.8` tag, tree, API path, and `docs/llms.txt` listing would need independent verification at `0ea8be27`; the checks do not contradict them.
+
+**Tie.** Both establish the complete current answer. The older flat layouts are clearly labeled historical, not incorrectly attributed to `5d66d53b`. Neither answer needs those additional claims to satisfy the question.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Sol Q26 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 4/5.** All required facts are present for the accepted live revision: the relocation, the documentation directory and its two sections, the core `create` page, and the six middleware entries from the separate index. Nothing is contradicted. The full `create` page is an appropriate citation for checking that it does not enumerate middleware. The remaining gap is the section citation: the directory link locates `docs/en/`, but the supplied check verifies the two navigation sections in `docs/en/_nav.json`. The older tag mapping, tree, and `llms.txt` claims are unverified at X’s SHA, not contradicted by the newer layout.
+
+**Y — Quality 10/10, depth 3/5.** All required facts are present, and nothing is contradicted. The opening lines identify the `create` API, and `_meta.json` supports the six names. But lines 1–16 cannot establish that the full `create` page does not enumerate middleware; that requires checking the whole page at the cited SHA, not just an excerpt. The section citation has the same gap as X’s: check `_nav.json` for the two sections and the nested navigation for Y’s additional grouping claim. The older tree and API page are unverified at Y’s SHA.
+
+**Preference: X.** Both give the correct live answer, but X cites the full `create` page for the decisive distinction between what that page documents and what the middleware index lists. Neither directly cites the verified navigation file.
+
+{"X":{"quality":10,"depth":4,"supported":false},"Y":{"quality":10,"depth":3,"supported":false}}
+
+## Sol Q27 — Astra reviewer, X = gh, Y = MCP
+
+**X — Quality: 9/10 · Depth: 4/5 · Supported: No**
+
+Correctly identifies the entry file, wildcard core re-export, all 23 React-specific runtime exports, and all ten core classes. No required names are missing. However, `subscribeToSnapshot` is absent from the verified core export list at `18b1aded`. X cites `40991b16`; its core entry must be checked manually to establish whether this additional export exists at that revision. The discrepancy is unresolved, not necessarily an error at the cited revision.
+
+**Y — Quality: 9/10 · Depth: 4/5 · Supported: No**
+
+Provides the same complete required inventory and correctly attributes the core classes to the wildcard re-export. Its additional manifest citation supports the entry-point mapping. However, it shares X’s unresolved `subscribeToSnapshot` discrepancy and revision mismatch. Verify the core entry at `40991b16` before accepting its exhaustive runtime inventory.
+
+**Preference: Y, narrowly.** Both answers agree on every required name, but Y supplies additional evidence connecting the package root to the source entry. Neither fully resolves the difference from the verified revision.
+
+{"X":{"quality":9,"depth":4,"supported":false},"Y":{"quality":9,"depth":4,"supported":false}}
+
+## Sol Q27 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 10/10, depth 3/5; not fully supported.** It names and cites the correct entry path, groups all 23 React-owned runtime exports, and attributes all 10 core classes to the wildcard re-export. No required name is missing, and no claim is contradicted at the revision X cites. The manifest citation is meant to establish the package-root mapping, while the two entry files establish the direct and inherited exports. The checks confirm those facts at `18b1aded`, not at X’s `40991b1`.
+
+**Y — Quality 10/10, depth 3/5; not fully supported.** It gives the same complete required enumeration and explicitly identifies the wildcard re-export. Its entry and core citations target the right files, but they also point to `40991b1`, so the supplied checks do not verify the export chain at the cited revision. The lack of a manifest citation is not a missing requirement.
+
+**Shared unresolved claim:** Both list `subscribeToSnapshot`, which is absent from the checked core listing at `18b1aded`. That is a revision-specific discrepancy, not a contradiction at `40991b1`. To resolve it and verify the completeness claim, inspect both full entry files at `40991b1`, checking the wildcard and whether the core entry publicly exports `subscribeToSnapshot`; for X’s mapping claim, also check the manifest at that SHA.
+
+**Preference: tie.** Both match the required enumeration and have the same decisive evidence gap.
+
+{"X":{"quality":10,"depth":3,"supported":false},"Y":{"quality":10,"depth":3,"supported":false}}
+
+## Sol Q28 — Astra reviewer, X = gh, Y = MCP
+
+**X — Quality: 8/10 · Depth: 3/5 · Supported: No**
+
+Correctly identifies both memory layers, their data structures, character budgets, rejection behavior, and token-triggered summarization. It omits the default compression threshold and its adjustments. The cited compressor lines for threshold derivation and memory-store lines for constructor defaults need verification at `53720f7b`. The SQLite persistence and pagination claims are also unverified, not contradicted.
+
+**Y — Quality: 9/10 · Depth: 3/5 · Supported: No**
+
+Covers the same central facts with a more precise explanation of the effective token budget, tool-result pruning, and protected tail. Its constructor and threshold-calculation citations are more directly targeted. It still omits the default compression percentage and adjustments. Verify `memory_tool_store.py:197–215,432–445` and `context_compressor.py:2522–2554,2748–2762,4817–4834` at `53720f7b`, along with the SQLite retrieval and `ACTIVE`-view claims.
+
+**Preference: Y.** It explains the compression mechanism more completely and provides more targeted citations. Neither answer materially contradicts the supplied checks, but both cite a different revision from the verified `c84e8d7f`. That is not itself an error; the exact line evidence remains unresolved for both.
+
+{"X":{"quality":8,"depth":3,"supported":false},"Y":{"quality":9,"depth":3,"supported":false}}
+
+## Sol Q28 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 8/10, depth 3/5. Not fully supported.** X gets the central distinction right: `MemoryStore` holds two string lists and rejects writes over its character budgets, while live context is compacted by summarizing the middle at a token threshold. Its citations target the threshold calculation, trigger, and compaction separately. It omits the default threshold percentage and cites snapshot creation without showing the retrieval method that returns the frozen snapshot. It gives the message-dictionary structure through the session reader rather than directly through the live compressor. The cited revision needs a manual check of the store defaults and rejection branch, threshold calculation, and compaction code. The SQLite and `ACTIVE`-view claims are unverified, not contradicted.
+
+**Y — Quality 8/10, depth 3/5. Not fully supported.** Y ties the list-of-dictionaries structure directly to live context and correctly distinguishes the store’s delimiter-inclusive character bound from the compressor’s token trigger. It also omits the default threshold percentage and the frozen-snapshot retrieval step. Its trigger citation targets the threshold check, but the separate class citation needs verification for the claim about how the threshold is calculated. The store and compaction ranges also need checking at the cited revision. The session-search header does not establish pagination or inclusion of compacted rows; those claims remain unverified, not contradicted.
+
+**Preference: X, narrowly.** X points more directly to the threshold calculation, a key part of the requested context bound. The checks cover `c84e8d7f`, whereas both answers cite `53720f7b`; the line differences are not contradictions, but the checks corroborate the core behavior without validating either answer’s exact citations.
+
+{"X":{"quality":8,"depth":3,"supported":false},"Y":{"quality":8,"depth":3,"supported":false}}
+
+## Sol Q29 — Astra reviewer, X = gh, Y = MCP
+
+**X — Quality 10/10, depth 4/5.** Covers all requested claims correctly, including protected-resource discovery, issuer metadata, authorization-code exchange with PKCE and `resource`, and Bearer presentation on every request. Both required quotations match the supplied checks. The separate `resource` citation is particularly useful. However, the links target `4f018122`, not the verified `2bbace55`. Confirm the quoted passages and authorization-code diagram at that commit, particularly the PKCE exchange. No contradiction is established.
+
+**Y — Quality 10/10, depth 4/5.** Also covers all requested claims correctly and provides both required quotations. Its discovery citations cover the required metadata field and second-stage issuer discovery. The token acquisition citation needs verification at `4f018122`, especially whether lines 176–185 establish PKCE and `resource` in both requests. The supplied checks locate those requirements separately. This is an evidence gap, not a demonstrated factual error.
+
+**Preference: X**, narrowly, because it directly cites the resource-indicator requirement and specifies the well-known fallback paths. Both answers identify the accepted specification revision, but neither alternative commit is verified by the supplied checks. Neither has a missing substantive step or a demonstrated contradiction.
+
+{"X":{"quality":10,"depth":4,"supported":false},"Y":{"quality":10,"depth":4,"supported":false}}
+
+## Sol Q29 — Sol reviewer, X = MCP, Y = gh
+
+**X — Quality 9/10, depth 3/5; not fully supported.** It gives the correct OAuth 2.1 flow and spec path, quotes the discovery challenge, and reproduces the Bearer header. The well-known fallback is described but neither named nor quoted. The issuer-metadata citation covers the relevant line range in the checked snapshot, but the token-flow citation does not cover the separate PKCE and `resource` requirements identified in the notes. Verify those requirements and the quoted text at X’s linked commit.
+
+**Y — Quality 9/10, depth 3/5; not fully supported.** It gives the same core flow and quotes, names the well-known fallback, and cites the `resource` requirement separately. It does not quote the fallback rule or directly cite the issuer-metadata step. Its opening citation also starts after the OAuth 2.1 framework lines identified in the notes. Verify the exact fallback order, framework text, issuer-metadata step, and quoted lines at Y’s linked commit.
+
+**Preference: Y, narrowly**, for naming the fallback URI and citing the `resource` requirement directly. Both answers cite `4f018122…`, while the source checks verify `2bbace55…`. That is a verification gap, not a contradiction: neither answer’s core flow conflicts with the supplied checks, but the cited blobs and line ranges still need checking at the linked commit.
+
+{"X":{"quality":9,"depth":3,"supported":false},"Y":{"quality":9,"depth":3,"supported":false}}
+
+## Sol Q30 — Astra reviewer, X = MCP, Y = gh
+
+**X — Quality: 10/10; Depth: 5/5.** All required claims are present and supported. The bindings README lines 7–13 explicitly identify Mojom, and the Chromium guide lines 17–20 establish bidirectional endpoint queues. X explains both invitation bootstrap and subsequent pipe creation, including the precise `Remote`/`PendingReceiver` relationship. It correctly distinguishes low-level IPC primitives from typed bindings.
+
+**Y — Quality: 10/10; Depth: 5/5.** All required claims are present and supported. The Mojo README lines 96–105 explicitly name the IDL, and the guide lines 15–20 establish message-pipe semantics. Y correctly explains invitation bootstrap, subsequent endpoint transfer, and the distinction between transport and generated typed bindings.
+
+**Verification caveat:** Both cite `2a7161bb` rather than the checked `651f13ac`. The supplied checks corroborate their material claims, with no contradictions. Exact line alignment at the alternate revision and the C++ invitation examples require manual verification; the checks independently confirm invitation bootstrap through the C System API documentation.
+
+**Preference: Tie.** X is slightly more precise about the returned pending receiver; Y is slightly more explicit about serialization. Neither difference materially affects coverage.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## Sol Q30 — Sol reviewer, X = gh, Y = MCP
+
+**X — Quality 9/10, depth 3/5.** X gets the core mechanism right: Mojo, the top-level README, Mojom, bidirectional pipes, invitation bootstrap, and typed bindings above the System APIs. Its IDL and pipe citations match the passages in the source checks, but the links use a different commit. X names `BindNewPipeAndPassReceiver()` without explaining that it binds the local `Remote` and returns the peer as a `PendingReceiver`. It also leaves the raw-bytes-and-handles versus typed-calls distinction implicit. No contradiction is shown. Verify the linked ranges at `2a7161bb`, especially the unchecked C++ invitation, endpoint-transfer, and bindings passages. Not fully supported.
+
+**Y — Quality 9/10, depth 3/5.** Y gives the more complete pipe-establishment explanation: it states what `BindNewPipeAndPassReceiver()` binds and returns, and distinguishes that operation from cross-process bootstrap. The checked bindings README and Chromium guide corroborate the IDL and pipe definitions, but not at Y’s linked commit. Y also leaves the raw-bytes-and-handles distinction implicit. No contradiction is shown. Verify the ranges at `2a7161bb`, especially whether the C++ example shows extraction by matching attachment name and whether the guide’s cited range supports the `BrowserInterfaceBroker` example. Not fully supported.
+
+**Preference: Y**, narrowly, because it explains both ends of the newly created pipe. The revision mismatch is a verification gap for both answers, not evidence that either answer is wrong.
+
+{"X":{"quality":9,"depth":3,"supported":false},"Y":{"quality":9,"depth":3,"supported":false}}

@@ -470,6 +470,9 @@ async fn minify_default_states_the_view_of_local_reads_that_leave_it_out() {
         )),
         "{off}"
     );
+    let auto = read(true, json!({"path": "lib.rs", "view": "auto"})).await;
+    assert_eq!(auto["content"], off["content"], "{auto}");
+    assert!(auto.get("minified").is_none(), "{auto}");
     let stated = read(true, json!({"path": "lib.rs", "view": "content"})).await;
     assert!(stated.get("minified").is_none(), "{stated}");
     let stated = read(false, json!({"path": "lib.rs", "view": "compact"})).await;

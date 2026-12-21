@@ -6,6 +6,7 @@ use serde_json::json;
 fn scope() -> Scope<'static> {
     Scope {
         is_available: &|_| true,
+        materializes: true,
     }
 }
 
@@ -116,6 +117,7 @@ fn storage_failure_and_invalid_private_state_never_publish_a_handle() {
 fn unavailable_required_work_fails_and_optional_related_work_is_removed() {
     let unavailable = Scope {
         is_available: &|_| false,
+        ..scope()
     };
     let mut output = json!({"results":[{"index":0,"data":{"related":[Continuation::related(ToolId::LocalFetch,json_fixture(r#"{"path": "a"}"#)).build()]}}]});
     finalize(
@@ -136,6 +138,56 @@ fn unavailable_required_work_fails_and_optional_related_work_is_removed() {
         )
         .is_err()
     );
+}
+
+/// Of a row's ways to do one job, a reply offers the first its host can run
+/// and follow up, with that way's hint on the row, never the private mark.
+#[test]
+fn a_row_offers_the_first_way_its_host_can_run_with_its_hint() {
+    let listing = |extra: Value| {
+        let mut row = json!({"operation": "tree", "owner": "o", "repo": "r", "path": "src"});
+        if let (Some(row), Value::Object(extra)) = (row.as_object_mut(), extra) {
+            row.extend(extra);
+        }
+        Continuation::related(ToolId::GhStructure, row).build()
+    };
+    let clone = Continuation::related(ToolId::GhCloneRepo, json!({"owner": "o", "repo": "r"}));
+    let row = json!({"hints": ["kept"], "related": [
+        one_of(clone.build(), ToolId::LocalSearch, "cloned"),
+        one_of(listing(json!({"materialize": true})), ToolId::LocalSearch, "written"),
+        one_of(listing(json!({})), ToolId::GhGetFileContent, "listed"),
+        listing(json!({"maxDepth": 2})),
+    ]});
+    for (missing, materializes, hint) in [
+        (&[][..], true, Some("cloned")),
+        (&["ghCloneRepo"], true, Some("written")),
+        (&["ghCloneRepo"], false, Some("listed")),
+        (&["localSearch"], true, Some("listed")),
+        (&["localSearch", "ghGetFileContent"], true, None),
+    ] {
+        let mut output = json!({"results":[{"index":0,"data":row},{"index":1,"data":row}]});
+        finalize(
+            &mut output,
+            ToolId::GhSearchCode,
+            &Scope {
+                is_available: &|tool| !missing.contains(&tool),
+                materializes,
+            },
+            &mut |_, _, _| panic!("related requests save nothing"),
+        )
+        .expect("published");
+        for shown in output["results"].as_array().expect("rows") {
+            let data = &shown["data"];
+            let mut hints = vec!["kept"];
+            hints.extend(hint);
+            assert_eq!(data["hints"], json!(hints), "{missing:?}: {data}");
+            let related = data["related"].as_array().expect("related");
+            assert_eq!(related.len(), hints.len(), "{missing:?}: {data}");
+            let last = &related[related.len() - 1]["input"]["queries"][0];
+            assert_eq!(last["maxDepth"], 2, "an unmarked call stays: {data}");
+        }
+        assert!(!output.to_string().contains(ONE_OF_KEY), "{output}");
+    }
 }
 
 #[test]
@@ -192,6 +244,7 @@ fn removing_multiple_unavailable_related_requests_preserves_other_array_members(
         ToolId::StructureSearch,
         &Scope {
             is_available: &|tool| tool == "structureSearch",
+            ..scope()
         },
         &mut |_, _, _| panic!("related is not saved"),
     )
@@ -199,4 +252,53 @@ fn removing_multiple_unavailable_related_requests_preserves_other_array_members(
     let related = output["results"][0]["data"]["related"].as_array().unwrap();
     assert_eq!(related.len(), 1);
     assert_eq!(related[0]["tool"], "structureSearch");
+}
+
+/// The one call a reply continues by is each row's next page; on a row with
+/// none left, it is the window its call stopped before, or a reader of
+/// `next` alone would take the cut listing as whole. A call that reads
+/// something else on (commit files, a paused build) stays on its row.
+#[test]
+fn a_row_without_a_next_page_continues_by_the_window_its_call_stopped_before() {
+    let call =
+        |tool: ToolId| json!({"kind": "continue", "tool": tool.as_str(), "input": {"cursor": "c"}});
+    let walks = |tool: ToolId, channels: &[&str]| {
+        let next: serde_json::Map<String, Value> = channels
+            .iter()
+            .map(|channel| ((*channel).to_owned(), call(tool)))
+            .collect();
+        let reply = json!({"results": [{"index": 0, "data": {"next": next}}]});
+        linear_walks(tool, &reply)
+            .expect("declared calls")
+            .into_iter()
+            .filter_map(|path| path.last().cloned())
+            .collect::<Vec<_>>()
+    };
+    for (tool, window) in [
+        (ToolId::StructureSearch, "expandScan"),
+        (ToolId::LspSearch, "nextImporterWindow"),
+    ] {
+        assert_eq!(walks(tool, &[window]), [window], "{tool:?}");
+        assert_eq!(
+            walks(tool, &[LINEAR_WALK, window]),
+            [LINEAR_WALK],
+            "{tool:?}"
+        );
+    }
+    assert!(walks(ToolId::GhGetHistoryItem, &["continueCommitFiles"]).is_empty());
+    assert_eq!(walks(ToolId::GhGetHistoryItem, &["files"]), ["files"]);
+    assert!(walks(ToolId::GraphBuild, &["expandScan"]).is_empty());
+
+    let reply = json!({"results": [
+        {"index": 0, "data": {"next": {"expandScan": call(ToolId::StructureSearch)}}},
+        {"index": 1, "data": {"next": {"nextPage": call(ToolId::StructureSearch)}}}
+    ]});
+    let paths = linear_walks(ToolId::StructureSearch, &reply).expect("declared calls");
+    assert_eq!(
+        paths
+            .iter()
+            .map(|path| path.last().unwrap().as_str())
+            .collect::<Vec<_>>(),
+        ["expandScan", "nextPage"]
+    );
 }

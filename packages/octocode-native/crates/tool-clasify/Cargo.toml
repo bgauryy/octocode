@@ -40,8 +40,6 @@ base64 = { workspace = true }
 encoding_rs = "0.8"
 reqwest = { workspace = true }
 flate2 = { workspace = true }
-html5ever = "0.40"
-imagesize = { version = "0.15", default-features = false, features = ["png", "jpeg"] }
 crc32fast = { workspace = true }
 zune-jpeg = "0.5"
 zune-png = "0.5"

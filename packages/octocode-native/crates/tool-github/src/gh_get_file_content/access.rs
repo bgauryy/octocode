@@ -8,6 +8,7 @@ macro_rules! each {
             GhGetFileContentQuery::Content0, GhGetFileContentQuery::ContentRanges,
             GhGetFileContentQuery::ContentMatchString, GhGetFileContentQuery::Compact3,
             GhGetFileContentQuery::CompactRanges, GhGetFileContentQuery::CompactMatchString,
+            GhGetFileContentQuery::Auto6, GhGetFileContentQuery::AutoRanges, GhGetFileContentQuery::AutoMatchString,
             GhGetFileContentQuery::Symbols,
         ] $q => $body)
     };

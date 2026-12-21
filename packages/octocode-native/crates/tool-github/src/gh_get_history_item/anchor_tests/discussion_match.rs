@@ -15,6 +15,7 @@ fn comment(n: usize, body: &str) -> Value {
 
 /// An issue of `comments`, served like GitHub pages them.
 async fn mount_issue(server: &MockServer, comments: Vec<Value>) {
+    mount_no_closer(server).await;
     mount_json(
         server,
         ISSUE_PATH,

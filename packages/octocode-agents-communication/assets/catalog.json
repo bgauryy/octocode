@@ -217,7 +217,7 @@
     },
     {
       "name": "send_message",
-      "description": "Send to fixed recipients. Returns a durable receipt; handling requires recipient completion.",
+      "description": "Send new mail. Receipt confirms storage only.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -231,7 +231,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 256,
-            "description": "Snapshot current subscribers; excludes to."
+            "description": "Current subscribers only. Omit to."
           },
           "parts": {
             "$ref": "#/$defs/parts"
@@ -239,7 +239,7 @@
           "replyRequired": {
             "type": "boolean",
             "default": false,
-            "description": "Require a final result from each recipient."
+            "description": "Each recipient owes a final reply."
           },
           "key": {
             "$ref": "#/$defs/key"
@@ -289,10 +289,13 @@
     },
     {
       "name": "inbox",
-      "description": "Read pending mail without acknowledging it. For history, use records/read.",
+      "description": "Read pending mail without acknowledgement. Intent matches any part.",
       "inputSchema": {
         "type": "object",
         "properties": {
+          "intent": {
+            "$ref": "#/$defs/intent"
+          },
           "after": {
             "type": "integer",
             "minimum": 0,
@@ -326,7 +329,7 @@
     },
     {
       "name": "complete",
-      "description": "Handle notices/results silently by message or messages. For requests, atomically reply with message, outcome and reply; retries must be unchanged.",
+      "description": "Acknowledge notices silently or finish a request with message, outcome and reply. Retry unchanged.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -354,7 +357,7 @@
           },
           "reasoning": {
             "$ref": "#/$defs/reasoning",
-            "description": "Reply purpose only; omit for silent completion."
+            "description": "Reply purpose only."
           }
         },
         "additionalProperties": false,
@@ -556,10 +559,13 @@
     },
     {
       "name": "inbox wait",
-      "description": "Wait for inbox messages or timeout, without acknowledging. Explicit recovery only.",
+      "description": "Wait for pending mail or timeout without acknowledging. Intent matches any part. Explicit recovery only.",
       "inputSchema": {
         "type": "object",
         "properties": {
+          "intent": {
+            "$ref": "#/$defs/intent"
+          },
           "timeoutMs": {
             "type": "integer",
             "minimum": 0,
@@ -2196,7 +2202,7 @@
         "action",
         "passive"
       ],
-      "description": "action may wake an idle recipient; passive waits for a host boundary. Default: action for requests, passive for notices."
+      "description": "Requests default to action (may wake). Notices default to passive (next host event)."
     },
     "contextId": {
       "type": "string",
@@ -2782,12 +2788,36 @@
       ],
       "description": "Nothing acquired: the blocking lease and what to do next."
     },
+    "intent": {
+      "type": "string",
+      "enum": [
+        "notice",
+        "offer",
+        "request",
+        "question",
+        "answer",
+        "proposal",
+        "challenge",
+        "decision",
+        "handoff",
+        "progress",
+        "blocker",
+        "alert",
+        "correction",
+        "evidence",
+        "summary"
+      ],
+      "description": "Part label only."
+    },
     "parts": {
       "type": "array",
       "minItems": 1,
       "items": {
         "type": "object",
         "properties": {
+          "intent": {
+            "$ref": "#/$defs/intent"
+          },
           "text": {
             "type": "string",
             "minLength": 1,
@@ -2798,7 +2828,7 @@
             "type": "string",
             "minLength": 1,
             "pattern": "\\S",
-            "description": "Reference only; never fetched automatically."
+            "description": "Never auto-fetched."
           },
           "mediaType": {
             "type": "string",
@@ -2828,7 +2858,7 @@
           }
         ]
       },
-      "description": "Ordered content. Data is opaque; no automatic actions."
+      "description": "Optional intent labels opaque content."
     },
     "outcome": {
       "type": "string",

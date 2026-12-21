@@ -1194,3 +1194,49 @@ fn a_grouped_file_view_prints_each_folder_once() {
         );
     }
 }
+
+/// A structureSearch `details` listing names the fields after each entry once,
+/// in a note; a names-only listing adds none.
+#[test]
+fn a_details_listing_names_its_columns_once() {
+    let output = json!({"results": [{"index": 0, "data": {"path": "fx", "files": [
+        {"dir": "fx", "files": ["a.rs (12, 3 lines, 2026-01-02T03:04:05Z)"]}
+    ]}}]});
+    let ask = |view: Option<&str>| {
+        let mut row = json!({"operation": "files", "path": "fx"});
+        if let Some(view) = view {
+            row["view"] = json!(view);
+        }
+        render(
+            ToolId::StructureSearch,
+            &output,
+            &json!({"queries": [row]}),
+            None,
+        )
+        .expect("lines")
+    };
+    let details = ask(Some("details"));
+    assert_eq!(
+        details.out.matches("# columns:").count(),
+        1,
+        "{}",
+        details.out
+    );
+    assert!(details.out.contains("bytes") && details.out.contains("lines"));
+    assert!(!ask(None).out.contains("# columns:"));
+}
+
+/// Numeric map keys (`byDepth: {"0": 1, "1": 1}`) format as `depth:count`
+/// pairs rather than unlabeled space-separated digits.
+#[test]
+fn numeric_map_keys_render_with_colon_pairs() {
+    let output = json!({"results": [{"index": 0, "data": {
+        "summary": {"byDepth": {"0": 1, "1": 2, "2": 3}}
+    }}]});
+    let rendered = render(ToolId::GraphQuery, &output, &json!({}), None).expect("lines");
+    assert!(
+        rendered.out.contains("byDepth: 0:1 1:2 2:3"),
+        "{}",
+        rendered.out
+    );
+}

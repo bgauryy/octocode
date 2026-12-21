@@ -259,7 +259,7 @@ impl KeyFacts {
                 .buckets
                 .iter()
                 .filter(|(name, b)| {
-                    (b.remaining == 0 || super::Group::paces_bucket(name))
+                    (b.remaining == 0 || super::Group::shares_bucket(name))
                         && shared_limit(b.reset.saturating_mul(1000), now_ms)
                 })
                 .map(|(name, b)| (name.clone(), *b))

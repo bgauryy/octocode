@@ -43,3 +43,26 @@ fn split_requests_are_built_as_they_are_sent() {
         );
     }
 }
+
+/// The selected image payload is already owned by the request builder.
+/// Transferring it through screening and splitting must not copy its bytes.
+#[test]
+fn splitting_a_request_moves_an_unchanged_image_into_its_question() {
+    let provider = super::super::provider();
+    let state = json!("example");
+    let questions = [json!({"type":"noul"}), json!({"type":"box"})];
+    let address = Cell::new(std::ptr::null());
+    let mut singles = provider.build_singles(&state, &questions, "model", &|question| {
+        if question["type"] != "box" {
+            return None;
+        }
+        let image = json!({"photo":{"type":"image","format":"png","data_base64":"aW1hZ2U="}});
+        address.set(image["photo"]["data_base64"].as_str().unwrap().as_ptr());
+        Some(image)
+    });
+    assert!(singles.next().unwrap().get("assets").is_none());
+    let image = singles.next().unwrap();
+    let bytes = image["assets"]["photo"]["data_base64"].as_str().unwrap();
+    assert_eq!(bytes, "aW1hZ2U=");
+    assert_eq!(bytes.as_ptr(), address.get());
+}

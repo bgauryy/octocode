@@ -200,6 +200,22 @@ impl GitHubTransport {
         decode(&response.body, "workflow run")
     }
 
+    /// One job, which names its run (`run_id`).
+    pub async fn workflow_job(
+        &self,
+        owner: &str,
+        repo: &str,
+        job_id: u64,
+        context: &RequestContext,
+    ) -> Result<Value, ProviderError> {
+        let id = job_id.to_string();
+        let url = self
+            .endpoint()
+            .rest(&["repos", owner, repo, "actions", "jobs", &id])?;
+        let response = self.execute(RequestSpec::get(url), context).await?;
+        decode(&response.body, "workflow job")
+    }
+
     /// One page of a run's jobs, of its latest attempt.
     pub async fn workflow_jobs(
         &self,

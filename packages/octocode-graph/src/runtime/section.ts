@@ -48,7 +48,7 @@ import type {
   UseEdge,
 } from './types.ts';
 import { fileOf } from '../ids.ts';
-import { isCallableKind } from '../graph-model.ts';
+import { isCallGraphKind } from '../graph-model.ts';
 
 /** A `find` (kind file) row: a file node, as the contract states node evidence. */
 export type FileRow = OutputGraphNodeEvidence &
@@ -359,7 +359,7 @@ export function symbolRows(
       ...(x.returns !== undefined && { returns: x.returns }),
     };
     declarations.push(d);
-    if (inCalls.has(x.id) || isCallableKind(x.kind))
+    if (inCalls.has(x.id) || isCallGraphKind(x.kind))
       symbols.set(x.id, { ...d, calls: 0 });
   }
   // A split always has a last part.

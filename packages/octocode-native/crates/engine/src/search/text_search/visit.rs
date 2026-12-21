@@ -215,7 +215,7 @@ impl WalkScope<'_> {
             .then(|| files.searched_source(&file, &meta, outcome.served))
             .flatten();
         drop(file);
-        let sort_time = capture_sort_time(opts, path);
+        let sort_time = capture_sort_time(opts, &meta);
         let path = path.to_string_lossy().into_owned();
         // The rows stay held with the record, and the record itself too.
         let mut charge = outcome.charge;
@@ -320,12 +320,15 @@ impl WalkScope<'_> {
     /// walk counts root files as `max_depth` 0): one that holds entries is a
     /// part of the tree left unsearched.
     pub(super) fn note_depth_cut(&self, entry: Probe<'_>, is_dir: bool) {
-        if is_dir
-            && self.opts.max_depth.map(|max| max as usize + 1) == Some(entry.depth)
-            && std::fs::read_dir(entry.path).is_ok_and(|mut entries| entries.next().is_some())
-        {
+        if self.depth_cut(entry, is_dir) {
             self.state.depth_cut_dirs.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    pub(super) fn depth_cut(&self, entry: Probe<'_>, is_dir: bool) -> bool {
+        is_dir
+            && self.opts.max_depth.map(|max| max as usize + 1) == Some(entry.depth)
+            && std::fs::read_dir(entry.path).is_ok_and(|mut entries| entries.next().is_some())
     }
 
     /// Whether a file of `len` bytes is above the byte ceiling (recorded as

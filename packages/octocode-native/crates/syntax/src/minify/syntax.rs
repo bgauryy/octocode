@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tree_sitter::{Language, Node, Tree};
 
-use super::apply::WhitespaceOnly;
+use super::apply::CompactFallback;
 use super::grammars::{self, Spacing};
 use super::layout::{Indent, Region, RegionKind};
 use crate::signatures::extractor::{ParseFailure, parse_until_stopped};
@@ -48,23 +48,27 @@ pub(super) fn lex(
     source: &str,
     extension: &str,
     stop: &dyn Fn() -> bool,
-) -> Result<Lexed, WhitespaceOnly> {
+) -> Result<Lexed, CompactFallback> {
     let candidates = grammars::for_extension(extension);
     if candidates.is_empty() {
-        return Err(WhitespaceOnly::NoGrammar);
+        return Err(CompactFallback::NoGrammar);
     }
     // The readable candidate with the fewest unread bytes so far.
     let mut readable: Option<(usize, Lexed)> = None;
     for grammar in candidates {
         let tree = match parse_until_stopped(source, grammar.language, stop) {
             Ok(tree) => tree,
-            Err(ParseFailure::Interrupted) => return Err(WhitespaceOnly::Interrupted),
+            Err(ParseFailure::Interrupted) => return Err(CompactFallback::Interrupted),
             // Past the linear work bound, or a grammar the parser refuses:
-            // the next grammar may read it, else it is whitespace only.
+            // the next grammar may read it, else it stays exact.
             Err(ParseFailure::Unbounded | ParseFailure::Language(_)) => continue,
         };
         let kinds = grammar_kinds(grammar.language);
-        let (mut regions, unread) = regions_of(&tree, source, &kinds.regions);
+        let Some((mut regions, unread)) =
+            regions_of(&tree, source, &kinds.regions, grammar.lexis.is_some())
+        else {
+            continue;
+        };
         if let Some(lexis) = grammar.lexis {
             regions =
                 super::lexis::agree(source, regions, &super::lexis::spans(source, lexis), lexis);
@@ -85,7 +89,7 @@ pub(super) fn lex(
     }
     readable
         .map(|(_, lexed)| lexed)
-        .ok_or(WhitespaceOnly::SyntaxErrors)
+        .ok_or(CompactFallback::SyntaxErrors)
 }
 
 /// What compaction reads of a grammar's node kinds, built once per grammar:
@@ -144,13 +148,28 @@ fn kind_of(name: &str) -> Option<RegionKind> {
 /// inside one is its text, whatever nodes a grammar gives it, and what the
 /// grammar could not read is kept as it is. Also returns the bytes it could
 /// not read. `TreeCursor` is iterative, so a deep tree costs no call stack.
-fn regions_of(tree: &Tree, source: &str, kinds: &[Option<RegionKind>]) -> (Vec<Region>, usize) {
+fn regions_of(
+    tree: &Tree,
+    source: &str,
+    kinds: &[Option<RegionKind>],
+    checked_against_lexis: bool,
+) -> Option<(Vec<Region>, usize)> {
     let mut regions = Vec::new();
     let mut unread = 0;
     let mut cursor = tree.walk();
     loop {
         let node = cursor.node();
         let (start, end) = (node.start_byte(), node.end_byte());
+        // Recovery around a literal can classify its payload as comments or
+        // ordinary spacing. Decline this grammar rather than guessing its end.
+        let quotes = ['"', '\'', '`'];
+        if !checked_against_lexis
+            && ((node.is_error() && source.get(start..end)?.contains(quotes))
+                || (node.is_missing() && node.kind().contains(quotes))
+                || (node.has_error() && region_kind(kinds, node) == Some(RegionKind::Literal)))
+        {
+            return None;
+        }
         let found = if node.is_error() {
             unread += end - start;
             Some(RegionKind::Literal)
@@ -170,9 +189,7 @@ fn regions_of(tree: &Tree, source: &str, kinds: &[Option<RegionKind>]) -> (Vec<R
             // A shebang is a comment to its language, and read by the kernel.
             let read_by_a_tool = kind == RegionKind::Comment
                 && ((start == 0 && source.starts_with("#!"))
-                    || source
-                        .get(start..end)
-                        .is_some_and(super::directive::is_directive));
+                    || source.get(start..end).is_some_and(super::directive::keep));
             regions.push(Region {
                 start,
                 end,
@@ -188,7 +205,7 @@ fn regions_of(tree: &Tree, source: &str, kinds: &[Option<RegionKind>]) -> (Vec<R
         while !cursor.goto_next_sibling() {
             if !cursor.goto_parent() {
                 keep_cgo_preambles(source, &mut regions);
-                return (regions, unread);
+                return Some((regions, unread));
             }
         }
     }

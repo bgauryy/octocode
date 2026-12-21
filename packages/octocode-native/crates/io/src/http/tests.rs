@@ -422,3 +422,101 @@ fn a_connection_lost_inside_a_compressed_body_is_transport() {
     server.join().expect("server");
     assert_eq!(read, Err(crate::retry::BodyError::Transport));
 }
+
+#[tokio::test]
+async fn multi_member_and_case_insensitive_gzip_bodies_decode() {
+    let part1 = b"first member payload ".repeat(20);
+    let part2 = b"second member payload".repeat(20);
+    let mut wire = gzipped(&part1);
+    wire.extend_from_slice(&gzipped(&part2));
+    let mut expected = part1;
+    expected.extend_from_slice(&part2);
+
+    for encoding in ["gzip", "GZIP", " x-gzip "] {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .insert_header("content-encoding", encoding)
+                    .set_body_bytes(wire.clone()),
+            )
+            .mount(&server)
+            .await;
+        let client = loopback_client(ClientPolicy::default());
+        let response = client.get(server.uri()).send().await.expect("send");
+        let budget = crate::budget::RequestBudget::with_timeout(Duration::from_secs(5), 1 << 20);
+        let body = crate::retry::read_bounded(response, &budget, 1 << 20)
+            .await
+            .expect("body");
+        assert_eq!(body.as_ref(), expected.as_slice(), "encoding: {encoding}");
+    }
+}
+
+#[tokio::test]
+async fn trailing_non_gzip_bytes_after_valid_member_are_decode_errors() {
+    let base = gzipped(b"valid payload");
+    for suffix in [
+        b"x".as_slice(),
+        b"garbage".as_slice(),
+        b"trailing non-gzip data".as_slice(),
+    ] {
+        let mut wire = base.clone();
+        wire.extend_from_slice(suffix);
+        assert_eq!(
+            read_labelled_gzip(wire).await,
+            Err(crate::retry::BodyError::Decode),
+            "suffix len {}",
+            suffix.len()
+        );
+    }
+}
+
+#[tokio::test]
+async fn small_decoded_gzip_body_within_limit_is_not_rejected_by_wire_content_length() {
+    let plain = b"hello";
+    let (server, wire) = gzip_server(plain).await;
+    assert!(
+        wire.len() > plain.len(),
+        "gzip header/trailer exceeds 5 bytes"
+    );
+    let client = loopback_client(ClientPolicy::default());
+    let response = client.get(server.uri()).send().await.expect("send");
+    let budget = crate::budget::RequestBudget::with_timeout(Duration::from_secs(5), 1 << 20);
+    let body = crate::retry::read_bounded(response, &budget, plain.len())
+        .await
+        .expect("decoded length fits within limit");
+    assert_eq!(body.as_ref(), plain);
+}
+
+#[tokio::test]
+async fn empty_gzip_body_decodes_to_empty_bytes() {
+    let body = read_labelled_gzip(Vec::new()).await.expect("empty body");
+    assert!(body.is_empty());
+}
+
+#[tokio::test]
+async fn caller_accept_encoding_header_overrides_default_gzip() {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_string("ok"))
+        .mount(&server)
+        .await;
+    let client = loopback_client(ClientPolicy::default());
+    let response = client
+        .get(server.uri())
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .send()
+        .await
+        .expect("send");
+    let budget = crate::budget::RequestBudget::with_timeout(Duration::from_secs(5), 1 << 20);
+    let body = crate::retry::read_bounded(response, &budget, 1024)
+        .await
+        .expect("body");
+    assert_eq!(body.as_ref(), b"ok");
+    let sent = server.received_requests().await.expect("requests");
+    let accept = sent[0]
+        .headers
+        .get("accept-encoding")
+        .expect("accept-encoding");
+    assert_eq!(accept.to_str().expect("text"), "identity");
+}

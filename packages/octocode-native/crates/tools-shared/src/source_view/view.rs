@@ -81,9 +81,12 @@ pub fn process_fetched_content_with<S: ContentScan>(
     let sha256 = octocode_engine::digest::sha256(bytes);
     // A continuation page of these bytes replays the view its cursor's
     // first page built, and only cuts its own page from it.
-    let retention =
-        super::retained::Retention::of(q, &sha256, (source_path, provider_path), facts, security);
-    if let Some(kept) = retention.as_ref().and_then(|kept| kept.replay(q)) {
+    let retention_for = |query, digest: &str| {
+        super::retained::Retention::of(query, digest, (source_path, provider_path), facts, security)
+    };
+    if local_fetch_query::read_progress(q).is_some()
+        && let Some(kept) = retention_for(q, &sha256).and_then(|kept| kept.replay(q))
+    {
         let page = Page {
             source: &kept.source,
             ext: &kept.ext,
@@ -194,11 +197,33 @@ pub fn process_fetched_content_with<S: ContentScan>(
         }
         return missed;
     }
-    let view = match select_view(q, &mut ext, &source.text, cancel) {
+    let view = match select_view(q, &mut ext, &source.text, facts.window, cancel) {
         Ok(view) => view,
         Err(Refused::Minified(minified)) => {
             return minified_text(q, minified, source.total_lines);
         }
+    };
+    // Both a warm replay and a cold continuation use the resolved view.
+    // A compact range has no exact gutter marks for a widened block.
+    let resolved;
+    let q = if local_fetch_query::automatic(q) {
+        let applied = view.mode.unwrap_or(ReadView::Content);
+        if applied == ReadView::Compact && !local_fetch_query::has_matches(q) {
+            ext.matched_lines.clear();
+        }
+        resolved = match local_fetch_query::updated(q, serde_json::json!({"view": applied})) {
+            Ok(query) => query,
+            Err(error) => {
+                return LocalFetchResult::error(
+                    local_fetch_query::path(q).to_owned(),
+                    ErrorCode::Decode,
+                    error.to_string(),
+                );
+            }
+        };
+        &resolved
+    } else {
+        q
     };
     let page = Page {
         source: &source,
@@ -206,7 +231,12 @@ pub fn process_fetched_content_with<S: ContentScan>(
         view: &view,
     };
     let result = render(q, page, facts, source_path, cancel);
-    if let Some(retention) = retention {
+    if result
+        .next
+        .as_ref()
+        .is_some_and(|next| next.continue_window.is_some())
+        && let Some(retention) = retention_for(q, &source.sha256)
+    {
         retention.keep(&result, source, ext, view);
     }
     result
@@ -246,12 +276,14 @@ fn render(
         ..facts.clone()
     };
     let facts = &own;
-    // Only a complete remote source has an immutable commit for these reads.
+    // Only a complete remote source has an immutable commit for the reads of
+    // a declaration's unread lines. Only a fresh read names them: a page or
+    // a saved remainder (`readProgress`) continues a read that already did.
     let remote = !facts.local_file
         && facts.byte_origin.is_none()
         && local_fetch_query::read_progress(q).is_none();
-    let bounded = if remote {
-        coverage::bounded(q, source)
+    let declarations = if remote {
+        coverage::declarations(q, source)
     } else {
         vec![]
     };
@@ -278,7 +310,7 @@ fn render(
         let counted = cut.counted;
         let mut result = page_result(cut, source, ext, view, source_path, facts);
         if remote {
-            coverage::disclose(q, &mut result, &bounded);
+            coverage::disclose(q, &mut result, &declarations);
         }
         if lead.is_none() && overflows(&result) {
             lead = Some(Lead::of(q, view, ext, source, facts, true));
@@ -292,6 +324,18 @@ fn render(
         {
             Some(less) => fill = Some(less),
             None => {
+                // A large [hits] index can fit while repeating all its spans
+                // as related range requests would overflow even the smallest
+                // normal cut. Refill once without those optional duplicates.
+                // Keep the index, source, and any coverage continuations.
+                if let Some(Some(index)) = &mut lead
+                    && !index.read_spans.is_empty()
+                    && !fits_share(&result, facts.window)
+                {
+                    index.read_spans.clear();
+                    fill = None;
+                    continue;
+                }
                 if lead.is_none()
                     && result.status == ReadStatus::Success
                     && result
@@ -496,8 +540,9 @@ impl Lead {
         // hits as the tag, `S-E:name (hits a, b)`; a run outside any is
         // `F:(hits a, b)`: the outline rows' grammar, never a context row's.
         let mut runs: Vec<HitRun<'_>> = Vec::new();
-        for &hit in hits {
-            let span = crate::declarations::innermost(&declared, hit)
+        let owners = super::block::hit_owners(&declared, hits, |d| (d.start, d.end));
+        for (&hit, owner) in hits.iter().zip(owners) {
+            let span = owner
                 .filter(|declaration| {
                     declaration.end > declaration.line && !declaration.name.is_empty()
                 })
@@ -513,20 +558,7 @@ impl Lead {
             }
         }
         let sectioned = super::sections::sectioned(path);
-        let extends_beyond_windows = runs.iter().any(|(span, _)| {
-            span.is_some_and(|(line, end, _)| {
-                !ext.match_ranges.iter().any(|window| {
-                    window.start <= line
-                        && if sectioned && end < source.total_lines {
-                            end < window.end
-                        } else {
-                            end <= window.end
-                        }
-                })
-            })
-        });
-        let has_span = runs.iter().any(|(span, _)| span.is_some());
-        if (!overflowing && !extends_beyond_windows) || (overflowing && !has_window && !has_span) {
+        if overflowing && !has_window && runs.iter().all(|(span, _)| span.is_none()) {
             return None;
         }
         let mut index = String::from(HITS_MARKER);
@@ -553,7 +585,12 @@ impl Lead {
                     );
                 }
                 Some((line, end, name)) => {
-                    if !named.insert((*line, *end)) {
+                    // The next heading establishes the previous section's
+                    // end. A declaration needs only its own closing line.
+                    let through = *end + usize::from(sectioned && *end < source.total_lines);
+                    if super::extraction::covers(&ext.match_ranges, *line, through)
+                        || !named.insert((*line, *end))
+                    {
                         continue;
                     }
                     octocode_runtime_base::response::numbered::push_span(
@@ -569,7 +606,9 @@ impl Lead {
             }
             index.push('\n');
         }
-        if octocode_engine::json_size::string_body_units(&index) > room {
+        if (!overflowing && named.is_empty())
+            || octocode_engine::json_size::string_body_units(&index) > room
+        {
             return None;
         }
         let read_spans = if overflowing {
@@ -791,14 +830,6 @@ fn top_level_outline(text: &str, path: &str) -> Option<String> {
     (!rows.is_empty()).then_some(rows)
 }
 
-/// The smaller fill a line page of several lines is cut to when its row, as
-/// published, is wider than `share`: the share less the row's skeleton (every
-/// published char but its text's), as every page budget reserves its row
-/// ([`octocode_runtime_base::response::page_windows::page_chars`]: a share its skeleton
-/// crowds still gives its lines half of itself, and the response pager
-/// splits the row without loss). `None` when the row fits, or no smaller fill
-/// than the `counted` chars its cut gave its lines sheds a line. Each refit
-/// takes fewer lines than the cut before it.
 fn fits_share(result: &LocalFetchResult, share: Option<usize>) -> bool {
     let Some(share) = share else {
         return true;
@@ -808,6 +839,14 @@ fn fits_share(result: &LocalFetchResult, share: Option<usize>) -> bool {
     })
 }
 
+/// The smaller fill a line page of several lines is cut to when its row, as
+/// published, is wider than `share`: the share less the row's skeleton (every
+/// published char but its text's), as every page budget reserves its row
+/// ([`octocode_runtime_base::response::page_windows::page_chars`]: a share its skeleton
+/// crowds still gives its lines half of itself, and the response pager
+/// splits the row without loss). `None` when the row fits, or no smaller fill
+/// than the `counted` chars its cut gave its lines sheds a line. Each refit
+/// takes fewer lines than the cut before it.
 fn refit(result: &LocalFetchResult, counted: usize, share: usize) -> Option<usize> {
     let text = result.content.as_deref()?;
     if result.status != ReadStatus::Success
@@ -832,10 +871,32 @@ fn refit(result: &LocalFetchResult, counted: usize, share: usize) -> Option<usiz
     } else {
         published.text
     };
-    let fill = octocode_runtime_base::response::page_windows::page_chars(
-        Some(share),
-        published.row - lines.min(published.row),
-    );
+    let reserve = published.row.saturating_sub(lines);
+    // A hit index can occupy its entire half-page allowance. Once no
+    // duplicate range leads remain, make room for the cursor and metadata
+    // too, instead of forcing a second display page for a few source lines.
+    let fill = if result
+        .outline
+        .as_deref()
+        .is_some_and(|s| s.starts_with(HITS_MARKER))
+        && result
+            .next
+            .as_ref()
+            .is_none_or(|next| next.read_spans.is_empty())
+        && reserve < share
+    {
+        share - reserve
+    } else {
+        octocode_runtime_base::response::page_windows::page_chars(Some(share), reserve)
+    };
+    // Key paths grow with the selected lines. Charging the whole map as
+    // fixed overhead can hit the half-window floor even when the joint
+    // evidence is too wide. Scale the text and keys together, then measure
+    // the actual cut again (a single indivisible line still progresses).
+    if !result.match_keys.is_empty() && counted > 0 {
+        let proportional = counted.saturating_mul(share) / published.row;
+        return Some(proportional.min(counted - 1));
+    }
     (fill < counted).then_some(fill)
 }
 

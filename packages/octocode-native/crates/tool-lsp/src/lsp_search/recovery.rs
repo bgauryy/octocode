@@ -18,10 +18,13 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 mod aliases;
+mod builds;
 mod landing;
+mod uses;
 #[cfg(test)]
 pub(super) use aliases::may_rename;
-pub(super) use aliases::{AliasSearch, recover_aliases};
+pub(super) use aliases::{AliasRecovery, AliasSearch, recover_aliases};
+pub(super) use builds::{BuildRecovery, recover_other_builds};
 use landing::Landing;
 use landing::landing;
 pub(super) use landing::{BindingRole, binding_role};

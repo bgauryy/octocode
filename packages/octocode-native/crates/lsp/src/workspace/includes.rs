@@ -89,9 +89,9 @@ fn scan_package(package: &Path, stopped: &dyn Fn() -> bool) -> Option<(PackageSc
         if entry.file_type().is_some_and(|kind| kind.is_dir()) {
             inputs.follow(path.to_path_buf());
             for name in octocode_engine::search::walk::IGNORE_FILES {
-                let ignore = path.join(name);
-                if ignore.exists() {
-                    inputs.follow(ignore);
+                let rule = path.join(name);
+                if octocode_engine::stamp::exists(&rule) {
+                    inputs.follow(rule);
                 }
             }
             continue;

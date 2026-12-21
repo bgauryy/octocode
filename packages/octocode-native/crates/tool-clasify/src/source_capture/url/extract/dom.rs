@@ -1,21 +1,16 @@
 //! The parsed document arena and its lookups.
-use super::PARSE_CHUNK_BYTES;
 use super::markup::{Collapsed, Kind, kind};
-use super::sink::Sink;
-use html5ever::tendril::{StrTendril, TendrilSink};
-use html5ever::{Attribute, QualName, parse_document};
-use std::cell::RefCell;
+use super::parser;
 
 pub(super) enum Data {
     Document,
     Element {
-        name: QualName,
-        attrs: Vec<Attribute>,
+        name: String,
+        attrs: Vec<(String, String)>,
         /// A template's contents fragment.
         contents: Option<usize>,
     },
     Text(String),
-    Other,
 }
 
 pub(super) struct Node {
@@ -32,31 +27,12 @@ pub(super) struct Dom {
 impl Dom {
     /// The parsed document, or `None` when `stop` ends the parse.
     pub(super) fn parse(source: &str, stop: &dyn Fn() -> bool) -> Option<Self> {
-        let sink = Sink {
-            nodes: RefCell::new(vec![Node {
-                parent: None,
-                children: Vec::new(),
-                data: Data::Document,
-            }]),
-        };
-        let mut parser = parse_document(sink, html5ever::ParseOpts::default());
-        let mut rest = source;
-        while !rest.is_empty() {
-            if stop() {
-                return None;
-            }
-            let cut = rest.ceil_char_boundary(rest.len().min(PARSE_CHUNK_BYTES));
-            parser.process(StrTendril::from(rest.get(..cut).unwrap_or(rest)));
-            rest = rest.get(cut..).unwrap_or("");
-        }
-        Some(Self {
-            nodes: parser.finish(),
-        })
+        parser::parse(source, stop).map(|nodes| Self { nodes })
     }
 
     pub(super) fn local(&self, id: usize) -> Option<&str> {
         match &self.nodes[id].data {
-            Data::Element { name, .. } => Some(name.local.as_ref()),
+            Data::Element { name, .. } => Some(name.as_str()),
             _ => None,
         }
     }
@@ -65,8 +41,8 @@ impl Dom {
         match &self.nodes[id].data {
             Data::Element { attrs, .. } => attrs
                 .iter()
-                .find(|candidate| &*candidate.name.local == attr)
-                .map(|found| found.value.as_ref()),
+                .find(|(key, _)| key == attr)
+                .map(|(_, value)| value.as_str()),
             _ => None,
         }
     }
@@ -139,7 +115,7 @@ impl Dom {
             match &self.nodes[id].data {
                 Data::Text(raw) => text.push(raw),
                 Data::Element { name, .. } => {
-                    let kind = kind(name.local.as_ref());
+                    let kind = kind(name.as_str());
                     if kind == Kind::Skip {
                         continue;
                     }
@@ -148,7 +124,7 @@ impl Dom {
                     }
                     stack.extend(self.nodes[id].children.iter().rev());
                 }
-                Data::Document | Data::Other => {}
+                Data::Document => {}
             }
         }
         text.take()
@@ -161,12 +137,12 @@ impl Dom {
         while let Some(id) = stack.pop() {
             match &self.nodes[id].data {
                 Data::Text(raw) => text.push_str(raw),
-                Data::Element { name, .. } => match kind(name.local.as_ref()) {
+                Data::Element { name, .. } => match kind(name.as_str()) {
                     Kind::Skip => {}
                     Kind::Break => text.push('\n'),
                     _ => stack.extend(self.nodes[id].children.iter().rev()),
                 },
-                Data::Document | Data::Other => {}
+                Data::Document => {}
             }
         }
         text.replace("\r\n", "\n")

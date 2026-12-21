@@ -158,6 +158,29 @@ pub(super) fn row(
         && named.values().all(|entry| entry["tool"] == "localFetch")
     {
         price = preview_local_resources(evaluator, row, named, reader, context, &mut selection);
+    } else if let Input::Sections(input) = &row.input
+        && let Some(named) = input["resources"].as_object()
+        && !named.is_empty()
+        && named.values().all(|entry| entry["tool"] == "localFetch")
+    {
+        // The plan is cut from local text alone, as the live row cuts it.
+        match super::sections::first_page(row, input, reader, context) {
+            Ok(Some(page)) => {
+                selection.insert("units".into(), json!(page.sections));
+                notes.extend(page.notices);
+                notes.extend(first_sections_notice(
+                    page.judged,
+                    page.sections,
+                    row.max_requests,
+                ));
+                if row.details {
+                    selection.insert("captured".into(), Value::Array(page.states));
+                }
+                price = Some(page.price);
+            }
+            Ok(None) => {}
+            Err(error) => return evaluate::rejected(error, None),
+        }
     }
     let mut selection = Value::Object(selection);
     // URL queries, userinfo and image encodings never appear in the preview.
@@ -184,8 +207,20 @@ pub(super) fn row(
         && row.assets.is_none()
         && matches!(
             &row.input,
-            Input::Judge(Target::Source(_)) | Input::Resources(_)
+            Input::Judge(Target::Source(_)) | Input::Resources(_) | Input::Sections(_)
         );
+    let sections = matches!(&row.input, Input::Sections(_));
+    // A page of sections takes what its cap holds; any other row sends
+    // nothing under a cap its first round passes.
+    if let Some((max, price)) = row.max_requests.zip(price)
+        && price.planned > max
+        && !sections
+    {
+        notes.push(format!(
+            "maxRequests {max} is below the first round ({planned}): the live call sends nothing; {planned} runs it without retries.",
+            planned = price.planned
+        ));
+    }
     // The first round and its bound are the live row's own plan, read from
     // text captured here; a source still to be fetched has none.
     if let Some(price) = price {
@@ -203,7 +238,8 @@ pub(super) fn row(
     }
     let mut row_data = json!({"preview":preview});
     if unpriced {
-        notes.insert(0, unpriced_notice(row.max_requests));
+        let held = if sections { "each page" } else { "the row" };
+        notes.insert(0, unpriced_notice(row.max_requests, held));
     }
     if !notes.is_empty() {
         row_data["warnings"] = json!(notes);
@@ -269,13 +305,29 @@ pub(super) fn first_page_notice(
     ))
 }
 
+/// [`first_page_notice`] for a plan of `sections` whose first page judges
+/// `judged`: `maxRequests` holds each of its pages, never the walk.
+fn first_sections_notice(judged: usize, sections: usize, max: Option<u64>) -> Option<String> {
+    if judged >= sections {
+        return None;
+    }
+    let bound = match max {
+        Some(max) => sections::page_bound(max),
+        None => "maxRequests holds each page, not the walk".to_owned(),
+    };
+    Some(format!(
+        "First page only: requestsPlanned and inputTokensAtMost price {judged} of {sections} sections; each later page is judged and billed again when the live reply's next walks it; {bound}."
+    ))
+}
+
 /// What a preview says of a source it does not read: its text exists only when
 /// the call runs, so its size, and with it the requests it needs, are not
-/// known now. The one input that bounds the spend regardless is `maxRequests`.
-fn unpriced_notice(max_requests: Option<u64>) -> String {
+/// known now. The one input that bounds the spend regardless is `maxRequests`,
+/// which holds `held` (the row, or each page of a sections row).
+fn unpriced_notice(max_requests: Option<u64>, held: &str) -> String {
     let bound = match max_requests {
-        Some(max) => format!("maxRequests holds the row to at most {max} requests"),
-        None => "set maxRequests to hold the row to a fixed number of requests".to_owned(),
+        Some(max) => format!("maxRequests holds {held} to at most {max} requests"),
+        None => format!("set maxRequests to hold {held} to a fixed number of requests"),
     };
     format!(
         "No price: the source is fetched or read only when the call runs, so its size and the requests it needs are unknown now; {bound}."

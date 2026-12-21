@@ -22,6 +22,7 @@ Choose a skill by the task you want your agent to complete. Run `npx -y @octocod
 | [octocode-agentic](octocode-agentic/SKILL.md) | Design or debug an AI agent and evaluate its prompts, context, tool calls, and behavior. |
 | [octocode-agentic-simulator](octocode-agentic-simulator/SKILL.md) | Retired. The compatibility entry explains earlier results and points to supported alternatives. |
 | [octocode-skills](octocode-skills/SKILL.md) | Find, author, audit, install, or sync Agent Skills and check their standalone references. |
+| [octocode-learning](octocode-learning/SKILL.md) (beta) | Save reusable feedback about tools, project context and working preferences using agent memory when available, otherwise `.octocode/LEARN.md`. |
 | [octocode-workflows](octocode-workflows/SKILL.md) | Design or resume a multi-step process with handoffs, retries, and completion checks. |
 | [octocode-orchestrator](octocode-orchestrator/SKILL.md) | Assign, track, and recover existing agents on one task, and bring their results together. |
 | [octocode-messages-proxy](octocode-messages-proxy/SKILL.md) | Send a message to another agent and receive its reply. |

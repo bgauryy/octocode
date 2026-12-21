@@ -155,9 +155,8 @@ pub async fn locations(
 /// [`locations`] whose snapshot also covers `salt` (the importer candidate
 /// digest), so a later page goes stale when the salt changes.
 ///
-/// With `dispatch`, each call or reference row of the page states the
-/// interface or abstract method it reaches the anchor through
-/// ([`super::through`]), resolved once the page is cut.
+/// With `targets`, each call or reference row states the interface or
+/// abstract method it reaches the anchor through ([`super::through`]).
 pub(super) async fn salted_locations(
     query: &LspSearchQuery,
     sources: &mut SourceCache<'_>,
@@ -167,7 +166,7 @@ pub(super) async fn salted_locations(
     salt: Option<&str>,
     budget: usize,
     security: &octocode_runtime_base::security::ContentSecurity,
-    dispatch: Option<&super::through::Dispatch<'_>>,
+    targets: Option<&super::through::Targets>,
     cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
 ) -> Value {
     // Defense in depth: the engine already refused unauthorized snippet
@@ -213,7 +212,7 @@ pub(super) async fn salted_locations(
             salt,
             budget,
             security,
-            dispatch,
+            targets,
             cancel,
         };
         location_page(query, sources, &locations, shape).await
@@ -231,8 +230,8 @@ struct LocationShape<'a> {
     /// The content policy of the view localFetch serves, where a byte
     /// window's continuation resumes ([`byte_window`]).
     security: &'a octocode_runtime_base::security::ContentSecurity,
-    /// Resolves what each call or reference of the page targets.
-    dispatch: Option<&'a super::through::Dispatch<'a>>,
+    /// What each call or reference of the answer targets.
+    targets: Option<&'a super::through::Targets>,
     /// The call's cancellation, which the outline parses stop with.
     cancel: &'a dyn octocode_runtime_base::execution::cancel::CancellationCheck,
 }
@@ -272,7 +271,7 @@ async fn walked(
         salt,
         budget,
         security,
-        dispatch,
+        targets,
         cancel,
     }: &LocationShape<'_>,
 ) -> kept::Walked {
@@ -284,12 +283,10 @@ async fn walked(
     } else {
         enclosing::annotate(locations.to_vec(), sources, cancel).await
     };
-    // What each site targets, asked once for the whole answer: the marks
-    // change no row, order or page, and no later page asks the server.
-    let unresolved = match dispatch.filter(|_| !grouped) {
-        Some(dispatch) => super::through::mark_locations(&mut entries, dispatch, sources).await,
-        None => 0,
-    };
+    // A files view lists no site to mark.
+    let unresolved = targets.filter(|_| !grouped).map_or(0, |targets| {
+        super::through::mark_locations(&mut entries, targets)
+    });
     // The hits of one line, marked alike, are one row.
     if !grouped {
         entries = enclosing::merge_lines(entries);

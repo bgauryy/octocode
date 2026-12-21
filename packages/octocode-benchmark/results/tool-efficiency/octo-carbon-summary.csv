@@ -1,0 +1,3 @@
+model,arm,n,judged,quality,depth,supported,supportSplit,median,p95,wall,startup,input,cached,uncached,output,actions,requests,actionsWithErrors,firstFresh,laterFresh,errors,notFound,empty,warnings,partial,retry,duplicate,bytes,cliErrorText,oversized,cursor,followed,continuation,followUps,missedMatches,outOfRange
+Carbon,gh,30,30,9.8833,4.9167,28,2,66.231,239.998,2588.064,0.951,18909969,18162596,747373,58564,119,149,2,154361,593012,2,1,0,0,0,0,0,910143,1,0,0,0,0,0,0,0
+Carbon,v20,30,30,9.8667,4.9167,28,2,64.932,206.802,2379.898,0.965,15245627,14617697,627930,76190,133,143,7,136573,491357,7,0,11,120,2,0,0,781380,0,0,2,0,38,56,13,0

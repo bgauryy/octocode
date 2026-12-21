@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Merges generated host hook event arrays into an existing hook or settings file without touching unrelated settings.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fail, errorMessage } from './lib/fail.mjs';
 import { isMainModule } from './lib/entrypoint.mjs';
@@ -19,8 +19,8 @@ Inputs:
              "-" reads standard input, so no preview file lands in a hook folder.
   --replace  Before merging, remove existing handlers whose "command" contains this literal substring
              (repeatable): this installation's previous handlers. Nested groups {hooks:[...]} left empty,
-             and events left empty, are removed.
-  --dry-run  Print the merged file as "settings" and write nothing.
+             and events left empty, are removed. Named groups are updated only when included in --add.
+  --dry-run  Print the merged file as "settings" and write nothing. Keep this output private.
 
 Merge: every key other than hooks is kept as is; each added entry is appended to its event array unless an
 identical entry is already there, so rerunning the same merge changes nothing. A "version" in --add is set
@@ -110,6 +110,16 @@ function stripObsoleteFromEvents(hooks, needles, events) {
   return removed;
 }
 
+// Generated groups wrap a single command. Keep an existing copy beside other
+// handlers only when its matcher and all other group settings are identical.
+function includesEntry(existing, entry) {
+  if (deepEqual(existing, entry)) return true;
+  if (!Array.isArray(existing?.hooks) || !Array.isArray(entry?.hooks) || entry.hooks.length !== 1) return false;
+  const { hooks, ...options } = existing;
+  const { hooks: incoming, ...expected } = entry;
+  return deepEqual(options, expected) && hooks.some(handler => deepEqual(handler, incoming[0]));
+}
+
 /** Merges add into settings; returns {settings, added, skipped, removed, events} without mutating its inputs. */
 export function mergeHooks(settings, add, replace) {
   if (!isObject(settings)) throw invalid('the hook file must hold a JSON object');
@@ -117,25 +127,21 @@ export function mergeHooks(settings, add, replace) {
   const needles = normalizeReplace(replace);
   if (isNamedGroupMap(add)) {
     checkNamedGroupFile(settings, '--file');
-    const result = structuredClone(settings);
+    const result = Object.fromEntries(Object.entries(settings).map(([name, group]) => [name, structuredClone(group)]));
     let removed = 0;
     const events = new Set();
-    if (needles.length) {
-      for (const [groupName, group] of Object.entries(result)) {
-        removed += stripObsoleteFromEvents(group, needles, events);
-        if (!Object.keys(group).some((k) => k !== 'enabled')) delete result[groupName];
-      }
-    }
     let added = 0;
     let skipped = 0;
     for (const [groupName, groupAdd] of Object.entries(add)) {
-      const targetGroup = (result[groupName] ??= {});
+      if (!Object.hasOwn(result, groupName)) Object.defineProperty(result, groupName, { value: {}, enumerable: true });
+      const targetGroup = result[groupName];
+      if (needles.length) removed += stripObsoleteFromEvents(targetGroup, needles, events);
       if (groupAdd.enabled !== undefined && targetGroup.enabled === undefined) targetGroup.enabled = groupAdd.enabled;
       for (const [event, entries] of Object.entries(groupAdd)) {
         if (event === 'enabled') continue;
         const target = (targetGroup[event] ??= []);
         for (const entry of entries) {
-          if (target.some((existing) => deepEqual(existing, entry))) { skipped++; continue; }
+          if (target.some((existing) => includesEntry(existing, entry))) { skipped++; continue; }
           target.push(structuredClone(entry));
           added++;
           events.add(event);
@@ -161,7 +167,7 @@ export function mergeHooks(settings, add, replace) {
   for (const [event, entries] of Object.entries(add.hooks)) {
     const target = (result.hooks[event] ??= []);
     for (const entry of entries) {
-      if (target.some((existing) => deepEqual(existing, entry))) { skipped++; continue; }
+      if (target.some((existing) => includesEntry(existing, entry))) { skipped++; continue; }
       target.push(structuredClone(entry));
       added++;
       events.add(event);
@@ -202,9 +208,11 @@ function main(argv) {
   let merged;
   let original = '';
   let settings = {};
-  const existed = existsSync(options.file);
+  let existing;
   try {
-    original = existed ? readFileSync(options.file, 'utf8') : '';
+    existing = lstatSync(options.file, { throwIfNoEntry: false });
+    if (existing && !existing.isFile()) throw invalid('--file must be a regular file. For a symlink, select its intended target explicitly.');
+    original = existing ? readFileSync(options.file, 'utf8') : '';
     settings = original.trim() ? readJson(original, options.file) : {};
     const add = readJson(readFileSync(options.add === '-' ? 0 : options.add, 'utf8'), options.add === '-' ? 'stdin' : options.add);
     merged = mergeHooks(settings, add, options.replace);
@@ -212,7 +220,7 @@ function main(argv) {
     fail(error.code ?? 'invalidInput', errorMessage(error), error.exitCode ?? 2);
   }
   const text = `${JSON.stringify(merged.settings, null, indentOf(original))}\n`;
-  const changed = !existed || !deepEqual(merged.settings, settings);
+  const changed = !existing || !deepEqual(merged.settings, settings);
   const report = { ok: true, file: options.file, written: false, dryRun: options.dryRun, added: merged.added, skipped: merged.skipped, removed: merged.removed, events: merged.events };
   if (options.dryRun) {
     console.log(JSON.stringify({ ...report, settings: merged.settings }, null, 1));
@@ -220,12 +228,15 @@ function main(argv) {
   }
   if (changed) {
     const temp = `${options.file}.${process.pid}.tmp`;
+    let created = false;
     try {
       mkdirSync(dirname(options.file), { recursive: true });
-      writeFileSync(temp, text);
+      const fd = openSync(temp, 'wx', existing ? existing.mode & 0o777 : 0o600);
+      created = true;
+      try { writeFileSync(fd, text); } finally { closeSync(fd); }
       renameSync(temp, options.file);
     } catch (error) {
-      rmSync(temp, { force: true });
+      if (created) rmSync(temp, { force: true });
       fail('writeFailed', errorMessage(error), 1);
     }
     report.written = true;

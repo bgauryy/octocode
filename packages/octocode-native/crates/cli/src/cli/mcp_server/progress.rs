@@ -4,7 +4,8 @@
 //! reports (a `graphBuild`'s stages and parsed-file counts) is sent to the
 //! client as `notifications/progress` under that token, in order, before
 //! the call's result.
-use rmcp::model::{ProgressNotificationParam, ProgressToken};
+use super::protocol::{ProgressNotificationParam, ProgressToken};
+use serde_json::json;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -54,10 +55,21 @@ pub(super) trait ProgressPeer {
     fn notify(&self, param: ProgressNotificationParam) -> impl Future<Output = ()> + Send;
 }
 
-impl ProgressPeer for rmcp::Peer<rmcp::RoleServer> {
+/// Channel-backed MCP peer that writes NDJSON `notifications/progress` lines.
+#[derive(Clone)]
+pub(super) struct McpPeer(pub(super) tokio::sync::mpsc::Sender<String>);
+
+impl ProgressPeer for McpPeer {
     async fn notify(&self, param: ProgressNotificationParam) {
-        // A client that went away misses the line; the call goes on.
-        let _ = self.notify_progress(param).await;
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": param,
+        });
+        if let Ok(line) = serde_json::to_string(&payload) {
+            // A client that went away misses the line; the call goes on.
+            let _ = self.0.send(line).await;
+        }
     }
 }
 

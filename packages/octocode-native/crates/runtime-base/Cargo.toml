@@ -34,8 +34,6 @@ serde_json = { workspace = true }
 memchr = { workspace = true }
 simdutf8 = { workspace = true }
 regex = { workspace = true }
-# Contract validation runs the schemas' ECMAScript patterns.
-regress = { workspace = true }
 url = { workspace = true }
 base64 = { workspace = true }
 secrecy = { workspace = true }

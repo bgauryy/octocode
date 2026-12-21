@@ -374,6 +374,11 @@ pub(super) fn local() -> World {
 /// response page.
 pub(super) async fn recorded(name: &str, state: &'static str, with_paged: bool) -> World {
     let server = MockServer::builder().start().await;
+    // The PR files case and the summary case share a pull. Serve its recorded
+    // REST metadata and file list alongside the GraphQL exchange.
+    if name == "github/item-pull" {
+        recorded::mount_github(&server, "github/item-pull-summary").await;
+    }
     let recording = recorded::mount(&server, name, |url| match url.host_str() {
         Some("api.github.com") => recorded::github_path(url),
         _ => url.path().to_owned(),

@@ -13,6 +13,8 @@ fn fixed_parts_never_flag_a_page() {
         "next": {"kind":"continue","tool":"localSearch","input":{"cursor":long}}
     }));
     assert!(!holds_value_over(&rows, ToolId::LocalSearch, 100));
+    let warnings = page(json!({"warnings":vec!["short"; 40]}));
+    assert!(!holds_value_over(&warnings, ToolId::LocalSearch, 100));
 }
 
 /// Free text a page windows, kept whole or cut, is no indivisible value.
@@ -81,4 +83,30 @@ fn a_member_with_a_declared_collection_below_it_is_not_whole() {
     let hit = page(json!({"results": [{"index":0,
         "data": {"files":[{"path":"a","matches":matches}]}}]}));
     assert!(!holds_value_over(&hit, ToolId::LocalSearch, 50));
+}
+
+/// A preview can carry arbitrary JSON. Its nested values have no collection
+/// or text routes, so a tree of short leaves may be one indivisible value.
+#[test]
+fn opaque_json_is_measured_as_one_value() {
+    let strings = vec!["🦀"; 40];
+    for content in [json!({"rows":strings}), json!(strings)] {
+        let width = octocode_engine::json_size::utf16_units(&content).expect("width");
+        let rows = page(json!({"results": [{"index":0,"data":{
+            "preview":{"selection":{"content":content}}
+        }}]}));
+        assert!(holds_value_over(&rows, ToolId::Clasify, width - 1));
+        assert!(!holds_value_over(&rows, ToolId::Clasify, width));
+    }
+}
+
+#[test]
+fn open_extension_branches_do_not_hide_a_declared_free_form_record() {
+    let edges = json!({"calls":8,"contains":19,"imports":6,"inherits":2,"uses":6});
+    let width = octocode_engine::json_size::utf16_units(&edges).expect("width");
+    let rows = page(json!({"results": [{"index":0,"data":{
+        "counts":{"edgesByKind":edges}
+    }}]}));
+    assert!(holds_value_over(&rows, ToolId::GraphQuery, width - 1));
+    assert!(!holds_value_over(&rows, ToolId::GraphQuery, width));
 }

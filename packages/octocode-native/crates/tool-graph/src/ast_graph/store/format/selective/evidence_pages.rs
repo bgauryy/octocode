@@ -15,7 +15,7 @@ pub(super) struct EvidenceStrings {
 impl SnapshotReader {
     /// A retained immutable export has already authenticated its tables.
     /// Source maps, evidence strings and projection budgets stay query-local.
-    pub(crate) fn resume_evidence(&mut self, tables: &GraphTables) -> Result<(), String> {
+    pub(crate) fn resume_evidence(&mut self, tables: &GraphTables) -> Result<(), FormatError> {
         self.evidence = Some(EvidenceStrings {
             records: tables.string_bound()?,
             blocks: BTreeMap::new(),
@@ -33,7 +33,7 @@ impl SnapshotReader {
         &mut self,
         t: &GraphTables,
         cancel: &dyn CancellationCheck,
-    ) -> Result<(), String> {
+    ) -> Result<(), FormatError> {
         if self.has_degrees() {
             return Ok(());
         }
@@ -50,7 +50,7 @@ impl SnapshotReader {
         &mut self,
         witnesses: bool,
         cancel: &dyn CancellationCheck,
-    ) -> Result<GraphTables, String> {
+    ) -> Result<GraphTables, FormatError> {
         let mut t = GraphTables::default();
         read_strings(
             &mut Reader::new(&self.section(*b"STRS", cancel)?, "STRS"),
@@ -90,7 +90,7 @@ impl SnapshotReader {
             read_unresolved(&mut r, &mut t, strings, Checks::Structural)?;
         }
         if r.at != bytes.len() {
-            return Err(format!("graph section {what} has trailing data"));
+            return Err(format!("graph section {what} has trailing data").into());
         }
         self.decoded_nodes = t.nodes.len();
         self.decoded_occurrences = t.witnesses.len() + t.unresolved.len();
@@ -108,7 +108,7 @@ impl SnapshotReader {
         &mut self,
         id: u32,
         cancel: &dyn CancellationCheck,
-    ) -> Option<Result<String, String>> {
+    ) -> Option<Result<String, FormatError>> {
         let records = self.evidence.as_ref()?.records;
         let local = id.checked_sub(records)?;
         Some(self.load_evidence_string(local, cancel))
@@ -118,7 +118,7 @@ impl SnapshotReader {
         &mut self,
         local: u32,
         cancel: &dyn CancellationCheck,
-    ) -> Result<String, String> {
+    ) -> Result<String, FormatError> {
         let index = self.blocks[b"STRE"]
             .1
             .binary_search_by(|block| {
@@ -150,6 +150,6 @@ impl SnapshotReader {
             .and_then(|strings| strings.blocks.get(&index))
             .and_then(|block| block.get((local - first) as usize))
             .map(str::to_owned)
-            .ok_or_else(|| "graph evidence string block is inconsistent".to_owned())
+            .ok_or_else(|| "graph evidence string block is inconsistent".into())
     }
 }

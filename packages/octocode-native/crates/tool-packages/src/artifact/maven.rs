@@ -23,6 +23,7 @@ fn is_prerelease(version: &str) -> bool {
 }
 mod pom;
 
+pub(super) use pom::coordinate;
 use pom::read_pom;
 
 /// The versions a `maven-metadata.xml`, comments removed, lists, in its order.
@@ -319,7 +320,7 @@ async fn discovery_repositories(artifacts: &mut [ArtifactItem], client: &Registr
 /// The release a Maven version names without its variant classifier:
 /// `33.0.0-jre` and `33.0.0-android` are both release `33.0.0`. A
 /// pre-release qualifier (`2.0.0-rc1`, `1.0-SNAPSHOT`) stays.
-fn release_version(version: &str) -> &str {
+pub(super) fn release_version(version: &str) -> &str {
     version
         .rsplit_once('-')
         .filter(|(_, classifier)| matches!(*classifier, "jre" | "android"))

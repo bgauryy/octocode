@@ -919,7 +919,42 @@ async fn the_last_change_to_an_answer_is_the_one_kept() {
             store.forget("scope", "read");
         }
     }
-    store.settle();
+    store.kept.settle();
     let next = KeptAnswers::new(Some(dir.path().to_owned()));
     assert_eq!(next.load("scope", "read"), Some(saved("fn round_7() {}\n")));
+}
+
+/// A caller waits for its own answers alone: they go ahead of what other
+/// calls queued, and a caller told to stop leaves while the writer is stuck.
+#[tokio::test]
+async fn a_caller_waits_for_its_own_answers_and_only_while_it_may() {
+    let dir = tempfile::tempdir().expect("dir");
+    let store = KeptAnswers::new(Some(dir.path().to_owned()));
+    let held = store.kept.writes_held.lock().expect("writer");
+    for other in 0..8 {
+        store.save("scope", &format!("other {other}"), saved("fn other() {}\n"));
+    }
+    store.save("scope", "mine", saved("fn mine() {}\n"));
+    let mut asked = 0;
+    store.settle_requests(["mine"], || {
+        asked += 1;
+        asked < 3
+    });
+    assert_eq!(asked, 3, "waited while it was told to, then left");
+    {
+        let pending = store.kept.pending();
+        let order: Vec<_> = pending
+            .order
+            .iter()
+            .map(|((_, request), _)| request.as_str())
+            .collect();
+        assert_eq!(order.len(), 9, "nothing is lost: {order:?}");
+        assert_eq!(order[0], "mine");
+    }
+    store.settle_requests(["never saved"], || panic!("nothing of its own is pending"));
+    drop(held);
+    store.settle_requests(["mine"], || true);
+    let next = KeptAnswers::new(Some(dir.path().to_owned()));
+    assert_eq!(next.load("scope", "mine"), Some(saved("fn mine() {}\n")));
+    store.kept.settle();
 }

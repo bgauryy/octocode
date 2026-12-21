@@ -305,3 +305,68 @@ fn a_saved_page_that_no_longer_matches_its_snapshot_asks_for_a_restart() {
         "{said}"
     );
 }
+
+/// Error rows use the same contract on every tool. Each fits on its own,
+/// but together these rows exceed one default page in UTF-16 units.
+#[test]
+fn every_tool_pages_the_entire_batch_by_default_and_replays_each_row_once() {
+    use crate::id::DEFAULT_RESPONSE_CHARS;
+    use crate::response::{page_model::SavedResponse, rows::result_row};
+
+    let detail = "🟢".repeat(DEFAULT_RESPONSE_CHARS / 5);
+    let rows: Vec<_> = (0..3)
+        .map(|index| {
+            result_row(
+                index,
+                json!({
+                    "errorCode": "invalidInput", "errorClass": "correctInput",
+                    "error": format!("row {index} {detail}")
+                }),
+                Some("error"),
+            )
+        })
+        .collect();
+    for tool in ToolId::ALL {
+        for expected in [&rows[..1], &rows[..]] {
+            let full = Sanitized::sealed(json!({ "results": expected }));
+            let mut options = ResponsePageOptions::default();
+            let mut seen = Vec::new();
+            let mut page = 0;
+            loop {
+                options.saved = Some(SavedResponse {
+                    key: [7; 32],
+                    expires_at: "2099-01-01T00:00:00Z".to_owned(),
+                    replayed: page > 0,
+                });
+                let staged = respond(
+                    StageInput {
+                        tool,
+                        structured: full.clone(),
+                        options: options.clone(),
+                        failure: None,
+                        auto_page_chars: DEFAULT_RESPONSE_CHARS,
+                        allow_auto_paging: true,
+                    },
+                    None,
+                    &context(),
+                )
+                .expect("stage");
+                assert_eq!(staged.paging, expected.len() > 1, "{tool:?}");
+                let outcome = staged.result.expect("valid page");
+                let batch = outcome.structured_content["results"]
+                    .as_array()
+                    .expect("rows");
+                assert!(!batch.is_empty(), "{tool:?}");
+                seen.extend_from_slice(batch);
+                page += 1;
+                let Some(cursor) = staged.next else { break };
+                assert!(page < expected.len(), "{tool:?}");
+                assert_eq!(cursor.offset, page, "{tool:?}");
+                assert_eq!(cursor.length, DEFAULT_RESPONSE_CHARS, "{tool:?}");
+                options.open(&cursor);
+            }
+            assert_eq!(page > 1, expected.len() > 1, "{tool:?}");
+            assert_eq!(seen, expected, "{tool:?}");
+        }
+    }
+}

@@ -292,3 +292,77 @@ async fn materialize_skips_credential_named_files_without_reading_them() {
     server.verify().await;
     runtime.close().await;
 }
+
+/// A snapshot is a source of bytes, never authority for a path or a revision.
+#[tokio::test]
+async fn pinned_reads_reuse_only_materialized_bytes_proven_for_this_credential() {
+    let server = MockServer::builder().start().await;
+    let workspace = Workspace::new();
+    let runtime = github(&workspace, &server);
+    let name = "hello.txt";
+    let body = "hello\n";
+    // git hash-object of the exact six bytes above.
+    let oid = "ce013625030ba8dba906f756967f9e9ca394464a";
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v3/repos/a/b/git/trees/{SHA}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "sha": SHA, "truncated":false,
+            "tree":[{"path":name,"mode":"100644","type":"blob","sha":oid,"size":body.len()}]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v3/repos/a/b/contents/{name}")))
+        .and(query_param("ref", SHA))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "path":name, "type":"file", "encoding":"base64", "content":STANDARD.encode(body),
+            "sha":oid, "size":body.len()
+        })))
+        .mount(&server)
+        .await;
+    let built = call(
+        &runtime,
+        "ghStructure",
+        json!({
+            "operation":"tree", "owner":"a","repo":"b","ref":SHA,"materialize":true
+        }),
+    )
+    .await
+    .expect("materialize");
+    let local = std::path::Path::new(row_data(&built)["location"]["path"].as_str().expect("path"))
+        .join(name);
+    assert_eq!(std::fs::read_to_string(&local).unwrap(), body);
+    let query = json!({"owner":"a","repo":"b","path":name,"ref":SHA});
+    let requests = async || server.received_requests().await.unwrap().len();
+    let before = requests().await;
+    let read = call(&runtime, "ghGetFileContent", query.clone())
+        .await
+        .unwrap();
+    assert_eq!(row_data(&read)["content"], format!("1:{body}"));
+    assert_eq!(
+        requests().await,
+        before,
+        "a verified file needs no GitHub lookup"
+    );
+    let mut other = support::github_api(&server).to_vec();
+    other.push(("GITHUB_TOKEN", "another-credential".into()));
+    let separate = workspace.runtime(&other);
+    let fresh = call(&separate, "ghGetFileContent", query.clone())
+        .await
+        .unwrap();
+    assert_eq!(row_data(&fresh)["content"], row_data(&read)["content"]);
+    assert!(
+        requests().await > before,
+        "a different credential needs its own proof"
+    );
+    separate.close().await;
+    let before = requests().await;
+    std::fs::write(&local, "wrong\n").unwrap();
+    let repaired = call(&runtime, "ghGetFileContent", query).await.unwrap();
+    assert_eq!(row_data(&repaired)["content"], row_data(&read)["content"]);
+    assert!(
+        requests().await > before,
+        "a same-size edit needs fresh bytes"
+    );
+    runtime.close().await;
+}

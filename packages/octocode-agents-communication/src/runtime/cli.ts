@@ -298,7 +298,7 @@ async function run(argv: readonly string[], context: Context): Promise<void> {
     if (call.name === 'inbox wait') {
       const deadline = monotonic() + (call.input.timeoutMs ?? 30000);
       for (;;) {
-        const result = store.inbox(session, call.input.after ?? 0);
+        const result = store.inbox(session, call.input);
         if (result.items?.length || monotonic() >= deadline) return output(context, result);
         await delay(Math.min(250, Math.max(0, deadline - monotonic())));
       }

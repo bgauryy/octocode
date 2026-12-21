@@ -64,6 +64,8 @@ pub(super) struct WindowSpan {
     /// A byte page of a range: it reads at its byte offset, however many
     /// lines (or bytes of one line) come before it.
     pub(super) byte_page: bool,
+    /// Resumes a pinned read, including a later line page of a wide range.
+    continuation: bool,
 }
 
 impl WindowSpan {
@@ -124,6 +126,7 @@ pub(super) fn window_span(q: &LocalFetchQuery) -> WindowSpan {
         },
         chunked,
         byte_page,
+        continuation: local_fetch_query::snapshot(q).is_some(),
     }
 }
 
@@ -256,7 +259,7 @@ impl Opened<'_> {
                 .wide
                 .any(lines.0..=lines.1.min(total), longest(share))
         {
-            super::kept::extent(self, (proven, total), lines, cancel)?
+            super::kept::extent(self, (proven, total), lines, span.continuation, cancel)?
         } else {
             None
         };

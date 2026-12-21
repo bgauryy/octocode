@@ -13,7 +13,7 @@ pub(super) struct ToolArgs {
     /// Read the JSON query from a file, or from stdin with `-`.
     #[arg(long, value_name = "FILE|-")]
     pub input: Option<std::path::PathBuf>,
-    /// Follow top-level `next` calls and join the pages. Stop on a failed page and show its error and `next`. Row-level `next.*` calls stay listed.
+    /// Join every display page, retaining failed rows and their exit status. A failed page request stops the walk. Row-level `next.*` calls stay listed.
     #[arg(long)]
     pub all_pages: bool,
     /// Compact JSON for one page. Single successes use data. Batches and failures retain their envelope.
@@ -235,7 +235,7 @@ pub(super) enum Command {
     Schema {
         /// Tool name, e.g. `localSearch`. Omit to list every enabled tool.
         tool: Option<String>,
-        /// View: query (default for a tool), variants or output; full for the catalog; flow for the tool-flow guide, routing for MCP host instructions.
+        /// View: query (default for a tool), variants or output; full with a tool prints all three, without one the whole catalog; flow (tool-flow guide) and routing (MCP host instructions) are catalog-only and take no tool.
         #[arg(long, value_parser = ["query", "variants", "output", "full", "flow", "routing"])]
         view: Option<String>,
         /// Narrow the query view to one branch by a const field, e.g. `operation=symbols`.
@@ -272,7 +272,12 @@ pub(super) enum Command {
     /// Add the Octocode MCP server to an agent client's configuration.
     Install(super::mcp_install::InstallArgs),
     /// Run the MCP server over stdio, as an agent client launches it.
-    Mcp,
+    Mcp {
+        /// Show query signatures instead of expanded row schemas in tools/list.
+        /// Full schemas remain available via octocode://contract/tools/{name}.
+        #[arg(long)]
+        signatures: bool,
+    },
     /// Manage auto-downloadable language servers (`list`, `install`, `uninstall`, `clean`, `status`).
     #[command(name = "lsp-server", disable_help_subcommand = true)]
     LspServer {

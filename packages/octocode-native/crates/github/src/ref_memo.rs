@@ -37,6 +37,9 @@ pub struct RefMemo {
     /// ([`crate::GitHubProvider::warm_files_at_commits`]): a row's file read
     /// waits for that before it asks for itself.
     warms_files: bool,
+    /// Verified snapshot pages live only for this batch. Persistent storage
+    /// already has the bytes under the materialized tree.
+    pub(crate) snapshot_files: Mutex<HashMap<(String, String), ResponsePage>>,
     /// The origin refused the credential when the batch read its rows'
     /// files ahead: each row's file read is that refusal, with nothing sent
     /// ([`Self::files_warmed`]).
@@ -63,6 +66,7 @@ impl RefMemo {
             repositories: Mutex::default(),
             observed: Mutex::default(),
             warms_files: false,
+            snapshot_files: Mutex::default(),
             files_refused: Mutex::default(),
             warms_pull_requests: false,
             pull_requests: Mutex::default(),

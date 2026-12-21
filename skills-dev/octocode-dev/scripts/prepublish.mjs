@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * prepublish.mjs — publish guard: no local resolutions for managed packages,
- * and (with --package) no workspace dependency the registry does not serve yet.
+ * and (with --package) a version npm does not serve yet and no workspace
+ * dependency the registry does not serve yet.
  *
  *   RESOLUTIONS CHECK — root package.json must not have local workspace/file/
  *   link/portal entries for managed packages. Publishing with local resolutions
@@ -9,6 +10,10 @@
  *   producing incorrect pinned versions in published tarballs. These entries
  *   can persist in older development checkouts and must be removed
  *   before publishing.
+ *
+ *   OWN VERSION CHECK (--package <name>) — <name>'s workspace version must not
+ *   be on npm yet (`npm view <name>@<version> version`). npm never replaces a
+ *   published version, so `npm publish` would refuse it after the build.
  *
  *   PUBLISHED DEPENDENCIES CHECK (--package <name>) — every public workspace
  *   package that <name> depends on must already be on npm at its workspace
@@ -113,6 +118,15 @@ function npmView(spec) {
 }
 
 /**
+ * `<name>@<version>` when the registry already serves `pkg` at its own
+ * workspace version, else null. `view(spec)` returns the published version or null.
+ */
+export function publishedOwnVersion(pkg, view) {
+  const spec = `${pkg.name}@${pkg.version}`;
+  return view(spec) === pkg.version ? spec : null;
+}
+
+/**
  * `<dep>@<workspace version>` for each public workspace dependency of `pkg`
  * the registry does not serve at that exact version. `view(spec)` returns the
  * published version or null.
@@ -138,7 +152,7 @@ function main() {
   const mode = DRY_RUN ? ' (dry-run)' : FIX ? ' (--fix)' : '';
   console.log(`\n🔍 Prepublish check${mode}\n`);
 
-  const steps = PACKAGE ? 2 : 1;
+  const steps = PACKAGE ? 3 : 1;
 
   // --- Check: resolutions ---
   console.log(`[ 1/${steps} ] Checking root resolutions…`);
@@ -147,25 +161,39 @@ function main() {
     console.log('  ✓ No local resolutions for managed packages.\n');
   }
 
-  // --- Check: published workspace dependencies ---
+  // --- Checks: own version not on npm yet, workspace dependencies already there ---
+  let packageFailed = false;
   if (PACKAGE) {
-    console.log(`[ 2/2 ] Checking that ${PACKAGE}'s workspace dependencies are published…`);
     const manifests = workspaceManifests();
     const pkg = manifests.get(PACKAGE);
     if (!pkg) {
       console.error(`  ✗ No workspace package is named ${PACKAGE}.\n`);
       process.exit(1);
     }
+    console.log(`[ 2/3 ] Checking that ${PACKAGE}@${pkg.version} is not on npm yet…`);
+    const published = publishedOwnVersion(pkg, npmView);
+    if (published) {
+      console.error(`  ✗ ${published} is already on npm, and npm never replaces a version. Bump ${PACKAGE}'s version in its package.json before publishing.\n`);
+      packageFailed = true;
+    } else {
+      console.log(`  ✓ npm does not serve ${PACKAGE}@${pkg.version} yet.\n`);
+    }
+    console.log(`[ 3/3 ] Checking that ${PACKAGE}'s workspace dependencies are published…`);
     const unpublished = unpublishedWorkspaceDependencies(pkg, manifests, npmView);
     if (unpublished.length > 0) {
       console.error(`  ✗ Not on npm yet: ${unpublished.join(', ')}. Publish them before ${PACKAGE}.\n`);
-      process.exit(1);
+      packageFailed = true;
+    } else {
+      console.log('  ✓ Every workspace dependency is on npm at its workspace version.\n');
     }
-    console.log('  ✓ Every workspace dependency is on npm at its workspace version.\n');
   }
 
   // --- Summary ---
   if (resolutionIssues.length === 0) {
+    if (packageFailed) {
+      console.error(`✗ Prepublish check failed: ${PACKAGE} is not ready to publish (above).\n`);
+      process.exit(1);
+    }
     console.log('✅ Prepublish check passed — ready to publish.\n');
     process.exit(0);
   }
@@ -180,7 +208,7 @@ function main() {
         `✅ Fixed ${resolutionIssues.length} issue(s). Run \`yarn install\` to apply.\n`
       );
     }
-    process.exit(0);
+    process.exit(packageFailed ? 1 : 0);
   }
 
   // Check-only mode: report and exit 1

@@ -774,6 +774,46 @@ export function diffGraphs(
   };
 }
 
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  !!v && typeof v === 'object' && !Array.isArray(v);
+
+const isNested = (v: unknown) =>
+  isRecord(v) ||
+  (Array.isArray(v) && v.some(x => isRecord(x) || Array.isArray(x)));
+
+/** One value as text: scalars as written, lists comma-joined, records as `key: value` pairs, nesting in parentheses. */
+function plain(v: unknown): string {
+  if (v === null || v === undefined) return 'none';
+  const part = (x: unknown) =>
+    isNested(x) || Array.isArray(x) ? `(${plain(x)})` : plain(x);
+  if (Array.isArray(v)) return v.map(part).join(',');
+  if (isRecord(v))
+    return Object.entries(v)
+      .filter(([, x]) => x !== undefined)
+      .map(([k, x]) => `${k}: ${isNested(x) ? `(${plain(x)})` : plain(x)}`)
+      .join(', ');
+  return typeof v === 'string' ? v : JSON.stringify(v);
+}
+
+/** Text rows for saved evidence: one `section.path (n):` heading per non-empty list or record, one line per entry. */
+function evidenceLines(value: Record<string, unknown>, path = ''): string[] {
+  const out: string[] = [];
+  for (const [key, v] of Object.entries(value)) {
+    const name = path ? `${path}.${key}` : key;
+    if (Array.isArray(v)) {
+      if (v.length)
+        out.push(`${name} (${v.length}):`, ...v.map(x => `  ${plain(x)}`));
+    } else if (isRecord(v)) {
+      const nested = Object.values(v).some(
+        x => isRecord(x) || Array.isArray(x)
+      );
+      if (nested) out.push(...evidenceLines(v, name));
+      else if (Object.keys(v).length) out.push(`${name}: ${plain(v)}`);
+    } else if (v !== undefined) out.push(`${name}: ${plain(v)}`);
+  }
+  return out;
+}
+
 /** Plain text: review findings first, then every saved evidence value. */
 export function formatDiff(d: PagedDiff, includeEvidence = true) {
   const s = d.summary;
@@ -830,25 +870,24 @@ export function formatDiff(d: PagedDiff, includeEvidence = true) {
       lines.push(`Next: ${d.next.tool}(${JSON.stringify(d.next.arguments)})`);
     return lines.join('\n');
   }
-  // Preserve every evidence field the compact introduction does not render, including nested witnesses.
-  lines.push(
-    JSON.stringify({
-      summary: d.summary,
-      review: d.review,
-      snapshots: d.snapshots,
-      coverage: d.coverage,
-      declarations: d.declarations,
-      calls: d.calls,
-      imports: d.imports,
-      edges: { reweighted: d.edges.reweighted, changed: d.edges.changed },
-      cycles: d.cycles,
-      packages: d.packages,
-      reach: d.reach,
-      ranks: d.ranks,
-      links: d.links,
-      ...(d.pagination && { pagination: d.pagination }),
-      ...(d.next && { next: d.next }),
-    })
-  );
+  // Every evidence field the compact introduction does not render, including nested witnesses, as text.
+  const evidence: Record<string, unknown> = {
+    summary: d.summary,
+    review: d.review,
+    snapshots: d.snapshots,
+    coverage: d.coverage,
+    declarations: d.declarations,
+    calls: d.calls,
+    imports: d.imports,
+    edges: { reweighted: d.edges.reweighted, changed: d.edges.changed },
+    cycles: d.cycles,
+    packages: d.packages,
+    reach: d.reach,
+    ranks: d.ranks,
+    links: d.links,
+    ...(d.pagination && { pagination: d.pagination }),
+    ...(d.next && { next: d.next }),
+  };
+  lines.push(...evidenceLines(evidence));
   return lines.join('\n');
 }

@@ -496,3 +496,36 @@ fn ambiguous(values: &Foreign<Entry>) {
     assert!(targets("lib.rs#shadow").is_empty());
     assert!(targets("lib.rs#ambiguous").is_empty());
 }
+
+/// `mod x;` (no body) is a `contains` edge (module structure, never an
+/// `imports` dependency) to `x.rs` or `x/mod.rs` beside the declaring file;
+/// `#[path]` names the file; a `mod x { .. }` with a body declares no file.
+#[test]
+fn rust_bodyless_mod_declarations_edge_to_their_files() {
+    let temp = fixture(&[
+        CARGO_APP,
+        (
+            "src/lib.rs",
+            "mod flat;\nmod nested;\n#[path = \"other/named.rs\"]\nmod renamed;\nmod inline { pub fn f() {} }\nmod missing;\n",
+        ),
+        ("src/flat.rs", "pub fn f() {}\n"),
+        ("src/nested/mod.rs", "mod leaf;\n"),
+        ("src/nested/leaf.rs", "pub fn f() {}\n"),
+        ("src/other/named.rs", "pub fn f() {}\n"),
+    ]);
+    let root = ingested(&temp);
+    let modules = |file: &str| {
+        let deps = ask_with(root, "deps", Some(file), |o| {
+            o.edges = vec!["contains".into()];
+        });
+        files(&deps)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        modules("src/lib.rs"),
+        ["src/flat.rs", "src/nested/mod.rs", "src/other/named.rs"]
+    );
+    assert_eq!(modules("src/nested/mod.rs"), ["src/nested/leaf.rs"]);
+}

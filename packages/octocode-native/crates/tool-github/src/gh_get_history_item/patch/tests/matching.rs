@@ -478,6 +478,53 @@ fn match_windows_keep_the_source_hunk_headers_verbatim() {
     }
 }
 
+/// A body hit must not swallow a second hit in another hunk's heading.
+/// A heading and a body hit in the same hunk count once each without
+/// widening the body beyond the requested lines.
+#[test]
+fn mixed_header_and_body_matches_keep_every_hit_exactly_once() {
+    let patch = "@@ -1 +1 @@ fn old_api\n-old\n+new\n@@ -8 +8 @@ fn unrelated\n-unused\n+other\n@@ -15 +15 @@ fn new_api\n-previous\n+call()\n";
+    let query = patch_request(
+        json!({"matchString":["old_api","new_api","call()"],"regexEngine":"literal"}),
+    );
+    let view = history_patch_view(patch, "a.rs", &query);
+    assert_eq!(
+        view.text,
+        "@@ -1 +1 @@ fn old_api\n1 -old\n1 +new\n@@ -15 +15 @@ fn new_api\n15 +call()\n"
+    );
+    let hits = view
+        .hits
+        .iter()
+        .map(|&at| view.text[at..].lines().next().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        hits,
+        [
+            "@@ -1 +1 @@ fn old_api",
+            "@@ -15 +15 @@ fn new_api",
+            "15 +call()"
+        ]
+    );
+}
+
+/// Context reaching back past a matching heading keeps the entire
+/// requested window, including unchanged lines from the head.
+#[test]
+fn widened_body_match_reaches_past_an_earlier_header_hit() {
+    let (patch, head) = three_hunks();
+    let mut query = patch_request(json!({
+        "matchString":["fn b","needle three"],
+        "contextLines":{"before":20}
+    }));
+    let mut sources = HeadSources::default();
+    sources.insert("a.rs".into(), Some(head));
+    query.head_sources = Some(std::sync::Arc::new(sources));
+    let view = history_patch_view(&patch, "a.rs", &query);
+    assert!(view.text.contains("31  line 31"), "{}", view.text);
+    assert_eq!(view.text.matches("fn b").count(), 1);
+    assert_eq!(view.hits.len(), 2);
+}
+
 /// A file kept only for a hit in a hunk header's function context shows the
 /// hunks whose header holds it, each header a counted hit, and states the
 /// whole patch's size; a hunk whose header does not hold it is left out.

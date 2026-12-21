@@ -45,16 +45,28 @@ pub(super) async fn workflow_run(
     // restated on every window of the log.
     if let Some(job) = q.job_id {
         let job = job.get();
-        let log = log::read(source, (owner, repo), job, context).await?;
+        // The log says nothing of its run; the job's own read names it. A
+        // call without a token is refused its log, so it asks for nothing
+        // more.
+        let (log, named) = tokio::join!(log::read(source, (owner, repo), job, context), async {
+            context.resolved_credential()?;
+            source.workflow_job(owner, repo, job, context).await.ok()
+        });
+        let log = log?;
+        let of = log::RunOf::of(q.run_id.get(), job, named.as_ref());
         let offset = q.offset.map(octocode_engine::num::saturating_usize);
-        let mut data = json!({"runId": q.run_id.get(), "jobId": job});
+        let mut data = json!({"runId": of.run, "jobId": job});
         if let Some(offset) = place_window(&mut data, &log.shown, offset, budget) {
             octocode_runtime_base::response::collection::insert_row_walk(
                 &mut data,
                 ToolId::GhGetHistoryItem,
-                Continuation::continued(ToolId::GhGetHistoryItem, log_read(q, job, Some(offset))),
+                Continuation::continued(
+                    ToolId::GhGetHistoryItem,
+                    log_read(q, (of.run, job), Some(offset)),
+                ),
             );
         }
+        octocode_runtime_base::response::paging::push_warnings(&mut data, of.note);
         disclose(&mut data, &[(job, &log)], context);
         return Ok(ToolData::from(data));
     }
@@ -62,18 +74,25 @@ pub(super) async fn workflow_run(
         .workflow_run(owner, repo, q.run_id.get(), context)
         .await?;
     let mut data = summary(&run, owner, repo);
-    jobs(source, query, q, &mut data, context).await?;
+    let cloud = octocode_github::Deployment::of_host(source.endpoint().credential_host())
+        == octocode_github::Deployment::Cloud;
+    let kept = log::Retention::of(&run, cloud, octocode_runtime_base::civil_date::unix_secs());
+    jobs(source, query, q, &mut data, kept, context).await?;
     Ok(ToolData::from(data))
 }
 
 /// The job read that shows `job`'s log window ending at `offset`; without
 /// one, the first window, which ends at the failure.
-fn log_read(q: &GhGetHistoryItemQueryWorkflowRun, job: u64, offset: Option<usize>) -> Value {
+fn log_read(
+    q: &GhGetHistoryItemQueryWorkflowRun,
+    (run, job): (u64, u64),
+    offset: Option<usize>,
+) -> Value {
     let mut read = json!({
         "operation": "workflowRun",
         "owner": q.owner.as_str(),
         "repo": q.repo.as_str(),
-        "runId": q.run_id.get(),
+        "runId": run,
         "jobId": job,
     });
     if let Some(offset) = offset {
@@ -117,6 +136,15 @@ fn failing(job: &Value) -> bool {
                 .any(|step| step.get("conclusion").and_then(Value::as_str) == Some("failure")))
 }
 
+/// One page of a run's jobs, failed ones first.
+struct JobPage {
+    rows: Vec<Value>,
+    total: usize,
+    more: bool,
+    /// A failed job of the page whose log is expired ([`log::Retention`]).
+    expired: bool,
+}
+
 /// Failures are stable in provider order. Later failures can only push a
 /// passing job farther back, so retain just the passing prefix that could
 /// still reach this page. Never allocate from a caller-supplied offset.
@@ -124,10 +152,14 @@ async fn job_page(
     source: &Source<'_>,
     q: &GhGetHistoryItemQueryWorkflowRun,
     context: &RequestContext,
-    first: usize,
-    per: usize,
-) -> Result<(Vec<Value>, usize, bool), ProviderError> {
+    (first, per): (usize, usize),
+    kept: log::Retention,
+) -> Result<JobPage, ProviderError> {
     let end = first.saturating_add(per);
+    // GitHub serves a log to a token only: without one its read could only be
+    // refused. The reply's anonymous notice says logs need a token.
+    let logs = context.resolved_credential().is_some().then_some(q);
+    let mut expired = false;
     let (mut rows, mut rest) = (Vec::new(), Vec::new());
     let (mut seen, mut failures) = (0usize, 0usize);
     let (mut total, mut page) = (None, 1);
@@ -150,7 +182,9 @@ async fn job_page(
             }
             if failing(&job) {
                 if failures >= first {
-                    rows.push(job_row(job, Some(q)));
+                    let gone = logs.is_some() && kept.expired(&job);
+                    expired |= gone;
+                    rows.push(job_row(job, logs.filter(|_| !gone)));
                 }
                 failures += 1;
                 // One new failure can displace only the last passing job.
@@ -169,7 +203,12 @@ async fn job_page(
         if failures == end
             && let Some(count) = total.filter(|count| *count > seen)
         {
-            return Ok((rows, count, true));
+            return Ok(JobPage {
+                rows,
+                total: count,
+                more: true,
+                expired,
+            });
         }
         page += 1;
     }
@@ -178,16 +217,23 @@ async fn job_page(
             .skip(first.saturating_sub(failures))
             .map(|job| job_row(job, None)),
     );
-    Ok((rows, total.unwrap_or(seen).max(seen), seen > end))
+    Ok(JobPage {
+        rows,
+        total: total.unwrap_or(seen).max(seen),
+        more: seen > end,
+        expired,
+    })
 }
 
-/// One page of the run's jobs, failed ones first, each with its steps; each
-/// failed job with the read of its log (`next.log`), sent only when asked.
+/// One page of the run's jobs, failed ones first, each with its steps; with a
+/// token, each failed job with the read of its log (`next.log`), sent only
+/// when asked; a log GitHub no longer keeps is stated instead of offered.
 async fn jobs(
     source: &Source<'_>,
     query: &HistoryItemRequest,
     q: &GhGetHistoryItemQueryWorkflowRun,
     data: &mut Value,
+    kept: log::Retention,
     context: &RequestContext,
 ) -> Result<(), ProviderError> {
     let page = q
@@ -200,10 +246,18 @@ async fn jobs(
         })
         .clamp(1, octocode_github::MAX_PER_PAGE);
     let first = page.saturating_sub(1).saturating_mul(per);
-    let (rows, total, has_more) = job_page(source, q, context, first, per).await?;
+    let JobPage {
+        rows,
+        total,
+        more: has_more,
+        expired,
+    } = job_page(source, q, context, (first, per), kept).await?;
     let shown = rows.len();
     data["jobCount"] = json!(total);
     data["jobs"] = Value::Array(rows);
+    if expired {
+        octocode_runtime_base::response::paging::push_warnings(data, [kept.note()]);
+    }
     if has_more || page > 1 {
         data["pagination"] = octocode_runtime_base::response::pages::PageFacts::open(
             octocode_runtime_base::response::pages::PageFacts::start_of(page, per),
@@ -277,7 +331,11 @@ fn job_row(mut job: Value, failed: Option<&GhGetHistoryItemQueryWorkflowRun>) ->
             &mut row,
             ToolId::GhGetHistoryItem,
             "log",
-            Continuation::continued(ToolId::GhGetHistoryItem, log_read(q, id, None)).build(),
+            Continuation::continued(
+                ToolId::GhGetHistoryItem,
+                log_read(q, (q.run_id.get(), id), None),
+            )
+            .build(),
         );
     }
     row

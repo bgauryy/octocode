@@ -14,8 +14,8 @@
 // that looks like links. A citation keeps a hash of the cited lines and of the citing line, so a refresh marks it
 // `stale` when the code changed under an unchanged doc line.
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { join, posix } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { join, posix, resolve } from 'node:path';
 import { entitiesNamed, type ContractEntity } from './links-contracts.ts';
 import type { GraphData, Link, UnresolvedLink } from './types.ts';
 
@@ -286,6 +286,15 @@ const anchored = (ctx: DocContext, path: string) =>
   path.startsWith('../') ||
   (path.includes('/') && ctx.dirNames.has(path.split('/')[0]));
 
+// A relative link that leaves the built root and names something on disk.
+function existsOutsideRoot(ctx: DocContext, doc: string, path: string) {
+  if (path.startsWith('/')) return false;
+  const p = posix.normalize(posix.join(posix.dirname(doc), path));
+  return (
+    (p === '..' || p.startsWith('../')) && existsSync(resolve(ctx.root, p))
+  );
+}
+
 function resolvePath(
   ctx: DocContext,
   doc: string,
@@ -425,6 +434,8 @@ export function docLinks(
           continue;
         }
         const found = resolvePath(ctx, doc, path, true);
+        // A file above the built root exists but is not in the graph: out of scope, not a broken link.
+        if (!found.file && existsOutsideRoot(ctx, doc, path)) continue;
         if (!found.file) {
           unresolved.push({
             source: doc,

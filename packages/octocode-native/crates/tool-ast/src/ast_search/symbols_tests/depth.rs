@@ -287,8 +287,10 @@ fn walking_a_depth_bounded_outline_delivers_the_full_outline_once() {
 
 /// A directory scan cut into windows resumes from the page that ends a
 /// window's rows within the depth, before the rows below it: a reader
-/// after the top level alone reaches every window's, and the walk still
-/// serves every declaration once.
+/// after the top level alone reaches every window's. The window's last page
+/// offers the same call, so a reader who follows each page's one
+/// continuation reaches the next window too, and the walk still serves every
+/// declaration once.
 #[test]
 fn a_cut_scan_resumes_where_the_rows_within_the_depth_end() {
     let root = Fixture::new();
@@ -317,16 +319,34 @@ fn a_cut_scan_resumes_where_the_rows_within_the_depth_end() {
         .iter()
         .filter(|page| page["next"]["expandScan"].is_object())
         .collect::<Vec<_>>();
-    assert_eq!(resumes.len(), 2, "one resume per cut window: {pages:?}");
-    for page in resumes {
+    let calls = resumes
+        .iter()
+        .map(|page| page["next"]["expandScan"].to_string())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(calls.len(), 2, "one resume per cut window: {pages:?}");
+    let (listed_last, window_last): (Vec<_>, Vec<_>) = resumes
+        .into_iter()
+        .partition(|page| page["next"]["nextPage"].is_object());
+    assert_eq!(listed_last.len(), 2, "{pages:?}");
+    for page in listed_last {
         assert!(
             identities(page)
                 .iter()
                 .all(|identity| depth_of[identity] == 0),
             "{page}"
         );
-        assert!(page["next"]["nextPage"].is_object(), "{page}");
     }
+    assert_eq!(window_last.len(), 2, "{pages:?}");
+    // Every page reads on, until the last of the last window.
+    let ends = pages
+        .iter()
+        .filter(|page| {
+            page["next"]
+                .as_object()
+                .is_none_or(serde_json::Map::is_empty)
+        })
+        .count();
+    assert_eq!(ends, 1, "{pages:?}");
 }
 
 /// A bound past the deepest declaration lists the whole outline as one

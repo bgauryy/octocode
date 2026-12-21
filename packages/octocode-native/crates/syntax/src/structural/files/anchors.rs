@@ -35,8 +35,9 @@ pub(super) enum Anchored {
     /// An anchor group without a hit, with a digest when the source was read
     /// whole.
     Miss(Option<String>),
-    /// Every group is hit; the bytes read for the check, kept for the parse.
-    Hit(Vec<u8>),
+    /// Every group is hit; the bytes read for the check, kept for the parse,
+    /// with their SHA-256 when the check already computed it.
+    Hit(Vec<u8>, Option<[u8; 32]>),
     /// Every group is hit in a file over the parse cap (its length).
     Large(u64),
     /// The file could not be read, so whether it holds the anchors is unknown.
@@ -197,6 +198,7 @@ impl AnchorFilter {
                 &raw_digest,
             )));
         }
+        let mut hit_digest = None;
         if let Some(settled) = settled {
             let raw_digest = store.map(|_| {
                 use sha2::{Digest as _, Sha256};
@@ -206,8 +208,9 @@ impl AnchorFilter {
             octocode_engine::search::trigram_index::record_bytes_with(
                 path, settled, &bytes, raw_digest, store,
             );
+            hit_digest = raw_digest;
         }
-        Anchored::Hit(bytes)
+        Anchored::Hit(bytes, hit_digest)
     }
 
     /// Whether no anchor group is in `bytes`. Anchors are text: BOM-marked

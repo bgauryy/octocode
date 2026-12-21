@@ -70,13 +70,7 @@ impl ResolveContext {
         security: &ContentSecurity,
     ) -> Self {
         let mut context = Self {
-            root_names: root
-                .components()
-                .filter_map(|component| match component {
-                    Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
-                    _ => None,
-                })
-                .collect(),
+            root_names: root_names(root),
             ..Self::default()
         };
         let mut js_dirs = BTreeSet::from([".".to_owned()]);

@@ -4,6 +4,8 @@
 mod columns;
 mod directory;
 mod history;
+mod matches;
+mod preview;
 mod source;
 #[cfg(test)]
 mod tests;
@@ -11,20 +13,26 @@ use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::security::Sanitized;
 use serde_json::{Map, Value};
 
-/// Only the first and sole row can be folded. Keep just the inputs needed
-/// to prove a projection, even when the caller submitted a large batch.
+/// Singletons keep selected fields for folding. A bounded read batch keeps
+/// only an eligibility mask indexed by the original query number.
 pub(super) fn projection_query(tool: &str, input: &Value) -> Value {
-    let Some([row]) = input
-        .get("queries")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-    else {
+    let Some(rows) = input.get("queries").and_then(Value::as_array) else {
+        return Value::Null;
+    };
+    let id = ToolId::from_name(tool);
+    let [row] = rows.as_slice() else {
+        if let Some(tool @ (ToolId::GhGetFileContent | ToolId::LocalFetch)) = id
+            && input.get("cursor").is_none()
+            && octocode_runtime_base::contracts::batch_limit(tool).is_some_and(|n| rows.len() <= n)
+        {
+            return source::mask(rows);
+        }
         return Value::Null;
     };
     let Some(row) = row.as_object() else {
         return Value::Null;
     };
-    let keys: &[&str] = match ToolId::from_name(tool) {
+    let keys: &[&str] = match id {
         Some(ToolId::GhStructure) => &[
             "path",
             "ref",
@@ -67,7 +75,12 @@ pub(super) fn project(
         // Only reads use a saved selector to interpret numbered text.
         // A cursor does not expose the previous directory or SHA.
         let query = match id {
-            ToolId::GhGetFileContent | ToolId::LocalFetch => continued.unwrap_or(query),
+            ToolId::GhGetFileContent | ToolId::LocalFetch => match continued {
+                // Only the fresh request can furnish a batch eligibility mask.
+                Some(saved) if !saved.is_object() => return,
+                Some(saved) => saved,
+                None => query,
+            },
             _ => query,
         };
         sealed.edit(|reply| reshape(id, reply, query));
@@ -91,6 +104,42 @@ fn reshape(tool: ToolId, reply: &mut Value, query: &Value) {
     let Some(envelope) = reply.as_object_mut() else {
         return;
     };
+    if matches!(tool, ToolId::GhGetFileContent | ToolId::LocalFetch)
+        && let Some(mask) = query.as_array()
+    {
+        source::batch(envelope, mask, tool == ToolId::GhGetFileContent);
+        return;
+    }
+    // Row-local representations do not require a singleton. Never touch
+    // error/empty rows, row metadata, calls, or the batch's shared facts.
+    if let Some(rows) = envelope.get_mut("results").and_then(Value::as_array_mut) {
+        let batch = rows.len() > 1;
+        for row in rows {
+            // A split row can carry a JSON pointer into the original record.
+            if row.get("status").is_some() || row.get("rowPart").is_some() {
+                continue;
+            }
+            let Some(fields) = row.get_mut("data").and_then(Value::as_object_mut) else {
+                continue;
+            };
+            match tool {
+                ToolId::LocalSearch | ToolId::LspSearch | ToolId::StructureSearch => {
+                    matches::project(fields);
+                }
+                ToolId::Clasify => preview::project(fields),
+                ToolId::GhSearchCode => paths(fields),
+                ToolId::GhSearchHistory if batch => history::title_lists(fields),
+                ToolId::GhGetHistoryItem => columns::history(fields),
+                ToolId::SecurityCheck => columns::security(fields),
+                ToolId::ArtifactSearch => columns::artifacts(fields),
+                ToolId::GraphQuery => columns::project(fields, "rows"),
+                _ => break,
+            }
+        }
+    }
+    if tool == ToolId::GhGetHistoryItem {
+        columns::share_pull_request(envelope);
+    }
     if envelope
         .keys()
         .any(|k| !matches!(k.as_str(), "results" | "next" | "warnings" | "hints"))
@@ -124,7 +173,6 @@ fn reshape(tool: ToolId, reply: &mut Value, query: &Value) {
     let mut data = row["data"].take();
     if let Some(fields) = data.as_object_mut() {
         match tool {
-            ToolId::GhSearchCode => paths(fields),
             ToolId::GhGetFileContent | ToolId::LocalFetch => {
                 if let Some(read) = plain_read(query) {
                     if tool == ToolId::GhGetFileContent {
@@ -134,7 +182,6 @@ fn reshape(tool: ToolId, reply: &mut Value, query: &Value) {
                     }
                 }
             }
-            ToolId::GraphQuery => columns::project(fields, "rows"),
             ToolId::StructureSearch if complete => directory::local(fields, query),
             ToolId::GhSearchHistory => history::project(fields),
             ToolId::GhStructure => directory::project(fields, query, complete),

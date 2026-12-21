@@ -2,7 +2,12 @@
 import type { Handler, Payload, Session } from '../cdp-connection.mjs';
 import { errorMessage } from '../error-message.mjs';
 import type { Bound, UnansweredCall } from '../target-events.mjs';
-import { boundSpentCall, passed, unansweredCall } from '../target-events.mjs';
+import {
+  boundSpentCall,
+  noteClosed,
+  passed,
+  unansweredCall,
+} from '../target-events.mjs';
 import { answerBy } from './live-har-wait.mjs';
 import { waitCondition } from './plan-condition.mjs';
 import { stageSave } from './plan-save.mjs';
@@ -167,9 +172,12 @@ export function formatWebMcpLine(
     : `${prefix} (${tools.length}): ${preview}${rest} — prefer run {op:"webmcp", name:"${firstToolName}", input:{...}} over DOM clicks (non-readOnly/consequential tools need acknowledge:true; outputs are untrusted)`;
 }
 
-/** The longest wait for each WebMCP setup answer: the domain is optional evidence beside a capture. */
-const WEBMCP_SETUP_WAIT_MS = 500;
-const WEBMCP_MISSING = `the WebMCP setup wait is ${WEBMCP_SETUP_WAIT_MS} ms at most, never past the bound; tools Chrome announces over CDP WebMCP are missing from webmcpTools (in-page discovery still ran); WebMCP is not part of the network window, so settled does not depend on it`;
+/**
+ * The longest wait for each WebMCP setup answer (the domain is optional evidence beside a capture),
+ * and for WebMCP.disable outside a capture.
+ */
+const WEBMCP_WAIT_MS = 500;
+const WEBMCP_MISSING = `the WebMCP setup wait is ${WEBMCP_WAIT_MS} ms at most, never past the capture's bound; tools Chrome announces over CDP WebMCP are missing from webmcpTools (in-page discovery still ran); WebMCP is not part of the network window, so settled does not depend on it`;
 
 /**
  * Enables WebMCP prerequisites (`Runtime`, `Page`, `DOM`) and `WebMCP` itself. `active` is false
@@ -194,9 +202,9 @@ export async function enableWebMcpDomain(
           active: false,
           unanswered: boundSpentCall(bound, call, 'WebMCP', WEBMCP_MISSING),
         };
-      // Each call waits WEBMCP_SETUP_WAIT_MS at most, and never past the caller's bound.
+      // Each call waits WEBMCP_WAIT_MS at most, and never past the caller's bound.
       const by = Math.min(
-        Date.now() + WEBMCP_SETUP_WAIT_MS,
+        Date.now() + WEBMCP_WAIT_MS,
         bound.deadline ?? Infinity
       );
       const reply = await answerBy(session, by, method);
@@ -216,7 +224,9 @@ export async function enableWebMcpDomain(
         };
     }
     return { active: true };
-  } catch {
+  } catch (error) {
+    // Unsupported (refused); a closed connection is recorded on the bound, named once there.
+    noteClosed(bound, error);
     return { active: false };
   }
 }
@@ -424,17 +434,25 @@ export function createWebMcpObserver(
     summaries(): WebMcpToolSummary[] {
       return [...map.values()].map(summarizeWebMcpTool);
     },
-    /** Stops observing; `via` (a bounded capture's session) carries WebMCP.disable, as cleanup. */
+    /**
+     * Stops observing. `via` (a bounded capture's session) carries WebMCP.disable as cleanup: that
+     * session sets its wait (never past the bound) and names it when Chrome does not answer, as
+     * every other cleanup call of the capture. Without `via` it waits WEBMCP_WAIT_MS at most.
+     */
     async dispose(via?: Session) {
       if (!bound) return;
       detach(bound);
       if (active && disableOnDispose)
-        await (via ?? bound)
-          .send('WebMCP.disable', undefined, undefined, {
-            timeoutMs: 500,
-            cleanup: true,
-          })
-          .catch(() => {});
+        // A failure is the capture session's to name (a row or the closure); alone, best effort.
+        await (
+          via
+            ? via.send('WebMCP.disable', undefined, undefined, {
+                cleanup: true,
+              })
+            : bound.send('WebMCP.disable', undefined, undefined, {
+                timeoutMs: WEBMCP_WAIT_MS,
+              })
+        ).catch(() => {});
       bound = null;
       active = false;
     },

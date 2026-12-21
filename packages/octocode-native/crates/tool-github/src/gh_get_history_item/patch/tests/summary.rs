@@ -99,13 +99,104 @@ fn a_summarized_page_states_status_and_counts_once() {
     assert!(!shown.is_empty(), "{row}");
     for file in shown {
         assert!(file.get("path").is_some(), "{file}");
-        for repeated in ["status", "additions", "deletions"] {
+        for repeated in ["status", "additions", "deletions", "change"] {
             assert!(
                 file.get(repeated).is_none(),
                 "{repeated} repeats the summary: {row}"
             );
         }
     }
+}
+
+/// A file can start several windows after its change and rename were
+/// listed. Keep every patch segment at its path, with one inventory for
+/// the entire file page, including unambiguous rename evidence.
+#[test]
+fn summarized_patch_walk_keeps_each_change_once() {
+    let files = vec![
+        json!({"filename":"first.rs","status":"added","additions":1,"deletions":0,
+               "patch":format!("@@ -0,0 +1 @@\n+{}", "a".repeat(300))}),
+        json!({"filename":"last.rs","status":"renamed","previous_filename":"old.rs",
+               "additions":1,"deletions":1,"patch":"@@ -1 +1 @@\n-old\n+new"}),
+    ];
+    let mut joined = HashMap::<String, String>::new();
+    let mut fields = json!({"sections":["files","patches"]});
+    loop {
+        let mut row = json!({});
+        let mut pagination = Map::new();
+        let query = with_budget(patch_request(fields.clone()), 180);
+        shape_pr_files(
+            &mut row,
+            &mut pagination,
+            files.clone(),
+            WindowState::COMPLETE,
+            &query,
+            true,
+            None,
+        );
+        if fields.get("offset").is_none() {
+            assert_eq!(
+                row["fileSummary"],
+                json!([
+                    "A +1 -0 1 hunk first.rs",
+                    "R +1 -1 1 hunk last.rs <- old.rs"
+                ]),
+                "{row}"
+            );
+        } else {
+            assert!(row.get("fileSummary").is_none(), "{row}");
+        }
+        for file in row["files"].as_array().expect("patch rows") {
+            assert!(file.get("change").is_none(), "{row}");
+            assert!(file.get("previousPath").is_none(), "{row}");
+            joined
+                .entry(file["path"].as_str().unwrap().to_owned())
+                .or_default()
+                .push_str(file["patch"].as_str().unwrap());
+        }
+        let span = &pagination["patches"];
+        if span["hasMore"] != true {
+            break;
+        }
+        fields["offset"] = span["nextOffset"].clone();
+        assert!(fields["offset"].as_u64() > span["offset"].as_u64());
+    }
+    assert_eq!(
+        joined["first.rs"],
+        format!("@@ -0,0 +1 @@\n1 +{}", "a".repeat(300))
+    );
+    assert_eq!(joined["last.rs"], "@@ -1 +1 @@\n1 -old\n1 +new");
+}
+
+/// A continuation can fit both remaining rows exactly. Charging again for
+/// their changes would force an unnecessary third request.
+#[test]
+fn summarized_patch_walk_budgets_only_the_published_headers() {
+    let files = vec![file("a.rs", "a"), file("b.rs", "b"), file("c.rs", "c")];
+    let expected = json!([{"path":"b.rs","patch":"b"}, {"path":"c.rs","patch":"c"}]);
+    let budget = expected
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| octocode_engine::json_size::utf16_units(file).unwrap() + 1)
+        .sum();
+    let query = with_budget(
+        patch_request(json!({"sections":["patches"],"offset":1})),
+        budget,
+    );
+    let mut row = json!({});
+    let mut pagination = Map::new();
+    shape_pr_files(
+        &mut row,
+        &mut pagination,
+        files,
+        WindowState::COMPLETE,
+        &query,
+        true,
+        None,
+    );
+    assert_eq!(pagination["patches"]["hasMore"], false, "{row}");
+    assert_eq!(row["files"], expected);
 }
 
 /// (PR microsoft/TypeScript#51387 file page 6 at a 40k page): a

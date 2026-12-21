@@ -69,7 +69,7 @@ impl VisibilityAdapter {
             }
             #[cfg(feature = "tree-sitter-scala")]
             Self::Scala => {
-                parent.is_none()
+                (parent.is_none() || parent.is_some_and(is_type_id))
                     && !name.starts_with('_')
                     && !header_has(
                         node,
@@ -82,6 +82,18 @@ impl VisibilityAdapter {
             Self::None => false,
         }
     }
+}
+
+/// Whether a declaration id (`declaration:…@byte:kind`) names a type, whose
+/// members a Scala caller reaches through it.
+#[cfg(feature = "tree-sitter-scala")]
+fn is_type_id(id: &str) -> bool {
+    id.rsplit_once(':').is_some_and(|(_, kind)| {
+        matches!(
+            kind,
+            "class" | "trait" | "module" | "interface" | "enum" | "struct"
+        )
+    })
 }
 
 /// Whether the declaration under `ancestors` sits in an `export` statement,

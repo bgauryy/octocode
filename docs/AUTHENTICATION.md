@@ -1,6 +1,24 @@
 # Authentication
 
-Give Octocode a GitHub login for code search and private repositories, and set the credentials for classification and private npm registries.
+Sign in to GitHub, see which reads need a token, and set the credentials for classification and private npm registries.
+
+## What needs a token
+
+Without a token, the GitHub tools read public repositories. Repository search, trees, refs, file reads, commits, pull requests, workflow runs, clones, package lookups and advisories work. GitHub allows 60 of these requests an hour for each IP address, and one tool call can send several. Searches of repositories, issues, pull requests and commits have their own limit: 10 a minute.
+
+GitHub refuses these reads without a token:
+
+| Read | What it needs |
+|---|---|
+| Code search: `ghSearchCode` | A token |
+| One Actions job's log: `ghGetHistoryItem` `workflowRun` with `jobId`, or a failed job's `next.log` | A token |
+| Security alerts: `ghSearchHistory` `dependabotAlert` and `codeScanningAlert` | A token with the `security_events` or `repo` scope (`public_repo` is enough for public repositories), from an account that can see the repository's alerts |
+| A pull request's total comment count: `totalCommentsCount` in `ghSearchHistory` and `ghGetHistoryItem`. `sections: ["stats"]` also leaves out the counts of bot comments. | A token |
+| What closed an issue and its state history: `closedBy` and `stateEvents` in `ghGetHistoryItem` `issue` | A token |
+| A pull request's merge commit, and its base branch when the query searches: `mergeCommitSha` and `baseRef` in `ghSearchHistory` `fields`. `ghGetHistoryItem` reads both without a token. | A token |
+| Anything in a private repository | A token whose account can read the repository |
+
+When GitHub refuses a code search in one repository, the reply's `related` call reaches a public repository's files without a token: it fetches them for `localSearch`, or lists them for `ghGetFileContent` on a server without local tools. A search across an owner has no such route; name one `repo`. A search whose `path` names one file reads that file, so it needs no token.
 
 ## OAuth device login
 
@@ -23,9 +41,9 @@ Octocode selects credentials for the host named by `GITHUB_API_URL` or `github.a
 | 2 | `octocode-storage` | The host's encrypted login in the Octocode home, saved by `npx -y @octocodeai/octocode-mcp auth login`. |
 | 3 | `platform` | An existing Octocode entry for the host in macOS Keychain, Windows Credential Manager or Linux Secret Service. |
 | 4 | `gh-cli` | The saved login returned by `gh auth token --hostname <host>`. Octocode clears token environment variables for this lookup. |
-| 5 | `none` | Anonymous access where GitHub permits it. Code search and private repositories require authentication. |
+| 5 | `none` | Anonymous access to public repositories. [What needs a token](#what-needs-a-token) |
 
-An explicit environment token that GitHub rejects stops the request. Replace it at its source to switch accounts. For a saved login that is due for refresh, a tool request tries to refresh it and can fall back to the host's `gh` login. Inspecting status does not refresh the login. [Configuration file locations](CONFIGURATION.md#where-every-value-comes-from)
+An explicit environment token that GitHub rejects stops the request. Replace it at its source to switch accounts. When GitHub rejects a saved or `gh` login and no other login works, requests run anonymously until you sign in again. For a saved login that is due for refresh, a tool request tries to refresh it and can fall back to the host's `gh` login. Inspecting status does not refresh the login. [Configuration file locations](CONFIGURATION.md#where-every-value-comes-from)
 
 ### Status and logout
 

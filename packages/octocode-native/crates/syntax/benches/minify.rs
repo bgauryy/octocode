@@ -1,9 +1,8 @@
 //! Micro-benchmarks for the minify hot path.
 //!
-//! `apply_content_view_minification` is the compact view's entry point: for a
-//! language with a grammar it parses the source and lays out the lines; CSS has
-//! no grammar and only loses whitespace. This sweeps three JS sizes plus two
-//! CSS sizes to track their costs independently.
+//! Measure parsing and collecting all compact lines for JS and CSS, plus
+//! copying unchanged Markdown. The file readers stream selected lines and
+//! can reuse a previous parse, so these timings cover a different workload.
 
 use std::hint::black_box;
 
@@ -11,8 +10,7 @@ use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_m
 use octocode_syntax::minify::apply::apply_content_view_minification;
 
 /// A realistic JS module: comments (stripped), imports, classes, control flow —
-/// the kind of content OXC actually has to parse and regenerate, not a
-/// single expression that would hide parse cost.
+/// enough syntax to exercise the Tree-sitter grammar and layout writer.
 fn javascript_source(blocks: usize) -> String {
     let mut out = String::from(
         "// top-of-file banner comment that the content view should strip\n\

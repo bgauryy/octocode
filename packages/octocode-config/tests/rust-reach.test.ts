@@ -44,8 +44,8 @@ pub struct RootPath(::std::string::String);
 impl ::std::str::FromStr for RootPath {
     type Err = self::error::ConversionError;
     fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
-            ::std::sync::LazyLock::new(|| ::regress::Regex::new("^[{(\\"]$").unwrap());
+        static PATTERN: ::std::sync::LazyLock<::regex::Regex> =
+            ::std::sync::LazyLock::new(|| ::regex::Regex::new("^[{(\\"]$").unwrap());
         let _ = &*PATTERN;
         Ok(Self(value.to_string()))
     }

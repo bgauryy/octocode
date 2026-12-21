@@ -8,7 +8,7 @@
 //! ([`super::super::cancellable`]) bound each call, so a hung editor leaves
 //! the other half of the request to the server and syntax rungs.
 use super::lock::Lock;
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HOST};
+use reqwest::header::{ACCEPT_ENCODING, AUTHORIZATION, CONTENT_TYPE, HOST};
 use serde_json::{Value, json};
 
 /// Why a bridge call did not produce an answer.
@@ -103,6 +103,7 @@ impl Bridge {
             .post(format!("{}/lsp", self.base))
             .header(HOST, &self.host)
             .header(AUTHORIZATION, format!("Bearer {}", self.token))
+            .header(ACCEPT_ENCODING, "identity")
             .header(CONTENT_TYPE, "application/json")
             .body(body.to_string())
             .send()

@@ -157,6 +157,57 @@ async fn a_refused_listing_names_the_scope_and_the_repository() {
     }
 }
 
+/// A repository that has the feature off answers 403 too: no token changes
+/// that, so the failure says what GitHub said and asks for no access.
+#[tokio::test]
+async fn a_feature_that_is_off_asks_for_no_token() {
+    for (operation, route, said) in [
+        (
+            "dependabotAlert",
+            "dependabot",
+            "Dependabot alerts are disabled for this repository.",
+        ),
+        (
+            "codeScanningAlert",
+            "code-scanning",
+            "Code scanning is not enabled for this repository. Please enable code scanning in the repository settings.",
+        ),
+        (
+            "codeScanningAlert",
+            "code-scanning",
+            "Advanced Security must be enabled for this repository to use code scanning.",
+        ),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v3/repos/o/r/{route}/alerts")))
+            .respond_with(
+                ResponseTemplate::new(403)
+                    .insert_header("x-ratelimit-remaining", "4999")
+                    .set_body_json(json!({"message": said})),
+            )
+            .mount(&server)
+            .await;
+        let failure = search(
+            &one_shot_provider(&server),
+            json!({"operation": operation, "owner": "o", "repo": "r"}),
+        )
+        .await
+        .expect_err("refused");
+        for fact in ["o/r", said, "unknown, not zero"] {
+            assert!(
+                failure.message.contains(fact),
+                "{fact}: {}",
+                failure.message
+            );
+        }
+        let whole = format!("{} {}", failure.message, failure.hints.join(" "));
+        for asks in ["scope", "permission", "account"] {
+            assert!(!whole.contains(asks), "{asks}: {whole}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn alert_errors_keep_sso_and_authentication_recovery() {
     let server = MockServer::start().await;

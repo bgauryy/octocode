@@ -2,8 +2,8 @@
 // serves `tools/list`, `initialize`, `schema` and `<tool> --help` without
 // Node. Every schema view is a core Zod schema emitted once as JSON: `query`
 // is the row MCP lists, and each `--select operation=X` that operation's row.
-// Build compact text from the actual MCP envelope. The programmatic query
-// view keeps core's standalone row export, including its own definition scope.
+// A standalone signature needs the whole scope, even when the MCP envelope
+// lets a batch state some required query fields once beside queries.
 import { descriptionExample, fieldSummary, toolSummary } from '@octocodeai/mcp-to-cli/presentation';
 import {
   AGENT_TEXT,
@@ -258,16 +258,18 @@ function rendered(definition: Definition, used: Set<SignatureNotation>) {
   const gated = gatedViews(definition);
   const gatedViewsOf = Object.keys(gated).length ? { gatedViews: gated } : {};
   const selections = selectedRowSchemas(definition);
+  const signatureRow = (input: Json, standalone: Json) =>
+    definition.scopedInput ? standalone : queryRow(input);
   return {
     // What an agent reads for each row below: the query row, each gated
     // row by its key, and each selection by its key.
     lean: {
-      query: helpFor(queryRow(inputSchema), used),
+      query: helpFor(signatureRow(inputSchema, row), used),
       ...(Object.keys(gated).length && {
         gated: Object.fromEntries(
           Object.entries(gated).map(([key, gatedView]) => [
             key,
-            helpFor(queryRow(gatedView.inputSchema), used),
+            helpFor(signatureRow(gatedView.inputSchema, gatedView.querySchema), used),
           ])
         ),
       }),

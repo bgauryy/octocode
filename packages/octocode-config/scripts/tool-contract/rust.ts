@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isObject, pascal, type Json } from './json.ts';
 import { mergeDuplicateTypes } from './rust-merge.ts';
+import { unicodePatterns } from './rust-patterns.ts';
+export { unicodePatterns };
 import {
   keepReachable,
   namesThrough,
@@ -344,12 +346,4 @@ function finished(generated: string): string {
     )
     .join('\n');
   return `${unicodePatterns(generated)}\n${display}`;
-}
-
-/** JSON Schema patterns use Unicode mode in both admission and typed decoding. */
-export function unicodePatterns(generated: string): string {
-  return generated.replace(
-    /::\s*regress\s*::\s*Regex\s*::\s*new\s*\(\s*("(?:\\.|[^"\\])*"|r(#*)"[\s\S]*?"\2)\s*,?\s*\)/g,
-    '::regress::Regex::with_flags($1, "u")'
-  );
 }

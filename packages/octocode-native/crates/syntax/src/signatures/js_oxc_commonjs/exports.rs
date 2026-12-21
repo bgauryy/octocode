@@ -71,6 +71,9 @@ pub(in crate::signatures) struct CommonJsExports<'a> {
     /// The call `module.exports` is assigned (`module.exports = f(..)`): when
     /// it is a proven load, the module forwards everything that load exports.
     pub(in crate::signatures) whole_call: Option<Span>,
+    /// The `require("<literal>")` calls spread into the `module.exports`
+    /// literal (`{ ...require("./a") }`): each one star re-exports its load.
+    pub(in crate::signatures) star_calls: Vec<Span>,
     /// Declarations the exported value holds, by their binding span, with
     /// the public name each is exported under: the members of
     /// `module.exports = v` ([`value_members`]) and, for a UMD wrapper, the
@@ -133,18 +136,21 @@ pub(in crate::signatures) fn collect_common_js_exports<'a>(
     let mut seen_whole = false;
     let mut whole_call = None;
     let mut keys = BTreeMap::<String, Held>::new();
+    let mut star_calls = Vec::new();
     for write in writes {
         match write {
             Write::Whole(value) => {
                 seen_whole = true;
                 keys.clear();
+                star_calls.clear();
                 whole_call = match inner(value) {
                     Expression::CallExpression(call) => Some(call.span),
                     _ => None,
                 };
                 whole = match inner(value) {
                     Expression::ObjectExpression(object) => {
-                        census.keys_unknown |= object_keys(object, &mut keys);
+                        census.keys_unknown |=
+                            object_keys(scoping, object, &mut keys, &mut star_calls);
                         Held::Opaque
                     }
                     value => match own_name(value) {
@@ -176,6 +182,7 @@ pub(in crate::signatures) fn collect_common_js_exports<'a>(
     };
     let mut exports = CommonJsExports {
         whole_call,
+        star_calls,
         ..CommonJsExports::default()
     };
     let mut admit = |public: String, held: Held<'a>| match held {
@@ -338,15 +345,23 @@ fn value_of<'a>(expression: &'a Expression<'a>) -> &'a Expression<'a> {
 }
 
 /// The keys of a `module.exports = { … }` literal, last one winning;
-/// `true` when a spread or computed key may set any key.
+/// `true` when a spread or computed key may set any key. A spread of a
+/// `require("<string>")` call is no unknown: its call span joins `stars`.
 fn object_keys<'a>(
+    scoping: &Scoping,
     object: &'a ObjectExpression<'a>,
     keys: &mut BTreeMap<String, Held<'a>>,
+    stars: &mut Vec<Span>,
 ) -> bool {
     let mut unknown = false;
     for property in &object.properties {
         match property {
-            ObjectPropertyKind::SpreadProperty(_) => unknown = true,
+            ObjectPropertyKind::SpreadProperty(spread) => {
+                match literal_require(scoping, inner(&spread.argument)) {
+                    Some(call) => stars.push(call.span),
+                    None => unknown = true,
+                }
+            }
             ObjectPropertyKind::ObjectProperty(property) => {
                 let Some(key) = property.key.static_name() else {
                     unknown = true;
@@ -367,4 +382,25 @@ fn object_keys<'a>(
         }
     }
     unknown
+}
+
+/// `require("<string>")`: a plain call with one string-literal argument.
+/// `require` must be the unshadowed global; the load census still proves
+/// the rest (a reassigned loader).
+fn literal_require<'a>(
+    scoping: &Scoping,
+    expression: &'a Expression<'a>,
+) -> Option<&'a CallExpression<'a>> {
+    let Expression::CallExpression(call) = expression else {
+        return None;
+    };
+    (!call.optional
+        && call.arguments.len() == 1
+        && matches!(inner(&call.callee), Expression::Identifier(callee)
+            if callee.name == "require" && reference_symbol(scoping, callee).is_none())
+        && matches!(
+            call.arguments[0].as_expression().map(inner),
+            Some(Expression::StringLiteral(_))
+        ))
+    .then_some(&**call)
 }

@@ -1,6 +1,6 @@
 //! GitHub failure rows: the shared provider row, its rate-limit block and the wording each arm adds.
 use octocode_contract_types::ErrorCode;
-use octocode_github::{ProviderError, RateLimit};
+use octocode_github::{ProviderError, ProviderErrorKind, RateLimit};
 use octocode_runtime_base::response::outcome::{DomainResult, Upstream};
 use octocode_runtime_base::response::result::ToolData;
 use octocode_tool_github::gh_shared::{GhFailure, provider_hint};
@@ -75,6 +75,43 @@ pub(super) fn advise_login_for_anonymous_quota(data: &mut Value, anonymous: bool
     {
         octocode_runtime_base::response::result::add_hints(data, [ANONYMOUS_RATE_LIMIT_HINT]);
     }
+}
+
+/// What one GitHub query answered.
+pub(super) struct Answered {
+    pub(super) row: DomainResult,
+    /// GitHub's own words for refusing the token the row was read with. The
+    /// row's `error` is the tool's wording.
+    pub(super) refused: Option<Box<str>>,
+}
+
+/// A row no GitHub refusal made.
+impl From<DomainResult> for Answered {
+    fn from(row: DomainResult) -> Self {
+        Self { row, refused: None }
+    }
+}
+
+impl From<ProviderError> for Answered {
+    fn from(error: ProviderError) -> Self {
+        Self {
+            refused: refused(&error),
+            row: provider_error(error),
+        }
+    }
+}
+
+impl From<Result<ToolData, GhFailure>> for Answered {
+    fn from(result: Result<ToolData, GhFailure>) -> Self {
+        Self {
+            refused: result.as_ref().err().and_then(|fail| refused(&fail.error)),
+            row: tool_row(result),
+        }
+    }
+}
+
+fn refused(error: &ProviderError) -> Option<Box<str>> {
+    (error.kind == ProviderErrorKind::Authentication).then(|| error.message.clone())
 }
 
 /// A GitHub tool's row: its payload, or the failure it stated plus the

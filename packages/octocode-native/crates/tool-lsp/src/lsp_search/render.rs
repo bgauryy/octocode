@@ -82,7 +82,7 @@ pub(super) fn flatten_document_symbol(
 /// document symbols: `endLine` only when it differs, and the column only
 /// when another listed symbol starts on the same line.
 pub(super) fn document_symbol_rows(page: &[Value], all: &[Value]) -> Vec<Value> {
-    let mut lines = rustc_hash::FxHashMap::<u64, usize>::default();
+    let mut lines = std::collections::HashMap::<u64, usize, foldhash::fast::FixedState>::default();
     for symbol in all {
         *lines
             .entry(symbol["line"].as_u64().unwrap_or(0))

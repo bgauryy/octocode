@@ -8,7 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) const LOGIN_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+pub(super) const LOGIN_HTTP_TIMEOUT: Duration =
+    octocode_runtime_base::execution::RuntimeLimits::DEFAULT.network_timeout;
+
+const LOGIN_MAX_BODY_BYTES: usize = 256 * 1024;
 
 /// The OAuth web-origin client (device code, polling, refresh) for
 /// `endpoints`, pooled per Tokio runtime and proxy setting: a loopback origin
@@ -84,6 +87,37 @@ fn reject_redirect(
 
 pub(super) fn login_cancelled() -> ProviderError {
     ProviderError::new(ProviderErrorKind::Cancelled, "GitHub login cancelled")
+}
+
+/// Read and decode an OAuth JSON response body through the bounded reader
+/// (handling `Content-Encoding: gzip` and enforcing the login deadline,
+/// cancellation, and body-size bound).
+pub(super) async fn read_login_json<T: serde::de::DeserializeOwned>(
+    response: reqwest::Response,
+    cancellation: &Cancellation,
+    invalid_msg: &'static str,
+) -> Result<T, ProviderError> {
+    let budget = octocode_io::budget::RequestBudget::new(
+        Instant::now() + LOGIN_HTTP_TIMEOUT,
+        cancellation.clone(),
+        LOGIN_MAX_BODY_BYTES,
+    );
+    let bytes = octocode_io::retry::read_bounded(response, &budget, LOGIN_MAX_BODY_BYTES)
+        .await
+        .map_err(|error| match error {
+            octocode_io::retry::BodyError::Stopped(octocode_io::budget::BudgetStop::Cancelled) => {
+                login_cancelled()
+            }
+            octocode_io::retry::BodyError::Stopped(octocode_io::budget::BudgetStop::Deadline)
+            | octocode_io::retry::BodyError::Transport => {
+                ProviderError::new(ProviderErrorKind::Transport, invalid_msg)
+            }
+            octocode_io::retry::BodyError::Decode | octocode_io::retry::BodyError::TooLarge => {
+                ProviderError::new(ProviderErrorKind::Decode, invalid_msg)
+            }
+        })?;
+    serde_json::from_slice(&bytes)
+        .map_err(|_| ProviderError::new(ProviderErrorKind::Decode, invalid_msg))
 }
 
 /// Run one OAuth call under the host's `auth` throttling group (anonymous

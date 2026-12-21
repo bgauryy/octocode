@@ -288,6 +288,24 @@ fn alternatives_are_stable_and_implied_searches_cost_no_extra_request() {
     assert_eq!(scopes(&query, Ask::First).len(), 2);
 }
 
+/// The index ignores ASCII case. A case variant of a required keyword
+/// satisfies the OR group, but the other terms still select hit lines.
+#[test]
+fn code_search_case_variants_share_a_scope() {
+    let mut query: GhSearchCodeQuery = parse(serde_json::json!({
+        "owner":"o", "repo":"r", "matchString":["Foo", "FOO", "bar"]
+    }));
+    assert_eq!(
+        scopes(&query, Ask::First),
+        [(None, Some("Foo")), (None, Some("bar"))]
+    );
+    query.keywords = serde_json::from_str(r#"["foo"]"#).unwrap();
+    for ask in [Ask::First, Ask::Again] {
+        assert_eq!(scopes(&query, ask), [(None, None)]);
+    }
+    assert!(alternatives(&query).contains(&"bar"));
+}
+
 /// The second ask of an empty single-keyword search is a different request:
 /// the search always carries qualifiers (`repo:`, `in:file`), so its terms
 /// have another order to be sent in.

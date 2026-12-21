@@ -550,12 +550,8 @@ fn take_spend(outcome: &mut RowOutcome) -> (u64, u64) {
         return (0, 0);
     };
     match judged {
-        Ok(judged) => {
-            let spend = (judged.provider_calls, judged.known_usage_calls);
-            (judged.input_tokens, judged.output_tokens) = (0, 0);
-            (judged.provider_calls, judged.known_usage_calls) = (0, 0);
-            spend
-        }
+        // The first asker keeps the full receipt even if a later row sent the request.
+        Ok(judged) => judged.take_receipt(),
         Err(error) => {
             let spend = (error.provider_calls, 0);
             error.provider_calls = 0;

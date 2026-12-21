@@ -1,6 +1,6 @@
 //! ghSearchCode's path filters: `include` and `exclude`, the local walks'
 //! one glob dialect ([`octocode_engine::search::glob`]) read relative to the
-//! row's `path`, and `testCode`, the engine's one test-path rule
+//! row's `path` like `pathRegex`, and `testCode`, the engine's one test-path rule
 //! ([`octocode_engine::text::test_paths::is_test_path`]). Every file GitHub
 //! returns is judged here, so a page lists exactly the files the filters
 //! keep. The search is sent what every kept file meets ([`Narrowed`]), so
@@ -15,6 +15,7 @@
 use crate::include_globs::IncludeGlobs;
 use octocode_contract_types::{GhSearchCodeQuery, TestCode};
 use octocode_engine::search::glob::{self, Globs};
+use octocode_engine::search::path_regex::PathRegex;
 use octocode_engine::text::test_paths::is_test_path;
 use octocode_github::{ProviderError, ProviderErrorKind};
 use std::path::Path;
@@ -33,15 +34,17 @@ const SEARCH_TEST_FOLDERS: [&str; 2] = ["test", "tests"];
 pub(super) enum Filter {
     Include,
     Exclude,
+    PathRegex,
     TestCode,
 }
 
 /// How many returned files each filter left out, each file by the first
-/// filter that drops it (`include`, then `exclude`, then `testCode`).
+/// filter that drops it (`include`, `exclude`, `pathRegex`, then `testCode`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct LeftOut {
     pub(super) include: usize,
     pub(super) exclude: usize,
+    pub(super) path_regex: usize,
     pub(super) test_code: usize,
 }
 
@@ -50,12 +53,13 @@ impl LeftOut {
         match filter {
             Filter::Include => self.include += 1,
             Filter::Exclude => self.exclude += 1,
+            Filter::PathRegex => self.path_regex += 1,
             Filter::TestCode => self.test_code += 1,
         }
     }
 
     pub(super) fn total(self) -> usize {
-        self.include + self.exclude + self.test_code
+        self.include + self.exclude + self.path_regex + self.test_code
     }
 }
 
@@ -63,20 +67,21 @@ impl LeftOut {
 pub(super) struct PathFilters {
     include: Option<IncludeGlobs>,
     exclude: Option<Globs>,
+    path_regex: PathRegex,
     /// The folder globs are read below (`path`, trimmed; `""`: the root).
     base: String,
     test_code: Option<TestCode>,
 }
 
 impl PathFilters {
-    /// The row's filters; a glob that does not compile is the caller's
+    /// The row's filters; a pattern that does not compile is the caller's
     /// mistake, refused before any search is sent.
     pub(super) fn of(query: &GhSearchCodeQuery) -> Result<Self, ProviderError> {
         let refused = |message| ProviderError::new(ProviderErrorKind::Validation, message);
         let include = (!query.include.is_empty())
             .then(|| IncludeGlobs::new(query.include.iter().map(String::as_str)))
             .transpose()
-            .map_err(refused)?;
+            .map_err(|error| refused(error.to_string()))?;
         let exclude = (!query.exclude.is_empty())
             .then(|| glob::compile(Path::new(BASE), &[], &query.exclude))
             .transpose()
@@ -84,6 +89,8 @@ impl PathFilters {
         Ok(Self {
             include,
             exclude,
+            path_regex: PathRegex::compile(query.path_regex.as_deref().map(String::as_str))
+                .map_err(|error| refused(error.to_string()))?,
             base: query
                 .path
                 .as_deref()
@@ -95,11 +102,14 @@ impl PathFilters {
 
     /// Whether no filter is set: every file is kept.
     pub(super) fn is_empty(&self) -> bool {
-        self.include.is_none() && self.exclude.is_none() && self.test_code.is_none()
+        self.include.is_none()
+            && self.exclude.is_none()
+            && self.path_regex.is_empty()
+            && self.test_code.is_none()
     }
 
     /// The filter that leaves the file at `path` (repo-relative) out, the
-    /// first of `include`, `exclude` and `testCode`; `None` keeps it. An
+    /// first of `include`, `exclude`, `pathRegex` and `testCode`; `None` keeps it. An
     /// include glob must match the file itself or name a folder above it
     /// (`src/`), and an exclude glob matching it or a folder above it drops
     /// it, as a walk never enters an excluded folder.
@@ -120,6 +130,9 @@ impl PathFilters {
             if excluded {
                 return Some(Filter::Exclude);
             }
+        }
+        if !self.path_regex.matches(below) {
+            return Some(Filter::PathRegex);
         }
         match self.test_code {
             Some(TestCode::Exclude) if is_test_path(path) => Some(Filter::TestCode),

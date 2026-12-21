@@ -239,8 +239,22 @@ fn with_body(pattern: &str, compiles: &dyn Fn(&str) -> bool) -> Option<String> {
         .find(|candidate| compiles(candidate))
 }
 
-/// The query's rule with every pattern that does not compile closed with a
-/// body ([`with_body`]), when that makes the whole rule compile. `compiles`
+/// An annotation needs a declaration to parse, but the matched node
+/// must remain the annotation. Only offer a grammar-validated selector.
+fn attached_pattern(text: &str, compiles: &dyn Fn(&Value) -> bool) -> Option<Value> {
+    [
+        ("class Example {}", "marker_annotation"),
+        ("class Example {}", "annotation"),
+        ("class Example {}", "decorator"),
+        ("def example(): pass", "decorator"),
+    ]
+    .into_iter()
+    .map(|(body, selector)| json!({"context":format!("{text}\n{body}"),"selector":selector}))
+    .find(|pattern| compiles(&json!({"pattern": pattern})))
+}
+
+/// Close a declaration ([`with_body`]) or select its annotation
+/// ([`attached_pattern`]) when this makes the whole rule compile. `compiles`
 /// answers for a rule as the failing call would parse it.
 pub(super) fn body_repair(q: MatchQuery<'_>, compiles: &dyn Fn(&Value) -> bool) -> Option<Value> {
     let mut rule = q.rule()?;
@@ -253,8 +267,12 @@ pub(super) fn body_repair(q: MatchQuery<'_>, compiles: &dyn Fn(&Value) -> bool) 
         if alone(text) {
             continue;
         }
-        let closed = with_body(text, &alone)?;
-        *rule.pointer_mut(&found.at)?.get_mut("pattern")? = Value::String(closed);
+        let fixed = if text.trim_start().starts_with('@') {
+            attached_pattern(text, compiles)?
+        } else {
+            Value::String(with_body(text, &alone)?)
+        };
+        *rule.pointer_mut(&found.at)?.get_mut("pattern")? = fixed;
         repaired = true;
     }
     (repaired && compiles(&rule)).then_some(rule)
@@ -335,6 +353,7 @@ pub(super) fn tree_lead(
 pub(super) fn anchor_line(q: MatchQuery<'_>, scope: &Scope, file: &std::path::Path) -> Option<u64> {
     let anchors = octocode_syntax::structural::query_anchors(None, q.rule().as_ref())?;
     let source = scope.parse_source(file).ok().flatten()?;
+    let path = file.to_string_lossy();
     super::super::source::parse_text(file, &source)
         .ok()?
         .lines()
@@ -343,7 +362,7 @@ pub(super) fn anchor_line(q: MatchQuery<'_>, scope: &Scope, file: &std::path::Pa
                 octocode_engine::text::whole_word_starts(line, anchor)
                     .next()
                     .is_some()
-            })
+            }) && octocode_syntax::signatures::is_comment_line(&path, line) != Some(true)
         })
         .map(|index| index as u64 + 1)
 }

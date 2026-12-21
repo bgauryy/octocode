@@ -251,12 +251,13 @@ async fn a_slow_server_hits_the_deadline_and_a_cancelled_call_stops_first() {
 async fn a_url_without_a_host_is_denied_before_any_lookup() {
     let handle = tokio::runtime::Handle::current();
     let error = budgeted(&handle, budget(MAX_BODY_BYTES))
-        .request(&Url::parse("data:text/plain,hi").unwrap())
+        .request(&Url::parse("data:text/plain,private-payload").unwrap())
         .await
         .err()
         .expect("no host");
     assert_eq!(error.code, ErrorCode::SecurityValidationFailed);
-    assert_eq!(error.message, "The URL names no host.");
+    assert!(!error.message.is_empty());
+    assert!(!error.message.contains("private-payload"));
 }
 
 fn network(runtime: &tokio::runtime::Runtime) -> Network<'_> {

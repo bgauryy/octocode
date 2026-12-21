@@ -47,10 +47,7 @@ fn an_agent_structured_row_is_refused_with_the_text_that_states_it() {
     .expect_err("structured rows are not the agent form");
     let message = &error.issues[0].message;
     assert!(message.contains("rgCommand"), "{message}");
-    assert!(
-        message.contains(r#"{"rgCommand":"rg -i x src"}"#),
-        "{message}"
-    );
+    assert!(message.contains(r#"{"rgCommand":"rg x src"}"#), "{message}");
 }
 
 #[test]
@@ -235,10 +232,10 @@ fn a_field_beside_the_text_passes_through_both_ways() {
     assert!(
         error.issues[0]
             .message
-            .contains(r#"{"minify":true,"rgCommand":"rg -i x src"}"#)
+            .contains(r#"{"minify":true,"rgCommand":"rg x src"}"#)
             || error.issues[0]
                 .message
-                .contains(r#"{"rgCommand":"rg -i x src","minify":true}"#),
+                .contains(r#"{"rgCommand":"rg x src","minify":true}"#),
         "{}",
         error.issues[0].message
     );

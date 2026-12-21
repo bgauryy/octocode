@@ -562,3 +562,74 @@ test('respects total timeoutMs budget', async () => {
     /TimeoutError|aborted|timed out/i
   );
 });
+
+test('streams chunked Web ReadableStream tarballs and rejects bad sha512 without publishing or running binary', async () => {
+  const bytes = tarball();
+  const sha512 = `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
+
+  function chunkedWebStream(buf, chunkSize = 17) {
+    let offset = 0;
+    return new ReadableStream({
+      pull(controller) {
+        if (offset >= buf.length) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(buf.subarray(offset, offset + chunkSize));
+        offset += chunkSize;
+      },
+    });
+  }
+
+  function streamingFetch(integrity) {
+    return async url => {
+      if (url.endsWith('.tgz')) {
+        return {
+          ok: true,
+          status: 200,
+          body: chunkedWebStream(bytes, 17),
+          arrayBuffer: async () => {
+            throw new Error('must stream response.body instead of buffering arrayBuffer()');
+          },
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          dist: {
+            tarball: 'https://cdn.example/pkg.tgz',
+            integrity,
+          },
+        }),
+      };
+    };
+  }
+
+  // 1. Valid streaming tarball succeeds without calling arrayBuffer().
+  const okHome = tempDir('octocode-stream-ok-');
+  const okPath = await fetchNativeBinary(
+    options(okHome, streamingFetch(sha512))
+  );
+  assert.deepEqual(readFileSync(okPath), BINARY);
+
+  // 2. Bad sha512 rejects before executing run() or publishing destination, leaving no staging files.
+  const badHome = tempDir('octocode-stream-bad-');
+  let ranBinary = false;
+  await assert.rejects(
+    fetchNativeBinary(
+      options(
+        badHome,
+        streamingFetch(`sha512-${Buffer.alloc(64).toString('base64')}`),
+        () => {
+          ranBinary = true;
+          return `octocode-mcp ${VERSION}\n`;
+        }
+      )
+    ),
+    /integrity mismatch/
+  );
+  assert.equal(ranBinary, false, 'unverified binary must never be executed');
+  const badDir = nodePath.join(badHome, 'native', VERSION, SUFFIX);
+  assert.deepEqual(readdirSync(badDir), []);
+});

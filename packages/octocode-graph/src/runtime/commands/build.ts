@@ -61,6 +61,10 @@ async function main(argv: string[]): Promise<number> {
       }
     );
     console.log(JSON.stringify(summary));
+    for (const s of summary.lspStopped ?? [])
+      console.error(
+        `octocode-graph build: LSP ${s.language} not probed past its first batch (${s.reason}, ${s.skipped} probes skipped): ${s.action}`
+      );
     for (const w of summary.workspaceExternals ?? [])
       console.error(`octocode-graph build: ${workspaceNote(w)}`);
     return 0;

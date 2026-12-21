@@ -309,9 +309,9 @@ pub(super) fn verify_shown(
         return Ok(false);
     }
 
-    let mut seen_indices = rustc_hash::FxHashSet::with_capacity_and_hasher(
+    let mut seen_indices = std::collections::HashSet::with_capacity_and_hasher(
         layout.shown.len(),
-        rustc_hash::FxBuildHasher,
+        foldhash::fast::FixedState::default(),
     );
     let all_distinct = layout
         .shown
@@ -733,14 +733,12 @@ pub(super) fn outline_for_cut(
             }
             let expected = (scope.expected_digest)(&source);
             let source_key = source.to_string_lossy();
-            let settled_meta = std::fs::symlink_metadata(&source)
-                .ok()
-                .filter(|m| m.file_type().is_file())
-                .and_then(|m| SourceStamp::settled(&m, settle_now));
-
-            if let Some(stamp) = settled_meta
-                && let Some((cached_stamp, cached_digest, cached_outline)) =
-                    STAMPED_OUTLINES.get(source_key.as_ref(), "", Clone::clone)
+            if let Some((cached_stamp, cached_digest, cached_outline)) =
+                STAMPED_OUTLINES.get(source_key.as_ref(), "", Clone::clone)
+                && let Some(stamp) = std::fs::symlink_metadata(&source)
+                    .ok()
+                    .filter(|m| m.file_type().is_file())
+                    .and_then(|m| SourceStamp::settled(&m, settle_now))
                 && cached_stamp == stamp
             {
                 if let super::sources::Expected::Stored(stored) = expected
@@ -762,10 +760,8 @@ pub(super) fn outline_for_cut(
                 return Ok(None);
             };
             let bytes = read_source.bytes;
-            let read_settled = settled_meta.filter(|&pre| {
-                SourceStamp::settled(&read_source.metadata, settle_now) == Some(pre)
-                    && pre.size == bytes.len() as u64
-            });
+            let read_settled = SourceStamp::settled(&read_source.metadata, settle_now)
+                .filter(|stamp| stamp.size == bytes.len() as u64);
             let digest = if matches!(expected, super::sources::Expected::Stored(_))
                 || read_settled.is_some()
             {
@@ -923,7 +919,7 @@ pub(super) struct CutFile {
 
 /// Outlines and settled reads a page cut prepared, by file index (see
 /// [`outline_for_cut`]).
-pub(super) type CutOutlines = rustc_hash::FxHashMap<usize, CutFile>;
+pub(super) type CutOutlines = std::collections::HashMap<usize, CutFile, foldhash::fast::FixedState>;
 
 #[cfg(test)]
 static CUT_READS_BY_PATH: std::sync::LazyLock<

@@ -121,6 +121,64 @@ npx octocode-graph html .octocode/first-run .octocode/graph.html
 | [Enforce boundaries in CI](skills/octocode-graph/references/rules.md) | `check` | Forbidden dependencies, the chain behind each violation and SARIF output |
 | [Give an agent context](#consume-results-in-an-agent) | `query_graph` with `context` | Ranked files, symbols and source locations within a page budget |
 
+## What is supported
+
+Every cell below was checked on 2026-12-21 by a run on a tiny fixture per language (an exporter, a cross-file caller, a class hierarchy, an overload pair and a dynamic load; `build --lsp off`, then asserted against the saved graph). ✅ works, ⚠️ works with the named limit, ❌ not supported or not found, – the language has no such feature.
+
+### Languages
+
+| Language | Symbols | Calls | Imports | Exports | Re-exports | Inherits | Overloads | Dynamic load | LSP | Server |
+|---|---|---|---|---|---|---|---|---|---|---|
+| TypeScript | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | typescript-language-server |
+| TSX | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ | typescript-language-server |
+| JavaScript (ESM) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ | typescript-language-server |
+| JavaScript (CommonJS) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ | typescript-language-server |
+| Python | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | basedpyright-langserver |
+| Java | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ | ✅ | ✅ | jdtls |
+| Go | ✅ | ✅ | ✅ | ✅ | – | ✅ | – | – | ✅ | gopls |
+| Rust | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | – | – | ✅ | rust-analyzer |
+| C | ✅ | ✅ | ✅ | ✅ | – | – | – | – | ✅ | clangd |
+| C++ | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ | – | ⚠️ compile_commands.json | clangd |
+| C# | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ | ✅ | ❌ | csharp-ls |
+| Scala | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ | – | ✅ | metals |
+| CUDA | ✅ | ✅ | ✅ | ✅ | – | – | – | – | ⚠️ compile_commands.json | clangd |
+| Assembly | ✅ | ✅ | ✅ | – | – | – | – | – | ❌ | – |
+
+Not parsed (a file yields no symbols and is listed under `skippedPaths: unparsed`): Kotlin, Swift, PHP, Ruby, Dart, Shell, SQL, Lua, R, Objective-C, CSS/SCSS. LSP confirmation with `--lsp smart` on a fixture needs the server named in the last column; `compile_commands.json` is required for C++ and CUDA (and C on the benchmark repository). Calls confirmed by the language server on larger benchmark repositories (both graph and LSP agree, `graph-rate3` briefs): js 22, tsx 2, python 341, java 103, go 114, rust 56, c ❌ (documentAnalysisErrors ×5, noCompileDatabase ×1485), cpp ❌ (documentAnalysisErrors ×114, noCompileDatabase ×5), cuda ❌ noCompileDatabase, csharp ❌ (serverUnanswered ×167, movedSource ×1), scala ❌ (serverUnhealthy ×182), asm ❌ (documentAnalysisErrors ×104, noCompileDatabase ×5).
+
+### Flows
+
+| Flow | Verified (✅ works, ⚠️ limit) |
+|---|---|
+| build | full (--lsp off) ✅; subtree scan (--scope) ✅; workspace stitching (package.json workspaces) ✅; extend a scoped build (--extend) ✅ |
+| refresh / incremental | refresh <result> ✅; query --refresh ✅ |
+| query op | overview ✅; search ✅; context ✅; about ✅; files ✅; links ✅; impact ✅; deps ✅; dependents ✅; path ✅; region ✅; order ✅; trace ✅; cycle ✅; community ✅; callers ✅; callees ✅; critical functions ✅; critical points ✅; critical path ✅; top ✅; reach ✅; why ✅; hubs ✅; evidence (no artifact) ✅; bundle (no artifact) ✅; hot (no artifact) ✅; batch --stdin ✅; pagination (--tokens, next.query) ✅ |
+| native tools | graphBuild + graphQuery (map, issues, impact, drift ...) ✅ |
+| diff | diff --quick ✅; full diff ✅ |
+| PR review | merge-base vs head builds + diff ✅ |
+| rules / CI | check (exit 1 on violation) ✅; SARIF output ✅; baseline (--write-baseline) ✅; bad rules file refused (exit 2) ✅ |
+| capture / runtime | did this file run (V8 coverage) ✅; static load model (reach / why, deferred import) ✅ |
+| providers | profiles: cpuprofile (hot files / hot paths) ✅; profiles: heapprofile ⚠️ no samples; bundle (esbuild-metafile) ✅; llvm-cov (hand-written export JSON) ✅; llvm-graphviz CFG/dominance (hand-written Graphviz JSON) ✅; data-flow: path-flows ✅; data-flow: SARIF codeFlows ✅; manifest (enrich --manifest-from, digests) ✅ |
+| html viewer | html (standalone page) ✅; live viewer (serve --replay) ✅ |
+| wiki | build + lint ✅; agent notes (note/read) ✅ |
+| build observability | events ✅; cache stats ✅ |
+| preflight | preflight <dir> ✅ |
+| JS API | buildGraph/openGraph/query/refreshGraph/openFreshGraph ✅ |
+| MCP server | tools/list + query_graph ✅ |
+
+Details: [commands](skills/octocode-graph/references/commands.md) · [query](skills/octocode-graph/references/query.md) · [providers](skills/octocode-graph/references/providers.md) · [rules](skills/octocode-graph/references/rules.md) · [capture](skills/octocode-graph/references/capture.md) · [wiki](skills/octocode-graph/references/wiki.md).
+
+### Not supported / limits
+
+- Assembly: `bl`/`call`/`jmp` link to a label in the file or to a `.globl` label in another file; `.include` links `.s`/`.S`/`.asm` files only (`.inc` is shared with LLVM, PHP and BitBake, so it is not read as assembly); a one-line `label: instr` and `.L` labels do not parse. No language server runs.
+- LSP confirmation: C, C++ and CUDA need `compile_commands.json`; C# needs `csharp-ls` (not installed here); Scala's server answered on the fixture but was unhealthy on the benchmark repository.
+- Overloads with the same parameter count stay ambiguous for the language server to settle; Python receivers accept n or n+1 arguments.
+- Python `__all__` is read from literal `=`/`+=` lists and tuples only (`.extend()`/`.append()` are ignored).
+- CommonJS: a barrel `{ ...require("./a") }` re-exports like `export *`; an explicit key always wins over a spread name (literal order is not modeled), and a spread of anything but a literal `require` exports nothing.
+- Reflection links only string literals (`Class.forName("a.B")`, `Type.GetType("A.B")`, `Activator.CreateInstance(asm, "A.B")`) that name an in-repo type.
+- `llvm-cov`, `llvm-graphviz`, `path-flows` and SARIF were checked with hand-written artifacts (`opt`, `dot` and `llvm-cov` are not installed here); heap capture of a tiny workload recorded no samples.
+- Not run: `serve` live builds, `build --lsp all` and `--whole`, `check --since` and `diff --profiles`.
+
 ## Trace a change from both directions
 
 Suppose `main` calls `checkout`, which calls `charge`. You want to change billing without missing a consumer. The example uses three TypeScript files. Substitute the paths and symbol IDs returned by your graph.

@@ -225,3 +225,18 @@ fn join_pages_satisfies_shared_row_part_conformance_fixture() {
         }
     }
 }
+
+#[test]
+fn automatic_walk_only_advances_a_display_cursor_for_the_original_tool() {
+    let tool = "localSearch";
+    let next = json!({"tool":tool,"input":{"cursor":"page"}});
+    assert_eq!(super::display_input(tool, &next), next.get("input"));
+    for invalid in [
+        json!({"tool":"localFetch","input":{"cursor":"page"}}),
+        json!({"tool":tool,"input":{"cursor":""}}),
+        json!({"tool":tool,"input":{"cursor":"page","queries":[]}}),
+        json!({"tool":tool,"input":{"queries":[{}]}}),
+    ] {
+        assert!(super::display_input(tool, &invalid).is_none());
+    }
+}

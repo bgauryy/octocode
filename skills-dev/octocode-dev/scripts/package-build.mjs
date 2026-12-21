@@ -4,14 +4,16 @@
 // build-time check that every external runtime import is a declared
 // dependency, and the shared docs copy.
 //
-//   node package-build.mjs docs <outDir>    copy repo docs/ to <cwd>/<outDir>/docs
-//   node package-build.mjs stage <outDir>   also stage repo skills/ into <cwd>/skills (prepack)
+//   node package-build.mjs docs <outDir>    copy only repo docs/ to <cwd>/<outDir>/docs
+//   node package-build.mjs stage <outDir>   stage repo skills/ and docs/ (octocode-mcp build & prepack)
 import { isMainModule } from './lib/entrypoint.mjs';
 import { ROOT } from './lib/workspaces.mjs';
 import { stageSkills } from '../../../packages/octocode-mcp/scripts/stage-skills.mjs';
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { builtinModules } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { threadId } from 'node:worker_threads';
 
 const nodeBuiltins = new Set([...builtinModules, ...builtinModules.map(name => `node:${name}`)]);
 
@@ -38,7 +40,11 @@ function packageExternals(pkg) {
 export function launcherBuildOptions(pkg) {
   const node = /\d+/.exec(pkg.engines?.node ?? '')?.[0];
   if (!node) throw new Error(`${pkg.name}: engines.node names no Node major`);
-  const nativeVersions = new Set(Object.values(pkg.optionalDependencies ?? {}));
+  const nativeVersions = new Set(
+    Object.entries(pkg.optionalDependencies ?? {})
+      .filter(([name]) => name.startsWith('@octocodeai/octocode-native-'))
+      .map(([, version]) => version)
+  );
   if (nativeVersions.size !== 1) {
     throw new Error(`${pkg.name}: optionalDependencies must pin one platform package version`);
   }
@@ -162,26 +168,95 @@ const markdownFiles = dir =>
     return entry.name.endsWith('.md') ? [path] : [];
   });
 
+function computeTreeDigest(rootDir, extra = '') {
+  const hash = createHash('sha256');
+  if (extra) hash.update(`extra\0${extra}\n`);
+  const stack = [{ dir: rootDir, rel: '' }];
+  while (stack.length) {
+    const { dir, rel } = stack.pop();
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0
+    );
+    const subdirs = [];
+    for (const entry of entries) {
+      const fullPath = join(dir, entry.name);
+      const entryRel = rel ? `${rel}/${entry.name}` : entry.name;
+      const stat = lstatSync(fullPath);
+      const kind = stat.isDirectory() ? 'd' : stat.isFile() ? 'f' : stat.isSymbolicLink() ? 'l' : 'o';
+      hash.update(`${kind}\0${entryRel}\0${stat.size}\0${Math.trunc(stat.mtimeMs)}\n`);
+      if (stat.isDirectory()) subdirs.push({ dir: fullPath, rel: entryRel });
+    }
+    for (let i = subdirs.length - 1; i >= 0; i--) stack.push(subdirs[i]);
+  }
+  return hash.digest('hex');
+}
+
+function readStamp(stampPath) {
+  if (!existsSync(stampPath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(stampPath, 'utf8'));
+    if (parsed && typeof parsed.inputDigest === 'string' && typeof parsed.outputDigest === 'string') {
+      return parsed;
+    }
+  } catch {
+    // Corrupt or partial stamp triggers a clean rebuild.
+  }
+  return null;
+}
+
+function writeStamp(stampPath, stamp) {
+  const tmpPath = `${stampPath}.${process.pid}.${threadId}.tmp`;
+  try {
+    mkdirSync(dirname(stampPath), { recursive: true });
+    writeFileSync(tmpPath, `${JSON.stringify(stamp)}\n`);
+    renameSync(tmpPath, stampPath);
+  } catch {
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {
+      // Best-effort cleanup of temp stamp file.
+    }
+  }
+}
+
 /** Copy the shared repo `docs/` into `<packageRoot>/<outDir>/docs`. */
-export function bundleDocs(packageRoot, outDir, root = ROOT) {
+export function bundleDocs(
+  packageRoot,
+  outDir,
+  root = ROOT,
+  { stampDir = resolve(root) === resolve(ROOT) ? join(ROOT, '.octocode', 'tmp', 'bundle-docs') : null } = {}
+) {
   const sourceDocs = join(root, 'docs');
   if (!existsSync(sourceDocs)) {
     throw new Error(`Shared documentation directory is missing: ${sourceDocs}`);
   }
   const outputDocs = join(packageRoot, outDir, 'docs');
+  const stampPath = stampDir
+    ? join(stampDir, `${createHash('sha256').update(resolve(outputDocs)).digest('hex').slice(0, 16)}.json`)
+    : null;
+  const inputDigest = stampPath ? computeTreeDigest(sourceDocs, REPO_BLOB_URL) : null;
+  if (stampPath && lstatSync(outputDocs, { throwIfNoEntry: false })?.isDirectory()) {
+    const stamp = readStamp(stampPath);
+    if (stamp?.inputDigest === inputDigest && computeTreeDigest(outputDocs) === stamp.outputDigest) {
+      return outputDocs;
+    }
+  }
   rmSync(outputDocs, { recursive: true, force: true });
   cpSync(sourceDocs, outputDocs, { recursive: true });
   for (const output of markdownFiles(outputDocs)) {
     const source = join(sourceDocs, relative(outputDocs, output));
     writeFileSync(output, rewriteEscapingLinks(readFileSync(output, 'utf8'), source, sourceDocs, root));
   }
+  if (stampPath) {
+    writeStamp(stampPath, { inputDigest, outputDigest: computeTreeDigest(outputDocs) });
+  }
   return outputDocs;
 }
 
 /**
  * What every published Node package ships from the repository: the public skills, staged into
- * `<packageRoot>/skills`, and `docs/`, bundled into `<packageRoot>/<outDir>/docs`. Prepack runs it,
- * so a pack after any build carries the current skills and docs, never stale or missing ones.
+ * `<packageRoot>/skills`, and `docs/`, bundled into `<packageRoot>/<outDir>/docs`. Build and prepack
+ * run it, so any build or pack carries the current skills and docs, never stale or missing ones.
  */
 export function stagePackage(packageRoot, outDir, root = ROOT) {
   const skills = join(packageRoot, 'skills');
@@ -193,7 +268,7 @@ if (isMainModule(import.meta.url)) {
   const [command, outDir] = process.argv.slice(2);
   const usage = 'Usage: node package-build.mjs docs <outDir>\n       node package-build.mjs stage <outDir>';
   if (command === '--help' || command === '-h') {
-    console.log(`${usage}\ndocs copies the repository docs/ into <cwd>/<outDir>/docs (the octocode-mcp build runs it). stage also stages the repository skills/ into <cwd>/skills (its prepack runs it). Exit 0 on success, 2 on invalid input.`);
+    console.log(`${usage}\ndocs copies only the repository docs/ into <cwd>/<outDir>/docs. stage stages repo skills/ into <cwd>/skills and bundles docs/ into <cwd>/<outDir>/docs (octocode-mcp build and prepack run stage dist). Exit 0 on success, 2 on invalid input.`);
     process.exit(0);
   }
   if (!['docs', 'stage'].includes(command) || !outDir) {

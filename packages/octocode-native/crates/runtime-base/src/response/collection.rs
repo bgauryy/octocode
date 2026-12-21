@@ -110,16 +110,8 @@ pub fn insert_walk(calls: &mut Value, tool: ToolId, collection: Option<&str>, ca
 }
 
 /// Whether `tool`'s rows declare `nextPage` a linear channel.
-fn row_walks(tool: ToolId) -> bool {
-    crate::contracts::parsed_contract()
-        .ok()
-        .and_then(|contract| {
-            contract.pointer(&format!(
-                "/continuationChannels/{}/row/{NEXT_PAGE}",
-                tool.as_str()
-            ))
-        })
-        .is_some_and(|channel| channel == "linear")
+pub(super) fn row_walks(tool: ToolId) -> bool {
+    crate::contracts::tool_linear_row_channels(tool).contains(&NEXT_PAGE)
 }
 
 use crate::response::continuations::LINEAR_WALK as NEXT_PAGE;
@@ -127,30 +119,16 @@ use crate::response::continuations::LINEAR_WALK as NEXT_PAGE;
 /// The `next` key that walks `tool`'s `collection`: the collection's own
 /// name when the tool's rows declare it a linear channel, else `nextPage`.
 pub(crate) fn walk_name(tool: ToolId, collection: &str) -> &str {
-    let own = crate::contracts::parsed_contract()
-        .ok()
-        .and_then(|contract| {
-            contract.pointer(&format!(
-                "/continuationChannels/{}/row/{collection}",
-                tool.as_str()
-            ))
-        })
-        .is_some_and(|channel| channel == "linear");
-    if own { collection } else { NEXT_PAGE }
+    if crate::contracts::tool_linear_row_channels(tool).contains(&collection) {
+        collection
+    } else {
+        NEXT_PAGE
+    }
 }
 
 /// Whether core declares `collection` a paged collection of `tool`.
 pub(crate) fn declares(tool: ToolId, collection: &str) -> bool {
-    crate::contracts::parsed_contract()
-        .ok()
-        .and_then(|contract| {
-            contract.pointer(&format!(
-                "/continuationChannels/{}/collections",
-                tool.as_str()
-            ))
-        })
-        .and_then(Value::as_array)
-        .is_some_and(|names| names.iter().any(|name| name == collection))
+    crate::contracts::tool_continuation_collections(tool).contains(&collection)
 }
 
 #[cfg(test)]

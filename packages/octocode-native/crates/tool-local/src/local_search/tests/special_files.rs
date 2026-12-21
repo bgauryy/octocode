@@ -164,3 +164,49 @@ fn a_dropped_utf8_bom_is_disclosed_for_its_file() {
     );
     assert!(!warnings.contains("plain.txt"), "{body}");
 }
+
+/// What decoding changed in a file is said on the page that opens the file's
+/// rows, not again on each page that continues them, in walk order and in a
+/// ranked one.
+#[test]
+fn a_decoded_file_is_named_once_in_a_walk() {
+    let root = tempfile::tempdir().expect("fixture directory");
+    let body = "a needle on its line\n".repeat(300);
+    fs::write(root.path().join("a_bom.txt"), format!("\u{feff}{body}")).expect("bom");
+    fs::write(
+        root.path().join("b_latin.txt"),
+        [b"\xe9\n", body.as_bytes()].concat(),
+    )
+    .expect("latin-1");
+    fs::write(root.path().join("c_plain.txt"), &body).expect("utf-8");
+    for sort in [
+        serde_json::json!({"by": "traversal"}),
+        serde_json::json!({"by": "path", "order": "asc"}),
+    ] {
+        let (_, pages) = walk_search(
+            root.path(),
+            serde_json::json!({"path": root.path(), "matchString": ["needle"], "sort": sort}),
+            Some(4_000),
+        );
+        assert!(pages.len() > 4, "{sort}: {} pages", pages.len());
+        for file in ["a_bom.txt", "b_latin.txt"] {
+            let naming = pages
+                .iter()
+                .enumerate()
+                .filter(|(_, page)| page["warnings"].to_string().contains(file))
+                .map(|(at, _)| at)
+                .collect::<Vec<_>>();
+            let opens = pages
+                .iter()
+                .position(|page| {
+                    page["files"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|row| row["path"] == file)
+                })
+                .expect("a page of its rows");
+            assert_eq!(naming, [opens], "{sort} {file}");
+        }
+    }
+}

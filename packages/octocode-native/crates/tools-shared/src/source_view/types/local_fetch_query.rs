@@ -17,6 +17,7 @@ macro_rules! each_shape {
             LocalFetchQuery::Content0, LocalFetchQuery::ContentRanges,
             LocalFetchQuery::ContentMatchString, LocalFetchQuery::Compact3,
             LocalFetchQuery::CompactRanges, LocalFetchQuery::CompactMatchString,
+            LocalFetchQuery::Auto6, LocalFetchQuery::AutoRanges, LocalFetchQuery::AutoMatchString,
             LocalFetchQuery::Symbols,
         ] $q => $body)
     };
@@ -29,16 +30,18 @@ macro_rules! ranged_view {
         variant_field!($query, each [
             LocalFetchQuery::ContentRanges, LocalFetchQuery::ContentMatchString,
             LocalFetchQuery::CompactRanges, LocalFetchQuery::CompactMatchString,
+            LocalFetchQuery::AutoRanges, LocalFetchQuery::AutoMatchString,
         ] $q => $body, else => $other)
     };
 }
 
-/// Binds `$q` to the query struct of a `matchString` read, in either text
+/// Binds `$q` to the query struct of a `matchString` read, in a text
 /// view; `$other` answers for the rest.
 macro_rules! match_view {
     ($query:expr, $q:ident => $body:expr, else => $other:expr) => {
         variant_field!($query, each [
             LocalFetchQuery::ContentMatchString, LocalFetchQuery::CompactMatchString,
+            LocalFetchQuery::AutoMatchString,
         ] $q => $body, else => $other)
     };
 }
@@ -166,11 +169,22 @@ pub fn block(query: &LocalFetchQuery) -> bool {
     ranged_view!(query, q => q.block == Some(true), else => false)
 }
 
-/// The view a read is served in. A content form's `view` may be left out:
+/// The candidate view. Auto reads try compact only after selection.
+pub fn view(query: &LocalFetchQuery) -> ReadView {
+    requested_view(query).unwrap_or(ReadView::Compact)
+}
+/// Auto defers the choice until the redacted selection is available.
+pub(crate) fn automatic(query: &LocalFetchQuery) -> bool {
+    requested_view(query).is_none()
+}
+/// The explicit view. A content form's `view` may be left out:
 /// the runtime states the minify setting's view before a read runs, so a
 /// form without one is content, the form it parsed as.
-pub fn view(query: &LocalFetchQuery) -> ReadView {
-    match query {
+pub(crate) fn requested_view(query: &LocalFetchQuery) -> Option<ReadView> {
+    Some(match query {
+        LocalFetchQuery::Auto6(_)
+        | LocalFetchQuery::AutoRanges(_)
+        | LocalFetchQuery::AutoMatchString(_) => return None,
         LocalFetchQuery::Compact3(_)
         | LocalFetchQuery::CompactRanges(_)
         | LocalFetchQuery::CompactMatchString(_) => ReadView::Compact,
@@ -178,7 +192,7 @@ pub fn view(query: &LocalFetchQuery) -> ReadView {
         LocalFetchQuery::Content0(_)
         | LocalFetchQuery::ContentRanges(_)
         | LocalFetchQuery::ContentMatchString(_) => ReadView::Content,
-    }
+    })
 }
 
 pub fn snapshot(query: &LocalFetchQuery) -> Option<&str> {

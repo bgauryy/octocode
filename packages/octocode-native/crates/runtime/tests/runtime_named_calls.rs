@@ -5,7 +5,7 @@
 //! whose warning sends the reader to a call the row needs (`related`, or a
 //! repository search's `next.split`), and an empty or failed row whose
 //! recovery names its calls.
-use crate::support::{Workspace, assert_named_calls_carried, call, row_data, row_status};
+use crate::support::{self, Workspace, assert_named_calls_carried, call, row_data, row_status};
 use octocode_native::runtime::ToolRuntime;
 use octocode_test_support::json_fixture;
 use serde_json::{Value, json};
@@ -201,6 +201,27 @@ async fn a_local_miss_carries_the_call_its_hint_names() {
     .expect("read");
     assert_ne!(row_status(&outcome), "success", "{}", row_data(&outcome));
     assert_names_and_carries(row_data(&outcome), "localFetch");
+    runtime.close().await;
+}
+
+/// An exact name that hides a long list counts it and carries the call that
+/// lists it, though the row answers: the count alone would lose the names.
+#[tokio::test]
+async fn an_outline_that_counts_what_it_left_out_carries_the_call_listing_it() {
+    let workspace = Workspace::new();
+    let mut source = String::from("fn client() {}\n");
+    for index in 0..200 {
+        source.push_str(&format!("fn client_with_a_longer_name_{index}() {{}}\n"));
+    }
+    workspace.write("client.rs", source);
+    let runtime = workspace.runtime(&[]);
+    let row = support::run(
+        &runtime,
+        "structureSearch",
+        json!({"operation": "symbols", "path": "client.rs", "symbolFilter": {"terms": ["client"]}}),
+    )
+    .await;
+    assert_names_and_carries(row.data(), "structureSearch");
     runtime.close().await;
 }
 

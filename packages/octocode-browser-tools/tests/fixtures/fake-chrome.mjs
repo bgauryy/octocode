@@ -6,6 +6,10 @@
 // Chrome), and serves each tab's page socket: Page.navigate sets the tab URL, the identity probe
 // and window geometry of the stealth setup are answered. GET /__log returns every tab creation
 // and page command in order, so tests can assert what happened before a document load.
+// --hold=<method>#<n>[,<method>#<n>...] never answers the n-th (0-based) page command of each
+// method named, as a hung renderer does; --delay=<method>#<n>:<ms> answers it after <ms>, as a slow
+// renderer does.
+import { writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
 
@@ -14,10 +18,18 @@ const flag = name =>
     .find(arg => arg.startsWith(`--${name}=`))
     ?.slice(name.length + 3);
 const port = Number(flag('remote-debugging-port'));
+// A test that launches this stand-in through the product (no child handle) stops it by the pid
+// written here, never by a command-line pattern.
+if (process.env.FAKE_CHROME_PID_FILE)
+  writeFileSync(process.env.FAKE_CHROME_PID_FILE, String(process.pid));
 // Chrome names each launch with a new browser id; --browser-id plays a restart on the same port.
 const browserId = flag('browser-id') ?? 'fake';
+const holds = (flag('hold') ?? '').split(',').filter(Boolean);
+const [delayed, delayMs] = (flag('delay') ?? '').split(':');
 const tabs = [];
 const log = [];
+/** How many page commands of each method were sent so far. */
+const counts = new Map();
 const server = createServer((req, res) => {
   res.setHeader('content-type', 'application/json');
   if (req.url === '/json') return res.end(JSON.stringify(tabs));
@@ -142,13 +154,21 @@ new WebSocketServer({ server }).on('connection', (socket, req) => {
     const { id, method, params = {}, sessionId } = JSON.parse(String(data));
     if (tab) {
       log.push({ kind: 'cdp', method, tab: tab.id, url: params.url });
-      return socket.send(
-        JSON.stringify({
-          id,
-          sessionId,
-          result: pageResult(tab, method, params, socket),
-        })
-      );
+      const n = counts.get(method) ?? 0;
+      counts.set(method, n + 1);
+      if (holds.includes(`${method}#${n}`)) return;
+      const answer = () =>
+        socket.readyState === socket.OPEN &&
+        socket.send(
+          JSON.stringify({
+            id,
+            sessionId,
+            result: pageResult(tab, method, params, socket),
+          })
+        );
+      if (delayed === `${method}#${n}`)
+        return void setTimeout(answer, Number(delayMs));
+      return answer();
     }
     socket.send(
       JSON.stringify(

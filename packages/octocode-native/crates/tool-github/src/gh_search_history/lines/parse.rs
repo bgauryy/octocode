@@ -144,19 +144,16 @@ pub(crate) fn line_row(data: &Value, collection: &str, index: usize) -> Value {
             }
             let mut workflow = None;
             for fact in &tokens[4..] {
-                if let Some(number) = fact.strip_prefix('#') {
-                    put(
-                        "runNumber",
-                        json!(number.parse::<u64>().expect("run number")),
-                    );
-                } else if let Some(at) = fact.strip_prefix("updated@") {
+                if let Some(at) = fact.strip_prefix("updated@") {
                     put("updatedAt", json!(at));
                 } else if let Some((key, value)) = fact.split_once('=') {
                     match key {
                         "event" => put("event", json!(value)),
                         "ref" => put("headRef", json!(value)),
                         "sha" => put("headCommitSha", json!(value)),
-                        "attempt" => put("attempt", json!(value.parse::<u64>().expect("n"))),
+                        "runNumber" | "attempt" => {
+                            put(key, json!(value.parse::<u64>().expect("n")));
+                        }
                         "pr" => put(
                             "pullRequests",
                             json!(

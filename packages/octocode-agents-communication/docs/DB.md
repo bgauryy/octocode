@@ -12,7 +12,11 @@ Application ID is 1329678147; the only supported schema is version 1. Every open
 
 The runtime uses Node's built-in `node:sqlite` with FTS5. New stores use WAL only on patched SQLite; the owning engine's WAL safety gate remains in effect for existing stores. Transactions use FULL synchronous durability. On Unix, SQLite's VFS accepts at most 504 bytes of resolved database path (including symlink expansion); the check runs before creating files or directories. Windows delegates path acceptance to its VFS and OS instead of applying Unix's byte limit. Shared home resolution stays in `@octocodeai/config`; this package does not introduce another OS-specific home policy.
 
+Writers acquire `BEGIN IMMEDIATE` in short waits within the connection's existing busy timeout. Only a busy writer acquisition is retried. The transaction body and commit run at most once. An identical keyed send or an already acknowledged final reply can return its receipt from a single read snapshot. The runtime still checks the sender, target and payload. A missing key or unfinished acknowledgement is checked again under the write lock.
+
 ## Communication state
+
+The optional [intent](COMMUNICATION_FLOWS.md) lives on each labelled part in `messages.parts`. Filtered inbox reads examine pending deliveries for the bound recipient and match any part before pagination. There is no intent index. Selective reads can reduce response bytes but still inspect unmatched pending messages. Unfiltered reads skip the JSON predicate.
 
 There is no backlog or task table. `sessions.task` is optional advertised text, paired with availability; it cannot assign work or change message state. Agents may exchange their own task data in opaque JSON parts.
 

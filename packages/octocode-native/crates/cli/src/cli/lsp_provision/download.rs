@@ -118,7 +118,11 @@ pub(super) async fn follow_redirects(
                 )
                 .get(&current),
         };
-        let response = request.send().await.map_err(download_failure)?;
+        let response = request
+            .header(reqwest::header::ACCEPT_ENCODING, "identity")
+            .send()
+            .await
+            .map_err(download_failure)?;
         let status = response.status();
         if status.is_redirection() {
             let location = response

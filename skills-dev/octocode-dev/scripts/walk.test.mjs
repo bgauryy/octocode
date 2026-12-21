@@ -233,3 +233,70 @@ console.log(JSON.stringify({ results: [{ index: 0, data: { files: [{ path: input
   assert.equal(looped.status, 1);
   assert.deepEqual(JSON.parse(looped.stdout).violations.map(item => item.code), ['repeatedCursor']);
 });
+
+test('a display walk stops before sending malformed or cross-tool continuations', () => {
+  for (const invalid of [
+    {tool:'localFetch',input:{cursor:'elsewhere'}},
+    {tool:'localSearch',input:{cursor:'',queries:[]}},
+    {tool:'localSearch',input:{cursor:'c',queries:FIRST.queries}},
+    {input:{cursor:'missing-tool'}},
+  ]) {
+    const {run,calls}=server({[key(FIRST)]:{results:[{index:0,data:{files:[]}}],next:invalid}});
+    const result=walk({tool:'localSearch',input:FIRST,run,schema:SCHEMA});
+    assert.deepEqual(codes(result),['badContinuation']);
+    assert.equal(calls.length,1);
+  }
+});
+
+test('an empty page with a fresh cursor cannot start a no-progress loop', () => {
+  const {run,calls}=server({[key(FIRST)]:{results:[],next:next('unused')}});
+  const result=walk({tool:'localSearch',input:FIRST,run,schema:SCHEMA});
+  assert(codes(result).includes('noProgress'));
+  assert.equal(calls.length,1);
+});
+
+test('a match window can omit bytes only with a disclosed full-line read for the same target', () => {
+  const tool = 'localFetch';
+  const input = { queries: [{ path: 'a.ts', matchString: ['hit'] }] };
+  const range = { startLine: 2, endLine: 2 };
+  const lead = { path: 'a.ts', ranges: [range], view: 'content' };
+  const page = (offset, cursor, fields = {}) => ({
+    results: [{ index: 0, data: { pagination: { unit: 'bytes', offset, length: 5, total: 100 }, ...fields } }],
+    ...(cursor && { next: { tool, input: { cursor } } }),
+  });
+  const check = (read, request = input, resume = true) => {
+    const related = [{ tool, input: { queries: [read] } }];
+    const { run } = server({
+      [key(request)]: page(0, 'window'),
+      [key({ cursor: 'window' })]: page(50, resume && 'tail', { continuesLine: 2, warnings: ['match context'], related }),
+      [key({ cursor: 'tail' })]: page(95),
+    });
+    return codes(walk({ tool, input: request, schema: SCHEMA, run }));
+  };
+  assert.deepEqual(check(lead), []);
+  assert.deepEqual(check(lead, input, false), []);
+  assert.deepEqual(check({ ...lead, path: 'b.ts' }), ['paginationGap', 'paginationGap']);
+  assert.deepEqual(check({ ...lead, ranges: [{ startLine: 3, endLine: 3 }] }, input, false), ['paginationGap', 'paginationShort']);
+  assert.deepEqual(check(lead, { queries: [{ path: lead.path }] }, false), ['paginationGap', 'paginationShort']);
+});
+
+test('a multi-page match starts after a gap, but cannot skip bytes inside its window', () => {
+  const tool = 'ghGetFileContent';
+  const input = { owner: 'owner', repo: 'repo', ref: 'rev', queries: [{ path: 'a.ts', matchString: ['hit'] }] };
+  const check = (middle,ref='rev') => {
+    const read = { owner:input.owner, repo:input.repo, ref, path:'a.ts', view:'content', ranges:[{startLine:2,endLine:2}] };
+    const page = (offset, cursor, fields = {}) => ({
+      results: [{index:0,data:{pagination:{unit:'bytes',offset,length:10,total:100}, ...fields}}],
+      ...(cursor && {next:{tool,input:{cursor}}}),
+    });
+    const {run}=server({
+      [key(input)]:page(0,'first'),
+      [key({cursor:'first'})]:page(30,'end',{continuesLine:2}),
+      [key({cursor:'end'})]:page(middle,null,{continuesLine:2,warnings:['matched'],related:[{tool,input:{queries:[read]}}]}),
+    });
+    return codes(walk({tool,input,schema:SCHEMA,run}));
+  };
+  assert.deepEqual(check(40), []);
+  assert.deepEqual(check(42), ['paginationGap']);
+  assert.deepEqual(check(40,'other'), ['paginationGap','paginationShort']);
+});

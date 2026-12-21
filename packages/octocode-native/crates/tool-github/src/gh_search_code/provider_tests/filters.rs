@@ -247,3 +247,137 @@ async fn page_one_states_the_reported_count() {
     let one = run_code(&server, whole).await.expect("one page");
     assert!(one.data.get("reportedFiles").is_none(), "{}", one.data);
 }
+
+/// A search whose `limit` caps the page far below GitHub's `total_count`
+/// states that count (`reportedFiles`) and GitHub's incomplete flag
+/// (`providerIncompleteResults`), so a walk's cost can be planned.
+#[tokio::test]
+async fn a_limit_capped_page_states_the_total_and_the_incomplete_flag() {
+    const TOTAL: u64 = 420;
+    let server = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/search/code"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "total_count": TOTAL, "incomplete_results": true,
+            "items": [item("src/a.rs"), item("src/b.rs")]
+        })))
+        .mount(&server)
+        .await;
+    let out = run_code(
+        &server,
+        json!({"owner": "a", "repo": "b", "keywords": ["k"], "matchIn": ["path"], "limit": 2}),
+    )
+    .await
+    .expect("a page");
+    assert_eq!(out.data["reportedFiles"], TOTAL, "{}", out.data);
+    assert!(
+        out.data["partialReasons"]
+            .as_array()
+            .expect("reasons")
+            .contains(&json!("providerIncompleteResults")),
+        "{}",
+        out.data
+    );
+}
+
+/// The index is not a source inventory. Even if it returned a candidate
+/// but the caller's path filters kept none, let the caller check the same
+/// scope at the resolved commit. Never fetch the tree on their behalf.
+#[tokio::test]
+async fn incomplete_empty_recovery_lists_the_source_scope_at_the_requested_commit() {
+    use octocode_runtime_base::test_support::checks::{assert_leads_valid, related_call};
+    for filtered in [false, true] {
+        let server = MockServer::builder().start().await;
+        let items = if filtered {
+            vec![item("test/foo.rs")]
+        } else {
+            vec![]
+        };
+        Mock::given(method("GET"))
+            .and(path("/api/v3/search/code"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "total_count":items.len(), "incomplete_results":true, "items":items
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        for (reference, sha) in [("dev", SHA), ("HEAD", "f".repeat(SHA.len()).as_str())] {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v3/repos/a/b/commits/{reference}")))
+                .respond_with(ResponseTemplate::new(200).set_body_string(sha))
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path("/api/v3/repos/a/b"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "full_name":"a/b", "default_branch":"main"
+            })))
+            .expect(u64::from(!filtered))
+            .mount(&server)
+            .await;
+        let mut row = json!({"owner":"a", "repo":"b", "ref":"dev", "keywords":["needle"],
+                             "extensions":["rs"], "testCode":"exclude"});
+        if filtered {
+            row["include"] = json!(["src/*.rs"]);
+        }
+        let out = run_code(&server, row).await.expect("empty partial index");
+        let data = &out.data;
+        assert_eq!(out.status, Some("empty"), "{data}");
+        assert_eq!(data["coverage"]["state"], "partial", "{data}");
+        assert_eq!(data["isPartial"], true, "{data}");
+        assert_leads_valid(data);
+        let tree = &related_call(data, "ghStructure", |_| true)["input"]["queries"][0];
+        assert_eq!(tree["ref"], SHA, "{data}");
+        if filtered {
+            assert_eq!(tree["include"], json!(["src/*.rs"]), "{data}");
+        } else {
+            let globs = tree["include"].as_array().expect("extensions");
+            let files = crate::include_globs::IncludeGlobs::new(
+                globs.iter().map(|glob| glob.as_str().expect("glob")),
+            )
+            .expect("valid extension globs");
+            for path in ["a.rs", "src/lib.rs", "tests/name.RS", "src/name.rS"] {
+                assert!(files.matches(path, false), "{data}");
+            }
+            assert!(!files.matches("a.js", false), "{data}");
+        }
+        assert_eq!(tree["testCode"], "exclude", "{data}");
+        let reason = data["coverage"]["reason"]
+            .as_str()
+            .expect("scope limitation");
+        assert!(reason.contains("unproven"), "{data}");
+        if filtered {
+            assert!(!reason.contains("returned no file"), "{data}");
+        }
+        let requests = server.received_requests().await.expect("recorded");
+        assert!(requests.iter().all(
+            |req| !req.url.path().contains("/trees/") && !req.url.path().contains("/contents/")
+        ));
+    }
+}
+
+#[tokio::test]
+async fn path_regex_refills_locally_and_follows_the_walk() {
+    let server = MockServer::builder().start().await;
+    index(&server, &["src/k.rs", "src/deep/k.rs", "src/deep/k2.rs"]).await;
+    let pattern = "^deep/k.*[.]rs$";
+    let out = run_code(
+        &server,
+        json!({"owner":"a", "matchString":["k"], "matchIn":["path"], "path":"src",
+               "pathRegex":pattern, "limit":1}),
+    )
+    .await
+    .expect("filtered page");
+    assert_eq!(listed(&out), ["src/deep/k.rs"], "{}", out.data);
+    assert!(
+        out.data["warnings"]
+            .to_string()
+            .contains("pathRegex left out 1 file")
+    );
+    let next = serde_json::to_value(next_page(&out)).expect("continued search");
+    assert_eq!(next["pathRegex"], pattern);
+    let last = run_code(&server, next).await.expect("next page");
+    assert_eq!(listed(&last), ["src/deep/k2.rs"]);
+    assert!(searched(&server).await.iter().all(|q| !q.contains("deep")));
+}

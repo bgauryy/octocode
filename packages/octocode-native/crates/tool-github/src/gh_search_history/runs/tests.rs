@@ -318,4 +318,15 @@ async fn an_empty_listing_is_marked_empty() {
     .expect("listing");
     assert_eq!(data["status"], "empty");
     assert!(data.get("next").is_none());
+    assert!(data.get("hints").is_none(), "nothing narrowed it: {data}");
+    // A release's runs are often listed under the branch that started them.
+    let data = search(
+        &one_shot_provider(&server),
+        json!({"operation": "workflowRun", "owner": "o", "repo": "r", "ref": "v2.60.0"}),
+    )
+    .await
+    .expect("listing");
+    assert_eq!(data["status"], "empty");
+    let hint = data["hints"].to_string();
+    assert!(hint.contains("v2.60.0") && hint.contains("ref"), "{data}");
 }

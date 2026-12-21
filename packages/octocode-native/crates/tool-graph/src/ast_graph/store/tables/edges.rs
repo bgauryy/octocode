@@ -313,6 +313,49 @@ impl<'a> Projector<'a> {
             .collect()
     }
 
+    /// Written scopes by declaration node (see [`Linker::owners`]).
+    fn owners<'s>(&'s self, symbols: &Symbols) -> HashMap<u32, &'s str> {
+        self.built
+            .facts
+            .iter()
+            .filter_map(|(file, facts)| Some((symbols.indexes.get(file.as_str())?, facts)))
+            .flat_map(|(index, facts)| {
+                facts.declarations.iter().filter_map(|decl| {
+                    let owner = decl.owner.as_deref()?;
+                    Some((*index.decl_nodes.get(decl.id.as_str())?, owner))
+                })
+            })
+            .collect()
+    }
+
+    /// C-family nodes whose scope the parse does not settle (see
+    /// [`Linker::unsettled`]). A function written at file or namespace scope
+    /// with neither a return type nor a scope before its name is a macro's.
+    fn unsettled(&self, symbols: &Symbols) -> HashSet<u32> {
+        let files = self
+            .built
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == DiagnosticCode::ParseRecovery)
+            .filter_map(|diagnostic| self.file_nodes.get(diagnostic.file.as_str()).copied());
+        let functions = self
+            .built
+            .facts
+            .iter()
+            .filter(|(file, _)| link_family(self.lang(file)) == "system")
+            .filter_map(|(file, facts)| Some((symbols.indexes.get(file.as_str())?, facts)))
+            .flat_map(|(index, facts)| {
+                facts
+                    .declarations
+                    .iter()
+                    .filter(|decl| {
+                        decl.kind == "function" && decl.returns.is_none() && decl.owner.is_none()
+                    })
+                    .filter_map(|decl| index.decl_nodes.get(decl.id.as_str()).copied())
+            });
+        files.chain(functions).collect()
+    }
+
     /// Binds each Rust file the SCIP index documents to its text and
     /// declarations, so the linker can map symbols to declaration nodes.
     fn bind_scip<'i>(&self, input: ScipInput<'i>, symbols: &Symbols) -> &'i ScipIndex {
@@ -397,6 +440,8 @@ impl<'a> Projector<'a> {
             .collect();
         let return_types = self.return_types(symbols);
         let function_typed = self.function_typed(symbols);
+        let owners = self.owners(symbols);
+        let unsettled = self.unsettled(symbols);
         let no_declared = DeclaredTypes::default();
         let scip_index = scip.map(|input| self.bind_scip(input, symbols));
         let linker = Linker {
@@ -413,6 +458,8 @@ impl<'a> Projector<'a> {
             member_data: &member_data,
             enum_member: &enum_member,
             is_macro: &is_macro,
+            owners: &owners,
+            unsettled: &unsettled,
             function_typed: &function_typed,
             rust_macros: &rust_macros,
             return_types: &return_types,

@@ -35,34 +35,58 @@ export const closedError = (
     closedBy: cause,
   });
 
-/** The first failure in `error`'s cause chain (itself included) that carries `key`. */
-function carrier(error: unknown, key: 'connectionClosed') {
+/** The first failure in `error`'s cause chain (itself included) that `marks` holds for. */
+function carrier(
+  error: unknown,
+  marks: (failure: Record<string, unknown>) => boolean
+) {
   const seen = new Set<object>();
   for (let at = error; typeof at === 'object' && at !== null;) {
     if (seen.has(at)) return undefined;
     seen.add(at);
-    if (typeof (at as Record<string, unknown>)[key] === 'number')
-      return at as { connectionClosed: number; closedBy?: unknown };
+    if (marks(at as Record<string, unknown>))
+      return at as Record<string, unknown>;
     at = (at as { cause?: unknown }).cause;
   }
   return undefined;
 }
+const closedMark = (failure: Record<string, unknown>) =>
+  typeof failure.connectionClosed === 'number';
 
 /**
  * When the CDP connection closed, for a call that failed because it did (see `closedError`), also
  * when another error wraps it as its `cause`; undefined for any other failure.
  */
 export const closedAt = (error: unknown): number | undefined =>
-  carrier(error, 'connectionClosed')?.connectionClosed;
+  carrier(error, closedMark)?.connectionClosed as number | undefined;
 
 /**
  * What closed the connection, for a call that failed because it did: the first cause the
  * connection saw, else that call's own message; undefined for any other failure.
  */
 export function closedCause(error: unknown): string | undefined {
-  const closed = carrier(error, 'connectionClosed');
+  const closed = carrier(error, closedMark);
   if (!closed) return undefined;
   return typeof closed.closedBy === 'string'
     ? closed.closedBy
     : errorMessage(closed);
 }
+
+/**
+ * The failure of a call a capture's session ended at its bound: not sent (the bound was spent
+ * before it, named among the capture's unanswered calls), or not answered by then. A caller treats
+ * it like a closure: the capture already accounts for it, so it is no error of the run's own.
+ */
+export const boundError = (message: string, cause?: unknown) =>
+  Object.assign(
+    cause === undefined ? unsentError(message) : new Error(message, { cause }),
+    { captureBound: true as const }
+  );
+
+/** True when a capture's bound ended the call (see `boundError`), also when another error wraps it. */
+export const endedByBound = (error: unknown) =>
+  carrier(error, failure => failure.captureBound === true) !== undefined;
+
+/** True when a capture already accounts for `error`: its bound ended the call, or the connection closed. */
+export const capturedFailure = (error: unknown) =>
+  closedAt(error) !== undefined || endedByBound(error);

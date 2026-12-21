@@ -298,18 +298,13 @@ async fn a_reexecution_with_another_reuse_moment_is_not_stale() {
     }
 }
 
-/// A batch that names no `responseChars` pages at one automatic page per
-/// query (`page_model::automatic_page`): its first page holds more than one
-/// query's page, and its cursor carries the page it was cut at, so every
-/// later page re-executed after its saved response is evicted is the page
-/// the replay held, and each repository arrives once per row.
+/// A batch uses the same page size after replay eviction, and each
+/// repository arrives once per query, including through a fresh runtime.
 #[tokio::test]
 async fn an_automatic_batch_page_reexecutes_at_the_page_it_was_cut_at() {
-    use octocode_runtime_base::response::page_model::automatic_page;
     let window = crate::support::FIXTURE_LIMITS.auto_page_chars;
     let server = wiremock::MockServer::builder().start().await;
-    // Each row about one and a half automatic pages: two rows outgrow the
-    // batch's two pages, so its reply pages by response pages.
+    // Each row alone exceeds the automatic response budget.
     let items: Vec<Value> = (0..10)
         .map(|index| {
             json!({
@@ -342,11 +337,7 @@ async fn an_automatic_batch_page_reexecutes_at_the_page_it_was_cut_at() {
             .expect("serializes")
             .encode_utf16()
             .count();
-        assert!(
-            chars > window + window / 2,
-            "the first page ({chars} chars) fills the batch's {} automatic pages",
-            automatic_page(window, 2) / window
-        );
+        assert!(chars <= window, "first page renders {chars} chars");
         let mut seen: [(Vec<String>, Vec<Value>); 2] = Default::default();
         reuse_facts(&first, &mut seen);
         let mut next = first.pointer("/next/input").cloned();

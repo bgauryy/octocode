@@ -534,3 +534,62 @@ fn a_retry_after_the_deadline_holds_is_waited_out_whole() {
     let backoff = retry_delay(None, 30, &within).expect("a backoff");
     assert!(backoff <= Duration::from_secs(10), "{backoff:?}");
 }
+
+#[tokio::test]
+async fn stream_decodes_gzip_chunks_and_honors_early_break() {
+    use flate2::{Compression, write::GzEncoder};
+    use std::io::Write;
+    use std::ops::ControlFlow;
+
+    let plain = b"artifact-stream-chunk-".repeat(2000);
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&plain).expect("encode");
+    let wire = encoder.finish().expect("finish");
+
+    let server = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-encoding", "gzip")
+                .set_body_bytes(wire),
+        )
+        .mount(&server)
+        .await;
+
+    let request = ArtifactHttpRequest {
+        url: Url::parse(&format!("{}/pkg.tgz", server.uri())).expect("test URL"),
+        accept: "application/octet-stream",
+        authorization: None,
+        dns_pin: None,
+        validator: None,
+    };
+    let budget = RequestBudget::with_timeout(Duration::from_secs(60), 1 << 20);
+    let mut collected = Vec::new();
+    let status = SystemArtifactHttp::shared()
+        .with_retries(0)
+        .stream(request.clone(), &budget, &mut |chunk| {
+            collected.extend_from_slice(chunk);
+            ControlFlow::Continue(())
+        })
+        .await
+        .expect("full gzip stream");
+    assert_eq!(status, 200);
+    assert_eq!(collected, plain);
+
+    // Early break stops delivery cleanly without requiring EOF/try_finish.
+    let mut prefix = Vec::new();
+    let mut chunks = 0usize;
+    let status = SystemArtifactHttp::shared()
+        .with_retries(0)
+        .stream(request, &budget, &mut |chunk| {
+            chunks += 1;
+            prefix.extend_from_slice(chunk);
+            ControlFlow::Break(())
+        })
+        .await
+        .expect("early break on gzip stream");
+    assert_eq!(status, 200);
+    assert_eq!(chunks, 1);
+    assert!(!prefix.is_empty());
+    assert!(plain.starts_with(&prefix));
+}

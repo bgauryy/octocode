@@ -10,7 +10,7 @@ Start with a local file from your terminal or coding agent: [install Octocode an
 | Run tools, schemas, language servers, and skills from a terminal or script | [CLI](OCTOCODE_CLI.md) |
 | Configure settings, `.octocoderc`, `.env` files, workspace trust, and presets | [Configuration](CONFIGURATION.md) |
 | Sign in to GitHub, configure GitHub Enterprise, or wire MCP and registry tokens | [Authentication](AUTHENTICATION.md) · [GitHub token for MCP](CONFIGURATION.md#github-token-for-mcp) |
-| Upgrade from v19, review breaking changes, and inspect v20 benchmarks | [Octocode 20](V20.md) |
+| Upgrade from v19, review breaking changes, and inspect v20 benchmarks | [Octocode 20](V20.md) · [gh CLI vs Octocode 20](GH_CLI_VS_OCTOCODE_V20.md) |
 
 ## Research tools and result contracts
 
@@ -42,4 +42,4 @@ Start with a local file from your terminal or coding agent: [install Octocode an
 
 - **Language support:** [Supported grammars and features](../packages/octocode-native/docs/engine/SUPPORTED_LANGUAGES_AND_FEATURES.md) · [Language server setup](OCTOCODE_CLI.md#language-servers)
 - **Editor and agent plugins:** [VS Code extension](../packages/octocode-vscode/README.md) · [Claude Code plugin](../packages/octocode-claude-plugin/README.md) · [Codex plugin](../packages/octocode-codex-plugin/README.md)
-- **Evaluations:** [v20 vs v19 and GitHub CLI](v19-v20-tool-efficiency.md) · [One-page PDF](octocode-v19-v20.pdf) · [Source tables](benchmark-sources.md) · [Benchmark suite and scorecards](../packages/octocode-benchmark/README.md)
+- [gh CLI vs Octocode 20](GH_CLI_VS_OCTOCODE_V20.md) · [GitHub research benchmark](../packages/octocode-benchmark/README.md) · [Results](../packages/octocode-benchmark/results/README.md)

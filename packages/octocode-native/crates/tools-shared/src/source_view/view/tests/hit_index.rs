@@ -111,15 +111,22 @@ fn an_overflowing_match_read_lists_every_hit_line_number_under_its_declaration()
     assert_eq!(listed_hits(index), hits, "every hit once, in file order");
     // The windows still walk once, as a read that fits one page shows them
     // (a page cut at a gap leaves out the marker at its edge). That read's
-    // body shows every hit, so its lead names each declaration of the paged
-    // lead once, without the hit numbers, and no run outside one.
+    // body shows every hit. Its lead needs only the declarations it shows
+    // partly, once each, without the hit numbers.
     let whole = read(&matching(&patterns), 1_000_000);
-    let spans = |block: &str| {
+    let partial = |block: &str| {
         let mut named: Vec<String> = Vec::new();
         for row in block.lines().skip(1) {
             let (start, end, text) =
                 octocode_runtime_base::response::numbered::span_row(row).expect("a span row");
             let Some(end) = end else { continue };
+            if whole
+                .source_line_ranges
+                .iter()
+                .any(|range| range.start as u64 <= start && end <= range.end as u64)
+            {
+                continue;
+            }
             let name = text.rsplit_once(" (hits ").map_or(text, |(name, _)| name);
             let span = format!("{start}-{end}:{name}");
             if !named.contains(&span) {
@@ -131,7 +138,7 @@ fn an_overflowing_match_read_lists_every_hit_line_number_under_its_declaration()
     let one_page = whole.outline.as_deref().expect("a one-page lead");
     assert_eq!(one_page.lines().next(), Some(HITS_MARKER), "{one_page}");
     assert!(!one_page.contains("(hits "), "{one_page}");
-    assert_eq!(spans(one_page), spans(index), "{whole:?}");
+    assert_eq!(one_page.lines().skip(1).collect::<Vec<_>>(), partial(index));
     let rows = |text: &str| {
         text.split_inclusive('\n')
             .filter(|record| !octocode_runtime_base::response::numbered::is_separator(record))
@@ -228,6 +235,17 @@ fn a_one_page_match_read_leads_with_enclosing_spans_without_splitting_the_page()
     assert_eq!(joined.matches("return a").count(), 120, "each hit once");
     let crowded = read(&matching(&["return a"]), 1_000);
     assert!(crowded.outline.is_none(), "{crowded:?}");
+}
+
+#[test]
+fn mixed_windows_index_only_the_declarations_left_partly_unread() {
+    let source = "function short() {\n  return target;\n}\nfunction long() {\n  setup();\n  return target;\n}\n";
+    let row = fetch_window(source, &matching(&["target"]), 6_000);
+    assert_eq!(row.matched_lines, [2, 6]);
+    assert_eq!(row.outline.as_deref(), Some("[hits]\n4-7:long\n"));
+    let text = row.content.expect("selected windows");
+    assert!(text.contains("function short() {\n  return target;\n}"));
+    assert!(text.contains("setup();\n  return target;\n}"));
 }
 
 /// A hit is never left out as an empty line: a page whose every line is a

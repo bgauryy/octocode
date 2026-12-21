@@ -10,6 +10,42 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
+#[test]
+fn a_missing_path_offers_only_a_valid_literal_name_under_a_verified_ancestor() {
+    let mut at = RepoPath {
+        path: "src/old/!a*.rs",
+        reference: Some(SHA),
+        ..RepoPath::root("a", "b")
+    };
+    let mut found = PathRecovery {
+        directory: "src".to_owned(),
+        file: None,
+        truncated: false,
+        listing_entry: false,
+    };
+    let calls = at.path_repairs(Some(&found));
+    let input = &calls["findPath"]["input"];
+    octocode_runtime_base::contracts::validate("ghStructure", input.clone()).expect("valid input");
+    let pattern = input["queries"][0]["include"][0]
+        .as_str()
+        .expect("literal basename");
+    let filter = crate::include_globs::IncludeGlobs::new([pattern]).expect("glob");
+    assert!(filter.matches("new/!a*.rs", false));
+    assert!(!filter.matches("new/!abc.rs", false));
+    assert!(at.path_repairs(None).get("findPath").is_none());
+    found.truncated = true;
+    assert!(at.path_repairs(Some(&found)).get("findPath").is_none());
+    found.truncated = false;
+    for path in [
+        "src/other.rs",
+        "src/old/.git",
+        &format!("src/old/{}", "x".repeat(1024)),
+    ] {
+        at.path = path;
+        assert!(at.path_repairs(Some(&found)).get("findPath").is_none());
+    }
+}
+
 async fn server() -> MockServer {
     let server = MockServer::builder().start().await;
     for reference in ["main", "HEAD"] {

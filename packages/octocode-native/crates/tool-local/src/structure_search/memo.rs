@@ -161,25 +161,17 @@ pub(super) fn walk_proof(
 /// one process budget: a walk too large for all of it is not kept.
 static STORE: PageMemo<Proven<super::walked::Walked>> = PageMemo::new();
 
-/// The stored walk for `snapshot` when its entries are unchanged; a changed
-/// one is evicted.
-pub(super) fn get(snapshot: &str, policy: &str) -> Option<Arc<super::walked::Walked>> {
-    STORE.current(snapshot, policy)
-}
-
-/// The store key of the first page of a query: its digest, apart from any
-/// snapshot (which a walk's rows name only once it is done).
-pub(super) fn query_key(digest: &str) -> String {
-    format!("query:{digest}")
-}
-
-/// The walk a repeated first page of the same query may reuse while its proof
-/// holds; none inside a cache-bypass scope.
-pub(super) fn get_query(key: &str, policy: &str) -> Option<Arc<super::walked::Walked>> {
-    if octocode_io::memo::is_cache_bypassed() {
-        return None;
-    }
+/// A stored walk by first-page key or continuation snapshot, only while
+/// its proof still holds under this policy.
+pub(super) fn get(key: &str, policy: &str) -> Option<Arc<super::walked::Walked>> {
     STORE.current(key, policy)
+}
+
+/// Two clients can share a worker but have different read policies. Their
+/// first-page keys must coexist without changing the public snapshot.
+pub(super) fn query_key(identity: &serde_json::Value, layout: &str, policy: &str) -> String {
+    let digest = octocode_runtime_base::digest::json_sha256(&(identity, layout, policy));
+    format!("query:{digest}")
 }
 
 /// Keep `walk` of `root` under `snapshot` for the pages after the first and,

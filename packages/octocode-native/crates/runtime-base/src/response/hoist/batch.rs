@@ -231,9 +231,16 @@ pub(crate) fn keyed(results: &mut [Value], groups: &[Keyed]) {
 /// name ("related[] in order: …"): they move only when every such row
 /// offers the same whole recovery ([`same_recovery`]), so the envelope
 /// states that one recovery once, in its order; otherwise each keeps its
-/// recovery whole, in its own order.
+/// recovery whole, in its own order. A batch of empty results without
+/// guidance has no order dependencies, so its suggestions can be batched
+/// like successful rows. Check both locations since hints can move first.
 fn related(structured: &mut Value) {
-    let recovers = rows(structured).map(guidance_in_hints).collect::<Vec<_>>();
+    let independent = structured.get("hints").is_none()
+        && rows(structured)
+            .all(|row| row["status"] == "empty" && row["data"].get("hints").is_none());
+    let recovers = rows(structured)
+        .map(|row| !independent && guidance_in_hints(row))
+        .collect::<Vec<_>>();
     let mut merged = Vec::new();
     let mut taken: Vec<(usize, usize)> = Vec::new();
     for recovery in [false, true] {
@@ -241,7 +248,7 @@ fn related(structured: &mut Value) {
             continue;
         }
         let offers = offers(structured, |row| recovers[row] == recovery);
-        merge_offers(&offers, recovery, &mut merged, &mut taken);
+        merge_offers(&offers, &mut merged, &mut taken);
     }
     if merged.is_empty() {
         return;
@@ -301,13 +308,8 @@ fn offers(structured: &Value, of: impl Fn(usize) -> bool) -> Vec<Offer> {
 
 /// [`related`] over one group of rows' `offers`: each shape two or more rows
 /// offer becomes envelope calls (pushed to `merged`, the offers it takes to
-/// `taken`); for `recovery` rows only when every row offers the same queries.
-fn merge_offers(
-    offers: &[Offer],
-    recovery: bool,
-    merged: &mut Vec<Value>,
-    taken: &mut Vec<(usize, usize)>,
-) {
+/// `taken`). The caller already checked guided recoveries as whole lists.
+fn merge_offers(offers: &[Offer], merged: &mut Vec<Value>, taken: &mut Vec<(usize, usize)>) {
     let mut shapes: Vec<&Value> = Vec::new();
     for (_, _, shape, _) in offers {
         if !shapes.contains(&shape) {
@@ -326,19 +328,6 @@ fn merge_offers(
             .and_then(crate::id::ToolId::from_name)
             .map_or(1, crate::response::result::rows_per_call);
         if from.len() < 2 || per_call < 2 {
-            continue;
-        }
-        let asked = |row: usize| {
-            let mut queries = held
-                .iter()
-                .filter(|(of, ..)| *of == row)
-                .map(|(.., query)| query.to_string())
-                .collect::<Vec<_>>();
-            queries.sort_unstable();
-            queries.dedup();
-            queries
-        };
-        if recovery && from.iter().any(|&row| asked(row) != asked(from[0])) {
             continue;
         }
         let mut queries: Vec<Value> = Vec::new();

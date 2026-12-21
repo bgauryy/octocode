@@ -556,36 +556,49 @@ pub(super) fn words(fields: &Map<String, Value>) -> String {
     }
     fields
         .iter()
-        .map(|(key, value)| match value {
-            Value::String(text)
-                if key == "readHits"
-                    && text
-                        .strip_prefix("readHits")
-                        .is_some_and(|suffix| suffix.bytes().all(|b| b.is_ascii_digit())) =>
+        .map(|(key, value)| {
+            let sep = if key
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_digit() || b == b'-')
             {
-                format!("next.{text}")
+                ":"
+            } else {
+                " "
+            };
+            match value {
+                Value::String(text)
+                    if key == "readHits"
+                        && text
+                            .strip_prefix("readHits")
+                            .is_some_and(|suffix| suffix.bytes().all(|b| b.is_ascii_digit())) =>
+                {
+                    format!("next.{text}")
+                }
+                Value::String(text) => format!("{key}{sep}{}", one_line(text)),
+                Value::Object(inner) if inner.is_empty() => format!("{key} {{}}"),
+                Value::Object(inner) => match page(inner) {
+                    Some(page) => format!("{key}{sep}{page}"),
+                    None => format!("{key} ({})", words(inner)),
+                },
+                Value::Array(items)
+                    if items
+                        .iter()
+                        .all(|item| !item.is_object() && !item.is_array()) =>
+                {
+                    let items: Vec<String> = items
+                        .iter()
+                        .map(|item| {
+                            item.as_str().map_or_else(
+                                || item.to_string(),
+                                |item| one_line(item).into_owned(),
+                            )
+                        })
+                        .collect();
+                    format!("{key}{sep}{}", items.join(","))
+                }
+                other => format!("{key}{sep}{other}"),
             }
-            Value::String(text) => format!("{key} {}", one_line(text)),
-            Value::Object(inner) if inner.is_empty() => format!("{key} {{}}"),
-            Value::Object(inner) => match page(inner) {
-                Some(page) => format!("{key} {page}"),
-                None => format!("{key} ({})", words(inner)),
-            },
-            Value::Array(items)
-                if items
-                    .iter()
-                    .all(|item| !item.is_object() && !item.is_array()) =>
-            {
-                let items: Vec<String> = items
-                    .iter()
-                    .map(|item| {
-                        item.as_str()
-                            .map_or_else(|| item.to_string(), |item| one_line(item).into_owned())
-                    })
-                    .collect();
-                format!("{key} {}", items.join(","))
-            }
-            other => format!("{key} {other}"),
         })
         .collect::<Vec<_>>()
         .join(" ")

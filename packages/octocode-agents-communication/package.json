@@ -1,6 +1,6 @@
 {
   "name": "@octocodeai/octocode-agents-communication",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "description": "MCP server and /cli operations for durable cross-vendor agent coordination.",
   "type": "module",
@@ -22,7 +22,7 @@
     "lint:own": "node src/emit-catalog.ts --check && node src/emit-types.ts --check",
     "lint:oxlint": "yarn run -T oxlint -c ../../.oxlintrc.json .",
     "lint": "yarn lint:own && yarn lint:oxlint",
-    "test": "node --test --test-concurrency=8 tests/*.test.ts",
+    "test": "node ../../scripts/test-tmp.mjs node --test --test-concurrency=8 tests/*.test.ts",
     "verify:own": "yarn build && yarn lint:own && yarn typecheck && yarn test",
     "verify": "yarn verify:own && yarn lint:oxlint",
     "prepack": "yarn build"

@@ -7,7 +7,7 @@ type Operation = keyof CommandInputs;
 type Tool = CommandResults['schema']['tools'][number];
 const GROUPS = [
   { name: 'agents', description: 'Discover peers, advertise availability, and subscribe to topics.', variants: { list: 'peers', status: 'set_status', subscribe: 'subscribe' } },
-  { name: 'messages', description: 'Exchange text, JSON data and references; acknowledge messages or reply.', variants: { read: 'inbox', send: 'send_message', complete: 'complete' } },
+  { name: 'messages', description: 'Exchange mail, acknowledge or reply.', variants: { read: 'inbox', send: 'send_message', complete: 'complete' } },
   { name: 'leases', description: 'Reserve paths and verify edit ownership in this worktree.', variants: { acquire: 'lock_many', check: 'check_write', list: 'locks', renew: 'renew', release: 'unlock' } },
   { name: 'documents', description: 'Publish, discover and read immutable evidence.', variants: { publish: 'share_document', find: 'context', read: 'read_document' } },
   { name: 'records', description: 'Repository history and persistent coordination records.', variants: { read: 'fetch', write: 'record', activity: 'activity' } },
@@ -43,8 +43,8 @@ export function groupedTools(operations: readonly Tool[], caller: JsonObject, se
       annotations: { readOnlyHint: sources.every(source => source.annotations.readOnlyHint), destructiveHint: false, openWorldHint: false },
       inputSchema: { type: 'object', properties: {
         caller,
-        type: { type: 'string', enum: variants.map(([type]) => type), description: 'Enabled operation.' },
-        input: { type: 'object', description: 'Arguments for this type; {} when none.' },
+        type: { type: 'string', enum: variants.map(([type]) => type), description: 'Operation.' },
+        input: { type: 'object', description: 'Use {} if empty.' },
       }, required: ['type', 'input'], additionalProperties: false,
       oneOf: variants.map(([type], index) => ({ properties: { type: { const: type }, input: { ...sources[index].inputSchema, description: sources[index].description } } })),
     } }];

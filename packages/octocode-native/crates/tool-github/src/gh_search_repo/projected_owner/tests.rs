@@ -184,3 +184,51 @@ async fn custom_api_hosts_keep_the_rest_owner_listing() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn graphql_502_timeout_falls_back_on_first_page_and_propagates_on_continuation() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(ResponseTemplate::new(502))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert!(
+        read_page(&server, &default_context(), 0)
+            .await
+            .expect("first-page 502 falls back to REST")
+            .is_none()
+    );
+
+    let server = MockServer::start().await;
+    mount(
+        &server,
+        Value::Null,
+        2,
+        page(vec![node("archived", true), node("live", false)], true),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .and(body_partial_json(json!({
+            "query": DOCUMENT,
+            "variables": {"after": "opaque"}
+        })))
+        .respond_with(ResponseTemplate::new(502))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let context = default_context();
+    assert!(
+        read_page(&server, &context, 0)
+            .await
+            .expect("first page")
+            .is_some()
+    );
+    let resumed = default_context().resuming(Arc::new(context.evidence()));
+    assert!(matches!(
+        read_page(&server, &resumed, 2).await,
+        Err(error) if error.is_graphql_timeout()
+    ));
+}

@@ -3,6 +3,34 @@ use super::*;
 use octocode_contract_types::ErrorCode;
 use octocode_test_support::json_fixture;
 
+#[test]
+fn path_filters_must_agree_on_one_side_of_a_rename() {
+    let file = serde_json::json!({"filename":"src/new.rs","previous_filename":"old/name.js","status":"renamed"});
+    for (pattern, matches) in [("^old/", true), ("[.]rs$", false)] {
+        let request = HistoryItemRequest::from_row(serde_json::json!({
+            "operation":"commit","owner":"o","repo":"r","ref":"main",
+            "include":["old/**"],"pathRegex":pattern
+        }))
+        .expect("query");
+        let scope = filter::FileScope::from_query(&request)
+            .expect("scope")
+            .expect("filtered");
+        assert_eq!(scope.matches(&file), matches, "{pattern}");
+    }
+}
+
+#[test]
+fn invalid_path_regex_names_the_field() {
+    let request = HistoryItemRequest::from_row(serde_json::json!({
+        "operation":"commit","owner":"o","repo":"r","ref":"main","pathRegex":"("
+    }))
+    .expect("query");
+    let error = filter::FileScope::from_query(&request)
+        .err()
+        .expect("invalid pattern");
+    assert!(error.contains("pathRegex"), "{error}");
+}
+
 /// A comparison pinned to resolved commits reads head text under the same path
 /// policy as the row it continues: credentials and sensitive directories
 /// stay withheld.

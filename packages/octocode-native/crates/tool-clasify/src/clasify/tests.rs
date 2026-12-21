@@ -523,7 +523,7 @@ fn an_over_budget_row_states_its_price_and_offers_the_confirm_call() {
         limit: reply::Limit::Max(2),
         room: 3,
         spent: 0,
-        whole_windows: None,
+        basis: None,
         learned: 0,
     };
     let out = reply::over_budget(&rows[0], &over, true);
@@ -609,6 +609,7 @@ fn a_row_is_admitted_by_its_first_round_within_its_cap_or_what_it_names() {
                 units: 1,
                 tokens: 0,
                 window: None,
+                basis: None,
             };
             let full = crate::judgment::RequestCap::ceiling(at_most, retries);
             for max in 1..=12_u64 {
@@ -671,7 +672,7 @@ fn every_bound_refusal_is_a_row_the_output_contract_takes() {
         limit,
         room: 3,
         spent,
-        whole_windows: None,
+        basis: None,
         learned: 0,
     };
     for (row, over) in [
@@ -728,6 +729,7 @@ fn an_unset_row_may_spend_what_its_named_requests_could() {
         units: usize::try_from(first).unwrap_or(usize::MAX),
         tokens,
         window,
+        basis: None,
     };
     let admitted = |max, plan, named| super::admission::admit(max, plan, named, 3).is_ok();
     // Thirteen small requests one named source could pay for.
@@ -747,10 +749,16 @@ fn an_unset_row_may_spend_what_its_named_requests_could() {
     assert!(!admitted(Some(2), plan(13, 14_139, Some(window)), 1));
 }
 
-/// A refusal priced at whole windows says so: no request of the model was
-/// taken here yet, which is why its token bound is that high.
+/// A refusal states the basis its plan used (E1, E2 round 7): a cold store
+/// sizes at the stated prior and, with no prompt bounded, prices each request
+/// at its whole window, saying so; a store that learned a body byte's cost
+/// says how many requests taught it and prices at the stated margin, never
+/// claiming the prompt is unknown. Either way `inputTokensAtMost` is said to
+/// cover the first round only, and the requests past it are bounded in
+/// tokens.
 #[test]
-fn a_refusal_priced_at_whole_windows_says_why() {
+fn a_refusal_states_the_basis_its_plan_used() {
+    use crate::judgment::{Basis, PlanBasis};
     let rows = super::rows::parse_rows(
         &[json!({
             "operation": "evaluate",
@@ -760,7 +768,7 @@ fn a_refusal_priced_at_whole_windows_says_why() {
         None,
     );
     let window = 64_000;
-    let refused = |tokens| {
+    let refused = |tokens, sizing| {
         let over = super::admission::admit(
             None,
             super::admission::Plan {
@@ -770,22 +778,59 @@ fn a_refusal_priced_at_whole_windows_says_why() {
                 units: 22,
                 tokens,
                 window: Some(window),
+                basis: Some(PlanBasis {
+                    sizing,
+                    window,
+                    retry_window: 262_000,
+                }),
             },
             1,
             3,
         )
         .err()
         .expect("past one named request");
-        reply::over_budget(&rows[0], &over, true)["error"]
-            .as_str()
-            .expect("error")
-            .to_owned()
+        let out = reply::over_budget(&rows[0], &over, true);
+        (
+            out["error"].as_str().expect("error").to_owned(),
+            out["usage"].clone(),
+        )
     };
-    let whole = refused(13 * window);
-    assert!(whole.contains("whole window"), "{whole}");
-    assert!(whole.contains("64000"), "{whole}");
-    let priced = refused(13 * 2_000 + window);
-    assert!(!priced.contains("whole window"), "{priced}");
+    let cold = Basis {
+        takes: 0,
+        tokens_per_byte: crate::judgment::PRIOR_TOKENS_PER_BYTE,
+        prompt_bounded: false,
+    };
+    let (whole, usage) = refused(13 * window, cold);
+    for said in [
+        "whole window",
+        "64000",
+        "stated prior",
+        "0.4 input tokens a body byte",
+    ] {
+        assert!(whole.contains(said), "{said}: {whole}");
+    }
+    // The bound past the first round: the ceiling's extra requests, each at
+    // most the window a refusal is retried in.
+    let more = usage["requestsCeiling"].as_u64().expect("ceiling")
+        - usage["requestsPlanned"].as_u64().expect("planned");
+    assert!(
+        whole.contains("covers the first round's 13 requests only")
+            && whole.contains(&format!("up to {more} more"))
+            && whole.contains(&format!("{} in all", more * 262_000)),
+        "{whole}"
+    );
+    let learned = Basis {
+        takes: 16,
+        tokens_per_byte: 0.28,
+        prompt_bounded: true,
+    };
+    let (priced, _) = refused(13 * 2_000 + window, learned);
+    for said in ["16 requests", "0.28 input tokens a body byte", "1.5x"] {
+        assert!(priced.contains(said), "{said}: {priced}");
+    }
+    for unsaid in ["unknown", "whole window", "prior"] {
+        assert!(!priced.contains(unsaid), "{unsaid}: {priced}");
+    }
 }
 
 #[test]

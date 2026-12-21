@@ -75,6 +75,17 @@ function launcherPins(version) {
   );
 }
 
+function launcherOptionalDependencies(existing, version) {
+  const preserved = Object.entries(existing ?? {}).filter(
+    ([name]) => !name.startsWith('@octocodeai/octocode-native-')
+  );
+  return Object.fromEntries(
+    [...Object.entries(launcherPins(version)), ...preserved].sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0
+    )
+  );
+}
+
 /** Every derived file as `{ path, content }`, plus npm/ directories PLATFORMS no longer names. */
 function derivedFiles() {
   const native = readJson(nodePath.join(ROOT, 'package.json'));
@@ -92,7 +103,10 @@ function derivedFiles() {
   for (const launcher of LAUNCHERS) {
     const path = nodePath.join(REPO, launcher);
     const manifest = readJson(path);
-    manifest.optionalDependencies = launcherPins(native.version);
+    manifest.optionalDependencies = launcherOptionalDependencies(
+      manifest.optionalDependencies,
+      native.version
+    );
     files.push({ path, content: json(manifest) });
   }
   const stale = readdirSync(nodePath.join(ROOT, 'npm')).filter(

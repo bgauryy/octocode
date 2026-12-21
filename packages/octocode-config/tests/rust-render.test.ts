@@ -70,12 +70,47 @@ describe.skipIf(process.platform === 'win32')(
 );
 
 describe('unicodePatterns', () => {
-  it('rewrites both regular and raw string literals in ::regress::Regex::new', () => {
+  it('rewrites regular and raw string literals in ::regress::Regex::new to ECMA-equivalent ::regex::Regex::new', () => {
     const regular = unicodePatterns('::regress::Regex::new("^a\\\\d+$")');
-    expect(regular).toBe('::regress::Regex::with_flags("^a\\\\d+$", "u")');
+    expect(regular).toBe('::regex::Regex::new("^a[0-9]+$")');
     const raw = unicodePatterns('::regress::Regex::new(r#"^a"b$"#)');
-    expect(raw).toBe('::regress::Regex::with_flags(r#"^a"b$"#, "u")');
-    const rawPlain = unicodePatterns('::regress::Regex::new(r"^a+$")');
-    expect(rawPlain).toBe('::regress::Regex::with_flags(r"^a+$", "u")');
+    expect(raw).toBe('::regex::Regex::new("^a\\"b$")');
+    const rawPlain = unicodePatterns('::regress::Regex::new(r"^a+\\/$")');
+    expect(rawPlain).toBe('::regex::Regex::new("^a+/$")');
+    const classEscapes = unicodePatterns(
+      '::regress::Regex::new("^[^*?[\\\\]{}/\\\\\\\\]+$")'
+    );
+    expect(classEscapes).toBe('::regex::Regex::new("^[^*?\\\\[\\\\]{}/\\\\\\\\]+$")');
+  });
+
+  it('splits typify allOf lookahead conjunctions into [::regex::Regex; N] and rewrites .find().is_none()', () => {
+    const single = unicodePatterns(`fn from_str(value: &str) -> Result<Self, Err> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| ::regress::Regex::new("^[\\\\w.-]+$").unwrap());
+        if PATTERN.find(value).is_none() {
+            return Err("bad".into());
+        }
+        Ok(Self(value.to_string()))
+    }`);
+    expect(single).toContain('LazyLock<::regex::Regex>');
+    expect(single).toContain('::regex::Regex::new("^[A-Za-z0-9_.\\\\-]+$")');
+    expect(single).toContain('if !PATTERN.is_match(value) {');
+
+    const conjunction = unicodePatterns(`fn from_str(value: &str) -> Result<Self, Err> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| {
+                ::regress::Regex::new("(?=^https:\\\\/\\\\/\\\\S+$)(?=^[^#]*$)").unwrap()
+            });
+        if PATTERN.find(value).is_none() {
+            return Err("bad".into());
+        }
+        Ok(Self(value.to_string()))
+    }`);
+    expect(conjunction).toContain('LazyLock<[::regex::Regex; 2]>');
+    expect(conjunction).toContain('::regex::Regex::new("^https://');
+    expect(conjunction).toContain('::regex::Regex::new("^[^#]*$")');
+    expect(conjunction).toContain(
+      'if !PATTERN.iter().all(|pattern| pattern.is_match(value)) {'
+    );
   });
 });

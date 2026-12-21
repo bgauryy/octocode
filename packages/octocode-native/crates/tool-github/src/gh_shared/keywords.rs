@@ -40,6 +40,25 @@ pub(crate) struct Refusal {
     pub(crate) searches: Vec<Vec<String>>,
 }
 
+/// Keywords that cannot be read as one search: an operator without its
+/// term, or a term with nothing to search.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct KeywordsError(String);
+
+impl std::fmt::Display for KeywordsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for KeywordsError {}
+
+impl From<KeywordsError> for Refusal {
+    fn from(error: KeywordsError) -> Self {
+        Self::from(error.0)
+    }
+}
+
 impl From<String> for Refusal {
     fn from(message: String) -> Self {
         Self {
@@ -242,7 +261,7 @@ pub(crate) fn excluded(word: &str) -> Option<&str> {
 /// own operators applied inside it, an entry that begins or ends with an
 /// operator joined to its neighbour (`["a", "OR", "b"]`). An operator without
 /// the term it needs, or a term with nothing to search, is refused.
-pub(crate) fn parse<S: AsRef<str>>(keywords: &[S], dash: Dash) -> Result<Keywords, String> {
+pub(crate) fn parse<S: AsRef<str>>(keywords: &[S], dash: Dash) -> Result<Keywords, KeywordsError> {
     let mut entries: Vec<Vec<Token>> = Vec::new();
     for keyword in keywords {
         let tokens = tokens(keyword.as_ref(), dash);
@@ -288,16 +307,16 @@ enum Read {
 
 /// `entry`'s terms in order; a term with nothing to search, and an operator
 /// without the term it needs, refuse it.
-fn terms(entry: Vec<Token>) -> Result<Vec<Read>, String> {
+fn terms(entry: Vec<Token>) -> Result<Vec<Read>, KeywordsError> {
     let mut read = Vec::new();
     // An operator waits for its term, and whether that term is excluded.
     let (mut due, mut not) = (false, false);
     for token in entry {
         match token {
             Token::Term(term) if quote_search_keyword(&term).is_empty() => {
-                return Err(format!(
+                return Err(KeywordsError(format!(
                     "Keyword `{term}` holds nothing to search: name a word."
-                ));
+                )));
             }
             Token::Term(term) => {
                 read.push(if not {
@@ -320,8 +339,8 @@ fn terms(entry: Vec<Token>) -> Result<Vec<Read>, String> {
     if due { Err(misplaced()) } else { Ok(read) }
 }
 
-fn misplaced() -> String {
-    "keywords: OR and AND stand between two terms, NOT before one.".to_owned()
+fn misplaced() -> KeywordsError {
+    KeywordsError("keywords: OR and AND stand between two terms, NOT before one.".to_owned())
 }
 
 #[cfg(test)]

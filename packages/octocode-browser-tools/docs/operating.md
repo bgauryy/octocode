@@ -30,7 +30,7 @@ Load any guide through MCP `schema` `{ "topic": "<name>" }` or `/cli schema --to
 
 | Topic | Scope |
 | --- | --- |
-| [web-research](web-research.md) | Live web capture, row filtering, cross-capture search, and citations |
+| [web-research](web-research.md) | Agent discovery files, WebMCP page tools, live web capture, row filtering, cross-capture search, and citations |
 | [browser-execution](browser-execution.md) | 16-op `run` plans, `optional: "break"`, frames/sessions, `$step`/`$event` pointers |
 | [cdp-protocol](cdp-protocol.md) | Live `/json/protocol`, `scope` routing, auto-`enable`, safety policy, `cdp-domain` |
 | [cdp-checks](cdp-checks.md) | All 29 `check` recipes and offline `helper` readers |

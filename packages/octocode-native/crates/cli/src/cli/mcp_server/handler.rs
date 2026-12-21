@@ -3,6 +3,11 @@
 //! shaping and error projection are the runtime's; this adapter only
 //! carries requests in and results out.
 use super::listing::Listing;
+use super::progress::McpPeer;
+use super::protocol::{
+    LATEST_2025_VERSION, PROTOCOL_VERSION_META_KEY, ProgressToken, RpcError, SERVER_INFO_META_KEY,
+    SUPPORTED_VERSIONS, Tool, V_2026_07_28,
+};
 use super::resources;
 use super::warm::Warm;
 use crate::cli::ToolPackage;
@@ -10,29 +15,22 @@ use octocode_contract_types::ErrorCode;
 use octocode_native::runtime::error::McpResult;
 use octocode_native::runtime::{Channel, RuntimeError, ToolRuntime};
 use octocode_runtime_base::security::scrub_error_text;
-use rmcp::ErrorData;
-use rmcp::ServerHandler;
-use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, CustomRequest,
-    CustomResult, Implementation, JsonObject, ListResourceTemplatesResult, ListResourcesResult,
-    ListToolsResult, MetaObject, PaginatedRequestParams, ProtocolVersion,
-    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, ResultType,
-    ServerCapabilities, ServerConfig, Tool,
-};
-use rmcp::service::{RequestContext, RoleServer};
-use serde_json::Value;
-use std::sync::Arc;
+use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
-
-/// The `_meta` key carrying the server's identity on 2026-07-28 responses.
-const SERVER_INFO_META_KEY: &str = "io.modelcontextprotocol/serverInfo";
+use std::sync::{Arc, Mutex, PoisonError};
+use tokio_util::sync::CancellationToken;
 
 pub(super) struct Handler {
     runtime: Arc<ToolRuntime>,
     warm: Arc<Warm>,
     tools: Vec<Tool>,
-    config: ServerConfig,
-    server_meta: Option<MetaObject>,
+    instructions: String,
+    discovery: String,
+    signatures: Option<Vec<Tool>>,
+    capabilities: Value,
+    server_info: Value,
+    server_meta: Value,
+    negotiated_version: Mutex<Option<String>>,
     next_request: AtomicU64,
 }
 
@@ -41,8 +39,10 @@ impl Handler {
         runtime: Arc<ToolRuntime>,
         warm: Arc<Warm>,
         listing: Listing,
+        signatures: bool,
     ) -> Result<Self, String> {
         let instructions = listing.instructions;
+        let discovery = listing.discovery;
         let tools = listing
             .tools
             .into_iter()
@@ -55,33 +55,183 @@ impl Handler {
         // guidance, not the server's name or title; the version carries the
         // contract's fingerprint as build metadata.
         // Tools never change while connected: advertise `listChanged: false`.
-        let mut capabilities = ServerCapabilities::builder()
-            .enable_tools()
-            .enable_resources()
-            .build();
-        if let Some(tools) = capabilities.tools.as_mut() {
-            tools.list_changed = Some(false);
-        }
-        let (name, title) = ("octocode-mcp", "Octocode MCP");
-        let config = ServerConfig::new(capabilities)
-            .with_server_info(
-                Implementation::new(name, crate::cli::build_version()).with_title(title),
-            )
-            .with_instructions(instructions);
-        let server_meta = serde_json::to_value(&config.server_info).ok().map(|info| {
-            MetaObject(JsonObject::from_iter([(
-                SERVER_INFO_META_KEY.to_owned(),
-                info,
-            )]))
+        let capabilities = json!({
+            "tools": { "listChanged": false },
+            "resources": {},
+        });
+        let server_info = json!({
+            "name": "octocode-mcp",
+            "title": "Octocode MCP",
+            "version": crate::cli::build_version(),
+        });
+        let server_meta = json!({
+            SERVER_INFO_META_KEY: server_info,
         });
         Ok(Self {
             runtime,
             warm,
+            signatures: signatures.then(|| tools.iter().map(super::signatures::project).collect()),
             tools,
-            config,
+            instructions,
+            discovery,
+            capabilities,
+            server_info,
             server_meta,
+            negotiated_version: Mutex::new(None),
             next_request: AtomicU64::new(1),
         })
+    }
+
+    /// Handle one JSON-RPC 2.0 request and return its `result` value or an [`RpcError`].
+    pub(super) async fn handle_request(
+        &self,
+        method: &str,
+        params: Value,
+        peer: &McpPeer,
+        cancelled: CancellationToken,
+    ) -> Result<Value, RpcError> {
+        let meta_version = params
+            .get("_meta")
+            .and_then(|meta| meta.get(PROTOCOL_VERSION_META_KEY))
+            .and_then(Value::as_str);
+        let with_meta = match meta_version {
+            Some(version) => uses_response_meta(version),
+            None => self
+                .negotiated_version
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_deref()
+                .is_some_and(uses_response_meta),
+        };
+
+        match method {
+            "initialize" => {
+                let Some(requested) = params.get("protocolVersion").and_then(Value::as_str) else {
+                    return Err(RpcError::invalid_params(
+                        "Missing or invalid protocolVersion",
+                    ));
+                };
+                let negotiated = if SUPPORTED_VERSIONS.contains(&requested) {
+                    requested
+                } else {
+                    LATEST_2025_VERSION
+                };
+                *self
+                    .negotiated_version
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(negotiated.to_owned());
+                let init_meta =
+                    meta_version.map_or_else(|| uses_response_meta(negotiated), uses_response_meta);
+                let result = json!({
+                    "protocolVersion": negotiated,
+                    "capabilities": self.capabilities,
+                    "serverInfo": self.server_info,
+                    "instructions": self.discovery,
+                });
+                Ok(self.attach_meta(result, init_meta, false))
+            }
+            "server/discover" => Ok(json!({
+                "supportedVersions": SUPPORTED_VERSIONS,
+                "capabilities": self.capabilities,
+                "instructions": self.discovery,
+                "_meta": self.server_meta,
+            })),
+            "ping" => Ok(self.attach_meta(json!({}), with_meta, false)),
+            "tools/list" => {
+                ensure_no_cursor(&params)?;
+                let tools = self.signatures.as_ref().unwrap_or(&self.tools);
+                Ok(self.attach_meta(json!({ "tools": tools }), with_meta, true))
+            }
+            "resources/list" => {
+                ensure_no_cursor(&params)?;
+                let tools = self.tools.iter().map(|tool| tool.name.as_str());
+                Ok(self.attach_meta(
+                    json!({ "resources": resources::list(tools) }),
+                    with_meta,
+                    true,
+                ))
+            }
+            "resources/templates/list" => {
+                ensure_no_cursor(&params)?;
+                let tools = self.tools.iter().map(|tool| tool.name.as_str());
+                Ok(self.attach_meta(
+                    json!({ "resourceTemplates": resources::templates(tools) }),
+                    with_meta,
+                    true,
+                ))
+            }
+            "resources/read" => {
+                let Some(uri) = params.get("uri").and_then(Value::as_str) else {
+                    return Err(RpcError::invalid_params("Missing uri"));
+                };
+                let Some(contents) = resources::read(uri, &self.tools, &self.instructions) else {
+                    return Err(RpcError::resource_not_found(format!(
+                        "Resource {uri} not found"
+                    )));
+                };
+                Ok(self.attach_meta(json!({ "contents": [contents] }), with_meta, false))
+            }
+            "tools/call" => self.call_tool(&params, peer, cancelled, with_meta).await,
+            other => Err(RpcError::method_not_found(other)),
+        }
+    }
+
+    async fn call_tool(
+        &self,
+        params: &Value,
+        peer: &McpPeer,
+        cancelled: CancellationToken,
+        with_meta: bool,
+    ) -> Result<Value, RpcError> {
+        let bad_call = || {
+            RpcError::invalid_params(
+                "tools/call takes a tool name and an arguments object: send \"arguments\":{\"queries\":[...]}",
+            )
+        };
+        let Some(obj) = params.as_object() else {
+            return Err(bad_call());
+        };
+        let Some(name) = obj.get("name").and_then(Value::as_str) else {
+            return Err(bad_call());
+        };
+        let input = match obj.get("arguments") {
+            None | Some(Value::Null) => Value::Null,
+            Some(Value::Object(map)) => Value::Object(map.clone()),
+            Some(_) => return Err(bad_call()),
+        };
+        // A name no tool bears is a protocol error. A tool the server knows
+        // but does not list (gated by a setting or a tool list) goes to the
+        // runtime's admission, which refuses it with an error naming the
+        // setting to change: "not found" would read as a connection fault.
+        if !ToolPackage::Research.owns(name) {
+            return Err(RpcError::invalid_params(format!("Tool {name} not found")));
+        }
+        // A request that names a progress token is told its call's progress.
+        let token = obj
+            .get("_meta")
+            .and_then(|meta| meta.get("progressToken"))
+            .and_then(|raw| serde_json::from_value::<ProgressToken>(raw.clone()).ok());
+        let McpResult { text, is_error } =
+            super::progress::relayed(token, peer, self.run(name, input, cancelled))
+                .await
+                .map_err(|error| protocol_error(name, &error))?;
+        let result = json!({
+            "content": [{ "type": "text", "text": text }],
+            "isError": is_error,
+        });
+        Ok(self.attach_meta(result, with_meta, true))
+    }
+
+    /// Attach 2026-07-28 response metadata (and `"resultType": "complete"` where
+    /// applicable) to a JSON result object.
+    fn attach_meta(&self, mut result: Value, with_meta: bool, complete: bool) -> Value {
+        if with_meta && let Some(obj) = result.as_object_mut() {
+            if complete {
+                obj.insert("resultType".into(), Value::String("complete".into()));
+            }
+            obj.insert("_meta".into(), self.server_meta.clone());
+        }
+        result
     }
 
     /// Run one call to completion: on the warm server when it runs there,
@@ -91,7 +241,7 @@ impl Handler {
         &self,
         tool: &str,
         input: Value,
-        cancelled: tokio_util::sync::CancellationToken,
+        cancelled: CancellationToken,
     ) -> Result<McpResult, RuntimeError> {
         if let Some(served) = self.warm.call(tool, &input, &cancelled).await {
             return served;
@@ -135,7 +285,7 @@ impl Handler {
 
 /// A cancelled request or a closing runtime is the only call that fails as
 /// a protocol error; its message is scrubbed like every other.
-fn protocol_error(tool: &str, error: &RuntimeError) -> ErrorData {
+fn protocol_error(tool: &str, error: &RuntimeError) -> RpcError {
     let message = if error.code == ErrorCode::Cancelled {
         "Request cancelled".to_owned()
     } else {
@@ -144,7 +294,7 @@ fn protocol_error(tool: &str, error: &RuntimeError) -> ErrorData {
             scrub_error_text(&error.message)
         )
     };
-    ErrorData::internal_error(message, None)
+    RpcError::internal_error(message)
 }
 
 /// Whether `version` is a dated MCP protocol version (`YYYY-...`) at or after
@@ -154,138 +304,14 @@ pub(super) fn uses_response_meta(version: &str) -> bool {
         .as_bytes()
         .get(..4)
         .is_some_and(|year| year.iter().all(u8::is_ascii_digit))
-        && version >= ProtocolVersion::V_2026_07_28.as_str()
+        && version >= V_2026_07_28
 }
 
-fn ensure_no_cursor(request: Option<PaginatedRequestParams>) -> Result<(), ErrorData> {
-    if request
-        .and_then(|params| params.cursor)
-        .is_some_and(|cursor| !cursor.is_empty())
-    {
-        return Err(ErrorData::invalid_params("Unknown cursor", None));
-    }
-    Ok(())
-}
-
-impl Handler {
-    /// The response `_meta` a 2026-07-28 request is owed: the server's
-    /// identity, which that era carries on every response instead of in an
-    /// `initialize` handshake.
-    fn response_meta(&self, context: &RequestContext<RoleServer>) -> Option<MetaObject> {
-        let current = context
-            .protocol_version()
-            .is_some_and(|version| uses_response_meta(version.as_str()));
-        current.then(|| self.server_meta.clone()).flatten()
-    }
-}
-
-impl ServerHandler for Handler {
-    fn get_info(&self) -> ServerConfig {
-        self.config.clone()
-    }
-
-    async fn list_tools(
-        &self,
-        request: Option<PaginatedRequestParams>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<ListToolsResult, ErrorData> {
-        ensure_no_cursor(request)?;
-        let mut result = ListToolsResult::with_all_items(self.tools.clone());
-        result.meta = self.response_meta(&context);
-        Ok(result)
-    }
-
-    async fn list_resources(
-        &self,
-        request: Option<PaginatedRequestParams>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<ListResourcesResult, ErrorData> {
-        ensure_no_cursor(request)?;
-        let tools = self.tools.iter().map(|tool| tool.name.as_ref());
-        let mut result = ListResourcesResult::with_all_items(resources::list(tools));
-        result.meta = self.response_meta(&context);
-        Ok(result)
-    }
-
-    async fn list_resource_templates(
-        &self,
-        request: Option<PaginatedRequestParams>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<ListResourceTemplatesResult, ErrorData> {
-        ensure_no_cursor(request)?;
-        let tools = self.tools.iter().map(|tool| tool.name.as_ref());
-        let mut result = ListResourceTemplatesResult::with_all_items(resources::templates(tools));
-        result.meta = self.response_meta(&context);
-        Ok(result)
-    }
-
-    async fn read_resource(
-        &self,
-        request: ReadResourceRequestParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<ReadResourceResponse, ErrorData> {
-        let Some(contents) = resources::read(&request.uri, &self.tools) else {
-            return Err(ErrorData::resource_not_found(
-                format!("Resource {} not found", request.uri),
-                None,
-            ));
-        };
-        let mut result = ReadResourceResult::new(vec![contents]);
-        result.meta = self.response_meta(&context);
-        Ok(result.into())
-    }
-
-    /// rmcp hands over any request its types could not read, a known method
-    /// with params of the wrong shape among them: `tools/call` is no unknown
-    /// method, so its error says what to send.
-    async fn on_custom_request(
-        &self,
-        request: CustomRequest,
-        _context: RequestContext<RoleServer>,
-    ) -> Result<CustomResult, ErrorData> {
-        if request.method == "tools/call" {
-            return Err(ErrorData::invalid_params(
-                "tools/call takes a tool name and an arguments object: send \"arguments\":{\"queries\":[...]}",
-                None,
-            ));
-        }
-        Err(ErrorData::new(
-            rmcp::model::ErrorCode::METHOD_NOT_FOUND,
-            request.method,
-            None,
-        ))
-    }
-
-    async fn call_tool(
-        &self,
-        request: CallToolRequestParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, ErrorData> {
-        // A name no tool bears is a protocol error. A tool the server knows
-        // but does not list (gated by a setting or a tool list) goes to the
-        // runtime's admission, which refuses it with an error naming the
-        // setting to change: "not found" would read as a connection fault.
-        if !ToolPackage::Research.owns(&request.name) {
-            return Err(ErrorData::invalid_params(
-                format!("Tool {} not found", request.name),
-                None,
-            ));
-        }
-        let meta = self.response_meta(&context);
-        let tool = request.name;
-        let input = request.arguments.map_or(Value::Null, Value::Object);
-        // A request that names a progress token is told its call's progress.
-        let token = context.meta.get_progress_token();
-        let McpResult { text, is_error } =
-            super::progress::relayed(token, &context.peer, self.run(&tool, input, context.ct))
-                .await
-                .map_err(|error| protocol_error(&tool, &error))?;
-        let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
-        result.is_error = Some(is_error);
-        // rmcp completes list results itself; a call result carries its type
-        // from here (it strips it again for a 2025-era peer).
-        result.result_type = Some(ResultType::COMPLETE);
-        result.meta = meta;
-        Ok(result.into())
+fn ensure_no_cursor(params: &Value) -> Result<(), RpcError> {
+    match params.get("cursor") {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::String(cursor)) if cursor.is_empty() => Ok(()),
+        Some(Value::String(_)) => Err(RpcError::invalid_params("Unknown cursor")),
+        Some(_) => Err(RpcError::invalid_params("Invalid cursor")),
     }
 }

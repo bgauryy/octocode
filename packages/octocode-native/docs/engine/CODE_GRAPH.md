@@ -1192,8 +1192,7 @@ frozen profiling binaries on identical verified source archives. All fifteen
 workflows and caller-page walks completed. Selected caller recall and precision
 were unchanged between these two pins; Java rejected incompatible-arity
 candidates (linked sites 16,114 → 16,074). These are selected text-oracle probes,
-not whole-language binding accuracy. Full methodology and limitations are in
-[the completeness and memory retest](../../../octocode-benchmark/local/graph-completeness/REPORT.md).
+not whole-language binding accuracy. See the [graph battery](../../../../skills-dev/octocode-graph-dev/references/battery.md) for the probe method.
 
 | Language | Repository (dir) | Probe | Recall | Precision |
 |---|---|---|---|---|

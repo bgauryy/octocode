@@ -70,7 +70,12 @@ export function realProfileDataDir(
   }[family];
 }
 
-/** Major version from `--version` output, or the version folder next to chrome.exe. */
+/**
+ * Major version from `--version` output, or the version folder next to chrome.exe; null when the
+ * browser gives none. The probe waits for the browser's answer however long it takes: a cap of its
+ * own turned a slow answer (a loaded machine) into "no version", which lets a branded Chrome past
+ * the 136+ refusal, so the plan depended on timing. The caller's own deadline bounds the whole run.
+ */
 export function browserMajorVersion(
   chromePath: string,
   os: NodeJS.Platform
@@ -85,7 +90,6 @@ export function browserMajorVersion(
     }
     const out = execFileSync(chromePath, ['--version'], {
       encoding: 'utf8',
-      timeout: 10000,
       stdio: ['ignore', 'pipe', 'ignore'],
     });
     const match = /(\d+)\.\d+\.\d+(?:\.\d+)?/.exec(out);
@@ -174,7 +178,8 @@ export function planRealProfile({
     return {
       error: `Cannot resolve the ${family} data directory: HOME/LOCALAPPDATA is unset.`,
     };
-  if (remoteDebuggingBlocked(family, major()))
+  // Only a branded Chrome's version can refuse: no other browser waits for its probe.
+  if (BRANDED.includes(family) && remoteDebuggingBlocked(family, major()))
     return {
       error: `Google Chrome ${REMOTE_DEBUGGING_DEFAULT_DIR_BLOCKED_FROM}+ ignores --remote-debugging-port on its default profile directory (https://developer.chrome.com/blog/remote-debugging-port), so the real profile cannot be driven. Sign in inside an isolated session (open without --profile), transfer cookies with cookies --from-port or --from-storage-state, or use Chromium / Chrome for Testing via --chromePath.`,
     };

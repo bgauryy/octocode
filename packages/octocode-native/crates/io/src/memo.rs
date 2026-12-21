@@ -29,8 +29,10 @@
 mod budget;
 mod bypass;
 
+pub use budget::{
+    BudgetAccounting, Charged, MemoryBudget, PinnedShared, Reservation, SharedCharge,
+};
 use budget::{Held, next_use};
-pub use budget::{MemoryBudget, PinnedShared, Reservation, SharedCharge};
 pub use bypass::{
     EnteredBypass, enter_cache_bypass, is_cache_bypassed, scope_cache_bypass, with_cache_bypass,
 };

@@ -274,6 +274,14 @@ fn outgoing_documents_validate_against_the_github_schema() {
         "{without_body}"
     );
     assert_eq!(undefined_selections(&document), Vec::<String>::new());
+    assert_eq!(
+        undefined_selections(&super::document::summary_document()),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        undefined_selections(super::document::BOT_REVIEW_COMMENT_BODIES_DOCUMENT),
+        Vec::<String>::new()
+    );
     assert_eq!(variables.len(), wants.count(), "{document}");
     assert!(
         !document.contains("labels("),
@@ -581,6 +589,53 @@ fn a_nulled_connection_is_incomplete_not_empty() {
 #[test]
 fn graphql_projects_who_merged() {
     let mapped = map_graphql_pr_metadata(&json!({
-        "mergedAt": "2026-01-04T00:00:00Z", "mergedBy": {"login": "maintainer"}}));
-    assert_eq!(mapped["merged_by"]["login"], "maintainer");
+        "mergedAt": "2026-01-04T00:00:00Z", "mergedBy": {"login": "maintainer", "__typename": "User"}}));
+    assert_eq!(
+        mapped["merged_by"],
+        json!({"login": "maintainer", "type": "User"})
+    );
+}
+
+/// A deleted or unstated GraphQL `author` (`null`, or `ghost`) projects to the
+/// REST `ghost` `User` object across the PR header, comments and reviews, and
+/// live actors carry their REST `type` alongside `login`.
+#[test]
+fn graphql_null_or_deleted_authors_map_to_rest_ghost_user() {
+    let ghost = json!({"login": "ghost", "type": "User"});
+    let pr = json_fixture(
+        r#"{
+            "number": 9,
+            "title": "Deleted author",
+            "state": "OPEN",
+            "author": null,
+            "mergedBy": null,
+            "commentsConn": {
+                "nodes": [
+                    {"databaseId": 1, "author": null, "body": "from deleted actor"},
+                    {"databaseId": 2, "author": {"login": "ghost", "__typename": "User"}, "body": "live ghost"},
+                    {"databaseId": 3, "author": {"login": "renovate", "__typename": "Bot"}, "body": "bump"}
+                ]
+            },
+            "reviews": {
+                "nodes": [
+                    {"databaseId": 4, "author": null, "state": "COMMENTED", "body": "review from deleted actor"}
+                ]
+            }
+        }"#,
+    );
+    let header = super::map_graphql_pr_metadata(&pr);
+    assert_eq!(header["user"], ghost, "{header}");
+    assert!(header["merged_by"].is_null(), "{header}");
+
+    let comments = super::map_graphql_comments(&pr);
+    assert_eq!(comments[0]["user"], ghost, "{comments:?}");
+    assert_eq!(comments[1]["user"], ghost, "{comments:?}");
+    assert_eq!(
+        comments[2]["user"],
+        json!({"login": "renovate[bot]", "type": "Bot"}),
+        "{comments:?}"
+    );
+
+    let reviews = super::map_graphql_reviews(&pr);
+    assert_eq!(reviews[0]["user"], ghost, "{reviews:?}");
 }

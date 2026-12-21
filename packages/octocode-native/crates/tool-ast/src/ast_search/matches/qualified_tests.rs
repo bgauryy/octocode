@@ -335,6 +335,7 @@ fn the_note_states_unprobed_files_and_keeps_its_count() {
         floor: false,
         files: 1,
         first: first.map(str::to_owned),
+        tree: None,
         unprobed: Some((3, "b.rs".to_owned())),
         queries,
         view: None,

@@ -50,7 +50,7 @@ async fn on(
         }
         Ask::Commit(_) => Selection::All,
     };
-    walk(&net, query, &selection, start).await
+    walk(&net, std::slice::from_ref(query), &selection, start).await
 }
 
 async fn run(http: &RouteHttp, start: Option<&str>) -> Result<SourceResult, ArtifactError> {
@@ -684,6 +684,62 @@ mod batch_walk {
     }
 
     #[tokio::test]
+    async fn malformed_batches_preserve_valid_rows_and_do_not_poison_the_next_call() {
+        use octocode_github::SavedAnswers;
+        let asks = [lodash("1.0.0"), lodash("2.0.0")];
+        let queries = asks
+            .each_ref()
+            .map(|ask| batch::PageQuery { ask, token: None });
+        let config = crate::security_check::tests::default_config();
+        let stats = std::sync::Arc::new(octocode_io::stats::RequestStats::default());
+        let budget = test_budget().with_stats(stats.clone());
+        for (body, first_ok) in [
+            ("not JSON", false),
+            (r#"{"results":[{}]}"#, false),
+            (r#"{"results":[{},{"vulns":[{}]}]}"#, true),
+        ] {
+            let store = KeptAnswers::new(None);
+            let before = stats.snapshot().reused;
+            let bad = RouteHttp::new().post_raw(body.as_bytes());
+            let reused = ReusedSince::default();
+            let net = net_of(&bad, &budget, &reused, &config, Some(&store));
+            let rows = batch::pages(&net, &queries).await;
+            assert_eq!(rows[0].is_ok(), first_ok);
+            assert!(rows[1].is_err());
+            let asked = batch::Asked::new(&bad.post_bodies()[0]);
+            let (scope, key) = batch::list_key(&net, &asked).expect("cache key");
+            assert!(store.load(&scope, &key).is_none(), "{body}");
+
+            // A corrected answer is reusable, even when it reports zero matches.
+            let good =
+                RouteHttp::new().post_sequence(vec![(200, batch(vec![json!({}), json!({})]))]);
+            for cached in [false, true] {
+                let reused = ReusedSince::default();
+                let net = net_of(&good, &budget, &reused, &config, Some(&store));
+                let rows = batch::pages(&net, &queries).await;
+                assert!(rows.iter().all(Result::is_ok));
+                assert_eq!(good.post_bodies().len(), 1);
+                assert_eq!(reused.get().is_some(), cached);
+            }
+
+            // A malformed entry from an older runtime must miss without disclosing reuse.
+            let mut legacy = store.load(&scope, &key).expect("kept list");
+            legacy.answer.body = body.to_owned().into();
+            store.save(&scope, &key, legacy);
+            let reused = ReusedSince::default();
+            let net = net_of(&good, &budget, &reused, &config, Some(&store));
+            assert!(batch::pages(&net, &queries).await.iter().all(Result::is_ok));
+            assert_eq!(
+                stats.snapshot().reused - before,
+                1,
+                "only a valid hit counts"
+            );
+            assert_eq!(good.post_bodies().len(), 2);
+            assert_eq!(reused.get(), None);
+        }
+    }
+
+    #[tokio::test]
     async fn response_cache_controls_query_lists_honor_origin_refusals() {
         for headers in refused_cache_policies() {
             let http = CacheControlled {
@@ -745,8 +801,9 @@ mod batch_walk {
                 post_headers: headers,
             };
             let store = KeptAnswers::new(None);
+            let stats = std::sync::Arc::new(octocode_io::stats::RequestStats::default());
             let (budget, reused, config) = (
-                test_budget(),
+                test_budget().with_stats(stats.clone()),
                 ReusedSince::default(),
                 crate::security_check::tests::default_config(),
             );
@@ -767,6 +824,7 @@ mod batch_walk {
                 .expect("page");
                 assert_eq!(page.refs[0].id, "A");
             }
+            assert_eq!(stats.snapshot().reused, 1);
             assert_eq!(
                 http.inner.post_bodies().len(),
                 1,
@@ -919,6 +977,78 @@ mod batch_walk {
         );
     }
 
+    #[tokio::test]
+    async fn resumed_action_keeps_the_newest_record_across_package_spellings() {
+        let budget = test_budget();
+        let config = crate::security_check::tests::default_config();
+        let reused = ReusedSince::default();
+        let target = |resume| {
+            Target::Package(Confirmed {
+                ecosystem: Ecosystem::GitHubActions,
+                name: "acme/actions".to_owned(),
+                path: Some("publish".to_owned()),
+                version: None,
+                release: None,
+                import: None,
+                resume,
+            })
+        };
+        let before = "2026-01-01T00:00:00Z";
+        let interrupted = RouteHttp::new()
+            .json(
+                "/v1/vulns/A",
+                json!({"id":"A","modified":before,"summary":"saved"}),
+            )
+            .post_sequence(vec![
+                (
+                    200,
+                    batch(vec![
+                        json!({"vulns":[listed("A", before)],"next_page_token":"more"}),
+                        json!({}),
+                        json!({}),
+                    ]),
+                ),
+                (503, json!({})),
+            ]);
+        let net = net_of(&interrupted, &budget, &reused, &config, None);
+        let resume = ask(&target(None), &net)
+            .await
+            .expect("partial")
+            .resume
+            .expect("resume");
+        // A fraction sorts before 'Z' in strings, and offsets can reverse lexical order.
+        for (stamp, expected) in [
+            ("2026-01-01T00:00:00.000000001Z", "alias"),
+            ("2026-01-01T00:15:00+01:00", "saved"),
+            ("2026-01-01T01:00:00+01:00", "saved"),
+        ] {
+            let resumed = RouteHttp::new()
+                .json(
+                    "/v1/vulns/A",
+                    json!({"id":"A","modified":stamp,"summary":"alias"}),
+                )
+                .post_sequence(vec![(
+                    200,
+                    batch(vec![
+                        json!({}),
+                        json!({"vulns":[listed("A", stamp)]}),
+                        json!({}),
+                    ]),
+                )]);
+            let net = net_of(&resumed, &budget, &reused, &config, None);
+            let done = ask(&target(Some(resume.token.clone())), &net)
+                .await
+                .expect("resumed");
+            assert_eq!(ids(&done), ["A"]);
+            assert_eq!(
+                done.advisories[0].summary.as_deref(),
+                Some(expected),
+                "{stamp}"
+            );
+            assert_eq!(gets(&resumed, "A"), 1);
+        }
+    }
+
     /// Two walks listing one record read it once.
     #[tokio::test]
     async fn a_record_two_walks_list_is_read_once() {
@@ -959,6 +1089,17 @@ mod batch_walk {
         );
         assert_eq!(gets(&http, "A"), 1);
         assert_eq!(http.post_bodies().len(), 1, "one batch for both");
+        // One immutable advisory payload per distinct hydration, even when
+        // its dependent walks later stop or finish independently.
+        let affected = |index: usize| {
+            walked[index].as_ref().expect("walk").read[0]
+                .get("affected")
+                .expect("advisory contents")
+        };
+        assert!(
+            std::ptr::eq(affected(0), affected(1)),
+            "duplicated advisory"
+        );
     }
 
     /// A record unchanged since it was read is not read again, by any later
@@ -1198,8 +1339,9 @@ mod batch_walk {
     #[tokio::test]
     async fn a_repeated_query_reuses_the_list_disclosed_and_unchanged_records() {
         let store = KeptAnswers::new(None);
+        let stats = std::sync::Arc::new(octocode_io::stats::RequestStats::default());
         let (budget, config) = (
-            test_budget(),
+            test_budget().with_stats(stats.clone()),
             crate::security_check::tests::default_config(),
         );
         let asking = || {
@@ -1217,6 +1359,7 @@ mod batch_walk {
             .await
             .expect("walk");
         assert_eq!(walked.read.len(), 1);
+        assert_eq!(stats.snapshot().reused, 0);
         assert_eq!(first.post_bodies().len(), 1);
         assert_eq!(reused.get(), None, "a fresh answer discloses nothing");
 
@@ -1227,6 +1370,11 @@ mod batch_walk {
             .await
             .expect("walk");
         assert_eq!(walked.read.len(), 1);
+        assert_eq!(
+            stats.snapshot().reused,
+            2,
+            "the list and the unchanged record"
+        );
         assert_eq!(again.post_bodies().len(), 0, "the kept list answers");
         assert_eq!(
             gets(&again, "A"),
@@ -1256,6 +1404,7 @@ mod batch_walk {
             1,
             "an expired list is asked again"
         );
+        assert_eq!(stats.snapshot().reused, 3, "only the unchanged record");
         assert_eq!(reused.get(), None, "{:?}", reused.get());
     }
 
@@ -1580,18 +1729,21 @@ mod batch_walk {
     async fn a_record_read_by_id_is_kept_for_the_search_window() {
         let store = KeptAnswers::new(None);
         let http = RouteHttp::new().json("/v1/vulns/GHSA-1", stamped("GHSA-1"));
+        let stats = std::sync::Arc::new(octocode_io::stats::RequestStats::default());
         let (budget, config) = (
-            test_budget(),
+            test_budget().with_stats(stats.clone()),
             crate::security_check::tests::default_config(),
         );
         let first = ReusedSince::default();
         let net = net_of(&http, &budget, &first, &config, Some(&store));
         check_advisory(&net, "GHSA-1").await.expect("first read");
+        assert_eq!(stats.snapshot().reused, 0);
         assert_eq!(first.get(), None);
         let repeat = ReusedSince::default();
         let net = net_of(&http, &budget, &repeat, &config, Some(&store));
         let again = check_advisory(&net, "GHSA-1").await.expect("repeat");
         assert_eq!(ids(&again), ["GHSA-1"]);
+        assert_eq!(stats.snapshot().reused, 1);
         assert_eq!(gets(&http, "GHSA-1"), 1);
         assert!(repeat.get().is_some(), "the reuse is disclosed");
         // Past the window it is read again.
@@ -1609,6 +1761,7 @@ mod batch_walk {
         check_advisory(&net, "GHSA-1")
             .await
             .expect("past the window");
+        assert_eq!(stats.snapshot().reused, 1, "expired record re-fetched");
         assert_eq!(gets(&http, "GHSA-1"), 2);
     }
 }

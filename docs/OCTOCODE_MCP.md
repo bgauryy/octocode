@@ -8,13 +8,13 @@
 | `octocode-mcp <command>` | The [CLI](OCTOCODE_CLI.md): research tools, `schema`, `auth`, `config`, `install`, `skill` and more |
 | `octocode-mcp` typed in a terminal | Help. `octocode-mcp mcp` starts the server by hand. |
 
-Both uses run the same native binary, tools and settings. The package needs Node.js 24.15 or later. Run it with `npx -y @octocodeai/octocode-mcp`, or install it once with `npm install -g @octocodeai/octocode-mcp` and drop `npx -y`.
+Both uses run the same native binary, tools and settings. The package needs Node.js 24.15 or later. Run it with `npx -y @octocodeai/octocode-mcp`, or install it once with `npm install -g @octocodeai/octocode-mcp` and drop `npx -y` (a global v19 `octocode-mcp` must be uninstalled first: [upgrade from 19](V20.md#upgrade-from-19)).
 
 ## Quick start
 
 1. Run `npx -y @octocodeai/octocode-mcp install --list` to see supported clients and their configuration files.
 2. Run `npx -y @octocodeai/octocode-mcp install --ide cursor --enable-local true`, replacing `cursor` with your client ID. `--enable-local true` adds the tools that search and read code on this machine; without it, the server lists only the GitHub and package tools. Or name the whole set with `--preset full`, `local` or `github` instead. [Tool presets](#choose-a-tool-preset) · [Install options](#install-options)
-3. Sign in to GitHub: `npx -y @octocodeai/octocode-mcp auth login`. Without a token, GitHub tools run anonymously, with no code search or private repositories. [Sign-in steps](AUTHENTICATION.md#oauth-device-login) · [Other ways to add a token](CONFIGURATION.md#github-token-for-mcp)
+3. Sign in to GitHub: `npx -y @octocodeai/octocode-mcp auth login`. Without a token, the GitHub tools read public repositories only, at 60 requests an hour, and code search is refused. [What needs a token](AUTHENTICATION.md#what-needs-a-token) · [Sign-in steps](AUTHENTICATION.md#oauth-device-login) · [Other ways to add a token](CONFIGURATION.md#github-token-for-mcp)
 4. Restart the client. In a project with a README, ask **"Use Octocode to read the first line of README.md."** The answer quotes that line, read with `localFetch`.
 
 For a client that takes an `mcpServers` JSON object, add this entry by hand. Set `WORKSPACE_ROOT` in `env` if the client starts servers outside your project; leave `OCTOCODE_ENABLE_LOCAL` out for GitHub and package research only.

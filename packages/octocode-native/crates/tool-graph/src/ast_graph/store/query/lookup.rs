@@ -2,6 +2,9 @@
 //! re-export users; plus the edge filter a walk follows.
 use super::*;
 
+/// The fields of a declaration's written signature.
+const SIGNATURE: [&str; 2] = ["params", "returns"];
+
 /// `path` (a snapshot key, `..` for a config file above the scope) named from
 /// the directory `root` names, lexically: `app` and `../package.json` are
 /// `package.json`. An absolute `path` names itself.
@@ -156,6 +159,45 @@ impl Graph {
             .cmp(&self.t.nodes[b as usize].key)
     }
 
+    /// Whether `key` (a file, directory or symbol key) lies in the requested
+    /// scope: always without one, else at or below its directory.
+    pub(super) fn key_in_scope(&self, key: &str) -> bool {
+        let Some(prefix) = &self.scope_prefix else {
+            return true;
+        };
+        let path = key.split_once('#').map_or(key, |(file, _)| file);
+        path.strip_prefix(prefix.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    }
+
+    /// The node and edge counts of the requested scope, in the manifest's
+    /// `counts` shape: its nodes, and the edges that start in it.
+    pub(super) fn scoped_counts(&self) -> Value {
+        let mut by_node = BTreeMap::<&str, u64>::new();
+        let mut by_edge = BTreeMap::<&str, u64>::new();
+        let (mut nodes, mut edges) = (0_u64, 0_u64);
+        for id in self.t.node_ids().filter(|id| self.in_scope(*id)) {
+            nodes += 1;
+            *by_node
+                .entry(self.t.nodes[id as usize].kind.as_str())
+                .or_default() += 1;
+            for edge in self.t.out(id) {
+                edges += 1;
+                *by_edge.entry(edge.kind.as_str()).or_default() += 1;
+            }
+        }
+        json!({"nodes": nodes, "edges": edges, "nodesByKind": by_node, "edgesByKind": by_edge})
+    }
+
+    /// Whether node `id` lies in the requested scope: its file does. A
+    /// package belongs to no directory, so a scoped answer leaves it out.
+    pub(super) fn in_scope(&self, id: u32) -> bool {
+        self.scope_prefix.is_none()
+            || (self.t.nodes[id as usize].kind != NodeKind::Package
+                && Some(self.file_of(id))
+                    .is_some_and(|file| file != NONE && self.key_in_scope(self.key(file))))
+    }
+
     /// The file a node lies in: a symbol's file; a file or package itself.
     pub(super) fn file_of(&self, id: u32) -> u32 {
         let node = &self.t.nodes[id as usize];
@@ -248,7 +290,7 @@ impl Graph {
                         out.insert("parseAssessment".into(), assessment);
                     }
                     // The signature as written: what a search by type reads.
-                    for (field, text) in [("params", decl.params), ("returns", decl.returns)] {
+                    for (field, text) in SIGNATURE.into_iter().zip([decl.params, decl.returns]) {
                         if text != NONE {
                             out.insert(field.into(), json!(self.t.str(text)));
                         }
@@ -272,6 +314,20 @@ impl Graph {
             NodeKind::Package => {
                 out.insert("ecosystem".into(), json!(detail));
             }
+        }
+        Ok(out)
+    }
+
+    /// [`Self::node_json`] for a row or target of a relation walk: which node,
+    /// not what it declares (`node`, `symbols` and `find` state that).
+    pub(super) fn relation_json(
+        &self,
+        id: u32,
+        cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
+    ) -> Result<Map<String, Value>, GraphOutput> {
+        let mut out = self.node_json(id, cancel)?;
+        for field in SIGNATURE {
+            out.shift_remove(field);
         }
         Ok(out)
     }

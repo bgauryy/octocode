@@ -70,7 +70,7 @@ async fn an_empty_index_answer_proves_no_absence_and_lists_what_it_asked_for() {
             r#"{"owner": "a", "repo": "b", "keywords": ["x"], "path": "agent",
                 "nameContains": "context_compressor", "extensions": ["py", "pyi"]}"#,
             r#"{"operation": "tree", "owner": "a", "repo": "b", "path": "agent",
-                "include": ["*context_compressor*.py", "*context_compressor*.pyi"]}"#,
+                "include": ["*context_compressor*.[pP][yY]", "*context_compressor*.[pP][yY][iI]"]}"#,
         ),
         (
             r#"{"owner": "a", "repo": "b", "keywords": ["x"], "include": ["*.py"],

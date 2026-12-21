@@ -256,7 +256,7 @@ fn walked(
     if row_offset == 0
         && snapshot.is_none()
         && let Some(query) = query
-        && let Some(stored) = memo::get_query(query, policy)
+        && let Some(stored) = memo::get(query, policy)
     {
         return Ok((stored, Source::Query));
     }

@@ -1,19 +1,21 @@
 //! Files of one commit read in a few requests: one GraphQL document names
-//! each file's blob and each of their folders' trees by `<commit>:<path>`, so
-//! a page of N hit files in K folders costs one request instead of N + K REST
-//! reads, and one file costs one request instead of its folder's tree and its
-//! contents read. A file the answer vouches for is kept as the pinned answer
-//! of its own contents read, beside the proof that no symlink is on its path:
-//! its later read at that commit (the caller's own, or another tool's) sends
-//! nothing. A regular file whose bytes it cannot vouch for keeps the proof
-//! alone: its read asks REST for the bytes and for no tree. Anything else is
-//! left to that read, which asks REST as before: GraphQL only ever saves
-//! requests, it never decides an answer.
+//! each commit (`object(expression:)`) and reads each file's tree entry and
+//! blob under it (`Commit.file(path:) { mode type oid object { ... } }`), with
+//! no folder tree listings, so a page of N hit files in K folders costs one
+//! request instead of N + K REST reads, and one file costs one request instead
+//! of its folder's tree and its contents read. A file the answer vouches for
+//! is kept as the pinned answer of its own contents read, beside the proof
+//! that no symlink is on its path: its later read at that commit (the caller's
+//! own, or another tool's) sends nothing. A regular file whose bytes it cannot
+//! vouch for keeps the proof alone: its read asks REST for the bytes and for
+//! no tree. Anything else is left to that read, which asks REST as before:
+//! GraphQL only ever saves requests, it never decides an answer.
 //!
 //! The answer proves a path a regular file with no link on it when:
-//! - its folder's object is a git tree: GitHub resolves `<commit>:<dir>`
-//!   through real directories only, so no directory above the file is a link;
-//! - that tree lists the file as a regular blob (mode `100644` or `100755`),
+//! - `Commit.file(path:)` resolves to a tree entry: GitHub walks real
+//!   directories only and answers `null` through any symlinked directory, so
+//!   no directory above the file is a link;
+//! - that entry is a regular blob (`type` `"blob"`, mode `100644` or `100755`),
 //!   not a link, submodule or directory.
 //!
 //! It vouches for the file's bytes when, beyond that proof:
@@ -24,25 +26,23 @@
 //!
 //! Files at a ref that is not a commit SHA (a branch, a tag, the default
 //! branch) are read beside that ref's own resolution, not after it
-//! ([`GitHubProvider::warm_files_at_refs`]): the document names the ref's
-//! commit object once and reads every file and folder through that one
-//! commit (`Commit.file(path:)`), so all it vouches for is of the commit
-//! whose id it states, and is kept at that commit. A read whose ref resolved
-//! to that commit then sends nothing; one that resolved elsewhere (the ref
-//! moved in between) finds nothing kept at its commit and reads as before.
+//! ([`GitHubProvider::warm_files_at_refs`]): the document passes the ref as
+//! the commit expression instead of a SHA and reads `Commit.oid` beside every
+//! `Commit.file(path:)` entry, so all it vouches for is of the commit whose id
+//! it states, and is kept at that commit. A read whose ref resolved to that
+//! commit then sends nothing; one that resolved elsewhere (the ref moved in
+//! between) finds nothing kept at its commit and reads as before.
 use reqwest::header::{CONTENT_TYPE, ETAG, HeaderMap, HeaderValue};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use std::collections::BTreeMap;
 
-use super::links::split_parent;
 use super::{GitHubProvider, is_full_sha};
 use crate::{ProviderError, ProviderErrorKind, RequestContext, ResponsePage};
 
-/// Files one GraphQL request names (their folders ride along): a page's
-/// worth, so each answer stays a few megabytes at most
-/// ([`BLOB_TEXT_BYTES`] each).
+/// Files one GraphQL request names: a page's worth, so each answer stays a few
+/// megabytes at most ([`BLOB_TEXT_BYTES`] each).
 pub const FILES_PER_REQUEST: usize = 10;
 
 /// The most bytes of a blob GitHub's GraphQL serves as `text`: a larger
@@ -58,47 +58,22 @@ struct Blob {
     oid: String,
     byte_size: usize,
     #[serde(default)]
-    is_binary: bool,
+    is_binary: Option<bool>,
     #[serde(default)]
-    is_truncated: bool,
+    is_truncated: Option<bool>,
     text: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct Entry {
-    name: String,
     mode: u32,
     #[serde(rename = "type")]
     kind: String,
     oid: String,
+    object: Option<Value>,
 }
 
-#[derive(Deserialize)]
-struct Tree {
-    entries: Vec<Entry>,
-}
-
-/// A folder object: the tree itself, or for the root, the commit whose tree
-/// it is.
-#[derive(Deserialize)]
-struct Folder {
-    entries: Option<Vec<Entry>>,
-    tree: Option<Tree>,
-}
-
-impl Folder {
-    fn entries(self) -> Option<Vec<Entry>> {
-        self.entries.or(self.tree.map(|tree| tree.entries))
-    }
-}
-
-/// The selection that reads a folder's entries: a directory's tree, or the
-/// root's through its commit.
-const FOLDER_FIELDS: &str = "... on Tree { entries { name mode type oid } } ... on Commit { tree { entries { name mode type oid } } }";
 const BLOB_FIELDS: &str = "... on Blob { oid byteSize isBinary isTruncated text }";
-/// The selection that reads a folder's entries through a commit's
-/// `file(path:)` (the root is the empty path).
-const TREE_FIELDS: &str = "... on Tree { entries { name mode type oid } }";
 
 /// Files of one repository at one commit, which a caller reads together
 /// ([`GitHubProvider::warm_files_at_commits`]).
@@ -135,8 +110,8 @@ pub struct ReadAhead {
     files: Vec<AnsweredFile>,
 }
 
-/// A file a read ahead at a ref answered, with its folder: its group, its
-/// path and the commit (a full, lowercase SHA) the answer states it is of.
+/// A file a read ahead at a ref answered: its group, its path and the commit
+/// (a full, lowercase SHA) the answer states it is of.
 #[derive(Debug)]
 struct AnsweredFile {
     group: usize,
@@ -148,8 +123,8 @@ impl ReadAhead {
     /// Whether the answer spoke for `path` of the `group` (its index in the
     /// call) at `commit`: what it did not keep of it (missing, binary, cut, a
     /// link) it would answer the same again there. An answer of another
-    /// commit, or one with an error on the file or its folder other than
-    /// GitHub's not-found, did not.
+    /// commit, or one with an error on the file other than GitHub's not-found,
+    /// did not.
     #[must_use]
     pub fn spoke_for(&self, group: usize, path: &str, commit: &str) -> bool {
         self.files.iter().any(|file| {
@@ -192,76 +167,35 @@ struct Wanted<'a> {
 }
 
 /// One request's document and variables for `files`: each group is the
-/// alias `r{g}` (`repository(owner:$o{g},name:$n{g})`), each file `f{i}` and
-/// each distinct folder `d{j}` under it; a group read at a ref reads them
-/// under its commit object `c{g}`. Returns the folders, by group and
-/// directory, in alias order.
-fn document<'a>(
-    groups: &[Group<'_>],
-    files: &[Wanted<'a>],
-) -> (String, Value, Vec<(usize, &'a str)>) {
-    let mut folders: Vec<(usize, &str)> = Vec::new();
-    for file in files {
-        let folder = (file.group, split_parent(file.path).0);
-        if !folders.contains(&folder) {
-            folders.push(folder);
-        }
-    }
+/// alias `r{g}` (`repository(owner:$o{g},name:$n{g})`) with its commit object
+/// `c{g}`, and each file `f{i}` is read as a `TreeEntry` (`mode`, `type`,
+/// `oid`, `object`) under `c{g}` via `Commit.file(path:)`.
+fn document(groups: &[Group<'_>], files: &[Wanted<'_>]) -> (String, Value) {
     let mut variables = json!({});
     let mut declared = Vec::new();
     let mut repositories: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     for (at, file) in files.iter().enumerate() {
         declared.push(format!("$f{at}:String!"));
-        let (value, field) = match groups[file.group].at {
-            At::Commit(commit) => (
-                format!("{commit}:{}", file.path),
-                format!("f{at}: object(expression:$f{at}) {{ {BLOB_FIELDS} }}"),
-            ),
-            At::Ref(_) => (
-                file.path.to_owned(),
-                format!("f{at}: file(path:$f{at}) {{ object {{ {BLOB_FIELDS} }} }}"),
-            ),
-        };
-        variables[format!("f{at}")] = json!(value);
-        repositories.entry(file.group).or_default().push(field);
-    }
-    for (at, (group, dir)) in folders.iter().enumerate() {
-        declared.push(format!("$d{at}:String!"));
-        let (value, field) = match groups[*group].at {
-            At::Commit(commit) => (
-                if dir.is_empty() {
-                    commit.to_owned()
-                } else {
-                    format!("{commit}:{dir}")
-                },
-                format!("d{at}: object(expression:$d{at}) {{ {FOLDER_FIELDS} }}"),
-            ),
-            At::Ref(_) => (
-                (*dir).to_owned(),
-                format!("d{at}: file(path:$d{at}) {{ object {{ {TREE_FIELDS} }} }}"),
-            ),
-        };
-        variables[format!("d{at}")] = json!(value);
-        repositories.entry(*group).or_default().push(field);
+        variables[format!("f{at}")] = json!(file.path);
+        repositories.entry(file.group).or_default().push(format!(
+            "f{at}: file(path:$f{at}) {{ mode type oid object {{ {BLOB_FIELDS} }} }}"
+        ));
     }
     let mut selections = Vec::new();
     for (group, fields) in &repositories {
-        declared.push(format!("$o{group}:String!,$n{group}:String!"));
+        declared.push(format!(
+            "$o{group}:String!,$n{group}:String!,$c{group}:String!"
+        ));
         variables[format!("o{group}")] = json!(groups[*group].owner);
         variables[format!("n{group}")] = json!(groups[*group].repo);
-        let fields = fields.join(" ");
-        let fields = match groups[*group].at {
-            At::Commit(_) => fields,
-            At::Ref(reference) => {
-                declared.push(format!("$c{group}:String!"));
-                variables[format!("c{group}")] = json!(reference);
-                format!(
-                    "c{group}: object(expression:$c{group}) {{ ... on Commit {{ oid {fields} }} }}"
-                )
-            }
+        let expression = match groups[*group].at {
+            At::Commit(commit) => commit,
+            At::Ref(reference) => reference,
         };
+        variables[format!("c{group}")] = json!(expression);
+        let fields = fields.join(" ");
         selections.push(format!(
-            "r{group}: repository(owner:$o{group},name:$n{group}){{ {fields} }}"
+            "r{group}: repository(owner:$o{group},name:$n{group}){{ c{group}: object(expression:$c{group}) {{ ... on Commit {{ oid {fields} }} }} }}"
         ));
     }
     (
@@ -271,41 +205,53 @@ fn document<'a>(
             selections.join(" ")
         ),
         variables,
-        folders,
     )
 }
 
 /// The git object id of a blob holding `bytes`.
-fn blob_oid(bytes: &[u8]) -> String {
+pub(super) fn blob_oid(bytes: &[u8]) -> String {
     let mut digest = Sha1::new();
     digest.update(format!("blob {}\0", bytes.len()).as_bytes());
     digest.update(bytes);
     hex::encode(digest.finalize())
 }
 
-/// The entry of `entries` named `name` when it is a regular file: the
-/// proof that no link is on its path (module doc).
-fn regular_file<'e>(entries: &'e [Entry], name: &str) -> Option<&'e Entry> {
-    entries
-        .iter()
-        .find(|entry| entry.name == name)
-        .filter(|entry| entry.kind == "blob" && REGULAR_MODES.contains(&entry.mode))
+/// Whether `entry` is a regular file: the proof that no link is on its path
+/// (module doc).
+fn regular_file(entry: &Entry) -> bool {
+    entry.kind == "blob" && REGULAR_MODES.contains(&entry.mode) && is_full_sha(&entry.oid)
+}
+
+fn alias_index(segment: &Value, prefix: char) -> Option<usize> {
+    let digits = segment.as_str()?.strip_prefix(prefix)?;
+    if digits.len() > 1 && digits.starts_with('0') {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+fn is_any_alias(segment: &Value) -> bool {
+    ['r', 'c', 'f']
+        .into_iter()
+        .any(|prefix| alias_index(segment, prefix).is_some())
 }
 
 /// `text` when the answer vouches for it as the bytes of the regular file
-/// `entry` (module doc), else `None`.
-fn vouched(blob: Blob, entry: &Entry) -> Option<(String, String)> {
+/// with object id `entry_oid` (module doc), else `None`.
+fn vouched(blob: Blob, entry_oid: &str) -> Option<(String, String)> {
     let text = blob.text?;
-    let whole = !blob.is_binary && !blob.is_truncated && blob.byte_size == text.len();
+    let whole = blob.is_binary == Some(false)
+        && blob.is_truncated == Some(false)
+        && blob.byte_size == text.len();
     (whole
-        && entry.oid.eq_ignore_ascii_case(&blob.oid)
+        && entry_oid.eq_ignore_ascii_case(&blob.oid)
         && blob_oid(text.as_bytes()).eq_ignore_ascii_case(&blob.oid))
     .then(|| (text, blob.oid.to_ascii_lowercase()))
 }
 
 /// The page a REST contents read of the raw media type answers for a file
 /// holding `text`: its bytes, typed raw, with the blob id as its `ETag`.
-fn raw_page(text: String, oid: &str) -> Option<ResponsePage> {
+pub(super) fn raw_page(text: String, oid: &str) -> Option<ResponsePage> {
     let mut headers = HeaderMap::new();
     headers.insert(
         CONTENT_TYPE,
@@ -373,14 +319,14 @@ impl GitHubProvider {
     /// ([`crate::RefMemo::record_files_refused`]).
     ///
     /// It asks only when its answers can be kept, a credential is resolved
-    /// and GraphQL is not cooling down, and only for paths whose contents
-    /// read would otherwise be sent.
+    /// and the GraphQL quota covers the batch, and only for paths whose
+    /// contents read would otherwise be sent.
     pub async fn warm_files_at_commits(
         &self,
         groups: &[FilesAtCommit<'_>],
         context: &RequestContext,
     ) -> Option<ProviderError> {
-        if !self.warms(context) {
+        if !self.warms(context, 1) {
             return None;
         }
         let commits = groups
@@ -398,7 +344,7 @@ impl GitHubProvider {
             })
             .collect::<Vec<_>>();
         // Distinct refs (or a ref and an explicit SHA) can resolve to the
-        // same pin. Reuse its first alias so siblings share a folder tree.
+        // same pin. Reuse its first alias so equivalent pins share one commit.
         // Deduplicate *before* probing, even when the file is already warm.
         let mut aliases = BTreeMap::new();
         let mut seen = std::collections::HashSet::new();
@@ -424,6 +370,10 @@ impl GitHubProvider {
                 }
             }
         }
+        let chunks = wanted.len().div_ceil(FILES_PER_REQUEST);
+        if chunks == 0 || !self.warms(context, chunks) {
+            return None;
+        }
         self.warm_wanted(&groups, &wanted, &Answered::default(), context)
             .await
     }
@@ -441,7 +391,7 @@ impl GitHubProvider {
         groups: &[FilesAtRef<'_>],
         context: &RequestContext,
     ) -> ReadAhead {
-        if !self.warms(context) {
+        if !self.warms(context, 1) {
             return ReadAhead::default();
         }
         let (origins, groups): (Vec<usize>, Vec<Group<'_>>) = groups
@@ -476,6 +426,10 @@ impl GitHubProvider {
                 }
             }
         }
+        let chunks = wanted.len().div_ceil(FILES_PER_REQUEST);
+        if chunks == 0 || !self.warms(context, chunks) {
+            return ReadAhead::default();
+        }
         let answered = Answered::default();
         let refused = self.warm_wanted(&groups, &wanted, &answered, context).await;
         let answered = answered
@@ -502,12 +456,12 @@ impl GitHubProvider {
         }
     }
 
-    /// Whether a read ahead may ask: its answers can be kept, a credential is
-    /// resolved and GraphQL is not cooling down.
-    fn warms(&self, context: &RequestContext) -> bool {
+    /// Whether a read ahead of `planned` requests may ask: its answers can be
+    /// kept, a credential is resolved, and the GraphQL quota covers the batch.
+    fn warms(&self, context: &RequestContext, planned: usize) -> bool {
         self.transport.keeps_answers()
             && context.resolved_credential().is_some()
-            && self.transport.graphql_available(context)
+            && self.transport.graphql_covers(context, planned)
     }
 
     /// Reads `wanted`, [`FILES_PER_REQUEST`] to a request; the origin's
@@ -546,7 +500,7 @@ impl GitHubProvider {
                     .for_each_concurrent(concurrency, |files| async {
                         if context.check().is_ok()
                             && !refused_now()
-                            && self.transport.graphql_available(context)
+                            && self.transport.graphql_covers(context, 1)
                             && let Some(error) =
                                 self.warm_chunk(groups, files, answered, context).await
                         {
@@ -575,7 +529,7 @@ impl GitHubProvider {
         answered: &Answered,
         context: &RequestContext,
     ) -> Option<ProviderError> {
-        let (document, variables, folders) = document(groups, files);
+        let (document, variables) = document(groups, files);
         let mut page = match self
             .transport
             .execute_graphql(&document, variables, context)
@@ -592,64 +546,73 @@ impl GitHubProvider {
         let Some(Value::Object(mut repositories)) = page.data.take() else {
             return None;
         };
-        // An error names the repository alias it nulled (`["r0"]`) or the
-        // object under it (`["r0", "f3"]`; at a ref, under its commit
-        // object: `["r0", "c0", "f3"]`, or the commit itself, `["r0", "c0"]`);
-        // an error anywhere else leaves nothing of the answer trusted.
-        let mut failed = std::collections::BTreeSet::new();
-        // Of those, the objects an error left unanswered. Through a ref,
-        // GitHub answers a path the commit lacks with `NOT_FOUND` on the
-        // object itself: nothing to keep, yet an answer.
-        let mut unanswered = std::collections::BTreeSet::new();
+        // An error naming `r{g}`, `c{g}`, or `f{i}` under it distrusts only
+        // that group or file; an error with no path or naming an alias not in
+        // the document leaves nothing of the chunk trusted.
+        let in_chunk: std::collections::BTreeSet<usize> =
+            files.iter().map(|file| file.group).collect();
+        let mut failed_groups = std::collections::BTreeSet::new();
+        let mut failed_files = std::collections::BTreeSet::new();
+        // Of those, the files an error left unanswered. Through a ref, GitHub
+        // answers a path the commit lacks with `NOT_FOUND` on the file entry
+        // itself: nothing to keep, yet an answer.
+        let mut unanswered_files = std::collections::BTreeSet::new();
         for error in &page.errors {
-            let missing = error.error_type.as_deref() == Some("NOT_FOUND") && error.path.len() == 3;
-            let mut names = error
+            let group = error
                 .path
-                .iter()
-                .take(3)
-                .map(|name| name.as_str())
-                .collect::<Option<Vec<_>>>();
-            if let Some(names) = &mut names {
-                if names.get(1).is_some_and(|name| name.starts_with('c')) {
-                    names.remove(1);
+                .first()
+                .and_then(|segment| alias_index(segment, 'r'))
+                .filter(|group| in_chunk.contains(group))?;
+            match error.path.get(1) {
+                None => {
+                    failed_groups.insert(group);
                 }
-                #[cfg_attr(
-                    octocode_clippy_ratchet,
-                    expect(
-                        clippy::disallowed_methods,
-                        reason = "keeps the alias and the object an error names; a deeper segment names a field of that same object"
-                    )
-                )]
-                names.truncate(2);
-            }
-            match names.as_deref() {
-                Some([repository]) if repository.starts_with('r') => {
-                    failed.insert((*repository).to_owned());
-                }
-                Some([repository, object]) if repository.starts_with('r') => {
-                    let object = format!("{repository}/{object}");
-                    if !missing {
-                        unanswered.insert(object.clone());
+                Some(commit_seg) if alias_index(commit_seg, 'c') == Some(group) => {
+                    match error.path.get(2) {
+                        None => {
+                            failed_groups.insert(group);
+                        }
+                        Some(file_seg) if alias_index(file_seg, 'f').is_some() => {
+                            let at = alias_index(file_seg, 'f')
+                                .filter(|&at| at < files.len() && files[at].group == group)?;
+                            let missing = error.error_type.as_deref() == Some("NOT_FOUND")
+                                && error.path.len() == 3;
+                            if !missing {
+                                unanswered_files.insert(at);
+                            }
+                            failed_files.insert(at);
+                        }
+                        Some(seg) if is_any_alias(seg) => return None,
+                        Some(_) => {
+                            failed_groups.insert(group);
+                        }
                     }
-                    failed.insert(object);
                 }
-                _ => return None,
+                Some(seg) if is_any_alias(seg) => return None,
+                Some(_) => {
+                    failed_groups.insert(group);
+                }
             }
         }
-        // The commit each group's answer is of: a ref's, as its commit
-        // object states it.
+        // The commit each group's answer is of, as its commit object states it.
         let commits = groups
             .iter()
             .enumerate()
-            .map(|(group, read)| match read.at {
-                At::Commit(commit) => Some(commit.to_owned()),
-                At::Ref(_) => repositories
+            .map(|(group, read)| {
+                if failed_groups.contains(&group) {
+                    return None;
+                }
+                let oid = repositories
                     .get(&format!("r{group}"))
                     .and_then(|objects| objects.get(format!("c{group}")))
                     .and_then(|commit| commit.get("oid"))
                     .and_then(Value::as_str)
                     .filter(|oid| is_full_sha(oid))
-                    .map(str::to_ascii_lowercase),
+                    .map(str::to_ascii_lowercase)?;
+                match read.at {
+                    At::Commit(commit) => oid.eq_ignore_ascii_case(commit).then_some(oid),
+                    At::Ref(_) => Some(oid),
+                }
             })
             .collect::<Vec<_>>();
         {
@@ -661,18 +624,8 @@ impl GitHubProvider {
                     continue;
                 };
                 stated.groups.insert(group);
-                let repository = format!("r{group}");
-                let erred = |alias: String| unanswered.contains(&format!("{repository}/{alias}"));
-                if failed.contains(&repository) {
-                    continue;
-                }
                 for (at, file) in files.iter().enumerate() {
-                    let folder = (group, split_parent(file.path).0);
-                    let folder = folders.iter().position(|known| *known == folder);
-                    if file.group == group
-                        && !erred(format!("f{at}"))
-                        && folder.is_some_and(|folder| !erred(format!("d{folder}")))
-                    {
+                    if file.group == group && !unanswered_files.contains(&at) {
                         stated.files.push(AnsweredFile {
                             group,
                             commit: commit.clone(),
@@ -682,37 +635,19 @@ impl GitHubProvider {
                 }
             }
         }
-        let mut object = |group: usize, alias: &str| -> Option<Value> {
-            let repository = format!("r{group}");
-            if failed.contains(&repository) || failed.contains(&format!("{repository}/{alias}")) {
+        let mut entry_of = |group: usize, at: usize| -> Option<Entry> {
+            if failed_groups.contains(&group) || failed_files.contains(&at) {
                 return None;
             }
-            let objects = repositories.get_mut(&repository)?;
-            match groups[group].at {
-                At::Commit(_) => objects.get_mut(alias).map(Value::take),
-                // `file(path:)` answers the tree entry; its object is read.
-                At::Ref(_) => objects
-                    .get_mut(format!("c{group}"))?
-                    .get_mut(alias)?
-                    .get_mut("object")
-                    .map(Value::take),
-            }
+            let raw = repositories
+                .get_mut(&format!("r{group}"))?
+                .get_mut(format!("c{group}"))?
+                .get_mut(format!("f{at}"))?
+                .take();
+            serde_json::from_value(raw).ok()
         };
-        let mut trees: BTreeMap<(usize, &str), Vec<Entry>> = BTreeMap::new();
-        for (at, (group, dir)) in folders.iter().enumerate() {
-            if let Some(entries) = object(*group, &format!("d{at}"))
-                .and_then(|folder| serde_json::from_value::<Folder>(folder).ok())
-                .and_then(Folder::entries)
-            {
-                trees.insert((*group, dir), entries);
-            }
-        }
         for (at, file) in files.iter().enumerate() {
-            let (dir, name) = split_parent(file.path);
-            let Some(entry) = trees
-                .get(&(file.group, dir))
-                .and_then(|entries| regular_file(entries, name))
-            else {
+            let Some(entry) = entry_of(file.group, at).filter(regular_file) else {
                 continue;
             };
             let Some(commit) = &commits[file.group] else {
@@ -723,15 +658,21 @@ impl GitHubProvider {
             else {
                 continue;
             };
-            if let Some(answer) = object(file.group, &format!("f{at}"))
-                .and_then(|blob| serde_json::from_value::<Blob>(blob).ok())
-                .and_then(|blob| vouched(blob, entry))
-                .and_then(|(text, oid)| raw_page(text, &oid))
+            let Some(blob) = entry
+                .object
+                .and_then(|object| serde_json::from_value::<Blob>(object).ok())
+                .filter(|blob| entry.oid.eq_ignore_ascii_case(&blob.oid))
+            else {
+                continue;
+            };
+            if let Some(answer) =
+                vouched(blob, &entry.oid).and_then(|(text, oid)| raw_page(text, &oid))
             {
                 self.transport.keep(&spec, &answer, context);
             }
-            // The tree proves the path whatever became of the bytes: a read
-            // they do not answer asks REST for them alone.
+            // The tree entry and its matching blob prove the path whatever
+            // became of the bytes: a read they do not answer asks REST for
+            // them alone.
             self.transport.keep(
                 &super::links::proof_spec(&spec),
                 &super::links::proof_page(&entry.oid.to_ascii_lowercase()),

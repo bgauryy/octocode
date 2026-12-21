@@ -256,3 +256,83 @@ fn a_directory_count_of_recovered_files_names_each_error_line() {
         assert!(file["line"].as_u64().is_some_and(|line| line >= 2), "{out}");
     }
 }
+
+/// Files that declare `FUNCTIONS` functions each and end in one the parser
+/// cannot finish.
+const BROKEN: usize = 60;
+const FUNCTIONS: usize = 6;
+
+fn broken_files(root: &Fixture) {
+    for file in 0..BROKEN {
+        let declared: String = (0..FUNCTIONS)
+            .map(|index| format!("pub fn declared_{file}_{index}(value: u32) -> u32 {{ value }}\n"))
+            .collect();
+        root.write(
+            &format!("module_{file:02}.rs"),
+            format!("{declared}fn broken( {{\n let x =\n"),
+        );
+    }
+}
+
+/// Every file `page`'s diagnostics name as parsed with errors.
+fn named_files(page: &serde_json::Value) -> Vec<String> {
+    page["diagnostics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|note| match note["files"].as_array() {
+            Some(files) => files
+                .iter()
+                .filter_map(|file| file["path"].as_str())
+                .collect(),
+            None => note["path"].as_str().into_iter().collect::<Vec<_>>(),
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The files an outline recovered from are a fact of its scan window, not of
+/// a page: a walk names each once, every page still says the outline is
+/// partial, and the page that names them holds as many rows as any other.
+#[test]
+fn a_walk_names_each_recovered_file_once_and_every_page_is_partial() {
+    use super::super::paging_tests::{symbol_rows, walk_within};
+    // Only the scan window under test may cut a scan, never a loaded clock.
+    let _frozen = octocode_engine::scan_budget::freeze_walk_clock();
+    let root = Fixture::new();
+    broken_files(&root);
+    for window in [None, Some(BROKEN as u32 / 3)] {
+        let _window = window.map(crate::ast_search::scan_window::test_window);
+        let pages = walk_within(
+            &root.0,
+            json!({"operation":"symbols","path":root.0}),
+            symbol_rows,
+            8_000,
+        );
+        let listed = pages.iter().flat_map(symbol_rows).count();
+        assert!(listed >= BROKEN * FUNCTIONS, "{window:?}: {listed} rows");
+        let named: Vec<String> = pages.iter().flat_map(named_files).collect();
+        let distinct: std::collections::BTreeSet<_> = named.iter().collect();
+        assert_eq!(distinct.len(), BROKEN, "{window:?}: every broken file");
+        assert_eq!(named.len(), BROKEN, "{window:?}: each named once");
+        for page in &pages {
+            assert!(
+                page["partialReasons"]
+                    .as_array()
+                    .is_some_and(|reasons| reasons.iter().any(|reason| reason == "parseRecovered")),
+                "{window:?}: {page}"
+            );
+        }
+        // Full pages: the first, whose scan names its files, and a later one.
+        let rows = |page: &serde_json::Value| symbol_rows(page).join("").len();
+        if window.is_none() {
+            assert!(pages.len() > 2, "{} pages", pages.len());
+            assert!(
+                rows(&pages[0]) * 4 >= rows(&pages[1]) * 3,
+                "{} and {} row characters",
+                rows(&pages[0]),
+                rows(&pages[1])
+            );
+        }
+    }
+}

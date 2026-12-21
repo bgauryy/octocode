@@ -228,6 +228,25 @@ fn alternation_of<'a>(q: &LocalSearchQuery, entries: impl Iterator<Item = &'a st
     )
 }
 
+/// A wider, single-line span around each hit. Group each term before
+/// adding margins, preserving literal escaping, case and word boundaries.
+pub(super) fn around_hits(q: &LocalSearchQuery, margin: usize) -> serde_json::Value {
+    let terms = alternation_of(q, patterns(q).0.iter().map(|entry| entry.as_str()));
+    let boundary = if whole_word(q) == Some(true) {
+        r"\b"
+    } else {
+        ""
+    };
+    let pattern = format!(".{{0,{margin}}}{boundary}(?:{terms}){boundary}.{{0,{margin}}}");
+    let engine = if regex_mode(q) == RegexEngine::Pcre2 {
+        RegexEngine::Pcre2
+    } else {
+        RegexEngine::Rust
+    };
+    json!({"matchString":[pattern],"regexEngine":engine,"caseMode":CaseMode::Sensitive,
+        "view":"matchOnly","wholeWord":null,"contextLines":null,"include":null,"exclude":null})
+}
+
 pub(crate) fn normalized(
     q: &LocalSearchQuery,
 ) -> Result<

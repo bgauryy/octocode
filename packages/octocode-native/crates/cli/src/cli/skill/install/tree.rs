@@ -169,9 +169,7 @@ pub(super) fn replace_with(
 ) -> Result<(), String> {
     let parent = destination.parent().ok_or("destination has no parent")?;
     fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    let transaction = tempfile::Builder::new()
-        .prefix(".octocode-skill-")
-        .tempdir_in(parent)
+    let transaction = crate::cli::scratch::ScratchDir::in_dir(parent, ".octocode-skill-")
         .map_err(|error| error.to_string())?;
     let staged = transaction.path().join("next");
     let backup = transaction.path().join("previous");

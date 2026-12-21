@@ -172,7 +172,7 @@ Octocode resolves credentials for the host in `GITHUB_API_URL` / `github.apiUrl`
 | 2 | `octocode-storage` | Encrypted OAuth device login in `~/.octocode/credentials.json` + `.key` from `npx -y @octocodeai/octocode-mcp auth login` (scopes: `repo`, `read:org`, `gist`). Tool calls auto-refresh expiring tokens and can fall back to `gh-cli`. |
 | 3 | `platform` | Host entry in macOS Keychain, Windows Credential Manager, or Linux Secret Service. |
 | 4 | `gh-cli` | `gh auth token --hostname <host>` (with token environment variables cleared). |
-| 5 | `none` | Anonymous public access (60 requests/hour, public repositories only, no `ghSearchCode`). |
+| 5 | `none` | Anonymous access to public repositories. [What needs a token](AUTHENTICATION.md#what-needs-a-token) |
 
 GitHub authentication commands:
 
@@ -188,7 +188,7 @@ GitHub authentication commands:
 
 ### GitHub token for MCP
 
-Without a GitHub token, GitHub tools run anonymously (60 requests an hour, public repositories only, and no code search), the MCP server logs `No GitHub token found`, and anonymous replies prompt the agent to notify you.
+Without a GitHub token, GitHub tools run anonymously ([what needs a token](AUTHENTICATION.md#what-needs-a-token)), the MCP server logs `No GitHub token found`, and anonymous replies prompt the agent to notify you.
 
 Give the MCP server a token in one of three ways, then restart your MCP client:
 

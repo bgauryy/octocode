@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 /// A Rust file with comments on their own lines and after code: minifying
-/// it drops them and the spaces after commas, and its lines keep their
+/// it keeps documentation, drops other comments and the spaces after commas, and its lines keep their
 /// source numbers.
 const SOURCE: &str = "\
 //! Crate docs mention parse_config.
@@ -153,13 +153,13 @@ fn a_regex_on_indentation_serves_the_exact_text() {
 }
 
 #[test]
-fn a_minified_match_read_drops_comment_context_and_keeps_the_match_line() {
+fn a_minified_match_read_keeps_doc_context_and_the_match_line() {
     let row = read(json!({
         "view": "compact", "matchString": ["fn parse_config"],
         "contextLines": {"before": 1, "after": 1}
     }));
     assert_eq!(row["minified"], json!(true), "{row}");
-    assert!(!content(&row).contains("Parses the config"), "{row}");
+    assert!(content(&row).contains(&exact_line(3)), "{row}");
     assert!(
         content(&row).contains(&fixture_rows(
             "4\tpub fn parse_config(path: &str,strict: bool)"
@@ -229,6 +229,15 @@ fn a_compact_block_served_exact_says_so() {
     assert!(block.get("minified").is_none(), "{block}");
     assert_eq!(block["viewFallback"]["requested"], "compact", "{block}");
     assert_eq!(block["viewFallback"]["applied"], "content", "{block}");
+    let matched = row(json!({"matchString": ["\"a\""], "block": true}));
+    assert_eq!(matched["viewFallback"], block["viewFallback"], "{matched}");
     let plain = row(json!({"ranges": [{"startLine": 2, "endLine": 2}]}));
     assert!(plain.get("viewFallback").is_none(), "{plain}");
+}
+
+#[test]
+fn a_block_reports_match_changes_only_when_compaction_would_change_a_hit() {
+    let row = read(json!({"view": "compact", "matchString": ["TODO"], "block": true}));
+    assert_eq!(row["viewFallback"]["reason"], super::EXACT_MATCHES, "{row}");
+    assert!(content(&row).contains(&exact_line(10)), "{row}");
 }

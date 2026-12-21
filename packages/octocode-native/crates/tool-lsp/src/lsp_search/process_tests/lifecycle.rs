@@ -419,7 +419,8 @@ fn missing_toolchain_is_not_clean_diagnostics_and_start_is_bounded() {
     let pool = fake_server_pool();
     let paths = octocode_runtime_base::test_support::workspace_policy(&root);
     let runtime = tokio::runtime::Runtime::new().expect("rt");
-    for _ in 0..2 {
+    let started = Instant::now();
+    for _ in 0..4 {
         let query = serde_json::from_value(serde_json::json!({
             "operation": "diagnostic", "path": root.join("a.ts").to_string_lossy()
         }))
@@ -447,12 +448,22 @@ fn missing_toolchain_is_not_clean_diagnostics_and_start_is_bounded() {
         );
         assert!(row.to_string().contains("install the toolchain"), "{row}");
     }
-    assert_eq!(
-        std::fs::read_to_string(root.join("launches"))
-            .expect("launches")
-            .lines()
-            .count(),
-        1
+    // Each launch past the first waited its backoff out, so however slow the
+    // machine, the waits they add up to fit in the time the queries took.
+    let took = started.elapsed();
+    let launches = std::fs::read_to_string(root.join("launches"))
+        .expect("launches")
+        .lines()
+        .count();
+    let waited: Duration = (1..launches)
+        .map(|failures| {
+            octocode_lsp::pool::restart_backoff_delay(u32::try_from(failures).expect("few"))
+        })
+        .sum();
+    assert!(launches > 0, "the launcher never ran");
+    assert!(
+        waited <= took,
+        "{launches} launches in {took:?} skip a backoff of {waited:?}"
     );
     runtime.block_on(pool.clear_all());
 }

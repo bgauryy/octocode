@@ -2,6 +2,7 @@ use super::*;
 use octocode_runtime_base::config::{ConfigInput, FileInput, RuntimeSurface, resolve_config};
 use std::{collections::BTreeMap, sync::Mutex, time::Duration};
 mod call;
+mod identity;
 mod resolution;
 mod storage_refresh;
 

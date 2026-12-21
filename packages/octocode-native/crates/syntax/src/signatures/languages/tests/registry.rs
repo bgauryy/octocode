@@ -82,8 +82,8 @@ fn extensions_outside_the_registry_are_unsupported_and_unrouted() {
             "target(value);",
             "fixture.not-a-grammar"
         )
-        .whitespace_only,
-        Some(crate::minify::apply::WhitespaceOnly::NoGrammar)
+        .fallback,
+        Some(crate::minify::apply::CompactFallback::NoGrammar)
     );
 }
 

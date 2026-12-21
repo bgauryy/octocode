@@ -68,11 +68,11 @@ pub(super) struct Lines {
     pub notes: String,
 }
 
-/// One row's text: the directory its paths are relative to, its content,
-/// its trailer (stdout, after the content) and its notes (stderr), the root,
-/// trailer and notes without their `# `.
+/// One row's text: header lines before the content (the directory its paths
+/// are relative to and any column key), its content, its trailer (stdout,
+/// after the content) and its notes (stderr), without their `# `.
 struct Row {
-    root: Option<String>,
+    head: Vec<String>,
     body: Vec<String>,
     trailer: Vec<String>,
     notes: Vec<String>,
@@ -200,7 +200,7 @@ pub(super) fn render(
         } else {
             "# ".to_owned()
         };
-        out.extend(prefixed(&prefix, text.root.as_slice()));
+        out.extend(prefixed(&prefix, &text.head));
         out.append(&mut text.body);
         out.extend(prefixed(&prefix, &text.trailer));
         if !batch {
@@ -373,6 +373,10 @@ fn with_declarations(
     (Value::Array(rows), leftover)
 }
 
+/// What the fields after an entry's name are in a structureSearch `details`
+/// listing, said once: they carry no labels of their own.
+const DETAILS_COLUMNS: &str = "columns: name (bytes[, symlink][, N lines][, modified UTC]); a directory's bytes are its own size";
+
 /// A row in its line format: a listing of any tool (`listing_row`,
 /// [`listing::is_listing_row`]), or the hits, sites and declarations of a
 /// search tool. `None` for a failed row and for any shape without one, which
@@ -398,7 +402,14 @@ fn render_data(
         let mut rest = relative;
         rest.shift_remove("files");
         let mut text = tail(query, row, rest, marks, body);
-        text.root = root.map(|root| format!("root: {root}"));
+        if let Some(root) = root {
+            text.head.push(format!("root: {root}"));
+        }
+        if tool == ToolId::StructureSearch
+            && query.pointer("/queries/0/view").and_then(Value::as_str) == Some("details")
+        {
+            text.head.push(DETAILS_COLUMNS.to_owned());
+        }
         return Some(text);
     }
     if !matches!(
@@ -411,7 +422,9 @@ fn render_data(
     }
     let data = &relative;
     let rooted = |mut text: Row| {
-        text.root = root.as_ref().map(|root| format!("root: {root}"));
+        if let Some(root) = &root {
+            text.head.insert(0, format!("root: {root}"));
+        }
         text
     };
     let mut rest = data.clone();
@@ -635,7 +648,7 @@ fn tail(
     trailer.extend(advice);
     notes.extend(field_notes("", &info));
     Row {
-        root: None,
+        head: Vec::new(),
         body,
         trailer,
         notes,

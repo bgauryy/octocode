@@ -53,7 +53,7 @@ pub(super) async fn live_report(
     discovery: &LspDiscoveryOptions,
     file: Option<&str>,
 ) -> Result<(serde_json::Value, bool), u8> {
-    let scratch = tempfile::tempdir().ok();
+    let scratch = crate::cli::scratch::ScratchDir::in_temp("octocode-lsp-live-").ok();
     let mut targets = Vec::new();
     if let Some(path) = file {
         let absolute = absolute_path(path);

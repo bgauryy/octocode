@@ -105,6 +105,16 @@ fn reference(scope: &str, request: &str) -> String {
 /// In-process lock stripes ordering per-digest reference updates without
 /// serializing concurrent saves of unrelated digests.
 const LISTING_STRIPES: usize = 32;
+/// How often a caller waiting for its answers' writes asks whether it still
+/// may ([`KeptAnswers::settle_requests`]).
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "Cancellation recheck slice: the caller's own deadline ends the wait"
+    )
+)]
+const SETTLE_RECHECK: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// The store behind [`SavedAnswers`].
 pub struct KeptAnswers {
@@ -229,11 +239,17 @@ impl KeptAnswers {
         }
     }
 
-    /// Wait until every save and forget this store was given is applied to
-    /// its stores: what a caller about to name a kept body by its file
-    /// waits for first.
-    pub fn settle(&self) {
-        self.kept.settle();
+    /// Wait until the pending changes to the answers of `requests` are
+    /// applied, ahead of every other pending change, or until `waiting` says
+    /// to stop: what a caller about to name kept bodies by their files does
+    /// first. Other calls' changes are never waited for.
+    pub fn settle_requests<'a>(
+        &self,
+        requests: impl IntoIterator<Item = &'a str>,
+        waiting: impl FnMut() -> bool,
+    ) {
+        self.kept
+            .settle_requests(&requests.into_iter().collect(), waiting);
     }
 }
 
@@ -371,6 +387,30 @@ impl Kept {
             }
             drop(pending);
             self.applied.notify_all();
+        }
+    }
+
+    /// [`KeptAnswers::settle_requests`]. A change is applied as its answer's
+    /// last one whatever its place, so moving it up reorders nothing a
+    /// reader sees.
+    fn settle_requests(
+        &self,
+        requests: &std::collections::HashSet<&str>,
+        mut waiting: impl FnMut() -> bool,
+    ) {
+        let named = |key: &(String, String)| requests.contains(key.1.as_str());
+        let mut pending = self.pending();
+        let (first, rest): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut pending.order)
+            .into_iter()
+            .partition(|(key, _)| named(key));
+        pending.order = first;
+        pending.order.extend(rest);
+        while pending.changes.keys().any(named) && waiting() {
+            pending = self
+                .applied
+                .wait_timeout(pending, SETTLE_RECHECK)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
         }
     }
 

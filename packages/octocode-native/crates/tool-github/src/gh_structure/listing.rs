@@ -436,7 +436,7 @@ fn entry_line(
 /// listed without a target.
 pub(super) async fn link_targets(
     provider: &GitHubProvider,
-    listing: &Listing<'_>,
+    owner_repo: (&str, &str),
     entries: &[TreeEntry],
     context: &RequestContext,
 ) -> Result<LinkTargets, ProviderError> {
@@ -453,7 +453,7 @@ pub(super) async fn link_targets(
         }
     }
     let reads = links.into_iter().map(|(oid, paths)| async move {
-        (paths, link_target(provider, listing, oid, context).await)
+        (paths, link_target(provider, owner_repo, oid, context).await)
     });
     let mut answers = futures_util::stream::iter(reads).buffered(read_concurrency(provider));
     let mut targets = LinkTargets::new();
@@ -477,19 +477,15 @@ pub(super) async fn link_targets(
 
 async fn link_target(
     provider: &GitHubProvider,
-    listing: &Listing<'_>,
+    (owner, repo): (&str, &str),
     oid: &str,
     context: &RequestContext,
 ) -> Result<Option<String>, ProviderError> {
     use base64::Engine as _;
-    let url = provider.transport.endpoint().rest(&[
-        "repos",
-        listing.owner,
-        listing.repo,
-        "git",
-        "blobs",
-        oid,
-    ])?;
+    let url = provider
+        .transport
+        .endpoint()
+        .rest(&["repos", owner, repo, "git", "blobs", oid])?;
     let page = provider
         .transport
         .execute(octocode_github::RequestSpec::get(url), context)
@@ -504,8 +500,17 @@ async fn link_target(
                 .decode(packed)
                 .ok()
         })
-        .and_then(|bytes| String::from_utf8(bytes).ok());
-    Ok(target.filter(|target| !target.is_empty() && target.len() < 4096))
+        .and_then(|bytes| link_text(&bytes));
+    Ok(target)
+}
+
+/// The target a link's blob holds; `None` for bytes no file system takes as
+/// one.
+pub(super) fn link_text(bytes: &[u8]) -> Option<String> {
+    std::str::from_utf8(bytes)
+        .ok()
+        .filter(|target| !target.is_empty() && target.len() < 4096 && !target.contains('\0'))
+        .map(str::to_owned)
 }
 
 /// Rank a path-ordered listing by `sort`; `false` when it asks for the path

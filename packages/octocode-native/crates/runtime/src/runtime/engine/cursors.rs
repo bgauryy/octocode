@@ -98,11 +98,10 @@ pub(super) struct Registry {
     evidence: Store<evidence::Sealed, CompressedCodec>,
     /// The saved answers' directory, whose body files evidence links.
     answers: Option<Disk>,
-    /// The saved answers themselves: their writes run off the request path,
-    /// so evidence waits for them ([`KeptAnswers::settle`]) before linking a
-    /// body file that may not be written yet.
+    /// Saved answers are written asynchronously. Before linking a body file,
+    /// [`KeptAnswers::settle_requests`] waits for the writes this evidence needs.
     ///
-    /// [`KeptAnswers::settle`]: octocode_providers::saved_answers::KeptAnswers::settle
+    /// [`KeptAnswers::settle_requests`]: octocode_providers::saved_answers::KeptAnswers::settle_requests
     settled_by: Option<Arc<octocode_providers::saved_answers::KeptAnswers>>,
     /// What they own that may not be stored
     /// ([`octocode_providers::saved_answers::gate_keeps`]): this process's
@@ -219,22 +218,25 @@ impl Registry {
         if pending.issued.is_empty() {
             return Ok(());
         }
-        let _mutation = self.mutation_lock(context)?;
-        let _storage = self.process_lock(context)?;
-        context.check()?;
-        if let Some((owner, owned)) = pending.evidence
-            && pending
+        let evidence = pending.evidence.filter(|(_, owned)| {
+            pending
                 .issued
                 .values()
                 .any(|member| member.evidence.as_ref() == Some(&owned.digest))
+        });
+        // A body saved during this call may still wait for its write, and
+        // linking needs its file (without it the evidence keeps a copy).
+        // Waited for before the locks: every process on this home takes them.
+        if let Some((_, owned)) = &evidence
+            && self.answers.is_some()
+            && let Some(answers) = &self.settled_by
         {
-            // A body saved during this call may still wait for its write;
-            // linking needs its file.
-            if self.answers.is_some()
-                && let Some(answers) = &self.settled_by
-            {
-                answers.settle();
-            }
+            answers.settle_requests(owned.requests(), || context.check().is_ok());
+        }
+        let _mutation = self.mutation_lock(context)?;
+        let _storage = self.process_lock(context)?;
+        context.check()?;
+        if let Some((owner, owned)) = evidence {
             let key = evidence::key(
                 pending.policy.of(owner),
                 pending.github_identity.as_deref(),
@@ -334,9 +336,17 @@ impl Registry {
         // One stable sidecar bounds lock files and serializes short merges.
         loop {
             context.check()?;
+            #[cfg_attr(
+                octocode_clippy_ratchet,
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "Cancellation recheck slice bounded by `deadline_of(context)`"
+                )
+            )]
+            let recheck = Duration::from_millis(100);
             let wait = octocode_runtime_base::execution::cancel::deadline_of(context)
                 .saturating_duration_since(Instant::now())
-                .min(Duration::from_millis(100));
+                .min(recheck);
             match octocode_io::lock::lock_within(
                 file.try_clone()
                     .map_err(|error| ExecutionError::StorageUnavailable((&error).into()))?,

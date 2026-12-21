@@ -1,4 +1,4 @@
-//! State-row judgments: the provider exchange, models, and fresh evaluation on every request in every storage mode.
+//! State-row judgments: the provider exchange, models, and runtime answer reuse.
 
 use super::{clasify, content_row, noul, provider, sent};
 use crate::support::{Run as _, Workspace, clasify_runtime};
@@ -251,6 +251,41 @@ async fn an_identical_evaluation_is_reused_unbilled_and_disclosed() {
     other["questions"] = json!({"restart":noul("Does `document.text` forbid a restart?")});
     let changed = clasify(&runtime, vec![other]).await;
     assert!(changed["results"][0]["data"].get("replayed").is_none());
+    assert_eq!(sent(&server).await.len(), 2);
+    runtime.close().await;
+}
+
+#[tokio::test]
+async fn cache_off_keeps_twins_together_but_repeats_fresh_evaluations() {
+    let server = provider(2).await;
+    let workspace = Workspace::new();
+    let runtime = clasify_runtime(&workspace, &server, &[("OCTOCODE_CACHE", "false".into())]);
+    for count in 1..=2 {
+        let out = clasify(&runtime, vec![content_row(), content_row()]).await;
+        assert_eq!(sent(&server).await.len(), count, "{out}");
+        assert_eq!(out["results"][0]["data"]["usage"]["calls"], 1, "{out}");
+        assert_eq!(out["results"][1]["data"]["usage"]["calls"], 0, "{out}");
+    }
+    runtime.close().await;
+}
+
+#[tokio::test]
+async fn cache_clear_expires_finished_evaluations_of_a_live_server() {
+    let server = provider(2).await;
+    let workspace = Workspace::new();
+    let settings = [("OCTOCODE_STORAGE_MODE", "persistent".into())];
+    let runtime = clasify_runtime(&workspace, &server, &settings);
+    clasify(&runtime, vec![content_row()]).await;
+    let warm = clasify(&runtime, vec![content_row()]).await;
+    assert_eq!(warm["results"][0]["data"]["usage"]["calls"], 0, "{warm}");
+
+    workspace
+        .runtime(&settings)
+        .clear_caches()
+        .await
+        .expect("clear shared cache");
+    let fresh = clasify(&runtime, vec![content_row()]).await;
+    assert_eq!(fresh["results"][0]["data"]["usage"]["calls"], 1, "{fresh}");
     assert_eq!(sent(&server).await.len(), 2);
     runtime.close().await;
 }

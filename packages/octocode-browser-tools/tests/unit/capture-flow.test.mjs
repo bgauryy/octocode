@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdtempSync,
   mkdirSync,
+  readdirSync,
   writeFileSync,
   readFileSync,
   rmSync,
@@ -43,6 +44,17 @@ function localNativeBinary() {
   }
 }
 
+/** The warm tool servers' sockets in this user's socket directory under the temp dir. */
+function warmServerSockets() {
+  try {
+    return readdirSync(
+      join(tmpdir(), `octocode-${process.getuid?.() ?? 0}`)
+    ).filter(name => name.endsWith('.sock'));
+  } catch {
+    return [];
+  }
+}
+
 test('native Octocode can search the capture files and fetch exact evidence', () =>
   fixture(async work => {
     const octo = resolve(
@@ -59,11 +71,15 @@ test('native Octocode can search the capture files and fetch exact evidence', ()
     assert.deepEqual(result.files, ['response.json']);
     const nativeBin = localNativeBinary();
     if (!nativeBin) return;
+    // Memory storage runs each call in this process tree: by default a CLI call starts a detached
+    // warm tool server (`octocode-mcp serve`) that outlives the test until its idle expiry.
     const env = {
       ...process.env,
       NODE_ENV: 'development',
       OCTOCODE_NATIVE_BIN: nativeBin,
+      OCTOCODE_STORAGE_MODE: 'memory',
     };
+    const serversBefore = warmServerSockets();
     const scope = {
       rgCommand: `rg --hidden --no-ignore -F Needle '${result.files[0]}'`,
     };
@@ -85,6 +101,11 @@ test('native Octocode can search the capture files and fetch exact evidence', ()
     );
     assert.equal(read.status, 0, read.stderr + read.stdout);
     assert.match(read.stdout, /Needle in captured web content/);
+    assert.deepEqual(
+      warmServerSockets().filter(name => !serversBefore.includes(name)),
+      [],
+      'the native calls leave no warm tool server running'
+    );
   }));
 
 test('input acknowledgement omits event payloads but keeps exact evidence reachable', () =>

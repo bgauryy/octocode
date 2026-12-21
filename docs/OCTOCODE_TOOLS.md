@@ -19,6 +19,21 @@ For examples that connect multiple tools, see the [question-to-source workflows]
 
 For AST match rules, run `octocode-mcp schema structureSearch --select operation=match`. Over MCP, read the resource `octocode://contract/input/structureSearch/match`; `resources/templates/list` returns its URI pattern. For a graph operation, run `octocode-graph schema graphQuery --select operation=impact`: graph tools are CLI commands, so no MCP resource serves their schemas.
 
+## Select paths, then search text
+
+| What you know | How to narrow the read |
+|---|---|
+| Exact file and revision | Go straight to `localFetch` or `ghGetFileContent`. Use `ranges` for known lines, or `matchString` with `regexEngine` for text. |
+| Directory and part of a path | Use `structureSearch` with `operation:"files"` or `ghStructure` with `operation:"tree"`. Start with a glob. Use `pathRegex` for more precise alternatives. |
+| Indexed GitHub term | `ghSearchCode` finds literal candidates. Add `pathRegex` to filter their paths. A path expression alone cannot search the index. For regex over the contents, read a pinned candidate or search a materialized tree locally. |
+| Commit, comparison or PR | `ghGetHistoryItem` can combine a path expression and a text expression. Choose `files` for an inventory, `hunks` for coordinates or `patches` for lines. [Verify both sides](#find-code-in-a-commit-by-path-and-text). |
+
+`pathRegex` uses Rust regex syntax on slash-separated paths below the search directory, without a leading slash. Changed paths are relative to the repository root. A code search naming one exact file also uses its repository path. Match anywhere by default, use `^` and `$` for the entire path or `(?i)` for case-insensitive matching. Existing glob, depth and test filters still apply. For renames, the same old or new path must satisfy both the glob and the regex. A directory need not match for its children to qualify. On GitHub trees a path expression requests recursive results unless you set `maxDepth`.
+
+For example, under `path:"packages"`, use `pathRegex:"^(client|server)/src/index[.]ts$"` to select two entry points. To find a URL **inside** a selected file, pass it in `matchString` with `regexEngine:"literal"`. Use `"rust"` or `"pcre2"` for a text pattern. These settings affect file or patch text independently of path matching. A URL identifying a resource still goes in its tool's locator field. For text across downloaded files, use `localSearch` with a scoped `rgCommand` and reuse the returned paths and lines. Include only the terms and context needed for the claim.
+
+A resource identifier selects the source. For example, `securityCheck` accepts `{"operation":"url","url":"pkg:npm/lodash@4.17.20"}`. A [classification source](OCTOCODE_CLASIFY.md) can use a public HTML URL with a fragment to select a section. For a matched file, pass the returned line ranges into classification. Keep a [stable source](STORAGE_AND_LIMITS.md#narrow-a-read-without-downloading-it-again) while refining the filter.
+
 ## Local code tools reference
 
 ### `structureSearch`
@@ -55,11 +70,15 @@ Each hit is one string, `<line>:<text>` with its tags (`in N` names the enclosin
 
 ### `localFetch`
 
-Read a known file. Use `"view":"content"` for exact quotations. Try `"view":"compact"` for long logic reads where comments are unnecessary. Metadata can outweigh whitespace savings on a short block. `ranges` uses inclusive line numbers starting at 1. Use `matchString` with `block: true` to read the enclosing declaration or Markdown section, or `view: "symbols"` to see an outline. This query reads the `## Install` section of a README.
+Read a known file. Use `"view":"content"` for exact quotations. For logic, use `"view":"auto"` to let the reader choose once for the entire selection. It keeps fewer than five nonblank source lines exact, even in a large file. After block expansion and redaction, longer selections can compact when the grammar can parse the source, code and matches survive, and estimated savings cover the cost across pages. Use content for comments, literal text or formatting. Check `minified: true` for compact output. An explicit `"view":"compact"` also tries short selections. Omitting `view` leaves `output.minifyDefault` in control.
+
+`ranges` uses inclusive line numbers starting at 1. Use `matchString` with `block: true` to read the enclosing declaration or Markdown section, or `view: "symbols"` to see an outline. This query reads the `## Install` section of a README.
 
 ```json
 {"queries":[{"path":"README.md","matchString":["## Install"],"block":true}]}
 ```
+
+On MCP or the CLI with `--lean`, a batch can mix `hits` and `content`. For example, a zero-context search might return `2:first` and `7:second` in `hits`. The jump tells you lines 3 through 6 were outside the match. A range in the next query still returns numbered `content`. This also applies to `ghGetFileContent`.
 
 A read that runs past one page can lead its first page with a marked block of at most half the page: `[outline]` or `[outline: top level]` for a whole-file read (the declarations that page does not already show whole), `[hits]` (the hit line numbers by declaration) for a `matchString` read with `contextLines` or `block`. A one-page `matchString` read states in `[hits]` the declarations or sections its hits are in, where the page does not show them whole. A `matchString` no line holds as text, but that holds regex syntax, is read as a regex with a warning, at any file size; send `regexEngine` to choose. `contextLines` takes `{before, after}` or one number for both. Each row reads as `grep -n -C` prints it: `12:text` for a selected or hit line, `11-text` for a context line. [Read content](TOOL_DATA_CONTRACT.md#read-content)
 
@@ -99,7 +118,31 @@ For a native host, run `octocode-mcp schema --view routing` in the server's dire
 
 Generate once per tool configuration. Refresh on permission or catalog changes. Skip empty output and avoid adding a second hint if the skill is already loaded. If your host hides additional tools, use the Core helper with its filtered list instead. The hint guides selection. It cannot grant access or force a client to defer schemas.
 
-Skip repository discovery when you know the repository. Use `ghSearchCode` with `matchIn: ["path"]` for filenames or `fields: ["path"]` for files containing text. If a hit already answers the question, cite it. Otherwise carry its path and `commitSha` into `ghGetFileContent` as `path` and `ref`. A pinned read can omit the SHA you sent. For history, use `fields` on `ghSearchHistory` to select columns and `sections` on `ghGetHistoryItem` to read parts of one item. Follow a top-level `next` with its input alone.
+### Smaller listings for eager MCP clients
+
+For a client that loads every tool definition up front, try `octocode-mcp mcp --signatures`. It puts the query fields and choices in each tool description. A `?` marks an optional field, brackets mark an array and `|` separates choices. Batch limits and cursors stay in the input schema. Request the full definition with `octocode://contract/tools/{name}` or run `octocode-mcp schema <name> --view query`.
+
+In this mode the client sees each query as an open object. Octocode validates the complete request when called. Clients that require typed fields for form generation, strict argument checks or autocomplete should use the default `octocode-mcp mcp`. The flag affects discovery only. It does not shorten replies, change tool permissions or enable additional tools.
+
+For a client with a small output window, request only the lines, fields or patch needed to verify the claim. A PR and its merge commit can carry the same patch. Read both when comparing them or when one leaves a gap. Use [responseChars and continuations](TOOL_DATA_CONTRACT.md#pages-and-size) if a batch would exceed the client window.
+
+Skip repository discovery when you know the repository. For a package, resolve the exact version with `artifactSearch` and verify the package name at the returned revision. A complete unfiltered listing of its directory can establish that a child is absent at that revision. A search miss cannot. Use `ghSearchCode` with `matchIn: ["path"]` for filenames or `fields: ["path"]` for files containing text. If a hit already answers the question, cite it. Otherwise carry its path and `commitSha` into `ghGetFileContent` as `path` and `ref`. A pinned read can omit the SHA you sent. For history, use `fields` on `ghSearchHistory` to select columns and `sections` on `ghGetHistoryItem` to read parts of one item. Follow a top-level `next` with its input alone.
+
+### Find with Octocode, act with `gh`
+
+The GitHub tools only read GitHub. They send no write request and refuse GraphQL mutations, even when your token allows writes. Clones, downloaded files and caches go to the Octocode home on your machine. `octocode-mcp auth login` asks GitHub for a token and saves it there.
+
+To change something on GitHub, find and prove it with Octocode, then act with the [GitHub CLI](https://cli.github.com) (`gh`).
+
+| Goal | Find and prove with Octocode | Act with `gh` |
+|---|---|---|
+| Review or merge a pull request | `ghGetHistoryItem` reads its files, patches and discussion. | `gh pr checkout`, `gh pr review`, `gh pr merge` |
+| Propose a fix | `ghSearchHistory` finds the commit that caused the bug, and `ghGetHistoryItem` shows its patch. | `gh pr create` |
+| Report a bug | `ghSearchHistory` finds issues that already cover it. | `gh issue create` |
+| Rerun failed CI | `ghSearchHistory` `workflowRun` finds the run, and `next.log` shows the failure. | `gh run rerun <run-id> --failed` |
+| Publish a release, or manage secrets and projects | None | `gh release`, `gh secret`, `gh project` |
+
+A `gh auth login` can serve both: Octocode uses the `gh` login when it finds no token of its own. `gh` can't use an Octocode sign-in. [Token resolution](AUTHENTICATION.md#github-token-resolution)
 
 ### `ghSearchRepo`
 
@@ -107,7 +150,23 @@ Find a repository by keyword or list an owner's repositories. An absent field is
 
 ### `ghSearchCode`
 
-Search GitHub's default-branch index. A requested `ref` checks indexed candidates at that revision. An empty index result never proves absence, at any ref: the index can lack a repository, a fork, a file over its size limit or a recent change. Its coverage is partial and says so, and its related `ghStructure` call lists the searched folder (or the root) at the requested ref, filtered by the call's own `include`, `exclude` and `testCode`, or by the file names it asked for (`nameContains`, the keywords of a path search, each with every extension) at any depth. Only a `path` read whole states complete coverage. For a different ref, keep the ref, list its tree with `ghStructure` and batch targeted `ghGetFileContent` reads of likely files. If you already have the paths, go straight to the reads. Consecutive paths in `alsoAt` share the displayed matches. A file excluded by multiple alternatives counts once per page. GitHub allows 10 code searches a minute. A `path` naming one file in one repository reads that file and spends no search; several names in it are one `matchString`. GitHub code search has no OR, so `matchString` (literal alternatives, any one of them beside every keyword) runs one search per alternative, merged and deduplicated. A keyword that spells `a OR b` is searched as text first; when nothing holds it, it is read as its alternatives, with a warning. `NOT x` leaves out the files that hold `x`; SQL's `NOT NULL` is searched as text first. All `extensions` are one search, and the folders, file names and extensions that every `include` glob states are part of it. GitHub can answer one form of a search with nothing while another form finds the file, so an empty page is asked once more in another form while quota remains. `include`, `exclude` and `testCode` filter hits by path with the local tools' glob rule and test-path convention; a page they thin is refilled from the next page while search quota remains, and the reply counts what each filter left out. Page 1 of a walk over several pages states GitHub's own count in `reportedFiles`; a row cut to fit the window states every hit's line number in `matchedLines`. A line over 4 KB is listed as windows around its hits, each ending `(col N)`, N the hit's column. A file past the read bound is not scanned: the reply is partial (`fileTooLarge`), states the file's size, and its `readHits` call checks the file with `ghGetFileContent`.
+**Select files first, then read lines.** Each `keywords` entry is required in the file (AND). Each `matchString` entry is a literal alternative (OR). Combine the two to require every keyword and at least one alternative. The terms can be on different lines. The reply shows lines containing any positive term, so a single line need not prove the entire query.
+
+| Goal | Fields beside `owner` and `repo` |
+|---|---|
+| Both names in a file | `"keywords":["limitFunction","rejectOnClear"]` |
+| Either name | `"matchString":["limitFunction","rejectOnClear"]` |
+| A required term and either name | `"keywords":["concurrency"],"matchString":["limitFunction","rejectOnClear"]` |
+| Only the paths containing those terms | Add `"fields":["path"]` |
+| Search filenames instead of contents | Set `"matchIn":["path"]` |
+
+Budget one index search per distinct alternative per page. ASCII case variants share a search. An alternative already required by the keywords makes the OR group redundant for selecting files. Its other terms still contribute hit lines. One known file can be read directly.
+
+Search GitHub's default-branch index. A requested `ref` checks indexed candidates at that revision. An empty index result never proves absence, at any ref: the index can lack a repository, a fork, a file over its size limit or a recent change. Its coverage is partial and says so, and its related `ghStructure` call lists the searched folder (or the root) at the requested ref, filtered by the call's own `include`, `exclude` and `testCode`, or by the file names it asked for (`nameContains`, the keywords of a path search, each with every extension) at any depth. Only a `path` read whole states complete coverage.
+
+For a different ref, keep the ref, list its tree with `ghStructure` and batch targeted `ghGetFileContent` reads of likely files. If you already have the paths, go straight to the reads. Consecutive paths in `alsoAt` share the displayed matches. A file excluded by multiple alternatives counts once per page. GitHub allows 10 code searches a minute. A `path` naming one file in one repository reads that file and spends no search; several names in it are one `matchString`. For [GitHub’s REST code index](https://docs.github.com/en/search-github/searching-on-github/searching-code), Octocode merges separate searches to implement OR. A keyword that spells `a OR b` is searched as text first; when nothing holds it, it is read as its alternatives, with a warning. `NOT x` leaves out the files that hold `x`; SQL's `NOT NULL` is searched as text first.
+
+All `extensions` are one initial search, and the folders, file names and extensions that every `include` glob states are part of it. GitHub can answer one form of a search with nothing while another form finds the file, so an empty page is asked once more in another form while quota remains. `include`, `exclude` and `testCode` filter hits by path with the local tools' glob rule and test-path convention; a page they thin is refilled from the next page while search quota remains, and the reply counts what each filter left out. Page 1 of a walk over several pages states GitHub's own count in `reportedFiles`; a row cut to fit the window states every hit's line number in `matchedLines`. A line over 4 KB is listed as windows around its hits, each ending `(col N)`, N the hit's column. A file past the read bound is not scanned: the reply is partial (`fileTooLarge`), states the file's size, and its `readHits` call checks the file with `ghGetFileContent`.
 
 ### `ghStructure`
 
@@ -119,9 +178,29 @@ Browse a repository tree, list refs, or see its languages. Use `ref` to select a
 
 ### `ghGetFileContent`
 
-Read a known path in a repository. For structured data, `matchKeys` locates the first key or element on the hit line. When a line contains several keys, check the actual matched text before attributing the hit to one of them. Pass the commit SHA from a search or tree result to read the same revision. Use the complete declaration span from the hit in `ranges`. For one known line set both `startLine` and `endLine` to it and add `block: true`. An omitted end runs to the end of the file.
+For several files in one repository, put `owner` and `repo` beside `queries`. Share `ref` there too or set individual revisions on the rows. Omit shared fields from every row. To mix repositories, put all source fields on the rows.
 
-For a condition inside a function, request the matching expression and a few `contextLines`. When you know only names, send them together in `matchString` and use `block: true` for bodies. For the layout inside a file, start with `view: "symbols"`. Choose `view: "compact"` for logic when comments and formatting are unnecessary. Choose `view: "content"` for quotations, comments or formatting. An omitted view follows the server's minify setting. Check `minified` and `viewFallback` before citing text.
+```json
+{"owner":"sindresorhus","repo":"is","ref":"e9c026c611c1160eaad50da00be4e676b626018f","queries":[{"path":"source/index.ts","ranges":[{"startLine":1,"endLine":20}]},{"path":"source/types.ts","view":"symbols"}]}
+```
+
+Group known ranges in one query when the repository, revision and path match. For example, `"ranges":[{"startLine":12,"endLine":18},{"startLine":71,"endLine":80}]` reads two windows without requesting the gap. Overlapping windows share lines. Use the numbered source rows for citations and check the whole relevant scope before claiming absence.
+
+Carry `owner`, `repo`, `path` and the search result’s `commitSha` into the read, using the SHA as `ref`. For the same hit lines, put the positive keywords and alternatives together in `matchString`. A reader returns lines matching **any** entry. Set `regexEngine: "literal"` and `caseMode: "insensitive"` to match the search. Otherwise smart case treats uppercase letters as significant, and a literal miss can trigger a regex retry. Use `regexEngine: "rust"` or `"pcre2"` for intentional regexes.
+
+Read a known path in a repository. For structured data, `matchKeys` locates the first key or element on the hit line. When a line contains several keys, check the actual matched text before attributing the hit to one of them. Use the complete declaration span from the hit in `ranges`. For one known line set both `startLine` and `endLine` to it and add `block: true`. An omitted end runs to the end of the file.
+
+For a condition inside a function, request the matching expression and a few `contextLines`. When you know only names, send them together in `matchString` and use `block: true` for bodies. For the layout inside a file, start with `view: "symbols"`. Use `view: "auto"` for the same selection rules as `localFetch`. The reader chooses from the bytes it already fetched. Follow the returned continuation to keep the same revision and view. Use `view: "content"` for quotations, comments or formatting. An omitted view follows `output.minifyDefault`.
+
+For PRs, request `patches` from `ghGetHistoryItem` and follow all pages. Read surrounding code separately at the head for additions and at the compared old revision and path for deletions. A compact source view can hide a change to a comment. The source setting leaves patches and discussion unchanged.
+
+#### Read both sides of a change
+
+The [Vue patch example](#find-code-in-a-commit-by-path-and-text) identifies an old line at 404 and a new one at 406. Keep the shared repository on the batch and pin each range to its own revision.
+
+```json
+{"owner":"vuejs","repo":"core","queries":[{"ref":"898e2ca2441ea3ac064f3b38db47a0aa1b7a556d","path":"packages/runtime-core/src/hydration.ts","ranges":[{"startLine":402,"endLine":405}]},{"ref":"3859af4066edeba647e886decb9b4737d7f371cc","path":"packages/runtime-core/src/hydration.ts","ranges":[{"startLine":404,"endLine":407}]}]}
+```
 
 ### `ghSearchHistory`
 
@@ -149,9 +228,52 @@ Each distinct pattern is counted separately and case-sensitively. A file appears
 
 ### `ghGetHistoryItem`
 
-Read a commit, pull request or issue, or compare two refs. A file inventory groups siblings when shorter, in first-directory order. Ambiguous names use objects with a group-relative or full `path` and a full `previousPath` for renames. GitHub numbers issues and pull requests together: a number of the other kind is read as what it is, with a warning. For PR totals, start with `sections: ["files"]`. Sum additions and deletions only when the full inventory and counts are available. For a quote, request `sections: ["patches"]` and narrow by `include` or `matchString`. Use a summary for general metadata. Use `octocode-mcp schema ghGetHistoryItem --select operation=commit` for the sections available on a commit. `sections: ["hunks"]` lists each changed file with one line per `@@` hunk header and no patch text, to pick the patch to read; `include` narrows the files (on a comparison, also the commits that touch one). A read that asks for several sections continues all of them through the one top-level `next`; a `next.<section>` left on a row reads a section the request did not ask for.
+If you know the changed paths, request `sections:["patches"]` with `include` directly. For a focused question across an unfamiliar PR, start with `sections:["files"]` to locate both implementation and tests. Batch the relevant patch reads. Use `matchString` and `contextLines` for specific assertions and read the surrounding setup if it affects the conclusion. For a complete review, walk the unfiltered patches and report any unavailable files.
 
-`workflowRun` reads one Actions run by its `runId`: its jobs with their steps, failed first, and no log. A failed job's `next.log` call reads its log, the first window ending at the failure (`##[error]`), without ANSI escapes or timestamps; `jobId` reads one job's log.
+For inline PR feedback, request `sections:["reviewComments"]`. To follow one file, use `reviewPath` with the exact repository-relative path recorded on the thread's first comment. It selects the thread with its replies. A human reply keeps an automated parent when you request `bots:false`. Leave `bots` unset for a complete review. The `include` globs select changed files and patches independently of the discussion.
+
+```json
+{
+  "queries": [
+    {
+      "owner": "vuejs",
+      "repo": "core",
+      "operation": "pullRequest",
+      "number": 15035,
+      "reviewPath": "packages/runtime-core/src/hydration.ts",
+      "bots": false
+    }
+  ]
+}
+```
+
+For a complete read, increase the top-level `responseChars` if the client can accept a larger page. Follow each top-level `next` with its supplied input. A retry after an error can reuse the same cursor. Check warnings and partial coverage before reporting a file has no feedback.
+
+Read a commit, pull request or issue, or compare two refs. A file inventory groups siblings when shorter, in first-directory order. Ambiguous names use objects with a group-relative or full `path` and a full `previousPath` for renames. GitHub numbers issues and pull requests together: a number of the other kind is read as what it is, with a warning. For PR totals, start with `sections: ["files"]`. Sum additions and deletions only when the full inventory and counts are available. For a quote, request `sections: ["patches"]` and narrow by `include` or `matchString`. Omit `sections` for general metadata. For a commit message and its diff, or comparison counts and their patch evidence, request `sections: ["stats", "patches"]` together. Read the metadata on the first page and follow the file continuation for the rest. Only pull requests accept `commitFiles`. Use `octocode-mcp schema ghGetHistoryItem --select operation=commit` for the sections available on a commit. `sections: ["hunks"]` lists each changed file with one line per `@@` hunk header and no patch text, to pick the patch to read; `include` narrows the files (on a comparison, also the commits that touch one). A read that asks for several sections continues all of them through the one top-level `next`; a `next.<section>` left on a row reads a section the request did not ask for.
+
+`workflowRun` reads one Actions run by its `runId`: its jobs with their steps, failed first, and no log. When runtime settings matter, inspect the log even on success. An action can warn about unrecognized inputs and run with defaults. A failed job's `next.log` call reads its log, the first window ending at the failure (`##[error]`), without ANSI escapes or timestamps; `jobId` reads one job's log.
+
+#### Find code in a commit by path and text
+
+For a known SHA, start with `ghGetHistoryItem`. Choose the smallest answer that settles the question. These requests use the same [Vue commit](https://github.com/vuejs/core/commit/3859af4066edeba647e886decb9b4737d7f371cc).
+
+1. To discover changed paths, list the files. Skip this step if you already know the path.
+
+```json
+{"queries":[{"operation":"commit","owner":"vuejs","repo":"core","ref":"3859af4066edeba647e886decb9b4737d7f371cc","sections":["files"]}]}
+```
+
+2. To locate a change, select paths with `include` and search their diffs with `matchString`. The entries are alternatives. Choose `regexEngine:"literal"` for exact text and `caseMode:"sensitive"` for exact case. A `hunks` request returns matching headers. Omit `matchString` to list all headers in scope. For the actual lines, switch to `patches`. Add `contextLines` only alongside `matchString`.
+
+```json
+{"queries":[{"operation":"commit","owner":"vuejs","repo":"core","ref":"3859af4066edeba647e886decb9b4737d7f371cc","sections":["patches"],"include":["packages/runtime-core/src/hydration.ts"],"matchString":["subTree.anchor"],"regexEngine":"literal"}]}
+```
+
+3. Use the line number on its own side of the diff. Here the old line is 404 in the parent and the new line is 406 in the commit. For a renamed file use the former path on the parent. An unchanged context line or a hunk header can match without any edit to that text. Check the `+` or `-` mark before claiming a change. For surrounding logic [read the parent and commit together](#read-both-sides-of-a-change).
+
+If a patch is unavailable, inspect both readable sides and keep any remaining gap explicit. For totals or absence follow every top-level `next.input` and check partial coverage. On a PR, use separate queries in one batch when the patch and the discussion need different text filters.
+
+When the commit is unknown, use [history search](#ghsearchhistory). Commit `keywords` search messages. Use a path and ref to list commits touching a file, or use the clone-enabled `diff` operation to find a change in the occurrence count of a term. A move or rewrite preserving that count can be absent from `diff`. For repeated searches in the source at one revision, request a sparse [checkout](#ghclonerepo), then use `localSearch` and pass the resulting path and ranges to `localFetch`. Verify the checkout SHA before citing it.
 
 ### `ghCloneRepo`
 
@@ -166,6 +288,8 @@ Resolve the version from your lockfile to registry metadata and its source repos
 ```json
 {"queries":[{"operation":"resolve","ecosystem":"npm","packageName":"zod","version":"3.22.4"}]}
 ```
+
+For an npm command with a release commit and a known package directory, the suggested read targets the manifest and, when they fit in one request, its executable paths. If the registry omits the directory, the suggested tree lists candidate manifests at that commit. Check the manifest name and version before following its `bin` entry. A missing built file in Git says nothing about the published archive.
 
 Read a returned `ref` with its `verification` field: `provenance` and `tag` tie the ref to the release, `registryRef` is the registry's unconfirmed claim, and `defaultBranch` means no release ref was found, so the default branch can hold another version. When a release tag verifies a commit, `releaseTag` gives its exact spelling, even if it matches the version. Use `commitSha` as the read ref when available, otherwise use `ref`. For a GitHub source, pass the owner, repository and chosen ref to `ghGetFileContent`. For a source hosted elsewhere, use its repository URL.
 

@@ -4,10 +4,9 @@
 //! order, `rowPart` pieces as one row (from the piece a cursor opened it at,
 //! the pieces before named as not read), each page's `shared.data` applied
 //! to its own rows and stated nowhere else, and every page's envelope
-//! `warnings` each once. Row `next.*` calls stay in their rows. A failed
-//! page ends the walk: the rows joined so far print with that page's error
-//! and its `next`, so no evidence is dropped silently. The walk mirrors the
-//! graph package's `readResponse`.
+//! `warnings` each once. Row `next.*` calls stay in their rows. A row
+//! failure does not strand its siblings. A failed envelope ends the walk
+//! with the rows read so far and the envelope's error and `next`.
 mod join;
 
 use super::OutputMode;
@@ -15,6 +14,7 @@ use super::output::Printed;
 use super::start_failed;
 use super::tool_call::{Answered, answer, in_process_runtime};
 use octocode_runtime_base::id::ToolId;
+use octocode_runtime_base::response::exit::ExitClass;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
@@ -59,10 +59,10 @@ async fn walk(
     let mut query = input.clone();
     let mut pages: Vec<Value> = Vec::new();
     let mut seen = HashSet::new();
-    let (mut call_tool, mut call_input) = (tool.to_owned(), input);
+    let mut call_input = input;
     let mut first_page = true;
     loop {
-        if !seen.insert(format!("{call_tool} {call_input}")) {
+        if !seen.insert(call_input.to_string()) {
             return refused(
                 tool,
                 &pages,
@@ -74,11 +74,9 @@ async fn walk(
         let warn_now = first_page && !mode.json;
         first_page = false;
         #[cfg(unix)]
-        let warm_answer = if let Some(remote) = remote
-            && ToolId::from_name(&call_tool).is_some_and(super::serve::runs_on_server)
-        {
+        let warm_answer = if let Some(remote) = remote {
             remote
-                .call_cli(&call_tool, &call_input, true.into(), warn_now)
+                .call_cli(tool, &call_input, true.into(), warn_now)
                 .await
         } else {
             let _ = warn_now;
@@ -101,7 +99,7 @@ async fn walk(
                 let Some(runtime) = in_process.as_ref() else {
                     return 5;
                 };
-                answer(runtime, &call_tool, call_input.clone(), true.into()).await
+                answer(runtime, tool, call_input.clone(), true.into()).await
             }
         };
         let printed = match answered {
@@ -116,8 +114,9 @@ async fn walk(
         {
             query.clone_from(continued);
         }
-        let failed = printed.exit > 1 || page.get("results").and_then(Value::as_array).is_none();
-        if failed {
+        // A nonzero exit can belong to just one row of a batch. The
+        // top-level cursor still owns the unread results of the others.
+        if page.get("results").and_then(Value::as_array).is_none() {
             // The first page prints as it came; a later one ends the walk with
             // the rows joined so far beside its error and its `next`.
             if pages.is_empty() {
@@ -126,26 +125,36 @@ async fn walk(
             pages.push(page);
             return print_joined(tool, &pages, &query, printed.exit, mode);
         }
-        let next = page.get("next").filter(|next| !next.is_null()).cloned();
         pages.push(page);
-        let Some(next) = next else { break };
-        let Some(next_input) = next.get("input").cloned() else {
+        let Some(next) = pages
+            .last()
+            .and_then(|p| p.get("next"))
+            .filter(|next| !next.is_null())
+        else {
+            break;
+        };
+        let Some(next_input) = display_input(tool, next) else {
             return refused(
                 tool,
                 &pages,
                 &query,
                 mode,
-                "a reply's next has no input to send",
+                "expected a cursor for the same tool",
             );
         };
-        call_tool = next
-            .get("tool")
-            .and_then(Value::as_str)
-            .unwrap_or(&call_tool)
-            .to_owned();
-        call_input = next_input;
+        call_input = next_input.clone();
     }
     print_joined(tool, &pages, &query, 0, mode)
+}
+
+/// Only a same-tool display cursor may advance an automatic walk.
+/// Branches that start another request require a separate caller decision.
+fn display_input<'a>(tool: &str, next: &'a Value) -> Option<&'a Value> {
+    let input = next.get("input")?;
+    (next.get("tool")?.as_str()? == tool
+        && input.as_object()?.len() == 1
+        && !input.get("cursor")?.as_str()?.is_empty())
+    .then_some(input)
 }
 
 /// The pages of one walk as one reply: the first page's envelope without
@@ -229,10 +238,10 @@ pub(super) fn join_pages(tool: &str, pages: &[Value]) -> Result<Value, String> {
 fn print_joined(tool: &str, pages: &[Value], query: &Value, exit: u8, mode: OutputMode) -> u8 {
     match join_pages(tool, pages) {
         Ok(reply) => {
-            let exit = if exit == 0 && reply["results"].as_array().is_some_and(Vec::is_empty) {
-                1
-            } else {
-                exit
+            let exit = match reply["results"].as_array() {
+                Some(rows) if exit == 0 && rows.is_empty() => 1,
+                Some(rows) if exit == 0 => super::exit_code(ExitClass::from_rows(rows)),
+                _ => exit,
             };
             Printed::reply(tool, &reply, exit, mode.json, query, None, || {
                 reply.to_string()

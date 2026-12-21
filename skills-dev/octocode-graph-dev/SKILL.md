@@ -11,7 +11,7 @@ From the repo root use `node packages/octocode-graph/bin/octocode-graph.mjs grap
 
 ## Change the engine
 
-1. Before linking, recall or timing edits, `dev pin` the unchanged binary and run the [language battery](references/battery.md). For `noBinary` or stale builds, run `dev build:dev` first. Keep receipts in `.octocode/tmp/graph-battery/` or `packages/octocode-benchmark/campaigns/v<major>-<YYYY-MM-DD>-graph-battery/`.
+1. Before linking, recall or timing edits, `dev pin` the unchanged binary and run the [language battery](references/battery.md). For `noBinary` or stale builds, run `dev build:dev` first. Keep receipts in `.octocode/tmp/graph-battery/`.
 2. Find the owner, tests and potentially invalidated cache version in the [engine map](references/engine-map.md).
 3. Reproduce defects first. Put per-language linking cases in `ast_graph/link_tests/<language>.rs`, using the language’s binding rules. Explain unresolved, `medium` or `low` links.
 4. Fix the owner. Bump the [cache version](references/engine-map.md#cache-versions) only for invalidated data. Test engine code with `dev test:dev --crate tool-graph [--crate engine] [-- <module filter>]`. Run CODE_GRAPH.md's evaluation suite as `--crate engine -- graph::` plus `--crate tool-graph -- ast_graph`, not its bare `cargo test` lines.

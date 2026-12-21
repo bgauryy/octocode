@@ -22,7 +22,7 @@ node skills/octocode-agentic/scripts/mcp-surface.mjs size .octocode/octocode-har
 
 ## Fresh agents for the numbers
 
-Use agents with no project instructions, skills or memory. Cover search → fetch, symbol trace, GitHub search → read, history, package lookup, large file, many hits and a paginated walk. Reuse the `packages/octocode-benchmark` tasks: workflow chains in `CHECKS.md`, and questions W1–W10 (`questions/workflows/`) with stored numbers.
+Use agents with no project instructions, skills or memory. Cover search → fetch, symbol trace, GitHub search → read, history, package lookup, large file, many hits and a paginated walk. Use the [GitHub research questions](../../../packages/octocode-benchmark/README.md#questions) for paired GitHub evaluations.
 
 ```bash
 node skills-dev/octocode-harness-review/scripts/harness-tally.mjs <transcript.jsonl>... [--before <tally.json>]

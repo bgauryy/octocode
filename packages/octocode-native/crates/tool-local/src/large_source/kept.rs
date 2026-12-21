@@ -23,6 +23,8 @@ pub(super) struct Kept {
     pub(super) proven: Proven,
     pub(super) total_lines: usize,
     stamp: SourceStamp,
+    /// A bypassed read keeps its own pages, never a new read's shortcut.
+    continuation_only: bool,
 }
 
 static STORE: PageMemo<Arc<Kept>> = PageMemo::new();
@@ -48,8 +50,9 @@ pub(super) fn current(
     meta: &std::fs::Metadata,
     scan: &dyn ContentScan,
 ) -> Option<Arc<Kept>> {
-    let kept = load(path, meta, scan)?;
-    local_fetch_query::snapshot(q)
+    let snapshot = local_fetch_query::snapshot(q);
+    let kept = load(path, meta, scan, snapshot.is_some())?;
+    snapshot
         .is_none_or(|digest| digest == kept.proven.digest)
         .then_some(kept)
 }
@@ -62,13 +65,24 @@ pub(super) fn of_digest(
     meta: &std::fs::Metadata,
     scan: &dyn ContentScan,
 ) -> Option<Arc<Kept>> {
-    load(path, meta, scan).filter(|kept| digest == kept.proven.digest)
+    load(path, meta, scan, false).filter(|kept| digest == kept.proven.digest)
 }
 
-fn load(path: &Path, meta: &std::fs::Metadata, scan: &dyn ContentScan) -> Option<Arc<Kept>> {
+fn load(
+    path: &Path,
+    meta: &std::fs::Metadata,
+    scan: &dyn ContentScan,
+    continuation: bool,
+) -> Option<Arc<Kept>> {
+    if !continuation && octocode_io::memo::is_cache_bypassed() {
+        return None;
+    }
     let policy = policy(scan)?;
     let slot = slot(&policy, path);
     let kept = STORE.get(&slot, &policy, Arc::clone)?;
+    if !continuation && kept.continuation_only {
+        return None;
+    }
     if cache_stamp(meta) == Some(kept.stamp) {
         return Some(kept);
     }
@@ -98,6 +112,7 @@ pub(super) fn keep(source: &Opened<'_>, proven: Proven, total_lines: usize) -> b
             proven,
             total_lines,
             stamp,
+            continuation_only: octocode_io::memo::is_cache_bypassed(),
         }),
     );
     true
@@ -118,15 +133,13 @@ fn scan_key(q: &LocalFetchQuery, digest: &str, policy: &str) -> Option<String> {
     .ok()
 }
 
-/// The hits of `q`'s scan of the bytes its snapshot names.
-pub(super) fn hits(
-    q: &LocalFetchQuery,
-    path: &Path,
-    scan: &dyn ContentScan,
-) -> Option<Arc<KeptHits>> {
-    let policy = policy(scan)?;
-    let key = scan_key(q, local_fetch_query::snapshot(q)?, &policy)?;
-    HITS.get(&slot(&key, path), &policy, Arc::clone)
+/// The verified pass names the source bytes even on a repeat of page one.
+/// [`current`] already checked the file stamp and any requested snapshot.
+pub(super) fn hits(q: &LocalFetchQuery, source: &Opened<'_>) -> Option<Arc<KeptHits>> {
+    let (proven, _) = source.proven?;
+    let policy = policy(source.scan)?;
+    let key = scan_key(q, &proven.digest, &policy)?;
+    HITS.get(&slot(&key, source.path), &policy, Arc::clone)
 }
 
 /// Keep the hits of `q`'s scan of the bytes `digest` names.
@@ -153,15 +166,20 @@ pub(super) fn extent(
     source: &Opened<'_>,
     (proven, total_lines): (&Proven, usize),
     (first, last): (usize, usize),
+    continuation: bool,
     cancel: &impl CancellationCheck,
 ) -> Result<Option<Extent>, ReadError> {
     let lines = (first, last.min(total_lines));
+    // A bypassed read retains the line edges for its cursor only. Give
+    // those edges a separate key so they cannot seed an enabled read.
+    let bypass = octocode_io::memo::is_cache_bypassed();
     let key = slot(
-        &serde_json::json!([proven.digest, lines]).to_string(),
+        &serde_json::json!([proven.digest, lines, bypass]).to_string(),
         source.path,
     );
     let policy = policy(source.scan);
-    if let Some(policy) = &policy
+    if (!bypass || continuation)
+        && let Some(policy) = &policy
         && let Some(extent) = EXTENTS.get(&key, policy, |extent| *extent)
     {
         return Ok(Some(extent));

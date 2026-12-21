@@ -13,6 +13,38 @@ use serde_json::Value;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+// Internal to a body as it moves through REST/GraphQL projection, filtering
+// and pagination. Only the final page can say which bodies it actually shows.
+const OMITTED: &str = "_omittedHtmlComments";
+
+pub(super) fn carry_body_note(raw: &Value, row: &mut Value) {
+    if raw.get(OMITTED) == Some(&Value::Bool(true)) {
+        row[OMITTED] = Value::Bool(true);
+    }
+}
+
+/// Consume every marker, including those after the first omission.
+pub(super) fn take_body_notes(row: &mut Value) -> bool {
+    fn take(value: &mut Value) -> bool {
+        value
+            .as_object_mut()
+            .and_then(|fields| fields.remove(OMITTED))
+            .is_some()
+    }
+    let mut omitted = take(row);
+    for section in ["comments", "reviewComments", "reviews"] {
+        for item in row
+            .get_mut(section)
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            omitted |= take(item);
+        }
+    }
+    omitted
+}
+
 /// The row's decision on whether the text of a changed file is withheld, by
 /// its path and a rename's previous path.
 pub(super) type Withholds<'a> = &'a (dyn Fn(&str, Option<&str>) -> bool + Sync);
@@ -86,8 +118,11 @@ impl<'a> Source<'a> {
                 // A credential file's patch is its text: it never enters, so
                 // no later view, window or match can show it. The row keeps
                 // its path, status and counts.
-                if fields.get("patch").is_some_and(Value::is_string) && self.withholds_patch(fields)
-                {
+                // Also gate patchless REST files: fallback searches would
+                // otherwise lead to a withheld path on either revision.
+                let changed_file = fields.get("patch").is_some_and(Value::is_string)
+                    || (fields.contains_key("filename") && fields.contains_key("sha"));
+                if changed_file && self.withholds_patch(fields) {
                     fields.remove("patch");
                     fields.insert("withheld".to_owned(), Value::Bool(true));
                 }
@@ -95,11 +130,15 @@ impl<'a> Source<'a> {
                     .get("filename")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
+                let mut omitted = false;
+                fields.remove(OMITTED);
                 for (key, child) in fields.iter_mut() {
                     match child {
                         Value::String(text) if key == "body" => {
                             self.redact(text, SCAN_PATH)?;
-                            if let std::borrow::Cow::Owned(shown) = super::text::shown::body(text) {
+                            let (shown, hidden) = super::text::shown::render(text);
+                            omitted = hidden;
+                            if let std::borrow::Cow::Owned(shown) = shown {
                                 *text = shown;
                             }
                         }
@@ -109,6 +148,9 @@ impl<'a> Source<'a> {
                         Value::Object(_) | Value::Array(_) => self.redact_bodies(child)?,
                         _ => {}
                     }
+                }
+                if omitted {
+                    fields.insert(OMITTED.into(), Value::Bool(true));
                 }
             }
             Value::Array(items) => {

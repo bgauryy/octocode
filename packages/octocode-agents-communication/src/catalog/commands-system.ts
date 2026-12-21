@@ -1,7 +1,7 @@
 /** The system commands: input and result schemas, help text and CLI flags. */
 import { z } from 'zod';
 import { ref, type CommandDefinition } from './registry.ts';
-import { databaseIdentitySchema, inboxPageSchema, toolSchema } from './defs.ts';
+import { databaseIdentitySchema, inboxPageSchema, intentSchema, toolSchema } from './defs.ts';
 
 export const systemCommands: readonly CommandDefinition[] = [
   {
@@ -37,8 +37,9 @@ export const systemCommands: readonly CommandDefinition[] = [
   },
   {
     name: "inbox wait",
-    description: "Wait for inbox messages or timeout, without acknowledging. Explicit recovery only.",
+    description: "Wait for pending mail or timeout without acknowledging. Intent matches any part. Explicit recovery only.",
     input: z.strictObject({
+      intent: intentSchema.optional(),
       timeoutMs: z.int().min(0).max(60000).default(30000).describe("Maximum wait in milliseconds.").optional(),
       after: z.int().min(0).default(0).describe("Exclusive continuation cursor copied from next.input; keep the same filters.").optional(),
     }),

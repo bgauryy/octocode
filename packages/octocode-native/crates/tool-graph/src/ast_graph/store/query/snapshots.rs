@@ -1,7 +1,7 @@
 //! Runtime-owned reuse of authenticated immutable export tables. Readers and
 //! all projection/page budgets remain local to each query. Evidence and
 //! topology tables are shared independently; point lookups stay selective.
-use super::super::format::{GraphTables, SnapshotReader};
+use super::super::format::{FormatError, GraphTables, SnapshotReader};
 use octocode_engine::memory::MEMORY;
 use octocode_engine::stamp::{Link, Proof};
 use octocode_io::memo::{MemoryBudget, PinnedShared, Reservation, SharedCharge};
@@ -88,7 +88,7 @@ impl SnapshotReads {
         operation: &str,
         reader: &mut SnapshotReader,
         cancel: &dyn CancellationCheck,
-    ) -> Result<Tables, String> {
+    ) -> Result<Tables, FormatError> {
         cancel.check()?;
         let mode = Self::mode(operation);
         let key = self.key(dir, manifest, mode);

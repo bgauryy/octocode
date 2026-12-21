@@ -2,6 +2,10 @@
 // End-to-end checks of every tool on one binary, through the CLI and one MCP session, against oracles that do
 // not come from Octocode (the fixture text, `gh api`, the npm registry, OSV). RFC:
 // .octocode/octocode-rfc-generator/2026-12-03-tool-e2e-checks/RFC.md; the cases are in ./e2e/.
+import {
+  DIRECT_TOOL_DEFINITIONS,
+  publishedRowSchema,
+} from '@octocodeai/config/schema';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,10 +21,11 @@ import {
   runDirectory,
   selectorValues,
   sha256,
-  stopProcessesNaming,
   summarize,
 } from './e2e/harness.mjs';
+import { fixtureBinary } from './e2e/workers.mjs';
 import { writeFixtures } from './e2e/fixtures.mjs';
+import { recoveryCases } from './e2e/recovery.mjs';
 import { localCases } from './e2e/local.mjs';
 import { githubCases } from './e2e/github.mjs';
 import { releaseCases } from './e2e/releases.mjs';
@@ -34,8 +39,8 @@ import { securityCases } from './e2e/security.mjs';
 const HELP = `Usage: node skills-dev/octocode-dev/scripts/e2e.mjs [--bin <binary>] [--tier local|github|all] [--only tool,...] [--offline|--live] [--keep]   (\`dev e2e\`)
 
 Runs every tool's end-to-end cases on one binary (default: the staged host build; pass a \`dev pin\` path for a
-release): each call through one MCP session and through the CLI, parity between them, every top-level next
-walked (dev walk), answers compared with the fixture text, \`gh api\`, the npm registry or OSV.
+release). Paired cases compare CLI and MCP on every page they read. The graph uses its CLI. Access probes
+test each surface separately. Oracles include fixture text, \`gh api\`, the npm registry and OSV.
 
   --tier local   local tools, surface and settings, clasify without billing, the graph CLI; offline (default)
   --tier github  GitHub readers, artifactSearch, securityCheck, ghCloneRepo; provider answers come from the tape
@@ -47,13 +52,14 @@ walked (dev walk), answers compared with the fixture text, \`gh api\`, the npm r
   --keep         keep the run's home, workspace and temp folders (the ledger is always kept)
 
 Writes .octocode/tmp/e2e/<run>/ledger.json (every call, both replies' parity, every check) and prints one row per
-tool. Every operation and view value a tool lists must be sent by some case, or the run fails naming it.
+tool. Every listed operation and view needs an accepted result. The full tier also detects tools with no cases.
 Exit codes: 0 every check passed; 1 a check failed; 2 a check could not run here (no server, token or key), or
 bad arguments.`;
 
 const TIERS = {
   local: [
     ...localCases,
+    ...recoveryCases,
     ...localRankingCases,
     ...surfaceCases,
     ...securityCases,
@@ -88,14 +94,23 @@ export async function main(argv = process.argv.slice(2)) {
       console.error(`--tier takes local, github or all, not ${values.tier}`),
       2
     );
-  const bin = path.resolve(values.bin ?? stagedBinary());
-  if (!fs.existsSync(bin))
+  const source = path.resolve(values.bin ?? stagedBinary());
+  if (!fs.existsSync(source))
     return (
       console.error(
-        `${bin} does not exist: run \`dev build:dev\` or pass --bin <pin>`
+        `${source} does not exist: run \`dev build:dev\` or pass --bin <pin>`
       ),
       2
     );
+  try {
+    if (!fs.statSync(source).isFile()) throw new Error('expected a file');
+    fs.accessSync(source, fs.constants.X_OK);
+  } catch {
+    return (
+      console.error(`--bin requires an executable file, got ${source}`),
+      2
+    );
+  }
   const only = values.only ? new Set(values.only.split(',')) : undefined;
   const cases = (
     values.tier === 'all'
@@ -105,6 +120,8 @@ export async function main(argv = process.argv.slice(2)) {
   if (!cases.length) return (console.error('the selection matches no case'), 2);
 
   const dirs = runDirectory();
+  const { bin, drain } = fixtureBinary(source, dirs.tmp);
+  const digest = sha256(bin);
   writeFixtures(dirs.work);
   const mode = values.offline ? 'offline' : 'auto';
   const tape =
@@ -133,9 +150,23 @@ export async function main(argv = process.argv.slice(2)) {
   }).stdout.trim();
   const mcp = await mcpSession(bin, { env, cwd: dirs.work });
   const listed = (await mcp.request('tools/list', {})).result.tools;
-  const run = new Run({ bin, env, cwd: dirs.work, mcp, tools: listed });
+  // A live MCP definition can populate the CLI's saved-answer cache
+  // before its language server starts. Compare independent LSP sessions
+  // against the same files. Deliberate cursor transfers still use env.
+  const lspCliEnv = {
+    ...env,
+    OCTOCODE_HOME: fs.mkdtempSync(path.join(dirs.tmp, 'lsp-cli-')),
+  };
+  const run = new Run({
+    bin,
+    env,
+    lspCliEnv,
+    cwd: dirs.work,
+    mcp,
+    tools: listed,
+  });
   console.log(
-    `e2e: ${version}, sha256 ${sha256(bin).slice(0, 12)}, tier ${values.tier}, ${cases.length} cases, ${dirs.dir}`
+    `e2e: ${version}, sha256 ${digest.slice(0, 12)}, tier ${values.tier}, ${cases.length} cases, ${dirs.dir}`
   );
   try {
     for (const [tool, id, fn] of cases) {
@@ -158,47 +189,61 @@ export async function main(argv = process.argv.slice(2)) {
         `  ${failed ? 'FAIL' : entry.unverified.length ? 'skip' : 'ok  '} ${tool.padEnd(16)} ${id} (${Object.keys(entry.checks).length} checks, ${entry.calls.length} calls, ${entry.ms} ms)`
       );
     }
-    const coverage = only ? [] : uncovered(run, listed, cases);
+    const coverage = only
+      ? []
+      : uncovered(run, run.tools, cases, {
+          all: values.tier === 'all',
+          // A CLI-only tool or one enabled in a separate session still
+          // needs positive coverage of its own selectors.
+          registered: DIRECT_TOOL_DEFINITIONS.filter(
+            definition => !run.tools.some(t => t.name === definition.name)
+          ).map(definition => ({
+            name: definition.name,
+            inputSchema: publishedRowSchema(definition),
+          })),
+        });
     if (coverage.length)
       await run.case(
         'coverage',
-        'every listed operation and view is sent',
+        'every listed tool, operation and view returns a result',
         async r => {
           for (const { tool, key, value } of coverage)
             r.check(
               `${tool} ${key} ${value} is exercised`,
               false,
-              'no case sends it'
+              'no accepted result for this selection'
             );
         }
       );
   } finally {
     const exited = await mcp.close();
-    // The CLI's warm server outlives the calls; its own command drains it (its socket may sit outside the run
-    // folder when the run's temp path is too long for a socket name). Language servers it started are matched
-    // by the run folder they read.
-    const drained =
-      spawnSync(bin, ['cache', 'clear', '--json'], {
-        cwd: dirs.work,
-        env,
-        encoding: 'utf8',
-      }).status === 0;
-    // The tape's process names the run folder too: it reports and ends before the sweep.
-    run.providers = await tape?.close();
-    const stopped = stopProcessesNaming(dirs.dir);
-    run.cleanup = {
-      mcpExitedOnClose: exited,
-      warmServerDrained: drained,
-      stoppedPids: stopped,
-    };
+    run.cleanup = { mcpExitedOnClose: exited, warmServerDrained: false };
+    try {
+      await drain();
+      run.cleanup.warmServerDrained = true;
+    } catch (error) {
+      run.cleanup.error = error.message;
+      console.error('Fixture server cleanup failed:', error.message);
+    } finally {
+      run.providers = await tape?.close();
+    }
   }
   const summary = summarize(run.cases);
   fs.writeFileSync(
     path.join(dirs.dir, 'ledger.json'),
     JSON.stringify(
       {
-        binary: { path: bin, version, sha256: sha256(bin) },
+        binary: { path: source, version, sha256: digest },
         tier: values.tier,
+        accepted: Object.fromEntries(
+          [...run.sent].map(([tool, { operation, view }]) => [
+            tool,
+            {
+              operations: [...operation].sort(),
+              views: [...view].sort(),
+            },
+          ])
+        ),
         cases: run.cases,
         cleanup: run.cleanup,
         providers: run.providers ?? (values.tier === 'local' ? 'none' : 'live'),
@@ -208,7 +253,7 @@ export async function main(argv = process.argv.slice(2)) {
       1
     )
   );
-  if (!values.keep)
+  if (!values.keep && run.cleanup.warmServerDrained)
     for (const part of ['home', 'work', 'tmp'])
       fs.rmSync(path.join(dirs.dir, part), { recursive: true, force: true });
   console.log(
@@ -231,25 +276,39 @@ export async function main(argv = process.argv.slice(2)) {
   }
   if (run.providers) console.log(`\n${tapeSummary(run.providers)}`);
   console.log(`\nledger: ${path.join(dirs.dir, 'ledger.json')}`);
+  if (!run.cleanup.warmServerDrained) return 1;
   return summary.failed ? 1 : summary.unverified ? 2 : 0;
 }
 
-/** Each operation and view value a run's tools list that no call sent. */
-export function uncovered(run, listed, cases) {
+/** Each listed selector without an accepted result, including tools with no selectors. */
+export function uncovered(
+  run,
+  listed,
+  cases,
+  { all = false, registered = [] } = {}
+) {
   const tools = new Set(cases.map(([tool]) => tool));
-  return listed
-    .filter(tool => tools.has(tool.name))
+  const candidates = all ? [...listed, ...registered] : listed;
+  return candidates
+    .filter(tool => all || tools.has(tool.name))
     .flatMap(tool => {
       const values = selectorValues(tool.inputSchema);
       const sent = run.sent.get(tool.name) ?? {
         operation: new Set(),
         view: new Set(),
       };
-      return ['operation', 'view'].flatMap(key =>
+      const missing = ['operation', 'view'].flatMap(key =>
         values[key]
           .filter(value => !sent[key].has(value))
           .map(value => ({ tool: tool.name, key, value }))
       );
+      if (!run.sent.has(tool.name))
+        missing.push({
+          tool: tool.name,
+          key: 'tool',
+          value: 'positive execution',
+        });
+      return missing;
     });
 }
 

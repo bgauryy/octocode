@@ -79,7 +79,15 @@ fn reason(operation: &str, kind: &str, value: bool) -> String {
 /// declaration of a non-callable name in `path`, or `None` (any other
 /// operation, a later page, an anchor at a use, a name the file declares as
 /// a callable too, or a file without a grammar).
-pub(in super::super) fn non_callable(query: &LspSearchQuery, path: &str) -> Option<Value> {
+///
+/// `server_available` is asked only once the anchor is known to be a
+/// non-callable declaration: the row states whether a server would serve
+/// the file, as every other row does.
+pub(in super::super) fn non_callable(
+    query: &LspSearchQuery,
+    path: &str,
+    server_available: impl FnOnce() -> bool,
+) -> Option<Value> {
     let operation = lsp_search_query::operation(query);
     if !matches!(operation, "callers" | "callees")
         || lsp_search_query::page(query).is_some_and(|page| page > 1)
@@ -116,7 +124,7 @@ pub(in super::super) fn non_callable(query: &LspSearchQuery, path: &str) -> Opti
         query,
         "notCallable",
         Some(&reason(operation, wire_kind(&anchored.kind), value)),
-        false,
+        server_available(),
     );
     row["kind"] = json!(wire_kind(&anchored.kind));
     // A value has uses, never implementors.

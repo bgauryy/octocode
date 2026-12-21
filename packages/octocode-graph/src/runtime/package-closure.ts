@@ -309,28 +309,30 @@ function ownerOf(file: string) {
 }
 
 // Source text without comments, so a commented-out require loads nothing (string and template contents stay).
-function withoutComments(text: string) {
-  let out = '';
+export function withoutComments(text: string) {
+  // Plain stretches are copied as slices: appending one character at a time cost most of a build's JS time.
+  const parts: string[] = [];
+  let from = 0;
   let quote: string | null = null;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (quote) {
-      out += c;
-      if (c === '\\') out += text[++i] ?? '';
+      if (c === '\\') i++;
       else if (c === quote || (c === '\n' && quote !== '`')) quote = null;
     } else if (c === '/' && text[i + 1] === '/') {
-      while (i < text.length && text[i] !== '\n') i++;
-      out += '\n';
+      parts.push(text.slice(from, i), '\n');
+      const end = text.indexOf('\n', i);
+      i = end < 0 ? text.length : end;
+      from = i + 1;
     } else if (c === '/' && text[i + 1] === '*') {
+      parts.push(text.slice(from, i), ' ');
       const end = text.indexOf('*/', i + 2);
       i = end < 0 ? text.length : end + 1;
-      out += ' ';
-    } else {
-      if (c === '"' || c === "'" || c === '`') quote = c;
-      out += c;
-    }
+      from = i + 1;
+    } else if (c === '"' || c === "'" || c === '`') quote = c;
   }
-  return out;
+  parts.push(text.slice(from));
+  return parts.join('');
 }
 
 const SPECIFIERS: [RegExp, LoadKind][] = [

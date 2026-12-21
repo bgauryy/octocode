@@ -2,6 +2,7 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Session } from './cdp-connection.mjs';
+import { endedByBound } from './error-message.mjs';
 
 /** Hard byte ceiling for any single source map loaded from network, data: URI, or workspace file://. */
 export const MAX_SOURCEMAP_BYTES = 32 * 1024 * 1024;
@@ -371,7 +372,12 @@ async function loadNetworkText(cdp: Session, url: string, frameId?: string) {
       if (part.eof) break;
     }
   } finally {
-    await cdp.send('IO.close', { handle: resource.stream }).catch(() => {});
+    // Cleanup: a bounded capture's session still writes it after its bound, without waiting.
+    await cdp
+      .send('IO.close', { handle: resource.stream }, undefined, {
+        cleanup: true,
+      })
+      .catch(() => {});
   }
   return Buffer.concat(chunks).toString('utf8');
 }
@@ -752,10 +758,12 @@ export async function createSourceMapResolver(
           names: parsed.names,
         });
         stats.loaded++;
-      } catch {
+        loading.delete(scriptId);
+      } catch (error) {
+        // A load the capture's bound ended is still unresolved for that reason: listed by loading().
+        if (endedByBound(error)) return;
         stats.failed++;
         parsedMaps.set(scriptId, null);
-      } finally {
         loading.delete(scriptId);
       }
     };

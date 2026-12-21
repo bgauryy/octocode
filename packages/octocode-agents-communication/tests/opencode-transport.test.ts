@@ -9,6 +9,52 @@ import { listening, portOf, rejects, workspace } from './transport-support.ts';
 
 const { transport } = runtime;
 
+test('OpenCode v2 checks the location and active map, then queues once with the requested wake policy', async t => {
+  const ws = workspace(t);
+  let directory = ws, active: unknown = {}, mismatch = false;
+  const prompts: JsonRecord[] = [];
+  const server = createServer(async (request, response) => {
+    const path = new URL(request.url!, 'http://localhost').pathname;
+    if (path === '/session/ses_a') {
+      response.writeHead(200, { 'Content-Type': 'text/html' });
+      return response.end('<!doctype html><title>OpenCode</title>');
+    }
+    response.setHeader('Content-Type', 'application/json');
+    if (path === '/api/session/ses_a') return response.end(JSON.stringify({ data: { id: 'ses_a', location: { directory } } }));
+    if (path === '/api/session/active') return response.end(JSON.stringify({ data: active }));
+    if (path === '/api/session/ses_a/prompt' && request.method === 'POST') {
+      let text = '';
+      for await (const chunk of request) text += chunk;
+      const prompt = JSON.parse(text);
+      prompts.push(prompt);
+      return response.end(JSON.stringify({ data: { id: 'msg_1', type: 'user', sessionID: mismatch ? 'ses_b' : 'ses_a', payload: { text: prompt.text } } }));
+    }
+    return response.writeHead(404).end();
+  });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  await listening(server, 0, '127.0.0.1');
+  const delivery = await transport.NativeDelivery.open('opencode', `http://127.0.0.1:${portOf(server)}`, 'ses_a', ws);
+  t.after(() => delivery.close());
+  assert.equal(await delivery.prepare(), true);
+  active = { ses_a: {} };
+  assert.equal(await delivery.prepare(), false);
+  active = [];
+  await assert.rejects(delivery.prepare(), /active sessions/);
+  active = {};
+  directory = workspace(t);
+  await assert.rejects(delivery.prepare(), /workspace mismatch/);
+  assert.deepEqual(prompts, []);
+  directory = ws;
+  for (const wake of [false, true]) {
+    assert.equal(await delivery.prepare(), true);
+    assert.deepEqual(await delivery.offer('test', 'token', wake), { kind: 'http', turnRequested: wake });
+  }
+  assert.deepEqual(prompts, [{ text: 'test', resume: false }, { text: 'test', resume: true }]);
+  mismatch = true;
+  await assert.rejects(delivery.offer('last', 'token', false), /receipt did not match/);
+  assert.equal(prompts.length, 3, 'A mismatched receipt never triggers a second submission');
+});
+
 /** A fake OpenCode HTTP API over loopback; `calls` records every request. */
 async function opencodeServer(t: TestContext, ws: string, { status = 'idle', directory = ws, message }: { status?: string; directory?: string; message?: JsonRecord } = {}) {
   const calls: JsonRecord[] = [];

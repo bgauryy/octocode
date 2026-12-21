@@ -54,9 +54,14 @@ fn restored_gate(row: Value) -> Result<(), String> {
 /// is one the contract admits.
 #[test]
 fn a_classified_walk_past_625_files_pages_on() {
-    let Some(NextPage::Call(call)) =
-        next_page(&walk_row(), ToolId::GhSearchCode, &page_two(), 0, true)
-    else {
+    let Some(NextPage::Call(call)) = next_page(
+        &walk_row(),
+        ToolId::GhSearchCode,
+        &page_two(),
+        0,
+        None,
+        true,
+    ) else {
         panic!("a resumable runtime continues the walk");
     };
     let call = call.build();
@@ -81,7 +86,14 @@ fn a_classified_walk_past_625_files_pages_on() {
 #[test]
 fn a_runtime_without_saved_work_offers_no_page_it_cannot_resume() {
     assert!(matches!(
-        next_page(&walk_row(), ToolId::GhSearchCode, &page_two(), 0, false),
+        next_page(
+            &walk_row(),
+            ToolId::GhSearchCode,
+            &page_two(),
+            0,
+            None,
+            false
+        ),
         Some(NextPage::Unsaved)
     ));
 }
@@ -106,8 +118,14 @@ fn a_classified_walk_preserves_predicates_and_their_question_keys() {
     let row = parse_rows(&[query.clone()], None)
         .pop()
         .expect("predicate row");
-    let Some(NextPage::Call(call)) = next_page(&row, ToolId::GhSearchCode, &page_two(), 5, true)
-    else {
+    let Some(NextPage::Call(call)) = next_page(
+        &row,
+        ToolId::GhSearchCode,
+        &page_two(),
+        5,
+        row.max_requests,
+        true,
+    ) else {
         panic!("the predicate walk continues");
     };
     let next = call.build()["input"]["queries"][0].clone();
@@ -170,9 +188,14 @@ fn a_saved_source_page_admits_only_what_the_walk_has_left() {
     let row = parse_rows(&[query], None)
         .pop()
         .expect("bounded source row");
-    let Some(NextPage::Call(call)) =
-        next_page(&row, ToolId::GhSearchCode, &page_two(), spent, true)
-    else {
+    let Some(NextPage::Call(call)) = next_page(
+        &row,
+        ToolId::GhSearchCode,
+        &page_two(),
+        spent,
+        row.max_requests,
+        true,
+    ) else {
         panic!("the bounded walk continues");
     };
     let next = call.build()["input"]["queries"][0].clone();
@@ -186,6 +209,7 @@ fn a_saved_source_page_admits_only_what_the_walk_has_left() {
         units: 2,
         tokens: 0,
         window: None,
+        basis: None,
     };
     let Err(over) = admission::admit(resumed.budget(), first_round, 1, 0) else {
         panic!("the page cannot fit the remaining request allowance");
@@ -209,9 +233,14 @@ fn a_saved_source_page_admits_only_what_the_walk_has_left() {
 fn a_resumed_retry_spends_its_own_allowance_after_prior_pages() {
     use super::super::super::rows::parse_rows;
 
-    let Some(NextPage::Call(call)) =
-        next_page(&walk_row(), ToolId::GhSearchCode, &page_two(), 4, true)
-    else {
+    let Some(NextPage::Call(call)) = next_page(
+        &walk_row(),
+        ToolId::GhSearchCode,
+        &page_two(),
+        4,
+        None,
+        true,
+    ) else {
         panic!("the walk continues");
     };
     let parse = |query: Value| parse_rows(&[query], None).pop().expect("a source row");
@@ -274,9 +303,14 @@ fn a_walk_reports_the_same_requests_its_cursor_carries_after_a_twin_transfer() {
         judged.price.ceiling = Some(calls.max(1));
         let spend = walk_spend(&judged, before);
         judged.walk_spend = Some(spend);
-        let Some(NextPage::Call(next)) =
-            next_page(&row, ToolId::GhSearchCode, &page_two(), spend.total, true)
-        else {
+        let Some(NextPage::Call(next)) = next_page(
+            &row,
+            ToolId::GhSearchCode,
+            &page_two(),
+            spend.total,
+            row.max_requests,
+            true,
+        ) else {
             panic!("the twin walk continues");
         };
         carried.push(next.build()["input"]["queries"][0]["walkRequests"].clone());
@@ -391,7 +425,8 @@ fn a_walks_next_page_reads_the_search_its_tool_named() {
         "rg -C 2 'let _ = ' src",
     ] {
         let (row, next) = local_search_walk(command);
-        let Some(NextPage::Call(call)) = next_page(&row, ToolId::LocalSearch, &next, 1, true)
+        let Some(NextPage::Call(call)) =
+            next_page(&row, ToolId::LocalSearch, &next, 1, row.max_requests, true)
         else {
             panic!("a resumable runtime continues the walk");
         };
@@ -405,4 +440,88 @@ fn a_walks_next_page_reads_the_search_its_tool_named() {
         );
         restored_gate(restored.clone()).expect("a restored walk row passes the gate");
     }
+}
+
+/// A page that spent the last request `maxRequests` left its walk offers no
+/// `next` an agent follows on its own: going on takes a higher bound, so the
+/// next page is a billed confirmation that says what was sent, what stays
+/// unjudged and the most it can bill. While a request is left, the walk goes
+/// on within it.
+#[test]
+fn a_walk_that_spent_its_bound_goes_on_only_by_a_confirmation() {
+    use super::super::super::rows::parse_rows;
+    let max: u64 = 3;
+    let mut query = walk_row().query;
+    query["maxRequests"] = json!(max);
+    let row = parse_rows(&[query], None).pop().expect("a bounded walk");
+    let (total, length) = (50, 20);
+    let page = |next: Map<String, Value>| {
+        json!({
+            "next": {"nextPage": {"tool": "ghSearchCode", "input": {"queries": [next]}}},
+            "pagination": {"total": total, "offset": 0, "length": length},
+        })
+    };
+    let walked = |data: &Value, spend: WalkSpend, can_resume: bool| {
+        let mut output = json!({});
+        walk_on(
+            &mut output,
+            &row,
+            ToolId::GhSearchCode,
+            data,
+            length,
+            spend,
+            can_resume,
+        );
+        output
+    };
+    let said = |output: &Value| {
+        let warnings = output["warnings"].as_array().expect("a note");
+        assert_eq!(warnings.len(), 1, "{output:#}");
+        warnings[0].as_str().expect("text").to_owned()
+    };
+    let saved = page(page_two());
+    for before in [0, 2, max] {
+        let spend = WalkSpend {
+            page: max - before,
+            total: max,
+        };
+        let output = walked(&saved, spend, true);
+        assert!(output["next"].get("nextPage").is_none(), "{output:#}");
+        let call = output["next"]["confirm"]["input"]["queries"][0].clone();
+        restored_gate(call.clone()).expect("the confirmation passes the input gate");
+        let resumed = parse_rows(&[call], None).pop().expect("the next page");
+        assert_eq!(resumed.walk_requests, spend.total, "{output:#}");
+        let more = resumed.budget().expect("a bound");
+        assert!((1..=spend.page.max(1)).contains(&more), "{output:#}");
+        let note = said(&output);
+        for part in [
+            "next.confirm".to_owned(),
+            format!("sent {}", spend.total),
+            format!("at most {more} "),
+            format!("{} of ghSearchCode's rows remain", total - length),
+        ] {
+            assert!(note.contains(&part), "{part}: {note}");
+        }
+    }
+    // A runtime that keeps no saved work offers the same call as a lead.
+    let public = json!({"keywords":["useState"],"owner":"vercel","repo":"next.js"});
+    let fresh = page(public.as_object().expect("a row").clone());
+    let spend = WalkSpend {
+        page: max,
+        total: max,
+    };
+    let output = walked(&fresh, spend, false);
+    assert!(output.get("next").is_none(), "{output:#}");
+    let lead = &output["related"][0]["input"]["queries"][0];
+    assert!(lead["maxRequests"].as_u64() > Some(max), "{output:#}");
+    assert!(!said(&output).contains("next.confirm"), "{output:#}");
+    // Requests left: the walk's own next, held to the caller's bound.
+    let spend = WalkSpend {
+        page: 1,
+        total: max - 1,
+    };
+    let output = walked(&saved, spend, true);
+    assert!(output["next"].get("confirm").is_none(), "{output:#}");
+    let next = &output["next"]["nextPage"]["input"]["queries"][0];
+    assert_eq!(next["maxRequests"], max, "{output:#}");
 }

@@ -1,10 +1,10 @@
 //! `view:"compact"`: code without comments and spare whitespace, each kept
 //! line under its source number. Only a grammar can say where a language's
-//! comments and strings are, so without one compaction touches whitespace only
-//! and says so. Markdown and data stay as they are.
+//! comments and strings are. When no grammar can do that safely, even
+//! trailing spaces may be literal content, so return the source unchanged.
 
 use super::grammars::Spacing;
-use super::layout::{Indent, Region, as_is, lay_out, whitespace_only};
+use super::layout::{Indent, Region, lay_out};
 use super::syntax;
 use octocode_engine::text::extension_of;
 
@@ -21,11 +21,9 @@ pub struct KeptLine {
     pub text: String,
 }
 
-/// Why a view holds the source's comments: it only lost blank lines and
-/// trailing whitespace, inside any string too (the gap in its numbers shows
-/// a dropped line).
+/// Why a requested compact view kept its exact source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WhitespaceOnly {
+pub enum CompactFallback {
     /// No grammar for this file type in this build.
     NoGrammar,
     /// The grammar could not read most of the source.
@@ -34,13 +32,13 @@ pub enum WhitespaceOnly {
     Interrupted,
 }
 
-impl WhitespaceOnly {
+impl CompactFallback {
     #[must_use]
     pub fn reason(self) -> &'static str {
         match self {
-            Self::NoGrammar => "whitespace-only-no-grammar",
-            Self::SyntaxErrors => "whitespace-only-syntax-errors",
-            Self::Interrupted => "whitespace-only-interrupted",
+            Self::NoGrammar => "no-grammar",
+            Self::SyntaxErrors => "syntax-errors",
+            Self::Interrupted => "interrupted",
         }
     }
 }
@@ -48,7 +46,7 @@ impl WhitespaceOnly {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompactView {
     pub lines: Vec<KeptLine>,
-    pub whitespace_only: Option<WhitespaceOnly>,
+    pub fallback: Option<CompactFallback>,
     /// The source is a document that stays as it is: `lines` are its lines,
     /// byte for byte, so the view is no smaller by design, not by content.
     pub as_is: bool,
@@ -67,16 +65,44 @@ pub struct Lexing(Layout);
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Layout {
     AsIs,
-    WhitespaceOnly(WhitespaceOnly),
+    Fallback(CompactFallback),
     Grammar(Vec<Region>, Indent, Spacing),
 }
 
 impl Lexing {
+    /// Visit rows in source order without retaining a copy of each line.
+    /// The caller supplies the same whole source used for lexing.
+    pub fn visit_lines(&self, content: &str, mut emit: impl FnMut(usize, &str)) {
+        match &self.0 {
+            Layout::AsIs | Layout::Fallback(_) => {
+                for (index, line) in content.split_inclusive('\n').enumerate() {
+                    emit(index + 1, line);
+                }
+            }
+            Layout::Grammar(regions, indent, spacing) => {
+                lay_out(content, regions, *indent, *spacing, emit);
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn as_is(&self) -> bool {
+        matches!(self.0, Layout::AsIs)
+    }
+
+    #[must_use]
+    pub fn fallback(&self) -> Option<CompactFallback> {
+        match self.0 {
+            Layout::Fallback(reason) => Some(reason),
+            _ => None,
+        }
+    }
+
     /// Whether a later page of the same source may reuse it: an interrupted
     /// parse is about that request only.
     #[must_use]
     pub fn reusable(&self) -> bool {
-        self.0 != Layout::WhitespaceOnly(WhitespaceOnly::Interrupted)
+        self.0 != Layout::Fallback(CompactFallback::Interrupted)
     }
 
     /// The heap it holds, for a store's weight.
@@ -100,29 +126,24 @@ pub fn lex(content: &str, file_path: &str, stop: &dyn Fn() -> bool) -> Lexing {
     }
     Lexing(match syntax::lex(content, &extension, stop) {
         Ok(lexed) => Layout::Grammar(lexed.regions, lexed.indent, lexed.spacing),
-        Err(reason) => Layout::WhitespaceOnly(reason),
+        Err(reason) => Layout::Fallback(reason),
     })
 }
 
 /// The compact view of `content` as `lexing` (of this same text) lays it out.
 #[must_use]
 pub fn compact_view(content: &str, lexing: &Lexing) -> CompactView {
-    match &lexing.0 {
-        Layout::AsIs => CompactView {
-            lines: as_is(content),
-            whitespace_only: None,
-            as_is: true,
-        },
-        Layout::WhitespaceOnly(reason) => CompactView {
-            lines: whitespace_only(content),
-            whitespace_only: Some(*reason),
-            as_is: false,
-        },
-        Layout::Grammar(regions, indent, spacing) => CompactView {
-            lines: lay_out(content, regions, *indent, *spacing),
-            whitespace_only: None,
-            as_is: false,
-        },
+    let mut lines = Vec::new();
+    lexing.visit_lines(content, |line, text| {
+        lines.push(KeptLine {
+            line,
+            text: text.to_owned(),
+        });
+    });
+    CompactView {
+        lines,
+        as_is: lexing.as_is(),
+        fallback: lexing.fallback(),
     }
 }
 
@@ -130,6 +151,13 @@ pub fn compact_view(content: &str, lexing: &Lexing) -> CompactView {
 #[must_use]
 pub fn apply_content_view_minification(content: &str, file_path: &str) -> CompactView {
     compact_view(content, &lex(content, file_path, &|| false))
+}
+
+/// Whether an outline or compact view might parse this source. Include
+/// compact-only languages without initializing the parser on dense input.
+#[must_use]
+pub fn has_grammar(extension: &str) -> bool {
+    super::grammars::has_grammar(extension)
 }
 
 #[cfg(test)]

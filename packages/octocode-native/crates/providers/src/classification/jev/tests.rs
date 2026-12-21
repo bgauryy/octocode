@@ -238,16 +238,15 @@ fn request_builder_preserves_structured_optional_and_null_question_fields() {
     );
     let request = crate::classification::provider().build(
         &json_fixture(r#"["opaque"]"#),
-        &questions.iter().collect::<Vec<_>>(),
+        &questions,
         "vision",
-        Some(&assets),
+        Some(assets.clone()),
     );
     assert_eq!(request["assets"], assets);
     for (index, question) in questions.iter().enumerate() {
         assert_eq!(&request["questions"][format!("answer_{index}")], question);
     }
-    let plain =
-        crate::classification::provider().build(&json!("text"), &[&questions[0]], "m", None);
+    let plain = crate::classification::provider().build(&json!("text"), &questions[..1], "m", None);
     assert_eq!(plain["questions"], json!({"answer": questions[0]}));
     assert!(plain.get("assets").is_none());
     assert!(
@@ -265,7 +264,12 @@ fn request_builder_preserves_structured_optional_and_null_question_fields() {
 #[test]
 fn a_single_question_response_reads_its_answer_model_and_usage() {
     let question = json_fixture(r#"{"type": "noul", "instructions": "q"}"#);
-    let request = crate::classification::provider().build(&json!("s"), &[&question], "m", None);
+    let request = crate::classification::provider().build(
+        &json!("s"),
+        std::slice::from_ref(&question),
+        "m",
+        None,
+    );
     let response = json_fixture(
         r#"{
             "model": "jev-1",
@@ -432,14 +436,18 @@ fn an_admitted_question_is_sent_as_written_and_the_state_is_judged() {
         "Is dispatchToken: string a field?",
     ] {
         let question = json!({"type":"noul","instructions": words});
-        let request =
-            crate::classification::provider().build(&json!("text"), &[&question], "m", None);
+        let request = crate::classification::provider().build(
+            &json!("text"),
+            std::slice::from_ref(&question),
+            "m",
+            None,
+        );
         assert_eq!(request["questions"]["answer"], question, "{words}");
     }
     let question = json!({"type":"noul","instructions": format!("Is this applied?\n{manifest}")});
     let state = json!({"text": format!("-----BEGIN RSA PRIVATE KEY-----\nconst t = \"{token}\";")});
     let request = crate::classification::provider()
-        .build(&state, &[&question], "m", None)
+        .build(&state, std::slice::from_ref(&question), "m", None)
         .to_string();
     assert!(
         !request.contains(VALUE) && !request.contains(&token),
@@ -464,10 +472,9 @@ fn request_sizes_and_build_singles_match_wire_builds_with_redaction() {
 
     let (all, one) =
         crate::classification::provider().request_sizes(&state, &questions, "jev-latest");
-    let refs: Vec<&Value> = questions.iter().collect();
     let expected_all = serde_json::to_vec(&crate::classification::provider().build(
         &state,
-        &refs,
+        &questions,
         "jev-latest",
         None,
     ))
@@ -475,7 +482,7 @@ fn request_sizes_and_build_singles_match_wire_builds_with_redaction() {
     .len();
     let expected_one = serde_json::to_vec(&crate::classification::provider().build(
         &state,
-        &[&questions[1]],
+        &questions[1..2],
         "jev-latest",
         None,
     ))
@@ -489,8 +496,12 @@ fn request_sizes_and_build_singles_match_wire_builds_with_redaction() {
             .build_singles(&state, &questions, "jev-latest", &|_| None);
     assert_eq!(singles.len(), questions.len());
     for (built, question) in singles.zip(&questions) {
-        let expected =
-            crate::classification::provider().build(&state, &[question], "jev-latest", None);
+        let expected = crate::classification::provider().build(
+            &state,
+            std::slice::from_ref(question),
+            "jev-latest",
+            None,
+        );
         assert_eq!(built, expected);
     }
 }
@@ -500,7 +511,12 @@ fn request_boundary_screens_model_and_captured_source_keys() {
     let token = format!("ghp_{}", "x".repeat(36));
     let state = json!({"source": {"path": "src/lib.rs"}, "text": "pub fn public() {}", (token.clone()): true});
     let question = json!({"type": "noul", "instructions": "Is it public?"});
-    let request = crate::classification::provider().build(&state, &[&question], &token, None);
+    let request = crate::classification::provider().build(
+        &state,
+        std::slice::from_ref(&question),
+        &token,
+        None,
+    );
     assert!(!request.to_string().contains(&token));
 }
 
@@ -516,9 +532,14 @@ fn sizes_use_the_largest_question_after_redaction() {
     let largest = questions
         .iter()
         .map(|q| {
-            serde_json::to_vec(&crate::classification::provider().build(&state, &[q], "m", None))
-                .unwrap()
-                .len()
+            serde_json::to_vec(&crate::classification::provider().build(
+                &state,
+                std::slice::from_ref(q),
+                "m",
+                None,
+            ))
+            .unwrap()
+            .len()
         })
         .max()
         .unwrap();
@@ -538,8 +559,7 @@ fn a_detected_state_secret_is_hidden_across_the_whole_outgoing_request() {
     let provider = crate::classification::provider();
     for count in [1, 2] {
         let questions = &questions[..count];
-        let refs: Vec<_> = questions.iter().collect();
-        let mut requests = vec![provider.build(&state, &refs, "model", Some(&assets))];
+        let mut requests = vec![provider.build(&state, questions, "model", Some(assets.clone()))];
         requests
             .extend(provider.build_singles(&state, questions, "model", &|_| Some(assets.clone())));
         for request in requests {
@@ -562,12 +582,7 @@ fn grouped_and_single_requests_screen_asset_keys_and_preserve_binary_encodings()
     ];
     let state = json!(token);
     let provider = crate::classification::provider();
-    let grouped = provider.build(
-        &state,
-        &questions.iter().collect::<Vec<_>>(),
-        "m",
-        Some(&assets),
-    );
+    let grouped = provider.build(&state, &questions, "m", Some(assets.clone()));
     let singles = provider.build_singles(&state, &questions, "m", &|_| Some(assets.clone()));
     for request in std::iter::once(grouped).chain(singles) {
         assert!(!request.to_string().contains(&token));

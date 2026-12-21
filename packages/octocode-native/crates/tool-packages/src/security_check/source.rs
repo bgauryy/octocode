@@ -27,6 +27,9 @@ pub(super) struct Confirmed {
     /// A Go package path inside `name` (the module): OSV keys Go by module, so
     /// the records are narrowed to this import path afterwards.
     pub import: Option<String>,
+    /// An action's path inside its repository (`name`): OSV files some records
+    /// under it ([`super::repository_name::filed_under`]).
+    pub path: Option<String>,
 }
 
 /// What a source may be asked about.
@@ -336,10 +339,15 @@ fn without_repeated_cause(stated: &str, why: &str) -> String {
 }
 
 /// Whether the rows of a response share `failure`'s words: GitHub's rate
-/// limit, with its reset time and the sign-in that raises the quota, is the
+/// limit, with its reset time and the sign-in that raises the quota, and its
+/// refusal of the token, with its reason and the sign-in, are the
 /// credential's, the same on every row that reads GitHub.
 pub(super) fn shared_refusal(failure: &RepoFailure) -> bool {
-    failure.code == octocode_contract_types::ErrorCode::RateLimited
+    use octocode_contract_types::ErrorCode;
+    matches!(
+        failure.code,
+        ErrorCode::RateLimited | ErrorCode::Authentication
+    )
 }
 
 /// What a source entry says of a failed GitHub read: `unread`, what it left
@@ -354,16 +362,20 @@ pub(super) fn unread_because(unread: &str, failure: &RepoFailure) -> String {
     }
 }
 
+/// Whether the same call, sent again now, may read what `code` refused: a
+/// transient failure may have cleared. A rate limit has not before its reset,
+/// which its words name, and a refused credential or a missing record will not.
+pub(super) fn may_clear(code: octocode_contract_types::ErrorCode) -> bool {
+    use octocode_runtime_base::id::error_codes::{ErrorClass, class};
+    class(code) == ErrorClass::Transient && code != octocode_contract_types::ErrorCode::RateLimited
+}
+
 /// States a refusal the rows share ([`shared_refusal`]) once for the
 /// response: a notice, which the response stage states in the envelope's
 /// warnings when two or more rows with evidence carry it, else on the first
 /// row that carries it (in its hints on a failed row).
 pub(super) fn state_refusal(row: &mut Value, failure: &RepoFailure) {
-    // A transient refusal may clear on a later call; a refused credential or a
-    // missing record will not.
-    if octocode_runtime_base::id::error_codes::class(failure.code)
-        == octocode_runtime_base::id::error_codes::ErrorClass::Transient
-    {
+    if may_clear(failure.code) {
         row["retryable"] = serde_json::json!(true);
     }
     if shared_refusal(failure) {

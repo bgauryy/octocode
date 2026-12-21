@@ -9,7 +9,7 @@ use std::sync::Arc;
 const NEXT_SHA: &str = "89abcdef0123456789abcdef0123456789abcdef";
 
 /// A provider whose transport keeps answers, as a persistent runtime does.
-fn keeping_provider(server: &MockServer) -> GitHubProvider {
+pub(super) fn keeping_provider(server: &MockServer) -> GitHubProvider {
     let mut transport = GitHubTransport::new(
         mock_endpoint(server),
         RetryPolicy {
@@ -118,50 +118,42 @@ fn oid(text: &str) -> String {
     hex::encode(digest.finalize())
 }
 
-/// GraphQL answering `object(expression:)` reads of `files` at [`SHA`]: each
-/// file's blob and each folder's entries, as GitHub answers them.
+/// GraphQL answering `Commit.file(path:)` reads of `files` at [`SHA`]: each
+/// file's tree entry and blob object under `c0`, as GitHub answers them.
 fn graphql_files(
     files: &'static [(&'static str, &'static str)],
 ) -> impl Fn(&wiremock::Request) -> ResponseTemplate {
     move |request: &wiremock::Request| {
         let body: serde_json::Value = serde_json::from_slice(&request.body).expect("body");
-        let mut repository = serde_json::Map::new();
-        for (alias, expression) in body["variables"].as_object().expect("variables") {
-            let Some(expression) = expression
-                .as_str()
-                .filter(|_| alias.starts_with('f') || alias.starts_with('d'))
-            else {
+        let mut commit = serde_json::Map::new();
+        commit.insert("oid".into(), json!(SHA));
+        for (alias, path) in body["variables"].as_object().expect("variables") {
+            let Some(path) = path.as_str().filter(|_| alias.starts_with('f')) else {
                 continue;
             };
-            let at = expression.strip_prefix(SHA).unwrap_or_default();
-            let answer = if alias.starts_with('f') {
-                let path = at.trim_start_matches(':');
+            let answer =
                 files
                     .iter()
                     .find(|(file, _)| *file == path)
                     .map_or(json!(null), |(_, text)| {
-                        json!({"oid": oid(text), "byteSize": text.len(), "isBinary": false,
-                           "isTruncated": false, "text": text})
-                    })
-            } else {
-                let dir = at.trim_start_matches(':');
-                let entries = files
-                    .iter()
-                    .filter_map(|(file, text)| {
-                        let name = if dir.is_empty() { Some(*file) } else { file.strip_prefix(&format!("{dir}/")) }?;
-                        (!name.contains('/')).then(|| json!({"name": name, "mode": 0o100_644, "type": "blob", "oid": oid(text)}))
-                    })
-                    .collect::<Vec<_>>();
-                if dir.is_empty() {
-                    json!({"tree": {"entries": entries}})
-                } else {
-                    json!({"entries": entries})
-                }
-            };
-            repository.insert(alias.clone(), answer);
+                        let digest = oid(text);
+                        json!({
+                            "mode": 0o100_644,
+                            "type": "blob",
+                            "oid": digest,
+                            "object": {
+                                "oid": digest,
+                                "byteSize": text.len(),
+                                "isBinary": false,
+                                "isTruncated": false,
+                                "text": text,
+                            },
+                        })
+                    });
+            commit.insert(alias.clone(), answer);
         }
-        // One repository: its document reads it as `r0`.
-        ResponseTemplate::new(200).set_body_json(json!({"data": {"r0": repository}}))
+        // One repository and commit: its document reads them as `r0` and `c0`.
+        ResponseTemplate::new(200).set_body_json(json!({"data": {"r0": {"c0": commit}}}))
     }
 }
 
@@ -847,15 +839,16 @@ async fn file_path_search(
         .respond_with(move |_: &wiremock::Request| {
             let file = json!({"oid": blob, "byteSize": size, "isBinary": graphql == Graphql::Binary,
                 "isTruncated": cut, "text": text});
-            let folder = json!({"entries": [{"name": "app.rs", "mode": 0o100_644, "type": "blob", "oid": blob}]});
+            let entry_mode = if linked { 0o120_000 } else { 0o100_644 };
+            let entry = json!({"mode": entry_mode, "type": "blob", "oid": blob, "object": file});
             match graphql {
                 Graphql::Down => ResponseTemplate::new(502),
                 Graphql::Refused => ResponseTemplate::new(200).set_body_json(json!({
-                    "data": {"r0": {"f0": null, "d0": folder}},
-                    "errors": [{"type": "FORBIDDEN", "message": "denied", "path": ["r0", "f0"]}],
+                    "data": {"r0": {"c0": {"oid": SHA, "f0": null}}},
+                    "errors": [{"type": "FORBIDDEN", "message": "denied", "path": ["r0", "c0", "f0"]}],
                 })),
                 Graphql::Blob | Graphql::Binary => ResponseTemplate::new(200)
-                    .set_body_json(json!({"data": {"r0": {"f0": file, "d0": folder}}})),
+                    .set_body_json(json!({"data": {"r0": {"c0": {"oid": SHA, "f0": entry}}}})),
             }
         })
         .mount(&server)

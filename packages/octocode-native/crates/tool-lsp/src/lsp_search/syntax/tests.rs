@@ -490,6 +490,25 @@ async fn a_call_hierarchy_of_a_non_callable_declaration_leads_to_its_uses() {
     assert_syntax(&pages[0]);
 }
 
+/// `notCallable` says whether a server serves the file: configured, no
+/// `text` level is stated.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn not_callable_states_whether_a_server_serves_the_file() {
+    let source = "export type FlagKind = 'a' | 'b';\n";
+    let (_dirs, file, execution) = fixture("spec.ts", source, ".ts");
+    let root = file.parent().expect("root").to_path_buf();
+    let query = json!({
+        "operation": "callers", "path": file.to_string_lossy(),
+        "symbolName": "FlagKind", "line": 1
+    });
+    let pages = walk(&root, &execution, query, None).await;
+    assert_eq!(pages[0]["category"], "notCallable", "{}", pages[0]);
+    // The shaped row drops a `server`-level receipt: no `text` level says the
+    // server is there.
+    assert_ne!(pages[0]["lsp"]["level"], "text", "{}", pages[0]);
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn directory_workspace_symbol_and_large_anchor_drift_disclose_on_syntax_rung() {

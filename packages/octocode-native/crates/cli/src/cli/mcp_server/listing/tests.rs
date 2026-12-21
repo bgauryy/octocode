@@ -160,7 +160,7 @@ fn a_catalog_tool_without_a_presentation_is_an_error() {
 }
 
 /// What `tools/list` sends is what core published: each entry, after the
-/// rmcp `Tool` the handler serves it as, is the presentation's `mcp`
+/// MCP `Tool` the handler serves it as, is the presentation's `mcp`
 /// definition, and its `inputSchema` is byte for byte the embedded one.
 #[test]
 fn tools_list_serves_the_core_published_definitions_byte_for_byte() {
@@ -181,8 +181,8 @@ fn tools_list_serves_the_core_published_definitions_byte_for_byte() {
                 .get("selection")
                 .filter(|_| selection)
                 .unwrap_or(source)["mcp"];
-            let served: rmcp::model::Tool =
-                serde_json::from_value(listed).expect("an rmcp tool definition");
+            let served: crate::cli::mcp_server::protocol::Tool =
+                serde_json::from_value(listed).expect("an MCP tool definition");
             let wire = serde_json::to_value(&served).expect("serialized tool");
             let mut expected = mcp.clone();
             expected["name"] = json!(name);
@@ -644,4 +644,59 @@ fn github_routes_follow_the_selected_readers() {
     );
     assert!(!code.contains("ghSearchRepo"));
     assert!(!instructions(&["ghGetFileContent"]).contains("## Route"));
+}
+
+#[test]
+fn signature_discovery_retains_gated_choices_and_the_full_resource() {
+    let all = presentation_tools();
+    let names = all.iter().map(String::as_str).collect::<Vec<_>>();
+    for group in [
+        names.as_slice(),
+        &["ghGetHistoryItem", "ghSearchHistory", "ghStructure"][..],
+    ] {
+        let listing =
+            build(presentation(), &catalog(group, json!({}), json!([]))).expect("gated listing");
+        for value in listing.tools {
+            let full: crate::cli::mcp_server::protocol::Tool =
+                serde_json::from_value(value).expect("served tool");
+            let snapshot = serde_json::to_value(&full).expect("full definition");
+            let short = super::super::signatures::project(&full);
+            assert_eq!(serde_json::to_value(&full).unwrap(), snapshot);
+            let view = serde_json::to_value(&short).unwrap();
+            assert_eq!(view["name"], snapshot["name"]);
+            assert_eq!(view["annotations"], snapshot["annotations"]);
+            let input = &snapshot["inputSchema"];
+            let brief = &view["inputSchema"];
+            let description = short.description.as_deref().unwrap();
+            for (key, field) in input["properties"].as_object().unwrap() {
+                if key != "queries" {
+                    assert_eq!(&brief["properties"][key], field);
+                }
+            }
+            let batch = &input["properties"]["queries"];
+            assert_eq!(
+                batch["maxItems"],
+                brief["properties"]["queries"]["maxItems"]
+            );
+            let row = &batch["items"];
+            for (field, schema) in row["properties"].as_object().unwrap() {
+                assert!(description.contains(field), "{} {field}", full.name);
+                if schema["items"]["enum"].is_array()
+                    && let Some(note) = schema["description"].as_str()
+                {
+                    assert!(
+                        description.contains(note),
+                        "{} {field} lost applicability",
+                        full.name
+                    );
+                }
+            }
+            if !group.contains(&"ghCloneRepo") && full.name == "ghSearchHistory" {
+                assert!(!description.contains("|diff"));
+            }
+            if !group.contains(&"localSearch") && full.name == "ghStructure" {
+                assert!(!description.contains("materialize"));
+            }
+        }
+    }
 }

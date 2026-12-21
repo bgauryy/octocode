@@ -151,6 +151,32 @@ pub(crate) fn free_text_at(tool: ToolId, pointer: &str) -> bool {
     unbounded_at(tool, pointer, &VALUE_BOUNDS)
 }
 
+/// A member of a free-form record (`Record<string, unknown>`) has no
+/// child routes. Open extension fields on a typed object are not such
+/// records and do not change the size policy for fixed context.
+pub(crate) fn opaque_json_at(tool: ToolId, pointer: &str) -> bool {
+    let Some((parent, _)) = pointer.rsplit_once('/') else {
+        return false;
+    };
+    schemas_at(tool, parent).is_some_and(|(at, defs)| {
+        // An allOf branch with open extension fields contributes {}.
+        // It neither declares a record nor overrides one in another branch.
+        let mut records = at
+            .into_iter()
+            .map(|schema| super::schema_facts::resolve_ref(schema, defs))
+            .filter(|schema| !schema.as_object().is_some_and(serde_json::Map::is_empty))
+            .peekable();
+        records.peek().is_some()
+            && records.all(|record| {
+                record.get("properties").is_none()
+                    && record.get("propertyNames").is_some()
+                    && record["additionalProperties"]
+                        .as_object()
+                        .is_some_and(serde_json::Map::is_empty)
+            })
+    })
+}
+
 /// Whether the output schema admits `value`'s empty form (`""`, `[]`, an
 /// object without its undeclared members) at `pointer`, as
 /// [`free_text_at`] decides for a string: the schema reaches the value and

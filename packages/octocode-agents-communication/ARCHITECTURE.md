@@ -52,7 +52,9 @@ The top-level `results` object of the catalog, keyed by command name, states wha
 
 ### Request and final reply
 
-`CLI/MCP input → catalog validation → parts → Store.send → one write transaction → message, recipient snapshot, and record triggers → send receipt`.
+`CLI/MCP input → catalog validation → parts → Store.send → committed retry receipt or one write transaction → message, recipient snapshot, and record triggers → send receipt`.
+
+An optional [intent](docs/COMMUNICATION_FLOWS.md) labels a part. The inbox filter searches top-level part labels within pending mail. An empty result is cached separately for each session, cursor, message and intent combination. A match returns the entire message once. Labels have no effect on routing, lease ownership or completion.
 
 Messages carry `parts`, optional `replyRequired` (default false), optional `contextId`, and explicit delivery intent. Routing accepts one peer, `"*"`, or a topic. Payload data is opaque: the runtime does not derive a task contract, copy recipients, rewrite evidence references, or transfer leases from message content.
 `complete` with an explicit outcome and reply parts creates the correlated final answer and parent acknowledgement atomically. A silent completion acknowledges handled informational messages without creating a reply. A failed transition rolls back. Transport submission, recipient acknowledgement, and request outcome remain separate facts.
@@ -105,7 +107,7 @@ Rollout uses a fresh database for all collaborating participants and the matchin
 
 ## Documentation and verification
 
-[README.md](README.md#documentation-map) maps every guide to its reader. [OPERATING.md](OPERATING.md) is the runtime operating guide: `skill` returns it and managed workers receive it, so edit it there only. `db protocol` serves [DB.md](docs/DB.md) verbatim.
+[README.md](README.md#documentation-map) maps every guide to its reader. The CLI `skill` command serves [OPERATING.md](OPERATING.md). Managed workers and MCP share the guidance for their enabled tools in [mcp-instructions.ts](src/runtime/mcp-instructions.ts). `db protocol` serves [DB.md](docs/DB.md) verbatim.
 
 The package manifest owns build, typecheck and regression commands; the repo-root `docs:verify` checks Markdown links and anchors. Crash tests exercise real transaction and process boundaries. The packed package and real Pi, Claude and Codex workers are checked by hand ([operations](docs/OPERATIONS.md#verify-concurrent-native-workers)). Checks prove their named paths on the local platform, not arbitrary vendor versions or OS isolation.
 

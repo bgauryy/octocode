@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import * as activity from './activity.js';
 import * as catalog from './catalog.js';
-import { execute, openDatabase, query, rowInteger, rowOptionalText, rowText, transaction, type Database, type Row, type SqlValue } from './database.js';
+import { execute, openDatabase, query, readTransaction, rowInteger, rowOptionalText, rowText, transaction, type Database, type Row, type SqlValue } from './database.js';
 import type { AttachInput, ClaudeInbound, CommandInputs, CommandResults, HostInboundData, CompleteInput, RecordUsageInput, RetryDeliveryInput, SendMessageInput } from './catalog-types.generated.js';
 import type { DeliveryApi, Dispatched, Staged } from './delivery-types.js';
 import * as delivery from './dispatch.js';
@@ -137,11 +137,7 @@ export class Store implements StoreHost, DeliveryApi {
     },
     health: (_session, input) => health(this, input),
     peers: (_session, input) => catalog.page(query(this.db, 'SELECT id,workspace,(SELECT coordinationScope FROM workspaces w WHERE w.workspace=sessions.workspace) AS coordinationScope,name,vendor,vendorSession,branch,task,status,expiresAt FROM sessions WHERE workspace IN (SELECT value FROM json_each(?)) AND expiresAt>? AND id>? ORDER BY id LIMIT 101', [dumps(this.sharedWorkspaces()), now(), input.after ?? '']).map(row => ({ ...sessionRow(row), coordinationScope: rowOptionalText(row, 'coordinationScope') })), true, 'peers', input),
-    inbox: (session, input) => {
-      if (input.message === undefined) return this.inbox(session, input.after ?? 0);
-      this.known(session);
-      return catalog.page(query(this.db, `SELECT ${INBOX_COLUMNS} WHERE d.recipient=? AND d.acknowledgedAt IS NULL AND m.expiresAt>? AND m.id=?`, [session, now(), input.message]).map(inboxItem), false, 'inbox', input);
-    },
+    inbox: (session, input) => this.inbox(session, input),
     join: (_session, input) => sessions.join(this, input),
     resume: (session, input) => sessions.resume(this, session, input),
     heartbeat: (session, input) => sessions.heartbeat(this, session, input),
@@ -181,12 +177,20 @@ export class Store implements StoreHost, DeliveryApi {
     return transaction(this.db, () => {
       this.known(session);
       const messages: number[] = input.messages ?? [input.message!];
-      const required = query(this.db, 'SELECT m.id FROM deliveries d JOIN messages m ON m.id=d.message WHERE d.recipient=? AND d.acknowledgedAt IS NULL AND m.replyRequired=1 AND m.id IN (SELECT value FROM json_each(?)) LIMIT 1', [session, dumps(messages)]);
-      if (required.length) throw new ValidationError(`Message ${rowInteger(required[0]!, 'id')} requires a final answer: use complete with message and reply, or leave unfinished work pending`);
-      const at = now();
-      for (const message of messages) {
-        if (execute(this.db, 'UPDATE deliveries SET acknowledgedAt=coalesce(acknowledgedAt,?) WHERE message=? AND recipient=?', [at, message, session]) !== 1) throw new ValidationError('Completion requires every ID to be received by this session');
+      const ids = dumps(messages);
+      const required = query(this.db, `SELECT m.id FROM deliveries d JOIN messages m ON m.id=d.message
+        WHERE d.recipient=? AND d.acknowledgedAt IS NULL AND m.replyRequired=1
+          AND m.id IN (SELECT value FROM json_each(?)) ORDER BY m.id`, [session, ids]);
+      if (required.length) {
+        const pending = required.map(row => rowInteger(row, 'id'));
+        const subject = pending.length === 1 ? `Message ${pending[0]} requires` : `Messages ${pending.join(', ')} each require`;
+        const batch = messages.length > 1 ? ' Nothing was acknowledged. Acknowledge handled notices separately.' : '';
+        throw new ValidationError(`${subject} a final answer. Use complete with message, outcome and reply for each finished request. Leave unfinished requests pending.${batch}`);
       }
+      // The catalog requires unique IDs. SQLite counts matched rows even on an unchanged retry.
+      const matched = execute(this.db, `UPDATE deliveries SET acknowledgedAt=coalesce(acknowledgedAt,?)
+        WHERE recipient=? AND message IN (SELECT value FROM json_each(?))`, [now(), session, ids]);
+      if (matched !== messages.length) throw new ValidationError('Completion requires every ID to be received by this session');
       return { completed: true, count: messages.length };
     });
   }
@@ -195,14 +199,15 @@ export class Store implements StoreHost, DeliveryApi {
   private send(session: string, input: Outgoing, completing: true): Extract<CommandResults['complete'], { id: number }>;
   private send(session: string, input: Outgoing, completing = false): CommandResults['send_message'] | Extract<CommandResults['complete'], { id: number }> {
     const broadcast = input.to === '*';
-    let target: string | null = input.to ?? input.topic ?? null;
     const reasoning = catalog.text(input, 'reasoning');
     const replyRequired = !completing && (input.replyRequired ?? false);
     const duration = catalog.ttl(input, HOUR_MS);
     const wake = input.wake ?? (replyRequired ? 'action' : 'passive');
     const key = input.key ?? randomUUID();
     if (!completing && RESERVED_KEY_PREFIXES.some(prefix => key.startsWith(prefix))) throw new ValidationError(`Keys beginning ${RESERVED_KEY_PREFIXES.join(', ')} are reserved for final replies and runtime notices`);
-    return transaction(this.db, () => {
+    const previous = () => query(this.db, 'SELECT * FROM messages WHERE sender=? AND key=?', [session, key])[0];
+    const dispatch = (existing: Row | undefined, committed: boolean) => {
+      let target: string | null = input.to ?? input.topic ?? null;
       this.known(session);
       if ('to' in input && !broadcast) target = this.resolvePeer(target!);
       let conversation = input.contextId;
@@ -220,12 +225,11 @@ export class Store implements StoreHost, DeliveryApi {
       if (completing && (replySender !== target || !query(this.db, 'SELECT 1 FROM deliveries WHERE message=? AND recipient=?', [input.replyTo!, session]).length)) throw new ValidationError('Completion requires replying to a message received by this session');
       const receipt = (id: number, recipients: number, offline = false): CommandResults['send_message'] | Extract<CommandResults['complete'], { id: number }> => {
         if (!completing) return { id, recipients, ...(offline ? { recipientOffline: true as const } : {}) };
-        execute(this.db, 'UPDATE deliveries SET acknowledgedAt=? WHERE message=? AND recipient=? AND acknowledgedAt IS NULL', [now(), input.replyTo!, session]);
+        if (!committed) execute(this.db, 'UPDATE deliveries SET acknowledgedAt=? WHERE message=? AND recipient=? AND acknowledgedAt IS NULL', [now(), input.replyTo!, session]);
         return { id, recipients, ...(offline ? { recipientOffline: true as const } : {}), completed: true, count: 1 };
       };
-      const existing = query(this.db, 'SELECT * FROM messages WHERE sender=? AND key=?', [session, key]);
-      if (existing.length) {
-        const row = existing[0]!;
+      if (existing) {
+        const row = existing;
         const expected: Row = { target, outcome: input.outcome, topic: input.topic, reasoning, wake, contextId: conversation, replyTo: input.replyTo, replyRequired, ttlMs: duration };
         if (Object.entries(expected).some(([field, value]) => (row[field] ?? null) !== (value ?? null)) || !jsonEqual(JSON.parse(rowText(row, 'parts')), input.parts))
           throw new ValidationError(completing ? 'Final reply already stored with different content; use send_message for new work' : 'Message key reused with different content (target, topic, parts, outcome, reasoning, wake, correlation or ttlMs); use a new key');
@@ -242,19 +246,36 @@ export class Store implements StoreHost, DeliveryApi {
       const id = this.db.run('INSERT INTO messages(sender,target,topic,parts,key,expiresAt,reasoning,wake,contextId,replyTo,ttlMs,replyRequired,outcome) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', [session, target, input.topic ?? null, compact(input.parts), key, now() + duration, reasoning, wake, conversation ?? null, input.replyTo ?? null, duration, replyRequired, input.outcome ?? null] as SqlValue[]).lastInsertRowid;
       for (const recipient of recipients) execute(this.db, 'INSERT INTO deliveries(message,recipient) VALUES(?,?)', [id, recipient.id]);
       return receipt(id, this.deliveryCount(id), offline);
-    });
+    };
+    // Validate unchanged retries against a single read snapshot. A missing key or
+    // unfinished acknowledgement must be checked afresh after taking the write lock.
+    if (input.key !== undefined) {
+      const saved = readTransaction(this.db, () => {
+        const row = previous();
+        if (!row) return undefined;
+        if (completing && !this.db.get('SELECT 1 FROM deliveries WHERE message=? AND recipient=? AND acknowledgedAt IS NOT NULL', [input.replyTo!, session])) return undefined;
+        return dispatch(row, true);
+      });
+      if (saved) return saved;
+    }
+    return transaction(this.db, () => dispatch(previous(), false));
   }
 
   private deliveryCount(message: number): number {
     return rowInteger(query(this.db, 'SELECT count(*) AS n FROM deliveries WHERE message=?', [message])[0]!, 'n');
   }
 
-  inbox(session: string, after = 0): CommandResults['inbox'] {
+  inbox(session: string, { after = 0, message, intent }: CommandInputs['inbox'] = {}): CommandResults['inbox'] {
     this.known(session);
-    const state = `${session}\0${after}\0${this.db.value('PRAGMA data_version')}\0${this.db.value('SELECT total_changes()')}`;
+    const state = `${session}\0${after}\0${message ?? ''}\0${intent ?? ''}\0${this.db.value('PRAGMA data_version')}\0${this.db.value('SELECT total_changes()')}`;
     if (this.idleInbox === state) return { items: [] };
-    const rows = query(this.db, `SELECT ${INBOX_COLUMNS} WHERE d.recipient=? AND d.acknowledgedAt IS NULL AND m.expiresAt>? AND d.message>? ORDER BY d.message LIMIT 101`, [session, now(), after]);
-    const result = catalog.page(rows.map(inboxItem), false, 'inbox', { after });
+    // Match before the page limit. EXISTS preserves each whole message once, even with repeated labels.
+    const filter = intent === undefined ? '' : ` AND EXISTS (
+      SELECT 1 FROM json_each(m.parts) part WHERE json_extract(part.value, '$.intent')=?)`;
+    const rows = query(this.db, `SELECT ${INBOX_COLUMNS} WHERE d.recipient=? AND d.acknowledgedAt IS NULL
+      AND m.expiresAt>? AND d.message${message === undefined ? '>' : '='}?${filter} ORDER BY d.message LIMIT 101`,
+    [session, now(), message ?? after, ...(intent === undefined ? [] : [intent])]);
+    const result = catalog.page(rows.map(inboxItem), false, 'inbox', intent === undefined ? { after } : { after, intent });
     this.idleInbox = rows.length ? null : state;
     return result;
   }
@@ -263,8 +284,8 @@ export class Store implements StoreHost, DeliveryApi {
     return peersChanged(this, session, consumer, generation);
   }
 
-  peerContext(session: string, consumer: string, generation: string): string {
-    return peerContext(this, session, consumer, generation);
+  peerContext(session: string, consumer: string, generation: string, restore = false): string {
+    return peerContext(this, session, consumer, generation, restore);
   }
 
   attach(session: string, input: AttachInput): CommandResults['attach'] { return delivery.attach(this, session, input); }

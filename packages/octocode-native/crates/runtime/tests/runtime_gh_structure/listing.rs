@@ -80,6 +80,37 @@ async fn languages_list_bytes_per_language_largest_first() {
     runtime.close().await;
 }
 
+/// The languages reply states its unit and the default branch the bytes
+/// belong to, with the commit that branch stands at.
+#[tokio::test]
+async fn languages_state_bytes_as_the_unit_with_the_branch_and_commit() {
+    let server = MockServer::builder().start().await;
+    mount_head_at_sha(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/languages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(r#"{"Rust":9000}"#)
+                .insert_header("content-type", "application/json"),
+        )
+        .mount(&server)
+        .await;
+    let workspace = Workspace::new();
+    let runtime = github(&workspace, &server);
+    let outcome = call(
+        &runtime,
+        "ghStructure",
+        json_fixture(r#"{"owner": "a", "repo": "b", "operation": "languages"}"#),
+    )
+    .await
+    .expect("languages");
+    let data = row_data(&outcome);
+    assert_eq!(data["unit"], "bytes", "{data}");
+    assert_eq!(data["defaultBranch"], "main", "{data}");
+    assert_eq!(data["commitSha"], SHA, "{data}");
+    runtime.close().await;
+}
+
 /// A listing states each file's size, in the structureSearch entry
 /// form `"<name> (<bytes>)"`; a folder is `"<name>/"` and dates key bare names.
 #[tokio::test]

@@ -204,7 +204,7 @@ impl Stream<'_> {
     /// response chars: past every char whose text fits beside the headers
     /// of the files it shows, and past one char at least, so a walk always
     /// moves.
-    fn reach(&self, offset: usize, room: usize) -> usize {
+    pub(super) fn reach(&self, offset: usize, room: usize) -> usize {
         let mut used = 0;
         let mut at = offset;
         for i in (0..self.lengths.len()).filter(|&i| self.lengths[i] > 0) {

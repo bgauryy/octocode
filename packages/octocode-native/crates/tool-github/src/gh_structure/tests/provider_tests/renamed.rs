@@ -112,6 +112,7 @@ async fn languages_of_a_renamed_repository_warn_of_the_rename() {
         "{}",
         out.data
     );
+    assert_eq!(out.data["defaultBranch"], "main", "{}", out.data);
     assert_eq!(
         (out.data["owner"].as_str(), out.data["repo"].as_str()),
         (Some("c"), Some("d")),

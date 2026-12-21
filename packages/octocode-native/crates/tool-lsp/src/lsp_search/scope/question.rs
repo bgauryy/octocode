@@ -5,7 +5,8 @@ use super::*;
 use crate::lsp_search::Op;
 use octocode_engine::graph::GraphFactsDocument;
 use octocode_lsp::resolver::CodeOccurrences;
-use rustc_hash::FxHashSet;
+
+type FastHashSet<T> = std::collections::HashSet<T, foldhash::fast::FixedState>;
 
 /// What an incoming request asks for, by the sites that would answer it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -103,7 +104,7 @@ impl Question {
                 Self::Uses | Self::ItemUses => Some(sites.declared),
                 _ => sites.called,
             });
-        let other: FxHashSet<usize> = match narrow {
+        let other: FastHashSet<usize> = match narrow {
             Some(lines) => lines.into_iter().collect(),
             None => {
                 let Some(facts) = octocode_tools_shared::declarations::graph_facts(text, file)
@@ -126,7 +127,7 @@ impl Question {
 
     /// The zero-based lines of the sites `facts` holds that spell `symbol`
     /// without answering this question.
-    fn other_sites(self, symbol: &str, facts: &GraphFactsDocument) -> FxHashSet<usize> {
+    fn other_sites(self, symbol: &str, facts: &GraphFactsDocument) -> FastHashSet<usize> {
         match self {
             Self::Uses | Self::ItemUses => facts
                 .declarations
@@ -210,7 +211,7 @@ pub(super) fn declared_and_called(
     file: &str,
     text: &str,
     occurrences: &CodeOccurrences,
-) -> Option<(FxHashSet<usize>, FxHashSet<usize>)> {
+) -> Option<(FastHashSet<usize>, FastHashSet<usize>)> {
     let sites = occurrences.sites(file, text, symbol);
     let facts = || octocode_tools_shared::declarations::graph_facts(text, file);
     let declared = match sites.as_ref() {

@@ -73,10 +73,8 @@ fn details_lead(data: &Value) -> Option<&Value> {
         .find(|call| call["input"]["queries"][0]["view"] == "details")
 }
 
-/// A resolve names where the release's source lives; the name and version
-/// the request pinned are its own, so neither view restates them. What the
-/// package is, declares and depends on is `details`. A name the registry
-/// spells otherwise is stated.
+/// A summary can inherit an exact name and version from its request.
+/// Details identify the resolved release independently of the query.
 #[test]
 fn a_resolve_summary_is_the_release_and_its_source() {
     let resolve = |view: &str| {
@@ -101,6 +99,9 @@ fn a_resolve_summary_is_the_release_and_its_source() {
     );
     let details = rows(resolve("details"));
     let (lean, whole) = (&summary["artifacts"][0], &details["artifacts"][0]);
+    for key in ["packageName", "version"] {
+        assert_eq!(whole[key], resolve("details")[key], "{details}");
+    }
     // `details` holds every summary field unchanged, and each field it adds
     // is one the summary names as a detail.
     for field in fields(lean) {
@@ -110,7 +111,7 @@ fn a_resolve_summary_is_the_release_and_its_source() {
         assert!(
             lean.get(field).is_some()
                 || DETAIL_FIELDS.contains(&field)
-                || ["registryUrl", "description"].contains(&field),
+                || ["registryUrl", "description", "packageName", "version"].contains(&field),
             "{field} is in neither view's account"
         );
     }

@@ -122,6 +122,46 @@ fn no_commit_found_is_a_missing_ref() {
     assert_eq!(missing.reason, None);
 }
 
+/// GitHub answers a comparison of unrelated histories 404 too, and says why:
+/// both refs are there, so it is neither a missing ref nor wrong input, and
+/// no retry serves it.
+#[test]
+fn unrelated_histories_are_not_a_missing_ref() {
+    let error = response_error(
+        StatusCode::NOT_FOUND,
+        &HeaderMap::new(),
+        Bytes::from_static(br#"{"message":"No common ancestor between master and todo."}"#),
+    );
+    assert_eq!(error.reason, Some(ProviderErrorReason::UnrelatedHistories));
+    assert_eq!(error.kind, ProviderErrorKind::Unavailable);
+    assert_eq!(error.status, Some(404));
+    assert!(!error.retryable);
+    // GitHub's own words name the two refs; nothing else is said of them.
+    assert_eq!(
+        &*error.message,
+        "No common ancestor between master and todo."
+    );
+}
+
+/// 410 is a resource that was there and is gone (an expired log, a deleted
+/// issue), not a wrong name: nothing the caller corrects brings it back. Its
+/// message is GitHub's, never the legal block of a 451.
+#[test]
+fn a_gone_resource_is_not_a_missing_one() {
+    let body = Bytes::from_static(br#"{"message":"This issue was deleted"}"#);
+    let gone = response_error(StatusCode::GONE, &HeaderMap::new(), body.clone());
+    assert_eq!(gone.kind, ProviderErrorKind::Unavailable);
+    assert_eq!(gone.status, Some(410));
+    assert!(gone.message.contains("This issue was deleted"), "{gone:?}");
+    let blocked = response_error(
+        StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
+        &HeaderMap::new(),
+        body,
+    );
+    assert!(blocked.message.contains("legal"), "{blocked:?}");
+    assert!(!gone.message.contains("legal"), "{gone:?}");
+}
+
 #[tokio::test]
 async fn a_body_that_stalls_after_the_headers_hits_the_request_deadline() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

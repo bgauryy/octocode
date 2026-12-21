@@ -92,6 +92,12 @@ fn ref_tree_lead(query: &GhSearchCodeQuery, reference: &str, moved: &[String]) -
     } else {
         ""
     };
+    // A moved name is looked up at any depth, outside the original base.
+    let path_regex = if moved.is_empty() {
+        query.path_regex.clone()
+    } else {
+        None
+    };
     let listing = moved
         .iter()
         // A name at any depth, read literally (`[id].ts` is no class).
@@ -120,6 +126,7 @@ fn ref_tree_lead(query: &GhSearchCodeQuery, reference: &str, moved: &[String]) -
                 operation: GhStructureQueryTreeOperation::Tree,
                 owner,
                 path,
+                path_regex,
                 row_offset: None,
                 ref_: Some(reference),
                 repo,

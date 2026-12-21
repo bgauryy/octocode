@@ -83,17 +83,15 @@ pub(super) async fn login_device_flow_with_store(
     }
     let client = &login_client(endpoints)?;
     let device: DeviceCode = auth_call(endpoints, cancellation, async {
-        post_form(
+        let response = post_form(
             client,
             endpoints,
             "/login/device/code",
             device_code_form(client_id),
             "device code request",
         )
-        .await?
-        .json()
-        .await
-        .map_err(|_| ProviderError::new(ProviderErrorKind::Decode, "invalid device code response"))
+        .await?;
+        super::http::read_login_json(response, cancellation, "invalid device code response").await
     })
     .await?;
     eprintln!(
@@ -110,19 +108,16 @@ pub(super) async fn login_device_flow_with_store(
             _ = tokio::time::sleep(interval) => {}
         }
         let token: TokenResponse = auth_call(endpoints, cancellation, async {
-            post_form(
+            let response = post_form(
                 client,
                 endpoints,
                 "/login/oauth/access_token",
                 token_poll_form(client_id, &device.device_code),
                 "token poll",
             )
-            .await?
-            .json()
-            .await
-            .map_err(|_| {
-                ProviderError::new(ProviderErrorKind::Decode, "invalid token poll response")
-            })
+            .await?;
+            super::http::read_login_json(response, cancellation, "invalid token poll response")
+                .await
         })
         .await?;
         if token.error.as_deref() == Some("authorization_pending") {

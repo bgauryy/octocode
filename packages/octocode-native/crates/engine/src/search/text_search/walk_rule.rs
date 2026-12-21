@@ -89,11 +89,14 @@ impl Selection {
     }
 }
 
-pub(super) fn capture_sort_time(opts: &TextSearchOptions, path: &Path) -> Option<SystemTime> {
+pub(super) fn capture_sort_time(
+    opts: &TextSearchOptions,
+    meta: &std::fs::Metadata,
+) -> Option<SystemTime> {
     match opts.sort {
-        SearchSort::Modified => std::fs::symlink_metadata(path).ok()?.modified().ok(),
-        SearchSort::Accessed => std::fs::symlink_metadata(path).ok()?.accessed().ok(),
-        SearchSort::Created => std::fs::symlink_metadata(path).ok()?.created().ok(),
+        SearchSort::Modified => meta.modified().ok(),
+        SearchSort::Accessed => meta.accessed().ok(),
+        SearchSort::Created => meta.created().ok(),
         SearchSort::Path | SearchSort::Traversal => None,
     }
 }

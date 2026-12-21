@@ -640,3 +640,27 @@ async fn pinned_probe_serves_the_hit_without_fetching_the_file_twice() {
         );
     }
 }
+
+#[tokio::test]
+async fn path_regex_rejects_an_exact_file_before_offering_held_terms() {
+    let server = MockServer::builder().start().await;
+    no_code_search(&server).await;
+    mount_ref(&server, "HEAD").await;
+    mount_read(&server, "src/lib.rs", "pub fn run() {}\n").await;
+    let out = search(
+        &server,
+        json!({
+            "owner":"a","repo":"b","path":"src/lib.rs","pathRegex":"^tests/",
+            "keywords":["run","absent"]
+        }),
+    )
+    .await;
+    assert_eq!(out.status, Some("empty"));
+    assert!(paths_of(&out).is_empty());
+    assert!(out.data["warnings"].to_string().contains("pathRegex"));
+    assert!(
+        !out.data.to_string().contains("ghGetFileContent"),
+        "{}",
+        out.data
+    );
+}

@@ -1,4 +1,5 @@
 //! Lossless changes to history rows after redaction and page selection.
+mod workflows;
 use super::columns;
 use serde_json::{Map, Value};
 
@@ -8,8 +9,7 @@ use serde_json::{Map, Value};
 pub(super) fn project(data: &mut Map<String, Value>) {
     columns::project(data, "alerts");
     shared_target(data);
-    titles(data, "pullRequests", "prTitles");
-    titles(data, "issues", "issueTitles");
+    title_lists(data);
     for key in ["pullRequests", "issues"] {
         let Some(rows) = data.get_mut(key).and_then(Value::as_array_mut) else {
             continue;
@@ -26,6 +26,12 @@ pub(super) fn project(data: &mut Map<String, Value>) {
             }
         }
     }
+}
+
+pub(super) fn title_lists(data: &mut Map<String, Value>) {
+    workflows::project(data);
+    titles(data, "pullRequests", "prTitles");
+    titles(data, "issues", "issueTitles");
 }
 
 /// A title-only projection still carries the item number. Never replace

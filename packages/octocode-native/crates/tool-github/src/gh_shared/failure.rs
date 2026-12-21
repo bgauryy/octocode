@@ -28,7 +28,7 @@ pub const OWNER_SPELLING_HINT: &str = "Check the owner spelling: a user or organ
 /// A repository that did not resolve: GitHub answers a private repository
 /// the token cannot see exactly like a missing one (the error says so); the
 /// hint is the action.
-const REPOSITORY_ACCESS_HINT: &str = "Check the owner/repo spelling and this token's access.";
+const REPOSITORY_ACCESS_HINT: &str = "Check the owner/repo spelling and this call's access.";
 
 /// A GitHub provider failure as the tool states it: its message, hints and
 /// recovery `next`; the runtime adds the provider's status and rate-limit
@@ -37,6 +37,8 @@ const REPOSITORY_ACCESS_HINT: &str = "Check the owner/repo spelling and this tok
 pub struct GhFailure {
     /// The error and the recovery lead are boxed: they are most of the
     /// failure's size, and every GitHub tool returns it on its error path.
+    /// Of a token GitHub refused, its `message` stays GitHub's own, which
+    /// later calls repeat: what the tool says goes in `message` below.
     pub error: Box<ProviderError>,
     pub message: String,
     pub hints: Vec<String>,
@@ -66,29 +68,43 @@ pub fn repository_not_found(error: &ProviderError) -> bool {
     error.reason == Some(ProviderErrorReason::RepositoryNotFound)
 }
 
+/// Whether GitHub refused this request because it carried no token. The
+/// reply's one anonymous notice then says how to sign in, so the row's own
+/// hint says only what that notice cannot.
+pub(crate) fn lacks_token(
+    error: &ProviderError,
+    context: &octocode_github::RequestContext,
+) -> bool {
+    error.kind == ProviderErrorKind::Authentication && context.resolved_credential().is_none()
+}
+
+/// What opens the message of a request GitHub refused to authenticate.
+const AUTHENTICATION_REQUIRED: &str = "GitHub authentication required";
+
 /// The message every GitHub tool states for a provider failure its own
 /// not-found, ref and validation wording does not cover: authentication, an
 /// unresolved repository, a missing resource, an outage, a network failure or
 /// timeout, else the provider's own message.
 pub fn provider_message(error: &ProviderError) -> String {
     match error.kind {
-        // GitHub's own words (`Bad credentials`) say what is wrong with the token.
-        ProviderErrorKind::Authentication if error.status == Some(401) => {
+        // What GitHub answered (`Bad credentials`), or what the read it refused
+        // needs, says what is wrong with the token.
+        ProviderErrorKind::Authentication if error.status.is_some() => {
             let detail = error.message.trim();
             if detail.is_empty() {
-                "GitHub authentication required".to_owned()
+                AUTHENTICATION_REQUIRED.to_owned()
             } else {
-                format!("GitHub authentication required: {detail}")
+                format!("{AUTHENTICATION_REQUIRED}: {detail}")
             }
         }
-        ProviderErrorKind::Authentication => "GitHub authentication required".to_owned(),
+        ProviderErrorKind::Authentication => AUTHENTICATION_REQUIRED.to_owned(),
         ProviderErrorKind::NotFound if repository_not_found(error) => {
-            "Repository not found, or private and not accessible to this token".to_owned()
+            "Repository not found, or private and not accessible to this call".to_owned()
         }
         ProviderErrorKind::NotFound if error.reason == Some(ProviderErrorReason::UserNotFound) => {
             // GitHub's own words say which logins failed to resolve.
             format!(
-                "A user named in the search qualifiers does not exist or is not visible to this token. GitHub: {}",
+                "A user named in the search qualifiers does not exist or is not visible to this call. GitHub: {}",
                 error
                     .message
                     .trim()
@@ -203,7 +219,7 @@ pub fn owner_listing(owner: &str) -> Value {
 /// The message of a repository that did not resolve on a read: GitHub
 /// answers a private repository the token cannot see like a missing one.
 pub fn repository_not_found_message(owner: &str, repo: &str) -> String {
-    format!("Repository {owner}/{repo} not found, or private and not accessible to this token")
+    format!("Repository {owner}/{repo} not found, or private and not accessible to this call")
 }
 
 /// The leads of a repository that did not resolve, every GitHub tool's

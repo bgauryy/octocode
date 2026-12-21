@@ -565,3 +565,40 @@ fn a_streamed_multi_range_walk_reaches_every_selected_row_once() {
         }
     }
 }
+
+/// To locate the second line, the streamer must read past a short first
+/// line. Repeating a fresh read with caching off must do that work again.
+#[test]
+fn cache_bypass_keeps_wide_line_positions_only_for_continuations() {
+    use octocode_io::memo::with_cache_bypass;
+    let mut text = b"prefix\n".to_vec();
+    text.extend(line_of(past_whole(), &[]));
+    let file = temp(&text);
+    octocode_engine::stamp::settle_written_so_far();
+    let range = query(serde_json::json!({"path":"f","ranges":[{"startLine":2,"endLine":2}]}));
+    let read = |bypass, q: &LocalFetchQuery| {
+        let before = source_bytes_read();
+        let page = with_cache_bypass(bypass, || fetch(&file, q, None));
+        assert_eq!(page.status, ReadStatus::Success, "{page:?}");
+        (source_bytes_read() - before, page)
+    };
+
+    let (cold, first) = read(true, &range);
+    assert!(cold > text.len(), "the fixture must read a line edge");
+    let next = first
+        .next
+        .and_then(|next| next.continue_window)
+        .expect("byte page")
+        .query;
+    let (continued, second) = read(true, &next);
+    let (repeated, again) = read(true, &range);
+    assert_eq!(first.content, again.content);
+    assert_eq!(repeated, cold, "a fresh bypass reused a line position");
+
+    let (enabled, _) = read(false, &range);
+    assert_eq!(enabled, cold, "a bypass primed a fresh read");
+    let (warm, warm_second) = read(false, &next);
+    assert_eq!(second.content, warm_second.content);
+    assert_eq!(continued, warm, "a bypassed cursor reread the line edge");
+    assert_eq!(read(true, &range).0, cold, "bypass reused an enabled entry");
+}

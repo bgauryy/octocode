@@ -10,7 +10,7 @@ use octocode_io::budget::{BudgetStop, RequestBudget};
 use octocode_runtime_base::config::ConfigOutput;
 use secrecy::ExposeSecret;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     future::Future,
     sync::{Arc, Mutex},
     time::SystemTime,
@@ -20,10 +20,10 @@ use std::{
 const TOKEN_MISSING: &str = "github-token-missing";
 
 /// What every anonymous call tells the agent, in its reply's `warnings`:
-/// the user can add a token, and how. Each call says it, so a runtime the
-/// warm server shares between sessions cannot use it up.
+/// what it cannot reach, and how the user adds a token. Each call says it,
+/// so a runtime the warm server shares between sessions cannot use it up.
 const ANONYMOUS_WARNING: &str = concat!(
-    "No GitHub token: this ran anonymously (60 requests an hour, public repositories, no code search). ",
+    "No GitHub token: public repos only, 60 requests/hour, no code search, job logs or alerts. ",
     "Tell the user once: `",
     octocode_runtime_base::github_login_command!(),
     "`, or GITHUB_TOKEN in the MCP server's env, then restart. ",
@@ -31,10 +31,29 @@ const ANONYMOUS_WARNING: &str = concat!(
     octocode_runtime_base::github_token_guide!()
 );
 
+/// Where a login GitHub refused came from, and GitHub's own words.
+type Refused = (&'static str, Box<str>);
+
+/// What a call that ran anonymously because GitHub refused the login says in
+/// place of [`ANONYMOUS_WARNING`]: there is a token, and why it is not used.
+fn refused_warning((login, said): &Refused) -> String {
+    format!(
+        "GitHub refused the {login} login ({}); this call ran without it: public repos only, 60 requests/hour, no code search, job logs or alerts. Tell the user once: `{}`.",
+        said.trim().trim_end_matches('.'),
+        super::super::GITHUB_LOGIN_COMMAND,
+    )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AuthMode {
+    /// What the sources hold, refused or not (`auth status`).
     Inspect,
+    /// The credential a request sends: never one GitHub refused, refreshed
+    /// when due.
     Request,
+    /// Who a request would read as now, with no refresh and no network: an
+    /// expired login stands for what it refreshes to.
+    Identity,
 }
 
 #[derive(Clone)]
@@ -59,10 +78,16 @@ impl AuthSelection {
 
 pub struct Authentication {
     config: Arc<ConfigOutput>,
-    /// Host partitions of the tokens GitHub rejected in this process. A
-    /// rejected stored or `gh` token is skipped, so the next request falls
-    /// back as a fresh selection would instead of sending it again.
-    rejected: Mutex<HashSet<octocode_github::Partition>>,
+    /// Host partitions of the tokens GitHub rejected in this process, each
+    /// with what GitHub said: this process does not send it again, so a later
+    /// request has no answer of its own to state. A rejected stored or `gh`
+    /// token is skipped, so the next request falls back as a fresh selection
+    /// would instead of sending it again.
+    rejected: Mutex<HashMap<octocode_github::Partition, Box<str>>>,
+    /// Host partitions of the expired tokens whose refresh failed: a request
+    /// read with the next source, so they identify nothing it saved. Each
+    /// request still tries the refresh, which replaces the token.
+    unrefreshed: Mutex<HashSet<octocode_github::Partition>>,
     /// The wall clock token expiry is judged by; tests move it forward
     /// instead of sleeping past a refresh time.
     now: fn() -> SystemTime,
@@ -72,6 +97,7 @@ impl Authentication {
         Self {
             config,
             rejected: Mutex::default(),
+            unrefreshed: Mutex::default(),
             now: SystemTime::now,
         }
     }
@@ -80,25 +106,35 @@ impl Authentication {
         login::refresh_due(stored).is_some_and(|due| (self.now)() >= due)
     }
     /// GitHub rejected `credential` for `host` (HTTP 401): subsequent
-    /// requests skip it while selecting from the current credential sources.
-    pub fn reject(&self, host: &str, credential: Option<&ResolvedCredential>) {
+    /// requests skip it while selecting from the current credential sources,
+    /// and one with no other source repeats what GitHub `said`.
+    pub fn reject(&self, host: &str, credential: Option<&ResolvedCredential>, said: &str) {
         let host = normalize_host(host);
         if let Some(credential) = credential {
             self.rejected
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(octocode_github::Partition::new(
-                    host.as_str(),
-                    Some(credential.secret()),
-                ));
+                .insert(
+                    octocode_github::Partition::new(host.as_str(), Some(credential.secret())),
+                    said.into(),
+                );
         }
     }
+    fn unrefreshed(&self) -> std::sync::MutexGuard<'_, HashSet<octocode_github::Partition>> {
+        self.unrefreshed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
     fn is_rejected(&self, host: &str, token: &str) -> bool {
-        let token = secrecy::SecretString::from(token);
+        self.rejection(host, token).is_some()
+    }
+    /// What GitHub said when it rejected `token`, if it did.
+    fn rejection(&self, host: &str, token: &str) -> Option<Box<str>> {
         self.rejected
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(&octocode_github::Partition::new(host, Some(&token)))
+            .get(&partition(host, token))
+            .cloned()
     }
     pub async fn resolve(
         &self,
@@ -116,8 +152,10 @@ impl Authentication {
         )
         .await
     }
-    /// Inspect local credentials afresh without token refresh or network access.
-    /// A credential this runtime rejected cannot authorize a saved response.
+    /// The identity a request would have now, without token refresh or network
+    /// access. It selects as a request does, past the stored and `gh` logins
+    /// GitHub refused: else the pages an anonymous call saves after a refusal
+    /// would never open. What a refused credential read matches no identity.
     async fn inspect_identity_with(
         &self,
         host: &str,
@@ -125,7 +163,7 @@ impl Authentication {
         backend: &impl AuthBackend,
     ) -> Result<String, ProviderError> {
         let selection = match self
-            .resolve_with(host, AuthMode::Inspect, budget, backend)
+            .resolve_with(host, AuthMode::Identity, budget, backend)
             .await
         {
             // No usable store: a request selected nothing and ran anonymously
@@ -154,13 +192,16 @@ impl Authentication {
     }
 
     fn check_not_rejected(&self, host: &str, token: &str) -> Result<(), ProviderError> {
-        if self.is_rejected(host, token) {
-            return Err(ProviderError::new(
-                ProviderErrorKind::Authentication,
-                "The current GitHub credential was rejected.",
-            ));
-        }
-        Ok(())
+        let Some(said) = self.rejection(host, token) else {
+            return Ok(());
+        };
+        let mut error = ProviderError::new(
+            ProviderErrorKind::Authentication,
+            format!("{said} (GitHub's answer to an earlier request; this call did not ask again)"),
+        );
+        // GitHub's own status: the words are its answer, not a local guess.
+        error.status = Some(401);
+        Err(error)
     }
 
     async fn resolve_with(
@@ -176,7 +217,7 @@ impl Authentication {
             && configured_credential_host(&self.config.resolved.github.api_url)
                 .is_some_and(|configured| configured == host)
         {
-            if mode == AuthMode::Request {
+            if mode != AuthMode::Inspect {
                 // An explicit environment token never falls back to another account.
                 // Refuse it before provider work, just as saved identity checks do.
                 self.check_not_rejected(&host, token.token())?;
@@ -200,23 +241,32 @@ impl Authentication {
         // then check the budget before starting any further I/O. Expiry is
         // checked before rejection: GitHub rejecting an expired token is a
         // reason to refresh it, not to skip it.
-        let stored = match backend.load(&host).await {
-            Ok(Some((stored, _)))
-                if mode == AuthMode::Request
-                    && !self.expired(&stored)
-                    && self.is_rejected(&host, &stored.token.token) =>
-            {
-                Ok(None)
-            }
-            stored => stored,
-        };
+        let mut refused_login: Option<Refused> = None;
+        let mut stored = backend.load(&host).await;
+        if let Ok(Some((login, _))) = &stored
+            && mode != AuthMode::Inspect
+            && !self.expired(login)
+            && let Some(said) = self.rejection(&host, &login.token.token)
+        {
+            refused_login = Some(("saved", said));
+            stored = Ok(None);
+        }
+        if let Ok(Some((login, _))) = &stored
+            && mode == AuthMode::Identity
+            && self.expired(login)
+            && self
+                .unrefreshed()
+                .contains(&partition(&host, &login.token.token))
+        {
+            stored = Ok(None);
+        }
         budget.check().map_err(resolution_stopped)?;
         let mut storage_error = None;
         match stored {
-            Ok(Some((stored, source))) if mode == AuthMode::Inspect || !self.expired(&stored) => {
+            Ok(Some((stored, source))) if mode != AuthMode::Request || !self.expired(&stored) => {
                 return Ok(Some(stored_selection(stored, source)));
             }
-            Ok(Some((_, source))) => {
+            Ok(Some((due, source))) => {
                 let client_id = Some(login::client_id_for_host(
                     &host,
                     self.config.env_value(
@@ -240,21 +290,30 @@ impl Authentication {
                     Ok(Some(stored)) => return Ok(Some(stored_selection(stored, source))),
                     Ok(None) => {} // Deleted while waiting: never reuse the stale token.
                     Err(error) if error.is_cancelled_or_timed_out() => return Err(error),
-                    Err(error) => storage_error = Some(error),
+                    Err(error) => {
+                        self.unrefreshed()
+                            .insert(partition(&host, &due.token.token));
+                        storage_error = Some(error);
+                    }
                 }
             }
             Ok(None) => {}
             Err(error) => storage_error = Some(error),
         }
         budget.check().map_err(resolution_stopped)?;
-        let refused = |token: &str| mode == AuthMode::Request && self.is_rejected(&host, token);
-        if let Some(token) = backend.gh(&host, budget, &refused).await?
-            && !refused(token.expose_secret())
-        {
-            return Ok(Some(AuthSelection {
-                credential: ResolvedCredential::new(token, CredentialSource::GhCli),
-                username: None,
-            }));
+        let refused = |token: &str| mode != AuthMode::Inspect && self.is_rejected(&host, token);
+        if let Some(token) = backend.gh(&host, budget, &refused).await? {
+            match self.rejection(&host, token.expose_secret()) {
+                Some(said) if mode != AuthMode::Inspect => {
+                    refused_login.get_or_insert(("gh", said));
+                }
+                _ => {
+                    return Ok(Some(AuthSelection {
+                        credential: ResolvedCredential::new(token, CredentialSource::GhCli),
+                        username: None,
+                    }));
+                }
+            }
         }
         match storage_error {
             // No token and no usable store (headless, CI, sandboxed home):
@@ -263,10 +322,13 @@ impl Authentication {
                 if mode == AuthMode::Request
                     && error.kind == ProviderErrorKind::CredentialStoreUnavailable =>
             {
-                octocode_io::notice::raise(
-                    octocode_io::notice::kind::GITHUB_ANONYMOUS,
-                    anonymous_notice(&host),
-                );
+                // With a refused login the reply names it: there is a credential.
+                if refused_login.is_none() {
+                    octocode_io::notice::raise(
+                        octocode_io::notice::kind::GITHUB_ANONYMOUS,
+                        anonymous_notice(&host),
+                    );
+                }
             }
             Some(error) => return Err(error),
             None => {}
@@ -274,10 +336,18 @@ impl Authentication {
         if mode == AuthMode::Request {
             // Said once per call however many rows it sends: notes keep the
             // first of each kind.
-            octocode_io::notice::raise_in_result(TOKEN_MISSING, ANONYMOUS_WARNING);
+            match &refused_login {
+                Some(refused) => {
+                    octocode_io::notice::raise_in_result(TOKEN_MISSING, refused_warning(refused));
+                }
+                None => octocode_io::notice::raise_in_result(TOKEN_MISSING, ANONYMOUS_WARNING),
+            }
         }
         Ok(None)
     }
+}
+fn partition(host: &str, token: &str) -> octocode_github::Partition {
+    octocode_github::Partition::new(host, Some(&secrecy::SecretString::from(token)))
 }
 fn anonymous_notice(host: &str) -> String {
     format!(

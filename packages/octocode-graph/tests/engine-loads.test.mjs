@@ -14,6 +14,7 @@ const witness = (to, line, via, load, importKind) => ({
 test('a recorded load wins over the kind mirror; a kind with none recorded falls back to it', () => {
   assert.equal(loadOfKind('static-import', { 'static-import': 'deferred' }), 'deferred');
   assert.equal(loadOfKind('namespace-use', {}), 'compile');
+  assert.equal(loadOfKind('scala-import', {}), 'compile');
   assert.equal(loadOf(['some-new-kind'], { 'some-new-kind': 'type' }), 'type');
   assert.equal(loadOf(['some-new-kind']), 'unknown');
   // The strongest recorded load of the edge's kinds.

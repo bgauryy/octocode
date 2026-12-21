@@ -356,17 +356,54 @@ const statKey = (path: string) => {
 export function withSearchIndex(
   D: QueryData,
   dataPath: string,
-  { cache = {} }: Pick<BuildOptions, 'cache'> = {}
+  {
+    cache = {},
+    initialBytes,
+  }: Pick<BuildOptions, 'cache'> & { initialBytes?: Buffer } = {}
 ) {
   const loaded = statKey(dataPath);
+  const sidecarPath = join(dirname(dataPath), SEARCH_INDEX);
+  let cachedSidecarKey: string | null = null;
+  let cachedSidecarBytes: Buffer | null = null;
+
+  const readSidecarBytesOnce = (): Buffer | null => {
+    const key = statKey(sidecarPath);
+    if (!key) {
+      cachedSidecarKey = null;
+      cachedSidecarBytes = null;
+      return null;
+    }
+    if (key === cachedSidecarKey && cachedSidecarBytes)
+      return cachedSidecarBytes;
+    try {
+      cachedSidecarBytes = readFileSync(sidecarPath);
+      cachedSidecarKey = key;
+      return cachedSidecarBytes;
+    } catch {
+      cachedSidecarKey = null;
+      cachedSidecarBytes = null;
+      return null;
+    }
+  };
+
   const source = () => {
-    const bytes = readFileSync(dataPath);
-    if (statKey(dataPath) !== loaded)
-      return sidecarFor(dataPath, D, bytes, cache);
-    return (
-      readSearchIndex(dataPath, bytes) ??
-      buildSearchIndex(dataPath, { data: D, bytes, cache })
-    );
+    const currentKey = statKey(dataPath);
+    const bytes =
+      initialBytes && currentKey !== null && currentKey === loaded
+        ? initialBytes
+        : readFileSync(dataPath);
+    if (currentKey !== loaded) return sidecarFor(dataPath, D, bytes, cache);
+    const rawSidecar = readSidecarBytesOnce();
+    if (rawSidecar) {
+      try {
+        const found = JSON.parse(rawSidecar.toString('utf8')) as SearchSidecar;
+        if (found.version === SIDECAR_VERSION && found.data === digestOf(bytes))
+          return found;
+      } catch {
+        // Rebuilt below when unreadable or malformed.
+      }
+    }
+    return buildSearchIndex(dataPath, { data: D, bytes, cache });
   };
   attachSearchIndex(D, source);
   let observed: string | undefined;
@@ -380,14 +417,10 @@ export function withSearchIndex(
           !(op === 'about' && tokens.some(t => t.includes('#')))
         )
           return '';
-        let current: string;
-        try {
-          current = createHash('sha256')
-            .update(readFileSync(join(dirname(dataPath), SEARCH_INDEX)))
-            .digest('hex');
-        } catch {
-          current = 'no-search-sidecar';
-        }
+        const rawSidecar = readSidecarBytesOnce();
+        const current = rawSidecar
+          ? createHash('sha256').update(rawSidecar).digest('hex')
+          : 'no-search-sidecar';
         if (observed !== undefined && observed !== current)
           attachSearchIndex(D, source);
         observed = current;

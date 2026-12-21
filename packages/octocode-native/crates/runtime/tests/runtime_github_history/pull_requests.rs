@@ -187,7 +187,7 @@ async fn gh_pull_request_read_of_an_issue_number_reads_the_issue() {
     assert_eq!(data["issues"][0]["number"], 9, "{data}");
     assert_eq!(data["issues"][0]["title"], "A bug", "{data}");
     assert!(data.get("pullRequests").is_none(), "{data}");
-    let said = data["warnings"][0].as_str().unwrap_or_default();
+    let said = data["warnings"].to_string();
     assert!(said.contains("#9 is an issue"), "{data}");
     runtime.close().await;
 }

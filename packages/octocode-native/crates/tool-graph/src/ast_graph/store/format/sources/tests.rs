@@ -175,7 +175,12 @@ fn truncation_trailing_unknown_tags_and_unselected_corruption_fail() {
         })
         .collect();
     let (graph, _) = writer::assemble(sections);
-    assert!(reader::decode(&graph).unwrap_err().contains("source"));
+    assert!(
+        reader::decode(&graph)
+            .unwrap_err()
+            .to_string()
+            .contains("source")
+    );
 }
 #[test]
 fn expanded_identity_cost_is_admitted_before_selected_allocation() {

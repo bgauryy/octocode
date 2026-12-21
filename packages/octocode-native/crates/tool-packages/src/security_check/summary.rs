@@ -438,7 +438,10 @@ fn listed_ids(fields: &Map<String, Value>) -> Vec<String> {
 /// version's nearest published ones; and the advisory reads of records the
 /// row does not list (`on_row`: its advisories' ids, aliases and CVEs), such
 /// as one only GitHub matches, which its warnings name.
-/// Chosen by id: a read of a listed advisory repeats the details view.
+/// Chosen by id: a read of a listed advisory repeats the details view. A call
+/// the row needs ([`Continuation::required`]) stays whatever it reads.
+///
+/// [`Continuation::required`]: octocode_runtime_base::response::result::Continuation::required
 fn leads(related: Option<Value>, on_row: &[String]) -> Value {
     related
         .and_then(|related| match related {
@@ -448,18 +451,20 @@ fn leads(related: Option<Value>, on_row: &[String]) -> Value {
         .unwrap_or_default()
         .into_iter()
         .filter(|call| {
-            call.pointer("/input/queries")
-                .and_then(Value::as_array)
-                .is_some_and(|rows| {
-                    !rows.is_empty()
-                        && rows.iter().all(|row| {
-                            row["operation"] == "package"
-                                || (row["operation"] == "advisory"
-                                    && row["id"]
-                                        .as_str()
-                                        .is_some_and(|id| !on_row.iter().any(|known| known == id)))
-                        })
-                })
+            call[octocode_runtime_base::response::result::REQUIRED_KEY] == true
+                || call
+                    .pointer("/input/queries")
+                    .and_then(Value::as_array)
+                    .is_some_and(|rows| {
+                        !rows.is_empty()
+                            && rows.iter().all(|row| {
+                                row["operation"] == "package"
+                                    || (row["operation"] == "advisory"
+                                        && row["id"].as_str().is_some_and(|id| {
+                                            !on_row.iter().any(|known| known == id)
+                                        }))
+                            })
+                    })
         })
         .collect()
 }

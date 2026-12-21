@@ -1,6 +1,6 @@
 //! The warm tool server end to end: the one integration test whose tool
 //! calls compare `octocode-mcp serve` with in-process execution.
-use crate::support::Workspace;
+use crate::support::{Workspace, cargo_executable};
 
 /// When the server under `sockets` was last asked a call: a server marks
 /// its socket's modification time on each request it reads.
@@ -208,9 +208,9 @@ fn a_server_that_cannot_start_is_named_and_the_call_runs_in_process() {
 }
 
 /// A server is keyed by its binary's file ([`a_hard_linked_binary_shares_the_server_of_the_binary`]),
-/// and Cargo's is replaced whenever anyone relinks it: the fixture runs its own
-/// link, one file for as long as the test lasts, so a build beside the tests
-/// splits no test's server.
+/// and Cargo's is replaced whenever anyone relinks it: the fixture runs a file
+/// no build replaces (its own link, or on macOS the tests' copy), one file for
+/// as long as the test lasts, so a build beside the tests splits no test's server.
 #[cfg(unix)]
 #[test]
 fn a_persistent_fixture_runs_a_binary_no_build_replaces() {
@@ -218,13 +218,11 @@ fn a_persistent_fixture_runs_a_binary_no_build_replaces() {
     let workspace = Workspace::new();
     let persistent = workspace.persistent_cli();
     let own = std::path::PathBuf::from(persistent.cli().get_program());
-    let built = std::path::PathBuf::from(workspace.cli().get_program());
-    assert!(own.starts_with(persistent.sockets()), "{}", own.display());
     let file = |path: &std::path::Path| std::fs::metadata(path).map(|meta| meta.ino()).ok();
     let before = file(&own);
     assert!(before.is_some(), "{}", own.display());
     assert_eq!(persistent.cli().get_program(), own, "every call runs it");
-    assert_ne!(own, built, "a path no build writes");
+    assert_ne!(own, cargo_executable(), "a path no build writes");
     assert_eq!(file(&own), before);
 }
 
@@ -313,8 +311,12 @@ fn a_hard_linked_binary_shares_the_server_of_the_binary() {
         .expect("starts the server");
     assert_eq!(started.status.code(), Some(0), "{started:?}");
     let exe = std::path::PathBuf::from(persistent.cli().get_program());
-    let link = Link(exe.with_file_name(format!("octocode-hardlink-{}", std::process::id())));
-    std::fs::hard_link(&exe, &link.0).expect("hard link beside the binary");
+    let link = Link(
+        persistent
+            .sockets()
+            .join(format!("octocode-hardlink-{}", std::process::id())),
+    );
+    std::fs::hard_link(&exe, &link.0).expect("hard link to the binary");
     // The same environment and directory as the binary's own calls.
     let command = persistent.cli();
     let linked = std::process::Command::new(&link.0)

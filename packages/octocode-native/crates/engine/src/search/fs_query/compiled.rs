@@ -127,6 +127,7 @@ impl CompiledQuery {
             options.names.as_deref().unwrap_or_default(),
             options.extensions.as_deref().unwrap_or_default(),
             options.regex.as_deref(),
+            options.path_regex.as_deref(),
         )?;
         let exclude = options.exclude.unwrap_or_default();
         let exclude = glob::set(

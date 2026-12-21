@@ -1,7 +1,7 @@
 //! What the example beside a refusal shows, and which coercions warn: the
 //! example keeps a valid value where the row's own cannot stand, invents no
 //! real-looking value, and a coercion is always said.
-use super::repair_tests::{answered, shown_example};
+use super::repair_tests::{answered, assert_guidance, shown_example};
 use crate::contracts::normalized_input;
 use serde_json::{Value, json};
 
@@ -9,16 +9,13 @@ fn example_line(lines: &[String]) -> Option<&String> {
     lines.iter().find(|line| line.starts_with("Example: "))
 }
 
-/// A text outside an enum that no sibling or near spelling explains is shown
-/// as the allowed member nearest to it in spelling, never dropped with its
-/// field: `merged` for an issue search is nearest to `closed`.
 #[test]
-fn a_refused_enum_text_is_shown_as_its_nearest_member() {
-    let shown = shown_example(
+fn merged_is_not_an_issue_state() {
+    assert_guidance(
         "ghSearchHistory",
         json!({"operation":"issue","owner":"pallets","repo":"flask","filters":{"state":"merged"}}),
+        &["filters.state", "merged", "open, closed"],
     );
-    assert_eq!(shown["filters"]["state"], "closed", "{shown}");
 }
 
 /// A required number the row never sent has no placeholder that cannot read
@@ -145,11 +142,9 @@ fn a_refused_list_entry_never_repeats_a_held_value() {
             "completelyUnrelatedKeyName"
         ])),
     );
-    // Every history key is pickable now, so the entry becomes its nearest key
-    // the list lacks: never the bad name, never a held value twice.
     assert_eq!(
         shown["fields"],
-        json!(["number", "title", "author", "mergedAt", "createdAt"]),
+        json!(["number", "title", "author", "mergedAt"]),
         "{shown}"
     );
     let shown = shown_example("ghSearchHistory", row(json!(["number", "titel"])));
@@ -305,12 +300,11 @@ fn a_repository_sent_whole_is_shown_split_from_the_callers_value() {
         json!({"repo":"octocode","path":"README.md"}),
     );
     assert_eq!(shown["owner"], "OWNER", "{shown}");
-    // Another host is no GitHub repository.
-    let shown = shown_example(
+    assert_guidance(
         "ghGetFileContent",
         json!({"repo":"https://gitlab.com/group/project","path":"README.md"}),
+        &["owner", "repo", "gitlab.com", "GitHub"],
     );
-    assert_ne!(shown["owner"], "group", "{shown}");
 }
 
 /// A required choice the row never sent has no value the example may pick:
@@ -403,17 +397,6 @@ fn an_example_for_a_row_with_a_path_keeps_the_callers_values_and_runs() {
         ),
         (
             "structureSearch",
-            json!({"operation":"syntaxTree","path":file,"testCode":"exclude"}),
-            &["path", "operation"],
-        ),
-        (
-            "structureSearch",
-            json!({"operation":"match","path":dir,"rule":{"pattern":"needle($A)"},
-                "symbolKinds":["function"]}),
-            &["path", "symbolKinds"],
-        ),
-        (
-            "structureSearch",
             json!({"operation":"tree","path":dir,"depth":2}),
             &["path", "operation"],
         ),
@@ -435,6 +418,16 @@ fn an_example_for_a_row_with_a_path_keeps_the_callers_values_and_runs() {
             &["owner", "repo", "path"],
         ),
     ];
+    assert_guidance(
+        "structureSearch",
+        json!({"operation":"syntaxTree","path":file,"testCode":"exclude"}),
+        &["testCode", "files", "symbols"],
+    );
+    assert_guidance(
+        "structureSearch",
+        json!({"operation":"match","path":dir,"rule":{"pattern":"needle($A)"},"symbolKinds":["function"]}),
+        &["symbolKinds", "symbols", "without rule"],
+    );
     for (tool, row, kept) in cases {
         let shown = shown_example(tool, row.clone());
         for field in kept {
@@ -516,6 +509,66 @@ fn a_localsearch_row_without_its_command_names_rg_command() {
             path,
             "{row} → {command}"
         );
+    }
+}
+
+#[test]
+fn a_reader_repair_preserves_the_requested_minification_and_selector() {
+    for (tool, row) in [
+        ("localFetch", json!({"path":"a.rs"})),
+        (
+            "ghGetFileContent",
+            json!({"owner":"o","repo":"r","ref":"v1","path":"a.rs"}),
+        ),
+    ] {
+        for (minify, view) in [(true, "compact"), (false, "content")] {
+            let mut sent = row.clone();
+            sent["matchString"] = json!(["foo", "bar"]);
+            sent["minify"] = json!(minify);
+            let shown = shown_example(tool, sent.clone());
+            sent.as_object_mut().unwrap().shift_remove("minify");
+            sent["view"] = json!(view);
+            assert_eq!(shown, sent, "{tool}");
+        }
+    }
+}
+
+#[test]
+fn a_missing_block_selector_shows_one_bounded_line() {
+    for (tool, row) in [
+        ("localFetch", json!({"path":"a.rs","block":true})),
+        (
+            "ghGetFileContent",
+            json!({"owner":"o","repo":"r","ref":"v1","path":"a.rs","block":true}),
+        ),
+    ] {
+        let shown = shown_example(tool, row.clone());
+        let range = &shown["ranges"][0];
+        assert!(range["startLine"].is_number(), "{tool}: {shown}");
+        assert_eq!(range["endLine"], range["startLine"], "{tool}: {shown}");
+        let mut expected = row;
+        expected["ranges"] = json!([range]);
+        assert_eq!(shown, expected);
+    }
+}
+
+#[test]
+fn a_mixed_commit_query_shows_each_accepted_form() {
+    let tool = "ghSearchHistory";
+    let row = json!({"operation":"commit","owner":"o","repo":"r","keywords":["fix"],"path":"src","limit":3});
+    let (_, lines) = answered(tool, &json!({"queries":[row]}));
+    let examples = lines
+        .iter()
+        .filter_map(|line| line.strip_prefix("Example: "))
+        .map(|text| serde_json::from_str::<Value>(text).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(examples.len(), 2, "{lines:?}");
+    for excluded in ["keywords", "path"] {
+        let mut expected = row.clone();
+        expected.as_object_mut().unwrap().shift_remove(excluded);
+        let request = json!({"queries":[expected]});
+        assert!(examples.contains(&request), "{lines:?}");
+        crate::contracts::validate(tool, request).unwrap();
     }
 }
 
@@ -635,4 +688,14 @@ fn no_example_drops_a_filter_the_row_sent() {
         let (_, lines) = answered(tool, &json!({"queries": [row]}));
         assert_eq!(example_line(&lines), None, "{tool}: {lines:?}");
     }
+}
+
+#[test]
+fn an_unknown_operation_gets_an_explicit_accepted_example_preserving_the_path() {
+    let shown = shown_example(
+        "structureSearch",
+        json!({"operation":"notAnOperation","path":"README.md"}),
+    );
+    assert!(shown["operation"].is_string(), "{shown}");
+    assert_eq!(shown["path"], "README.md");
 }

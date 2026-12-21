@@ -75,15 +75,14 @@ fn shapes_that_changed_code_before_keep_their_tokens() {
     }
 }
 
-/// Malformed input whose error recovery is not linear compacts as whitespace
-/// only, under the parse's work bound, with no change of code.
+/// Malformed input whose error recovery is not linear stays exact, under the parse's work bound, with no change of code.
 #[test]
-fn runaway_recovery_falls_back_to_whitespace_only() {
+fn runaway_recovery_keeps_the_source_exact() {
     let source = "a=/[ ".repeat(64 * 1024 / 5);
     let view = super::apply::apply_content_view_minification(&source, "m.js");
     assert_eq!(
-        view.whitespace_only,
-        Some(super::apply::WhitespaceOnly::SyntaxErrors)
+        view.fallback,
+        Some(super::apply::CompactFallback::SyntaxErrors)
     );
 }
 

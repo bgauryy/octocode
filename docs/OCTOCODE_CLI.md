@@ -55,6 +55,10 @@ To count provider requests, add `--stats` to a tool command: it prints one JSON 
 | 130 | Interrupted. |
 
 For a batch, check each row's status. A mix of successful and empty rows exits 0.
+With `--all-pages`, a failed row keeps its error while the CLI follows the remaining display pages.
+Match rows to queries by `index`, even when a query first appears on a later page.
+The joined result uses the same exit rules as a single page. A failed page request stops the walk.
+The CLI leaves row-level branches such as `next.restart` for you to run explicitly.
 
 ## Settings and GitHub account
 

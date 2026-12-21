@@ -1,6 +1,6 @@
 //! The GraphQL pull request projected into the REST-shaped values the
 //! tool consumes, with per-collection completeness.
-use crate::gh_get_history_item::util::str_at;
+use crate::gh_get_history_item::{source::carry_body_note, util::str_at};
 use serde_json::{Value, json};
 
 /// Whether a paginated PR sub-collection was fully returned by the GraphQL
@@ -52,10 +52,10 @@ pub(super) fn map_graphql_pr_metadata(pr: &Value) -> Value {
         "state": str_at(pr, "/state").map(str::to_ascii_lowercase),
         "draft": pr.get("isDraft"),
         "merged_at": pr.get("mergedAt"),
-        "merged_by": str_at(pr, "/mergedBy/login").map(|login| json!({"login": login})),
-        // REST 2026-03-10 drops merge_commit_sha; GraphQL keeps mergeCommit.
-        "merge_commit_sha": pr.pointer("/mergeCommit/oid"),
-        "user": { "login": str_at(pr, "/author/login").unwrap_or("") },
+        "merged_by": actor_user(pr, "mergedBy"),
+        "merge_commit_sha": str_at(pr, "/mergedAt")
+            .and_then(|merged_at| crate::gh_shared::merge_commit::landed(pr, merged_at)),
+        "user": author_user(pr),
         "labels": labels,
         "labels_truncated": labels_truncated,
         // The target-branch tip GitHub recorded for the PR (`baseCommitSha`).
@@ -76,6 +76,7 @@ pub(super) fn map_graphql_pr_metadata(pr: &Value) -> Value {
     // left out, so readers tell "no body" from "not read".
     if let Some(body) = pr.get("body") {
         raw["body"] = body.clone();
+        carry_body_note(pr, &mut raw);
     }
     raw
 }
@@ -126,43 +127,80 @@ pub(in crate::gh_get_history_item) fn map_graphql_files(pr: &Value) -> Vec<Value
     })
 }
 
-/// The REST login of a GraphQL author: GraphQL drops the `[bot]` suffix
-/// REST gives app accounts, so a `Bot` author gets it back and both paths
-/// name the same author.
-fn author_login(node: &Value) -> String {
-    let login = str_at(node, "/author/login").unwrap_or("unknown");
-    if str_at(node, "/author/__typename") == Some("Bot") && !login.ends_with("[bot]") {
-        format!("{login}[bot]")
-    } else {
-        login.to_owned()
+/// The REST login of the GraphQL actor at `node[field]`, `None` where it
+/// names none. GraphQL drops the `[bot]` suffix REST gives app accounts, so
+/// a `Bot` gets it back and every read names the same person alike: each
+/// document that selects an actor's `login` selects its `__typename`.
+pub(in crate::gh_get_history_item) fn actor_login(node: &Value, field: &str) -> Option<String> {
+    let actor = node.get(field)?;
+    let login = str_at(actor, "/login").filter(|login| !login.is_empty())?;
+    Some(
+        if str_at(actor, "/__typename") == Some("Bot") && !login.ends_with("[bot]") {
+            format!("{login}[bot]")
+        } else {
+            login.to_owned()
+        },
+    )
+}
+
+const GHOST_LOGIN: &str = "ghost";
+const USER_TYPE: &str = "User";
+
+/// The REST `type` of a GraphQL actor (`User`, `Bot`, `Organization`, `Mannequin`).
+fn actor_type(actor: Option<&Value>, login: &str) -> &'static str {
+    match actor.and_then(|actor| str_at(actor, "/__typename")) {
+        Some("Bot") => "Bot",
+        Some("Organization") => "Organization",
+        Some("Mannequin") => "Mannequin",
+        Some("User") => USER_TYPE,
+        _ if login.ends_with("[bot]") => "Bot",
+        _ => USER_TYPE,
     }
+}
+
+/// The REST user object (`{"login", "type"}`) of the GraphQL actor at
+/// `node[field]`, `None` where it names none.
+fn actor_user(node: &Value, field: &str) -> Option<Value> {
+    let login = actor_login(node, field)?;
+    let kind = actor_type(node.get(field), &login);
+    Some(json!({ "login": login, "type": kind }))
+}
+
+/// The REST `user` object for `node.author`: GitHub's `ghost` `User` when
+/// GraphQL returns a null or unstated author (deleted actor or mannequin).
+fn author_user(node: &Value) -> Value {
+    actor_user(node, "author").unwrap_or_else(|| json!({ "login": GHOST_LOGIN, "type": USER_TYPE }))
 }
 
 pub(in crate::gh_get_history_item) fn map_graphql_comments(pr: &Value) -> Vec<Value> {
     nodes(pr, "/commentsConn/nodes", |node| {
-        json!({
+        let mut row = json!({
             "id": node.get("databaseId").cloned().unwrap_or_else(|| node["id"].clone()),
             "body": node.get("body"),
-            "user": { "login": author_login(node) },
+            "user": author_user(node),
             "created_at": node.get("createdAt"),
             // The REST rule: an edited comment states when (`map_comments`).
             "updated_at": node.get("updatedAt"),
             "html_url": node.get("url"),
-        })
+        });
+        carry_body_note(node, &mut row);
+        row
     })
 }
 
 pub(in crate::gh_get_history_item) fn map_graphql_reviews(pr: &Value) -> Vec<Value> {
     nodes(pr, "/reviews/nodes", |node| {
         // The REST review shape: numeric id and the reviewed commit.
-        json!({
+        let mut row = json!({
             "id": node.get("databaseId"),
-            "user": { "login": author_login(node) },
+            "user": author_user(node),
             "state": node.get("state"),
             "body": node.get("body"),
             "submitted_at": node.get("submittedAt"),
             "commit_id": node.pointer("/commit/oid"),
-        })
+        });
+        carry_body_note(node, &mut row);
+        row
     })
 }
 

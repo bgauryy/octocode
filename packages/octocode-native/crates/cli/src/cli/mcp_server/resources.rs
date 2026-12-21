@@ -1,13 +1,14 @@
 //! The research references an MCP agent can read on demand. Each is
-//! embedded from its skill source: one file, or for the tool-flow guide its
+//! static reference is embedded from its skill source: one file, or for the tool-flow guide its
 //! parts joined in order. The guide links the others by relative path, so
 //! every file it reaches is served under a URI that resolves the same
 //! relative link (`octocode://research/<file>`).
 //! The instructions name none of them: a client finds them through
 //! `resources/list`, so a session that never reads these pays nothing for them.
-use rmcp::model::{Resource, ResourceContents, ResourceTemplate, Tool};
+use super::protocol::{Resource, ResourceContents, ResourceTemplate, Tool};
 use std::sync::LazyLock;
 
+const INSTRUCTIONS: &str = "octocode://research/instructions";
 const MARKDOWN: &str = "text/markdown";
 const TOOL_INDEX: &str = "octocode://contract/tools";
 const JSON: &str = "application/json";
@@ -167,7 +168,13 @@ pub(super) fn list<'a>(tools: impl Iterator<Item = &'a str>) -> Vec<Resource> {
             "Read octocode://contract/tools/{names} for full schemas. Separate names with commas.",
         )
         .with_mime_type(JSON);
-    references.chain([index]).chain(output_views).collect()
+    let instructions = Resource::new(INSTRUCTIONS, "instructions")
+        .with_title("Research guidance for enabled tools")
+        .with_mime_type(MARKDOWN);
+    references
+        .chain([index, instructions])
+        .chain(output_views)
+        .collect()
 }
 
 /// Borrow the exact gated definitions used by tools/list. Resolve the whole
@@ -199,7 +206,10 @@ fn discovery(uri: &str, suffix: &str, tools: &[Tool]) -> Option<ResourceContents
 }
 
 /// The contents of one served reference, or `None` for an unknown URI.
-pub(super) fn read(uri: &str, tools: &[Tool]) -> Option<ResourceContents> {
+pub(super) fn read(uri: &str, tools: &[Tool], instructions: &str) -> Option<ResourceContents> {
+    if uri == INSTRUCTIONS {
+        return Some(ResourceContents::text(instructions.to_owned(), uri).with_mime_type(MARKDOWN));
+    }
     if let Some(suffix) = uri.strip_prefix(TOOL_INDEX) {
         return discovery(uri, suffix, tools);
     }

@@ -176,6 +176,13 @@ fn row_path(entry: &Value) -> Option<String> {
         .or_else(|| entry.get("path").and_then(Value::as_str).map(str::to_owned))
 }
 
+/// Two homes can share a worker and produce the same location snapshot.
+/// PageMemo checks the policy on read, but replaces by key on write.
+/// Scope replacement and eviction to the walk that issued this page.
+fn walk_key(snapshot: &str, policy: &str) -> String {
+    format!("{snapshot}\n{policy}")
+}
+
 /// Keep `walked` for the page `row` offers next, under `policy`.
 pub(super) fn keep(row: &Value, walked: &Arc<Walked>, policy: &str) {
     let Some(snapshot) = row
@@ -185,7 +192,7 @@ pub(super) fn keep(row: &Value, walked: &Arc<Walked>, policy: &str) {
         return;
     };
     WALKS.put(
-        snapshot.to_owned(),
+        walk_key(snapshot, policy),
         policy.to_owned(),
         walked.bytes(),
         Arc::clone(walked),
@@ -204,10 +211,11 @@ pub(in super::super) async fn later_page(
     }
     let pinned = lsp_search_query::snapshot(query)?;
     let policy = sources.policy().identity();
-    let walked = WALKS.get(pinned, &policy, Arc::clone)?;
+    let key = walk_key(pinned, &policy);
+    let walked = WALKS.get(&key, &policy, Arc::clone)?;
     let start = snapshots::pinned_start(pinned, walked.entries.len())?;
     if !walked.unserved_unchanged(start, sources).await {
-        WALKS.evict(pinned);
+        WALKS.evict(&key);
         return Some(snapshot_changed(query));
     }
     let mut row = page_of(query, sources, &walked, start).await;
@@ -245,11 +253,12 @@ pub(in super::super) fn settle_walk(row: &Value, policy: &str) {
         .flatten()
         .filter_map(Value::as_str)
         .any(|reason| TRANSIENT.contains(&reason));
+    let key = walk_key(snapshot, policy);
     if transient {
-        WALKS.evict(snapshot);
+        WALKS.evict(&key);
         return;
     }
-    let Some(walked) = WALKS.get(snapshot, policy, Arc::clone) else {
+    let Some(walked) = WALKS.get(&key, policy, Arc::clone) else {
         return;
     };
     let mut replay = serde_json::Map::new();

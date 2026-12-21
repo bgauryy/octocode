@@ -1,12 +1,12 @@
 //! What `compact` must do to the measured fixtures in `minify/fixtures`, each
 //! of which an earlier hand-rolled scan got wrong.
 
-use super::apply::{WhitespaceOnly, apply_content_view_minification};
+use super::apply::{CompactFallback, apply_content_view_minification};
 use super::layout::Indent;
 
 fn compact(source: &str, path: &str) -> String {
     let view = apply_content_view_minification(source, path);
-    assert_eq!(view.whitespace_only, None, "{path}");
+    assert_eq!(view.fallback, None, "{path}");
     joined(view)
 }
 
@@ -27,10 +27,13 @@ fn rust_lifetimes_do_not_open_a_string() {
         "\"it's // not a comment\"",
         "\"tail // keep me\"",
         "'outer: loop",
+        "//! Crate docs",
+        "/// doc",
+        "SAFETY: the pointer is valid",
     ] {
         assert!(view.contains(kept), "lost {kept}: {view}");
     }
-    for removed in ["SAFETY", "// field", "// quote char", "still comment"] {
+    for removed in ["// field", "// quote char", "still comment"] {
         assert!(!view.contains(removed), "kept {removed}: {view}");
     }
 }
@@ -75,7 +78,7 @@ CUTLASS_MACRO(foo bar baz)
 ";
     let rows = |path: &str| {
         let view = apply_content_view_minification(source, path);
-        assert_eq!(view.whitespace_only, None, "{path}");
+        assert_eq!(view.fallback, None, "{path}");
         view.lines
             .into_iter()
             .map(|kept| (kept.line, kept.text))
@@ -84,7 +87,8 @@ CUTLASS_MACRO(foo bar baz)
     let header = rows("mixed.h");
     assert_eq!(header, rows("mixed.hpp"));
     let text: String = header.into_iter().map(|(_, text)| text).collect();
-    for removed in ["why", "box comment", "doc"] {
+    assert!(text.contains("/// doc"), "{text}");
+    for removed in ["why", "box comment"] {
         assert!(!text.contains(removed), "kept {removed}: {text}");
     }
 }
@@ -124,21 +128,15 @@ fn sass_keeps_its_nesting() {
 }
 
 #[test]
-fn without_a_grammar_only_whitespace_goes_and_the_view_says_so() {
+fn without_a_grammar_every_byte_stays_and_the_view_says_so() {
     for name in [
         "l.sass", "r.sh", "m.html", "aa.vue", "Makefile", "u.php", "ac.sql", "x.hs", "w.scm",
         "y.txt", "z.lock", "ab.xml",
     ] {
         let source = fixture(name);
         let view = apply_content_view_minification(&source, name);
-        assert_eq!(
-            view.whitespace_only,
-            Some(WhitespaceOnly::NoGrammar),
-            "{name}"
-        );
-        let squash =
-            |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
-        assert_eq!(squash(&joined(view)), squash(&source), "{name}");
+        assert_eq!(view.fallback, Some(CompactFallback::NoGrammar), "{name}");
+        assert_eq!(joined(view), source, "{name}");
     }
 }
 
@@ -147,11 +145,11 @@ fn markdown_and_data_stay_as_they_are() {
     for name in ["s.md", "t.md", "n.json", "o.jsonc", "p.yaml", "q.toml"] {
         let source = fixture(name);
         let view = apply_content_view_minification(&source, name);
-        assert_eq!(view.whitespace_only, None, "{name}");
+        assert_eq!(view.fallback, None, "{name}");
         assert!(view.as_is, "{name}");
         assert_eq!(joined(view), source, "{name}");
     }
-    // Code, with a grammar or without one, is laid out again, never as is.
+    // An unsupported grammar uses a fallback distinct from a document format.
     for name in ["a.ts", "y.txt"] {
         assert!(
             !apply_content_view_minification(&fixture(name), name).as_is,
@@ -163,7 +161,7 @@ fn markdown_and_data_stay_as_they_are() {
 #[test]
 fn a_source_the_grammar_cannot_read_keeps_its_comments_and_says_so() {
     let view = apply_content_view_minification("fn main( {\n// c\n", "broken.rs");
-    assert_eq!(view.whitespace_only, Some(WhitespaceOnly::SyntaxErrors));
+    assert_eq!(view.fallback, Some(CompactFallback::SyntaxErrors));
     assert_eq!(joined(view), "fn main( {\n// c\n");
 }
 
@@ -260,7 +258,7 @@ fn what_a_grammar_cannot_read_stays_and_the_rest_compacts() {
         !text.contains("gone") || text.contains("DECL(int)"),
         "{text}"
     );
-    assert_ne!(view.whitespace_only, Some(WhitespaceOnly::NoGrammar));
+    assert_ne!(view.fallback, Some(CompactFallback::NoGrammar));
 }
 
 #[test]
@@ -279,11 +277,11 @@ fn go_build_lines_and_cgo_preambles_stay() {
 }
 
 #[test]
-fn a_stopped_parse_is_whitespace_only_and_not_reused() {
+fn a_stopped_parse_stays_exact_and_not_reused() {
     let lexing = super::apply::lex("fn f() {} // c\n", "m.rs", &|| true);
     assert!(!lexing.reusable());
     let view = super::apply::compact_view("fn f() {} // c\n", &lexing);
-    assert_eq!(view.whitespace_only, Some(WhitespaceOnly::Interrupted));
+    assert_eq!(view.fallback, Some(CompactFallback::Interrupted));
     assert!(super::apply::lex("fn f() {}\n", "m.rs", &|| false).reusable());
 }
 
@@ -413,7 +411,7 @@ fn a_css_double_slash_line_stays_and_a_scss_one_goes() {
 /// Assembly's comments are the assembler's: `;` starts one in NASM and
 /// separates statements in GAS and Go, `#` starts one in GAS and is the C
 /// preprocessor in a `.S` file. No grammar places them, so the compact view
-/// keeps every token (whitespace only) and no statement is lost.
+/// keeps every byte and no statement is lost.
 #[test]
 fn assembly_keeps_every_statement_whatever_its_dialect() {
     for (path, source, kept) in [
@@ -431,12 +429,15 @@ fn assembly_keeps_every_statement_whatever_its_dialect() {
         ("d.S", "# define X 1\n\tmov $X, %eax\n", "define X 1"),
     ] {
         let view = apply_content_view_minification(source, path);
-        assert_eq!(
-            view.whitespace_only,
-            Some(WhitespaceOnly::NoGrammar),
-            "{path}"
-        );
+        assert_eq!(view.fallback, Some(CompactFallback::NoGrammar), "{path}");
         let text = joined(view);
         assert!(text.contains(kept), "{path}: lost {kept}: {text:?}");
     }
+}
+
+#[test]
+fn ambiguous_literal_boundaries_cannot_turn_text_into_comments() {
+    let source = "const keep = 42; // unrelated remark\nconst text = \x60start\n    // literal  \n  tail  \n";
+    let view = apply_content_view_minification(source, "incomplete.js");
+    assert_eq!(joined(view), source);
 }

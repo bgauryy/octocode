@@ -1,7 +1,4 @@
-//! A compact or symbols read of a source whose parse is estimated past the
-//! memory budget: neither view lexes or parses it. The compact read serves
-//! the content view and names the reason; the symbols read names it with
-//! the related read.
+//! Selection, fallback and parse budget checks for compact and symbols reads.
 use super::super::*;
 use octocode_contract_types::{ErrorCode, LocalFetchQuery};
 use octocode_runtime_base::execution::cancel::NeverCancel;
@@ -9,6 +6,45 @@ use octocode_runtime_base::security::ContentSecurity;
 use octocode_test_support::json_fixture;
 use serde_json::json;
 use std::path::Path;
+
+#[test]
+fn a_small_selection_reserves_space_for_its_own_output() {
+    let prefix = "const a = 1;\n".repeat(1024);
+    let selected = "  // gone\n  call();\n";
+    let source = format!("{prefix}{selected}");
+    let first = prefix.lines().count() + 1;
+    let view = super::rendered(
+        &source,
+        selected,
+        "m.js",
+        Some(&[first, first + 1]),
+        true,
+        &NeverCancel,
+    )
+    .expect("within parse budget");
+    assert_eq!(view.lines_of(&[first, first + 1]), "\ncall();\n");
+    assert!(view.text.capacity() < prefix.len());
+}
+
+#[test]
+fn omitted_windows_survive_even_when_their_comments_disappear() {
+    let source = "// first\nskipped();\nkeep();\nskipped();\n// last\n";
+    let lines = [1, super::OMISSION_LINE, 3, super::OMISSION_LINE, 5];
+    let view = super::rendered(
+        source,
+        "// first\n--\nkeep();\n--\n// last\n",
+        "m.js",
+        Some(&lines),
+        false,
+        &NeverCancel,
+    )
+    .expect("within parse budget");
+    let mut expected = String::from(super::GAP);
+    super::push_numbered(&mut expected, 3, "keep();\n");
+    expected.push_str(super::GAP);
+    assert_eq!(view.text, expected);
+    assert!(view.rows.is_empty(), "no match index for a range read");
+}
 
 /// A script just past the parse budget, one short call per line (minified
 /// text is refused before any parse estimate: see

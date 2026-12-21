@@ -234,3 +234,49 @@ fn scoped_mcp_presentation_never_retains_unlisted_definitions() {
     }
     assert!(super::super::resource_description("unknown").is_none());
 }
+
+#[test]
+fn def_spans_security_span_and_continuation_tables_match_full_contract() {
+    let full = super::super::parsed_contract().expect("contract");
+    let defs = full["$defs"].as_object().expect("$defs");
+    assert_eq!(
+        super::super::generated::CONTRACT_DEF_SPANS.len(),
+        defs.len()
+    );
+    for &(name, start, end) in &super::super::generated::CONTRACT_DEF_SPANS {
+        let slice = &super::super::generated::CONTRACT_JSON[start..end];
+        let parsed: serde_json::Value = serde_json::from_str(slice).expect("def json");
+        assert_eq!(&parsed, &defs[name], "$defs/{name}");
+    }
+    let sec_raw = super::super::contract_security_json().expect("security json");
+    let sec_val: serde_json::Value = serde_json::from_str(sec_raw).expect("security parse");
+    assert_eq!(sec_val, full["security"]);
+
+    for tool in crate::id::ToolId::ALL {
+        let entry = &full["continuationChannels"][tool.as_str()];
+        let expected_collections: Vec<&str> = entry["collections"]
+            .as_array()
+            .expect("collections")
+            .iter()
+            .map(|v| v.as_str().expect("str"))
+            .collect();
+        assert_eq!(
+            super::super::tool_continuation_collections(tool),
+            expected_collections.as_slice(),
+            "collections for {}",
+            tool.as_str()
+        );
+        let expected_linear: Vec<&str> = entry["row"]
+            .as_object()
+            .expect("row")
+            .iter()
+            .filter_map(|(k, v)| (v == "linear" || v["kind"] == "linear").then_some(k.as_str()))
+            .collect();
+        assert_eq!(
+            super::super::tool_linear_row_channels(tool),
+            expected_linear.as_slice(),
+            "linear row channels for {}",
+            tool.as_str()
+        );
+    }
+}

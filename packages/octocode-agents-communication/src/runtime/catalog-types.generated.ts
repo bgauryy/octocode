@@ -11,12 +11,12 @@ export type SendMessageInput = ({
  */
 to?: string
 /**
- * Snapshot current subscribers; excludes to.
+ * Current subscribers only. Omit to.
  */
 topic?: string
 parts: Parts
 /**
- * Require a final result from each recipient.
+ * Each recipient owes a final reply.
  */
 replyRequired?: boolean
 key?: Key
@@ -26,7 +26,14 @@ wake?: Wake
 contextId?: ContextId
 } & SendMessageInput1)
 /**
- * Ordered content. Data is opaque; no automatic actions.
+ * Part label only.
+ *
+ * This interface was referenced by `CatalogTypes`'s JSON-Schema
+ * via the `definition` "intent".
+ */
+export type Intent = ("notice" | "offer" | "request" | "question" | "answer" | "proposal" | "challenge" | "decision" | "handoff" | "progress" | "blocker" | "alert" | "correction" | "evidence" | "summary")
+/**
+ * Optional intent labels opaque content.
  *
  * @minItems 1
  *
@@ -36,10 +43,11 @@ contextId?: ContextId
 export type Parts = ({
 [k: string]: unknown | undefined
 } & {
+intent?: Intent
 text?: string
 data?: unknown
 /**
- * Reference only; never fetched automatically.
+ * Never auto-fetched.
  */
 url?: string
 mediaType?: string
@@ -67,7 +75,7 @@ export type TtlMs = number
  */
 export type Reasoning = string
 /**
- * action may wake an idle recipient; passive waits for a host boundary. Default: action for requests, passive for notices.
+ * Requests default to action (may wake). Notices default to passive (next host event).
  *
  * This interface was referenced by `CatalogTypes`'s JSON-Schema
  * via the `definition` "wake".
@@ -709,6 +717,7 @@ after?: string
  * via the `definition` "InboxInput".
  */
 export interface InboxInput {
+intent?: Intent
 /**
  * Cursor from next.input.
  */
@@ -778,6 +787,7 @@ export interface DbInfoInput {
  * via the `definition` "InboxWaitInput".
  */
 export interface InboxWaitInput {
+intent?: Intent
 /**
  * Maximum wait in milliseconds.
  */

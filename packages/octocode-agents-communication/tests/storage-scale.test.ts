@@ -93,8 +93,16 @@ test('coordination and unified fetch search large tables only through indexes', 
   assert.deepEqual(searched.items, [memory]);
   const selected = await run(peer, 'fetch', { type: 'message', where: { messageId: mail.id } });
   assert.deepEqual(selected.items[0].data.parts, [{ text: 'Indexed incoming evidence' }]);
+  const notice = await run(owner, 'send_message', { parts: [{ text: 'Second notice' }], to: peer });
+  const messages = [notice.id, mail.id];
+  const handled = await run(peer, 'complete', { messages });
+  assert.equal(handled.count, messages.length);
+  const updates = statements.filter(s => s.command === 'complete' && /^UPDATE deliveries\b/.test(s.sql));
+  assert.equal(updates.length, 1, 'A batch uses one update regardless of the number of notices');
 
   const byCommand = plans(db, statements);
+  assert.ok(byCommand.get('complete')?.some(detail => /^SEARCH deliveries USING .*\(message=\? AND recipient=\?\)/.test(detail)),
+    'Batch completion looks up the delivery by message and recipient');
   const scans = [...byCommand].flatMap(([name, details]) => details.filter(detail => LARGE.test(detail)).map(detail => `${name}: ${detail}`));
   assert.deepEqual(scans, [], 'hot paths scan no large table');
   for (const [name, searches] of Object.entries(SEARCHES)) {

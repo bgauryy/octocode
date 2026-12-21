@@ -50,7 +50,9 @@ impl DocumentSymbol {
     }
 
     /// This symbol with the modifiers `function` writes.
-    pub(super) fn of_function(self, function: &Function) -> Self {
+    pub(super) fn of_function(mut self, function: &Function) -> Self {
+        self.arity = super::arity::parameters(&function.params);
+        self.bodiless = function.body.is_none();
         self.with_modifiers(&[(function.r#async, Async), (function.generator, Generator)])
     }
 
@@ -58,9 +60,13 @@ impl DocumentSymbol {
     /// signature and modifiers, a class's modifiers and bases.
     pub(super) fn of_value(self, value: &Expression, li: &SpanPositions) -> Self {
         match bound_value(value) {
-            Expression::ArrowFunctionExpression(f) => self
-                .with_signature(li.signature(f.params.span, f.return_type.as_deref()))
-                .with_modifiers(&[(f.r#async, Async)]),
+            Expression::ArrowFunctionExpression(f) => {
+                let mut symbol = self
+                    .with_signature(li.signature(f.params.span, f.return_type.as_deref()))
+                    .with_modifiers(&[(f.r#async, Async)]);
+                symbol.arity = super::arity::parameters(&f.params);
+                symbol
+            }
             Expression::FunctionExpression(f) => self
                 .with_signature(li.signature(f.params.span, f.return_type.as_deref()))
                 .of_function(f),
@@ -489,6 +495,8 @@ pub(super) fn container(
         params: None,
         returns: None,
         modifiers: Vec::new(),
+        arity: None,
+        bodiless: false,
         bases: Vec::new(),
     }
 }

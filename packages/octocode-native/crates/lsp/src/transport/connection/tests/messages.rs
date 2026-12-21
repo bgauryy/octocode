@@ -397,3 +397,33 @@ fn a_failed_project_import_is_the_servers_health_until_the_project_is_ok() {
         assert_eq!(progress.health(), None, "an OK project status clears it");
     });
 }
+
+#[test]
+fn response_with_escaped_json_keys_is_accepted() {
+    paused(|clock| async move {
+        let (connection, mut server) = connect(&clock);
+        let server_task = tokio::spawn(async move {
+            let request = server.read_message().await;
+            let id = request["id"].as_u64().expect("numeric id");
+            let body = format!(
+                "{{\"jsonrpc\":\"2.0\",\"\\u0069d\":{id},\"x\\/meta\":1,\"\\u0072esult\":{{\"ok\":true}}}}"
+            );
+            let raw = format!("Content-Length: {}\r\n\r\n{body}", body.len());
+            server.send_raw(raw.as_bytes()).await;
+            server
+        });
+        let result = connection
+            .request("workspace/symbol", json!({}), 1_000)
+            .await
+            .expect("escaped-key response");
+        let _server = server_task.await.expect("server");
+        assert_eq!(result, json!({"ok": true}));
+        assert_eq!(
+            connection
+                .shared
+                .unparseable_frames
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+    });
+}

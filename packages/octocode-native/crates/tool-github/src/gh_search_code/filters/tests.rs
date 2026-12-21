@@ -201,3 +201,27 @@ fn test_code_exclude_leaves_root_test_folders_out_of_the_search() {
     assert!(excluded_test_folders(&query("only"), None).is_empty());
     assert!(excluded_test_folders(&query("include"), None).is_empty());
 }
+
+#[test]
+fn path_regex_intersects_globs_and_test_scope() {
+    let selected = filters(json!({
+        "path":"src/", "pathRegex":"^pkg/", "include":["*.rs"],
+        "exclude":["vendor"], "testCode":"exclude"
+    }));
+    assert_eq!(selected.leaves_out("src/pkg/lib.rs"), None);
+    for path in [
+        "src/pkg/a.js",
+        "src/pkg/vendor/a.rs",
+        "src/pkg/tests/a.rs",
+        "src/lib.rs",
+    ] {
+        assert!(selected.leaves_out(path).is_some(), "{path}");
+    }
+    let refused = PathFilters::of(&parse(
+        json!({"owner":"a","keywords":["k"],"pathRegex":"["}),
+    ))
+    .err()
+    .expect("invalid pattern");
+    assert_eq!(refused.kind, ProviderErrorKind::Validation);
+    assert!(refused.to_string().contains("pathRegex"), "{refused}");
+}

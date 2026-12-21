@@ -15,7 +15,7 @@ export function callerSchema(identitySchema: unknown): JsonObject {
   const properties = asObject(asObject(identitySchema, 'identity schema').properties, 'identity properties');
   return { type: 'object', properties: Object.fromEntries(['id', 'name', 'vendor', 'vendorSession'].map(key => [key, properties[key]!])),
     required: ['id', 'name', 'vendor'], additionalProperties: false,
-    description: 'Your introduction on this call: copy id, name, vendor and known vendorSession from binding.caller. The bound runtime supplies it when omitted and rejects mismatches.' };
+    description: 'Omit to use binding.caller or copy it exactly.' };
 }
 
 /** Validate supplied attribution; omission still resolves to the authoritative binding. */

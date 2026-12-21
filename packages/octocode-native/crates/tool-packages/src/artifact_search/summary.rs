@@ -61,8 +61,8 @@ pub(super) fn row(row: &mut Value, query: &ArtifactSearchQuery) {
     }
     match artifact_search_query::package_name(query) {
         // The resolved release is the question: what it is for is a detail.
-        // A name or version the request named is restated; a range or tag it
-        // resolved, or a spelling the registry normalized, is the answer.
+        // A range or tag resolved to a version, or a name normalized by the
+        // registry, stays in the summary.
         Some(_) => {
             fields.shift_remove("description");
             drop_echoes(fields, query);
@@ -75,12 +75,8 @@ pub(super) fn row(row: &mut Value, query: &ArtifactSearchQuery) {
     }
 }
 
-/// Drops the name and version of a resolve row that the request named:
-/// both views leave them out, as the caller has them.
-pub(super) fn drop_echoes(
-    fields: &mut serde_json::Map<String, Value>,
-    query: &ArtifactSearchQuery,
-) {
+/// Only summaries inherit identical coordinates from the request.
+fn drop_echoes(fields: &mut serde_json::Map<String, Value>, query: &ArtifactSearchQuery) {
     let Some(name) = artifact_search_query::package_name(query) else {
         return;
     };

@@ -196,6 +196,9 @@ impl<'a> VisitJs<'a> for CallCollector<'_, '_> {
             let name = self.receivers.call_alias(&it.callee).unwrap_or(name);
             let cited = cited_name_span(&it.callee);
             self.push_with_receiver(name, (it.span, cited), "calls", receiver);
+            if let Some(call) = self.calls.last_mut() {
+                call.argument_count = crate::signatures::js_oxc::arity::arguments(&it.arguments);
+            }
         }
         walk_js::walk_call_expression(self, it);
     }

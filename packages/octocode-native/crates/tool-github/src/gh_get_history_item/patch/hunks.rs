@@ -76,67 +76,19 @@ pub(super) fn history_patch_view(value: &str, path: &str, query: &HistoryItemReq
             let hits = line_starts(&found.text, &found.hit_lines);
             return PatchView {
                 text: found.text,
-                narrowed: true,
+                narrowed: found.narrowed,
                 clipped: found.clipped,
                 hits,
             };
         }
     }
-    // No changed line holds the literal: the file was kept for a hunk
-    // header's function context. The view shows the hunks whose header holds
-    // it, each header a hit the row counts; with none (a path-only hit) or
-    // all of them, it is the whole patch.
-    let needle = needle(query);
-    let kept = needle
-        .as_deref()
-        .and_then(|needle| header_hunks(value, needle));
-    let narrowed = kept.is_some();
-    let text = number_patch(kept.as_deref().unwrap_or(value));
-    let hits = needle.map_or_else(Vec::new, |needle| header_hits(&text, &needle));
+    // No filter or an unparseable diff: keep the whole patch.
     PatchView {
-        text,
-        narrowed,
+        text: number_patch(value),
+        narrowed: false,
         clipped: Vec::new(),
-        hits,
+        hits: Vec::new(),
     }
-}
-
-/// The hunks of `patch` whose `@@ … @@` header holds `needle`, joined in
-/// order; `None` when none or every hunk does (the whole patch is then the
-/// view).
-fn header_hunks(patch: &str, needle: &super::super::matcher::Matcher) -> Option<String> {
-    let mut hunks: Vec<String> = Vec::new();
-    for line in patch.split_inclusive('\n') {
-        match hunks.last_mut() {
-            Some(hunk) if !line.starts_with("@@ -") => hunk.push_str(line),
-            _ if line.starts_with("@@ -") => hunks.push(line.to_owned()),
-            // Text before the first hunk header is no hunk's.
-            _ => {}
-        }
-    }
-    let total = hunks.len();
-    let kept: Vec<String> = hunks
-        .into_iter()
-        .filter(|hunk| {
-            hunk.lines()
-                .next()
-                .is_some_and(|header| needle.matches(header))
-        })
-        .collect();
-    (!kept.is_empty() && kept.len() < total).then(|| kept.concat())
-}
-
-/// Char offsets of the hunk-header lines of a numbered patch holding `needle`.
-fn header_hits(text: &str, needle: &super::super::matcher::Matcher) -> Vec<usize> {
-    let mut at = 0usize;
-    let mut starts = Vec::new();
-    for line in text.split_inclusive('\n') {
-        if line.starts_with("@@ -") && needle.matches(line) {
-            starts.push(at);
-        }
-        at += line.chars().count();
-    }
-    starts
 }
 
 /// Char offsets of the given (sorted) line indices in `text`.
@@ -228,3 +180,49 @@ pub(super) fn number_patch(patch: &str) -> String {
 
 /// Context lines GitHub puts around each change of a diff.
 pub(in crate::gh_get_history_item) const DIFF_CONTEXT_LINES: usize = 3;
+
+/// Map raw patch matches to headers before numbering or adding context.
+/// The second result flags hits outside a recognizable hunk.
+pub(in crate::gh_get_history_item) fn matching_headers<'a>(
+    patch: &'a str,
+    matcher: &super::super::matcher::Matcher,
+) -> (Vec<&'a str>, bool) {
+    let Some(found) = matcher.spans(patch) else {
+        return (Vec::new(), true);
+    };
+    let mut spans = found.spans.iter().copied().peekable();
+    let mut headers = Vec::new();
+    let mut header = None;
+    let mut emitted = false;
+    let mut unmapped = false;
+    let mut start = 0;
+    for line in patch.split_inclusive('\n') {
+        if line.starts_with("@@") {
+            let raw = line.lines().next().unwrap_or_default();
+            header = (raw.starts_with("@@ -")
+                && hunk_side(raw, '-').is_some()
+                && hunk_side(raw, '+').is_some())
+            .then_some(raw);
+            emitted = false;
+        }
+        let end = start + line.len();
+        while spans.next_if(|&(a, b)| a < start && b <= start).is_some() {}
+        if spans
+            .peek()
+            .is_some_and(|&(a, _)| a < end || a == patch.len() && end == patch.len())
+            && !emitted
+        {
+            if let Some(header) = header {
+                headers.push(header);
+                emitted = true;
+            } else {
+                unmapped = true;
+            }
+        }
+        start = end;
+    }
+    (headers, unmapped)
+}
+
+#[cfg(test)]
+mod header_tests;

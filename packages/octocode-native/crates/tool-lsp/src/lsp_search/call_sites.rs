@@ -15,11 +15,12 @@ use super::importers::{Anchor, CONCURRENT_FILE_VERIFICATIONS, Importers, ordered
 use super::recovery::get_locations;
 use super::scope::canonical;
 use super::source::{Source, SourceCache};
+use super::through::Site;
 use octocode_engine::graph::{GraphPosition, GraphRange};
 use octocode_engine::symbol_kind;
 use octocode_engine::text::LineIndex;
 use octocode_lsp::client::{LocationRequest, NativeLspClient, SnippetReadPolicy};
-use octocode_lsp::types::LspCodeSnippet;
+use octocode_lsp::types::{LspCodeSnippet, LspRange};
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_runtime_base::policy::path::PathPolicy;
 use octocode_syntax::signatures::{EnclosingCallable, ReferenceSite};
@@ -30,6 +31,7 @@ use std::sync::Arc;
 
 mod symbols;
 pub(in crate::lsp_search) mod text_rule;
+use symbols::FlatSymbol;
 pub(super) use symbols::{enclosing_callable, flatten_symbols, is_declaration_name};
 use text_rule::is_text_call;
 
@@ -51,6 +53,7 @@ const FILE_KIND: u64 = symbol_kind::FILE as u64;
 /// canonical paths) are skipped before any request. A server that pipelines
 /// requests is asked for several importers at once; the edges keep importer
 /// order either way. A request the server fails is recorded in `failures`.
+/// The references that use the symbol without calling it come beside the edges.
 pub(super) async fn callers_from_references(
     client: &NativeLspClient,
     sources: &mut SourceCache<'_>,
@@ -58,7 +61,7 @@ pub(super) async fn callers_from_references(
     importers: &Importers,
     answered: &HashSet<String>,
     failures: &mut RequestFailures,
-) -> Result<Vec<(Value, Vec<Value>)>, LspFailure> {
+) -> Result<(Vec<(Value, Vec<Value>)>, Vec<Site>), LspFailure> {
     let files = importers
         .per_file()
         .filter(|anchor| !answered.contains(&canonical(&anchor.path)))
@@ -79,10 +82,12 @@ pub(super) async fn callers_from_references(
     };
     let mut edges: Vec<(Value, Vec<Value>)> = Vec::new();
     let mut by_node: HashMap<(String, [u64; 4]), usize> = HashMap::new();
+    let mut values = Vec::new();
     for answer in answers {
         if let Some(failure) = answer.failure {
             failures.record(failure)?;
         }
+        values.extend(answer.values);
         for (node, site) in answer.calls {
             let key = (
                 node["uri"].as_str().unwrap_or_default().to_owned(),
@@ -97,7 +102,7 @@ pub(super) async fn callers_from_references(
             }
         }
     }
-    Ok(edges)
+    Ok((edges, values))
 }
 
 /// The calls one importer file makes, `(caller node, site)` in reference
@@ -105,6 +110,8 @@ pub(super) async fn callers_from_references(
 #[derive(Default)]
 struct FileCalls {
     calls: Vec<(Value, Value)>,
+    /// The references that neither call the symbol nor import it.
+    values: Vec<Site>,
     failure: Option<LspFailure>,
 }
 
@@ -184,7 +191,18 @@ async fn file_calls(
             "end": {"line": snippet.range.end.line, "character": snippet.range.end.character}
         })
     };
+    let value_site = |snippet: &LspCodeSnippet| Site {
+        path: file.clone(),
+        line: snippet.range.start.line,
+        character: snippet.range.start.character,
+    };
     if let Some(sites) = classified {
+        let values = own
+            .iter()
+            .zip(&sites)
+            .filter(|(_, site)| site.is_call == Some(false) && site.is_import == Some(false))
+            .map(|(snippet, _)| value_site(snippet))
+            .collect();
         let calls: Vec<_> = own
             .into_iter()
             .zip(sites)
@@ -201,37 +219,73 @@ async fn file_calls(
             .collect();
         // Without the outline the text rule kept declaration names too.
         let failure = failure.filter(|_| !calls.is_empty());
-        return Ok(FileCalls { calls, failure });
+        return Ok(FileCalls {
+            calls,
+            values,
+            failure,
+        });
     }
-    let calls = own
-        .into_iter()
-        .filter(|snippet| text_call(snippet))
-        .collect::<Vec<_>>();
-    if calls.is_empty() {
-        return Ok(FileCalls::default());
-    }
+    let (calls, others): (Vec<_>, Vec<_>) = own.into_iter().partition(|snippet| text_call(snippet));
+    // Without the outline a declaration's own name is told from no use.
+    let values = others
+        .iter()
+        .filter(|snippet| failure.is_none() && !is_declaration_name(&flat, &snippet.range))
+        .map(|snippet| value_site(snippet))
+        .collect();
     // Without the outline each call is attributed to the file itself:
     // the call sites stay listed, and the failure is disclosed.
     let calls = calls
         .into_iter()
-        .map(|call| {
-            let node = enclosing_callable(&flat, call.range.start.line, call.range.start.character)
-                .map_or_else(
-                    || file_node(&file, &call.uri),
-                    |symbol| {
-                        json!({
-                            "name": symbol["name"],
-                            "kind": symbol["kind"],
-                            "uri": call.uri,
-                            "range": symbol["range"],
-                            "selectionRange": symbol["selectionRange"],
-                        })
-                    },
-                );
-            (node, site(call))
+        .map(|call| (caller_in(&flat, &file, &call.uri, &call.range), site(call)))
+        .collect::<Vec<_>>();
+    let failure = failure.filter(|_| !calls.is_empty());
+    Ok(FileCalls {
+        calls,
+        values,
+        failure,
+    })
+}
+
+/// The node that makes a call at `range` of `file` (`uri`): the innermost
+/// callable of its outline around it, else the file itself.
+fn caller_in(outline: &[FlatSymbol<'_>], file: &str, uri: &str, range: &LspRange) -> Value {
+    enclosing_callable(outline, range.start.line, range.start.character).map_or_else(
+        || file_node(file, uri),
+        |symbol| {
+            json!({
+                "name": symbol["name"],
+                "kind": symbol["kind"],
+                "uri": uri,
+                "range": symbol["range"],
+                "selectionRange": symbol["selectionRange"],
+            })
+        },
+    )
+}
+
+/// The caller node of each of `calls` (LSP ranges) in the file at `path`, by
+/// the server's outline of it, each beside its call site. Only cancellation
+/// fails: without an outline the file itself is the caller.
+pub(super) async fn callers_in_file(
+    client: &NativeLspClient,
+    cancel: &dyn CancellationCheck,
+    path: &str,
+    uri: &str,
+    calls: Vec<Value>,
+) -> Result<Vec<(Value, Value)>, LspFailure> {
+    let symbols = super::cancellable(cancel, client.get_document_symbols(path.to_owned()))
+        .await?
+        .unwrap_or_default();
+    let mut flat = Vec::new();
+    flatten_symbols(&symbols, &mut flat);
+    let file = canonical(path);
+    Ok(calls
+        .into_iter()
+        .filter_map(|call| {
+            let range = serde_json::from_value::<LspRange>(call.clone()).ok()?;
+            Some((caller_in(&flat, &file, uri, &range), call))
         })
-        .collect();
-    Ok(FileCalls { calls, failure })
+        .collect())
 }
 
 /// Whether each of `starts` in `source` (at `path`) is a call site, and the

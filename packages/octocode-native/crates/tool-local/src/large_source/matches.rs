@@ -57,9 +57,7 @@ pub(super) fn fetch_matches<S: ContentScan>(
 ) -> LocalFetchResult {
     let path = local_fetch_query::path(q);
     let (resume, into_window) = resume_of(q);
-    let kept = source
-        .proven
-        .and_then(|_| super::kept::hits(q, source.path, security));
+    let kept = super::kept::hits(q, source);
     // A fresh scan's streamed judgment, when it proved and kept the source:
     // the page's windows are read from it, as from the scan's own proof.
     let mut judged_kept = None;

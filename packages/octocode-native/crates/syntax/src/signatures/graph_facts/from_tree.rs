@@ -18,6 +18,7 @@ pub(super) fn facts_from_tree(
     deadline: std::time::Instant,
     declarations_only: bool,
     parsed: Result<&tree_sitter::Tree, &crate::signatures::extractor::ParseFailure>,
+    oxc_reason: js_fallback::OxcFallbackReason,
 ) -> Option<crate::signatures::GraphFactsExtraction> {
     let content = source.text();
     let tree = parsed.ok();
@@ -37,8 +38,9 @@ pub(super) fn facts_from_tree(
     acc.export_forwarding_node = entry.export_forwarding_node;
     acc.js_fallback = js_fallback::is_fallback_lane(&ext);
     if acc.js_fallback {
-        acc.diagnostics
-            .push(js_fallback::route_note(content, file_path, extension));
+        acc.diagnostics.push(js_fallback::route_note(
+            content, file_path, extension, oxc_reason,
+        ));
     }
     acc.source_templates = octocode_engine::text::analysis::SourceTemplates::with_digest(
         content,
@@ -96,6 +98,12 @@ pub(super) fn facts_from_tree(
             &[],
         );
         let name_tokens = acc.name_tokens.take().unwrap_or_default();
+        if ext == "py" {
+            super::python::apply_dunder_all(root, content, &mut acc);
+        }
+        if super::asm::is_asm(&ext) {
+            super::asm::export_globals(root, content, &mut acc);
+        }
         if !visited
             || !visit_macro_bodies(content, &entry.language, &line_index, &mut acc, deadline)
         {

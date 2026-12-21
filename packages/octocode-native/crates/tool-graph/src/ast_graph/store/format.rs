@@ -41,6 +41,32 @@
 use super::super::classify::Roles;
 use std::collections::HashMap;
 
+/// A snapshot read that failed: the file is corrupt, truncated, of another
+/// format version, or a reference in it is invalid. Its text is the message
+/// a query reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FormatError(String);
+
+impl std::fmt::Display for FormatError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for FormatError {}
+
+impl From<String> for FormatError {
+    fn from(message: String) -> Self {
+        Self(message)
+    }
+}
+
+impl From<&str> for FormatError {
+    fn from(message: &str) -> Self {
+        Self(message.to_owned())
+    }
+}
+
 pub(crate) mod arguments;
 mod blocks;
 mod evidence;

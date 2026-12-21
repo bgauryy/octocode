@@ -46,6 +46,9 @@ struct Route {
     body: Vec<u8>,
 }
 
+/// A POST's JSON answer, read from its JSON body.
+type PostAnswer = Box<dyn Fn(&serde_json::Value) -> serde_json::Value + Send + Sync>;
+
 /// Answers by route: a request whose `path?query`, else whose path, names a
 /// route gets that route's status (200 unless it names one) and body (a later
 /// route for the same target overrides an earlier one); any other request
@@ -57,6 +60,8 @@ pub struct RouteHttp {
     seen: Mutex<Vec<Seen>>,
     /// The n-th POST's status and body; the last answers every POST after it.
     posts: Vec<(u16, Vec<u8>)>,
+    /// Answers every POST by what it asks, before `posts`.
+    post_answer: Option<PostAnswer>,
     /// From this POST on, the transport fails with this code.
     post_failure: Option<(usize, ErrorCode)>,
     post_bodies: Mutex<Vec<serde_json::Value>>,
@@ -146,6 +151,15 @@ impl RouteHttp {
             .into_iter()
             .map(|(status, body)| (status, serde_json::to_vec(&body).expect("test body")))
             .collect();
+        self
+    }
+
+    /// Answers every POST with what `answer` says of its JSON body.
+    pub(crate) fn post_answers(
+        mut self,
+        answer: impl Fn(&serde_json::Value) -> serde_json::Value + Send + Sync + 'static,
+    ) -> Self {
+        self.post_answer = Some(Box::new(answer));
         self
     }
 
@@ -258,23 +272,25 @@ impl ArtifactHttp for RouteHttp {
                 authorized: req.authorization.is_some(),
                 url: req.url,
             });
+        let asked = serde_json::from_slice(&body).expect("a JSON POST body");
+        let by_body = self.post_answer.as_ref().map(|answer| {
+            let body = serde_json::to_vec(&answer(&asked)).expect("test body");
+            (200, body)
+        });
         let number = {
             let mut bodies = self
                 .post_bodies
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            bodies.push(serde_json::from_slice(&body).expect("a JSON POST body"));
+            bodies.push(asked);
             bodies.len() - 1
         };
         let failure = self
             .post_failure
             .filter(|(from, _)| number >= *from)
             .map(|(_, code)| code);
-        let answer = self
-            .posts
-            .get(number)
-            .or_else(|| self.posts.last())
-            .cloned()
+        let answer = by_body
+            .or_else(|| self.posts.get(number).or(self.posts.last()).cloned())
             .unwrap_or((404, b"{}".to_vec()));
         Box::pin(async move {
             if let Some(code) = failure {

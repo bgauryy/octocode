@@ -120,3 +120,66 @@ async fn npms_security_placeholder_is_named_as_one() {
     let ordinary = lookup(&other, &KnownTags::new(vec!["o/r@HEAD"])).await;
     assert!(!ordinary["warnings"].to_string().contains("placeholder"));
 }
+
+#[tokio::test]
+async fn pinned_npm_source_reads_manifest_and_distinct_executables_in_one_call() {
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let mut release = manifest("git+https://github.com/o/r.git");
+    release["gitHead"] = json!(sha);
+    release["bin"] = json!({"cli": "./bin/run.js", "alias": "bin/run.js", "other": "bin/start",
+        "unsafe": "dir/.GiT/config"});
+    let server = registry(release).await;
+    let data = lookup(
+        &server,
+        &KnownTags::new(vec!["o/r@0123456789abcdef0123456789abcdef01234567"]),
+    )
+    .await;
+    assert_eq!(
+        data["artifacts"][0]["verification"], "registryRef",
+        "{data}"
+    );
+    let call = &data["related"][0];
+    assert_eq!(call["tool"], "ghGetFileContent", "{data}");
+    let expected = ["package.json", "bin/run.js", "bin/start"].map(|file| {
+        json!({"owner": "o", "repo": "r", "ref": sha, "path": format!("packages/pkg/{file}")})
+    });
+    assert_eq!(call["input"]["queries"], json!(expected));
+}
+
+#[tokio::test]
+async fn pinned_npm_source_accepts_a_string_bin_but_never_escapes_the_package() {
+    for (path, safe) in [
+        ("./bin/run", true),
+        ("../other", false),
+        ("bin/../other", false),
+        ("/absolute", false),
+        ("bin/%2e%2e/file", false),
+        ("https://example.org/path", false),
+        ("bin\\file", false),
+    ] {
+        let mut release = manifest("git+https://github.com/o/r.git");
+        release["gitHead"] = json!("0123456789abcdef0123456789abcdef01234567");
+        release["bin"] = json!(path);
+        let server = registry(release).await;
+        let data = lookup(&server, &KnownTags::always(Some(true))).await;
+        if safe {
+            assert_eq!(
+                data["related"][0]["input"]["queries"][1]["path"], "packages/pkg/bin/run",
+                "{data}"
+            );
+        } else {
+            assert!(data.get("related").is_none(), "{data}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn pinned_npm_source_never_converts_an_absolute_directory_into_a_read() {
+    let mut release = manifest("git+https://github.com/o/r.git");
+    release["gitHead"] = json!("0123456789abcdef0123456789abcdef01234567");
+    release["repository"]["directory"] = json!("/abs/path");
+    release["bin"] = json!("bin/run");
+    let server = registry(release).await;
+    let data = lookup(&server, &KnownTags::always(Some(true))).await;
+    assert!(data.get("related").is_none(), "{data}");
+}

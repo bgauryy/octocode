@@ -30,7 +30,6 @@ serde_json = { workspace = true }
 memchr = { workspace = true }
 regex = { workspace = true }
 foldhash = { workspace = true }
-rustc-hash = { workspace = true }
 # `.gitignore` matching for structureSearch code-shape file walks (already in the tree via the engine).
 ignore = { workspace = true }
 octocode-engine = { path = "../engine" }

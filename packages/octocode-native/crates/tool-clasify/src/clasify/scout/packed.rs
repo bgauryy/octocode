@@ -73,6 +73,7 @@ pub(in crate::clasify) fn plan(
         units: sources.len(),
         tokens: plan.input_tokens_at_most,
         window: Some(evaluator.request_window(row.long_context == Some(true))),
+        basis: Some(evaluator.plan_basis(row.model.as_deref(), row.long_context)),
     }
 }
 

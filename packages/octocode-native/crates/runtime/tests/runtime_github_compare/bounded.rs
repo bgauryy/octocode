@@ -1,15 +1,11 @@
-//! A reply bounded by its own requests that fits two automatic pages
-//! arrives whole (`page_model::bounded_page`): one comparison's requested
-//! commits, counted whole. A scan (a repository search) keeps the one-page
-//! rule and continues through `next`.
+//! Comparison sections and searches share the same automatic response limit.
 use super::{BASE_SHA, HEAD_SHA};
-use crate::support::{self, Run as _, Workspace};
-use octocode_runtime_base::response::page_model::bounded_page;
+use crate::support::{self, Workspace};
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-/// The automatic page of one query in the fixture runtime.
+/// The automatic page shared by all queries in the fixture runtime.
 const WINDOW: usize = support::FIXTURE_LIMITS.auto_page_chars;
 
 fn utf16(value: &Value) -> usize {
@@ -53,51 +49,34 @@ async fn mount_commits(server: &MockServer, count: usize) {
         .await;
 }
 
-/// The comparison's commits a page and a half long arrive whole in one
-/// reply, without a cursor or a split row; the same commits at an explicit
-/// `responseChars` of one page page as before.
 #[tokio::test]
-async fn one_items_requested_commits_within_two_pages_arrive_whole() {
+async fn requested_commits_page_without_an_explicit_budget() {
     let server = MockServer::builder().start().await;
     let count = commits();
     mount_commits(&server, count).await;
     let workspace = Workspace::new();
     let runtime = workspace.runtime(&support::github_api(&server));
     let query = json!({"operation": "compare", "owner": "a", "repo": "b", "baseRef": "v1", "headRef": "v2", "sections": ["commits"]});
-    let whole = runtime
-        .run(
-            "whole".into(),
-            "ghGetHistoryItem".into(),
-            json!({"queries": [query]}),
-        )
-        .await
-        .expect("compare")
-        .structured_content
-        .into_value();
-    assert!(whole.get("next").is_none(), "{whole}");
-    let row = &whole["results"][0];
-    assert!(row.get("rowPart").is_none(), "{row}");
-    assert_eq!(
-        row["data"]["commits"].as_array().map_or(0, Vec::len),
-        count,
-        "{whole}"
-    );
-    let chars = utf16(&whole);
-    assert!(
-        chars > WINDOW && chars <= bounded_page(WINDOW),
-        "{chars} chars"
-    );
-    let paged = runtime
-        .run(
-            "paged".into(),
-            "ghGetHistoryItem".into(),
-            json!({"queries": [query], "responseChars": WINDOW}),
-        )
-        .await
-        .expect("compare")
-        .structured_content
-        .into_value();
-    assert!(paged.get("next").is_some(), "an explicit page: {paged}");
+    let walked = support::walk(
+        &runtime,
+        "ghGetHistoryItem",
+        json!({"queries":[query]}),
+        |output| {
+            assert!(utf16(output) <= WINDOW);
+            output["results"][0]["data"]["commits"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(Value::to_string)
+                .collect()
+        },
+    )
+    .await;
+    assert!(walked.queries.len() > 1);
+    assert_eq!(walked.rows.len(), count);
+    for (i, row) in walked.rows.iter().enumerate() {
+        assert!(row.contains(&headline(i)), "missing commit {i} in {row}");
+    }
     runtime.close().await;
 }
 

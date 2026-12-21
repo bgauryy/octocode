@@ -193,14 +193,15 @@ async fn connection(
             Ok(page) => page,
             Err(error)
                 if fallback
-                    && matches!(
-                        error.kind,
-                        ProviderErrorKind::NotFound
-                            | ProviderErrorKind::Decode
-                            | ProviderErrorKind::Permission
-                            | ProviderErrorKind::Validation
-                            | ProviderErrorKind::ResponseTooLarge
-                    ) =>
+                    && (error.is_graphql_timeout()
+                        || matches!(
+                            error.kind,
+                            ProviderErrorKind::NotFound
+                                | ProviderErrorKind::Decode
+                                | ProviderErrorKind::Permission
+                                | ProviderErrorKind::Validation
+                                | ProviderErrorKind::ResponseTooLarge
+                        )) =>
             {
                 return Ok(None);
             }

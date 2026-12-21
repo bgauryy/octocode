@@ -1,8 +1,9 @@
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import type { RunnerSession } from '../cdp-runner-session.mjs';
-import { errorMessage } from '../error-message.mjs';
+import { capturedFailure, errorMessage } from '../error-message.mjs';
 import type { UnansweredCall } from '../target-events.mjs';
+import { spender } from '../target-events.mjs';
 import { createSourceMapResolver } from '../sourcemap-resolver.mjs';
 import { run as monitor } from './live-har-monitor.mjs';
 import { run as screenshot, tileFile } from './page-screenshot.mjs';
@@ -12,8 +13,8 @@ import { createWebMcpObserver, formatWebMcpLine } from './webmcp-observer.mjs';
 import {
   CAPTURE_BOUND_MS,
   captureSetup,
-  capturedFailure,
   printCaptureGaps,
+  runStart,
 } from './live-har-wait.mjs';
 import { safeUrl } from './live-har-format.mjs';
 
@@ -24,8 +25,9 @@ import { safeUrl } from './live-har-format.mjs';
 // beforeWindow, never among this check's errors and warnings.
 //   DEV_WAIT_UNTIL  load (default) | networkIdle
 //   DEV_IDLE_MS     quiet window for networkIdle (default 500)
-//   DEV_TIMEOUT_MS  wait ceiling (default 30000) from the check's start; evidence so far is
-//                   kept. No phase (setup, the window, bodies, worker audits, source maps,
+//   DEV_TIMEOUT_MS  wait ceiling (default 30000) from the check's start (from the runner's
+//                   readiness check of a tab it opened, which waits within it); evidence so far
+//                   is kept. No phase (setup, the window, bodies, worker audits, source maps,
 //                   cleanup) waits for an answer past it; source maps still loading then are
 //                   listed in unresolvedSourceMaps. A setup call (Debugger, the network
 //                   capture's domains, related targets, navigation) unanswered there ends setup:
@@ -33,14 +35,22 @@ import { safeUrl } from './live-har-format.mjs';
 //                   setupUnfinished says why the page was not loaded or read (nothing is
 //                   evaluated in it, the in-page WebMCP discovery included). An unanswered
 //                   WebMCP setup call is listed too; settled does not depend on it. Each row
-//                   names who sent it (by); a call sent once the bound was spent has spentBy.
-//                   The screenshot and the page's URL and title are read in the time left:
-//                   none left (or no answer by then) leaves them out, and screenshotSkipped /
-//                   pageNotRead say why. Every call after setup goes through the capture's
-//                   session: none waits past the bound, one the bound was spent before is not
-//                   sent (cleanup is written without waiting) and is listed in unanswered. A
-//                   closed CDP connection is named once (connectionClosed, with its phase and
-//                   what closed it); what was captured before is kept.
+//                   names who sent it (by); a call sent once the bound was spent has spentBy
+//                   (the wait in progress when the deadline passed). The screenshot and the
+//                   page's URL and title are core evidence: read right after the window and its
+//                   cleanup, before the optional work (source maps still loading, the in-page
+//                   WebMCP discovery, WebMCP.disable), in the time left: none left (or no answer
+//                   by then) leaves them out, and screenshotSkipped / pageNotRead say why. Every call after setup goes through the capture's
+//                   session: none waits past the bound; a cleanup call (WebMCP.disable
+//                   included) unanswered at the bound is listed in unanswered; one the bound was
+//                   spent before is not sent (cleanup is written without waiting) and is listed
+//                   too. A related target that attaches paused once the bound is spent is still
+//                   released (target-events), listed as cleanup not awaited until this check
+//                   writes its reply (its work after the monitor included); one released after
+//                   that is not in the reply. A closed CDP
+//                   connection is named once (connectionClosed, with its phase and what closed
+//                   it); what was captured before is kept. The reply states settled and the
+//                   counts once ([METRIC] dev-check), as dev-check.json holds them.
 // On a reused tab, only the source maps of the checked document are waited for and listed.
 
 type CallFrame = {
@@ -109,13 +119,17 @@ function screenshotFiles(cdp: RunnerSession): string[] {
 
 const CLOSED = 'the connection closed (see connectionClosed)';
 
+/** The run's bound (DEV_TIMEOUT_MS, from its start): the runner's work on a tab it opened shares it. */
+export const bound = () => whole('DEV_TIMEOUT_MS', CAPTURE_BOUND_MS);
+
 export async function run(cdp: RunnerSession) {
   const url = process.env.DEV_URL ?? '';
   if (!/^https?:\/\/\S+$/.test(url)) throw new Error('DEV_URL needs http(s)');
   const waitUntil =
     process.env.DEV_WAIT_UNTIL === 'networkIdle' ? 'networkIdle' : 'load';
-  const timeoutMs = whole('DEV_TIMEOUT_MS', CAPTURE_BOUND_MS);
-  const started = Date.now();
+  const timeoutMs = bound();
+  // The run's start: the runner's work on a tab it opened is within DEV_TIMEOUT_MS too.
+  const started = runStart(cdp);
   // One bound for every phase: setup, the window and each wait for an answer after it.
   const deadline = started + timeoutMs;
   // Setup of the source maps and the network capture shares the bound: one call unanswered there
@@ -129,6 +143,50 @@ export async function run(cdp: RunnerSession) {
   });
   const webmcp = createWebMcpObserver(true);
   if (!setup.spent()) await webmcp.attach(cdp, setup.bound);
+  // Setup spent the bound: the page was not loaded and Chrome left setup unanswered, so there is
+  // no page to show or read, and nothing is evaluated in it.
+  const loadedPage = () => !setup.stopped();
+  // The screenshot and the page read wait no later than the bound: why one is missing is said.
+  const noTime = () =>
+    `DEV_TIMEOUT_MS was spent before it by ${spender(setup.bound) ?? 'the steps before it'}`;
+  /** Why a read of the page cannot run now: the connection closed, or no time is left. */
+  const skipped = () =>
+    setup.closed() ? CLOSED : Date.now() >= deadline ? noTime() : undefined;
+  let screenshotSkipped: string | undefined;
+  let pageNotRead: string | undefined;
+  let page: { result?: { value?: { url?: string; title?: string } } } = {};
+  /**
+   * The core evidence (the screenshot, the page's URL and title), read with the monitor's own page
+   * read and before any optional work (source maps, WebMCP discovery and its cleanup): a stuck
+   * optional call costs only its own row.
+   */
+  async function readPage() {
+    if (!loadedPage()) return;
+    screenshotSkipped = skipped();
+    if (!screenshotSkipped)
+      try {
+        await screenshot(setup.session('screenshot'), process.env, {
+          deadline,
+        });
+      } catch (error) {
+        // A failure the bound or the closed connection explains is a skip; any other is an error.
+        if (!capturedFailure(error)) throw error;
+        screenshotSkipped = setup.closed()
+          ? CLOSED
+          : `not finished within DEV_TIMEOUT_MS: ${errorMessage(error)}`;
+      }
+    pageNotRead = skipped();
+    if (!pageNotRead)
+      try {
+        page = await setup.session().send('Runtime.evaluate', {
+          expression: '({ url: location.href, title: document.title })',
+          returnByValue: true,
+        });
+      } catch (error) {
+        if (!capturedFailure(error)) throw error;
+        pageNotRead = setup.closed() ? CLOSED : 'no answer by DEV_TIMEOUT_MS';
+      }
+  }
   const observed = await monitor(cdp, {
     url,
     monitorMs: timeoutMs,
@@ -137,24 +195,18 @@ export async function run(cdp: RunnerSession) {
     deadline,
     setup,
     maps,
+    readPage,
   });
-  // The monitor printed its own; WebMCP is optional evidence beside the network window.
-  const webmcpUnanswered = webmcp.unanswered();
-  printCaptureGaps({
-    sharedWorkersNotCaptured: [],
-    unobserved: [],
-    unanswered: webmcpUnanswered,
-  });
+  // Optional work, after the core evidence: source maps still loading, the in-page WebMCP
+  // discovery and WebMCP.disable (cleanup). Each waits no later than the bound, and what does not
+  // answer is named.
   await setup.wait('source maps still loading', maps.loads());
   // Maps still loading at the bound: their stacks keep generated positions.
   const unresolvedSourceMaps = maps.loading().map(safeUrl);
-  // Setup spent the bound: the page was not loaded and Chrome left setup unanswered, so there is
-  // no page to show or read, and nothing is evaluated in it.
-  const loadedPage = !setup.stopped();
   // The in-page WebMCP discovery evaluates script in the page: only on a page this check loaded.
   // Both it and WebMCP.disable (cleanup) go through the capture's session.
   const viaCapture = setup.session('WebMCP');
-  if (loadedPage) await webmcp.syncFallback(viaCapture);
+  if (loadedPage()) await webmcp.syncFallback(viaCapture);
   const webmcpTools = webmcp.summaries();
   await webmcp.dispose(viaCapture);
   const entries = observed.events.filter(e =>
@@ -166,53 +218,25 @@ export async function run(cdp: RunnerSession) {
   const beforeWindow = entries
     .filter(e => e.beforeWindow)
     .map(event => message(maps, event));
-  const setupUnfinished = loadedPage
+  const setupUnfinished = loadedPage()
     ? undefined
     : `setup did not finish ${setup.closed() ? 'before the connection closed (see connectionClosed)' : 'within DEV_TIMEOUT_MS (see unanswered)'}: the page was not loaded or read, so there is no screenshot, final URL or title, and no in-page WebMCP discovery ran (webmcpTools lists only tools Chrome announced over CDP)`;
-  // The screenshot and the page read wait no later than the bound: why one is missing is said.
-  const noTime = () =>
-    `DEV_TIMEOUT_MS was spent before it by ${setup.bound.spentBy ?? 'the steps before it'}`;
-  /** Why a read of the page cannot run now: the connection closed, or no time is left. */
-  const skipped = () =>
-    setup.closed() ? CLOSED : Date.now() >= deadline ? noTime() : undefined;
-  let screenshotSkipped = loadedPage ? skipped() : undefined;
-  if (loadedPage && !screenshotSkipped)
-    try {
-      await screenshot(setup.session('screenshot'), process.env, { deadline });
-    } catch (error) {
-      // A failure the bound or the closed connection explains is a skip; any other is an error.
-      if (!capturedFailure(error)) throw error;
-      screenshotSkipped = setup.closed()
-        ? CLOSED
-        : `not finished within DEV_TIMEOUT_MS: ${errorMessage(error)}`;
-    }
-  const tiles = loadedPage ? screenshotFiles(cdp) : [];
-  let pageNotRead = loadedPage ? skipped() : undefined;
-  let page: { result?: { value?: { url?: string; title?: string } } } = {};
-  if (loadedPage && !pageNotRead)
-    try {
-      page = await setup.session().send('Runtime.evaluate', {
-        expression: '({ url: location.href, title: document.title })',
-        returnByValue: true,
-      });
-    } catch (error) {
-      if (!capturedFailure(error)) throw error;
-      pageNotRead = setup.closed() ? CLOSED : 'no answer by DEV_TIMEOUT_MS';
-    }
-  // Calls the capture's session named after the monitor printed its gaps (WebMCP discovery and
-  // cleanup, the screenshot, the page read), and a closure first seen by one of them.
+  const tiles = loadedPage() ? screenshotFiles(cdp) : [];
+  // A closure first seen after the monitor printed its gaps (by the screenshot, the page read or
+  // WebMCP) is named here.
   const connectionClosed = setup.closed();
+  // Every call of this check Chrome did not answer by the bound, or that went unsent or unawaited
+  // after it (WebMCP's setup, then the capture's, a related target released during the work above
+  // included), read as the reply is written and printed here only: one list, one count. A release
+  // after the reply is written is not in it.
   const unanswered: UnansweredCall[] = [
-    ...webmcpUnanswered,
-    ...setup.merge(observed.unanswered),
+    ...webmcp.unanswered(),
+    ...setup.unanswered(),
   ];
   printCaptureGaps({
     sharedWorkersNotCaptured: [],
     unobserved: [],
-    unanswered: unanswered.filter(
-      call =>
-        !webmcpUnanswered.includes(call) && !observed.unanswered.includes(call)
-    ),
+    unanswered,
     ...(connectionClosed && !observed.connectionClosed
       ? { connectionClosed }
       : {}),
@@ -230,6 +254,24 @@ export async function run(cdp: RunnerSession) {
   ];
   const warnings = messages.filter(m => m.level === 'warning');
   const failedRequests = observed.summary.failures;
+  const settled = observed.settled && !connectionClosed;
+  const counts = {
+    errors: errors.length,
+    warnings: warnings.length,
+    failedRequests: failedRequests.length,
+    requests: observed.summary.counts.requests,
+    beforeWindow: beforeWindow.length,
+    ...(observed.sharedWorkersNotCaptured.length
+      ? { sharedWorkersNotCaptured: observed.sharedWorkersNotCaptured.length }
+      : {}),
+    ...(observed.unobserved.length
+      ? { unobserved: observed.unobserved.length }
+      : {}),
+    ...(unanswered.length ? { unanswered: unanswered.length } : {}),
+    ...(unresolvedSourceMaps.length
+      ? { unresolvedSourceMaps: unresolvedSourceMaps.length }
+      : {}),
+  };
   const saved = cdp.saveArtifact('dev-check.json', {
     url,
     ...(setupUnfinished ? { setupUnfinished } : {}),
@@ -238,7 +280,7 @@ export async function run(cdp: RunnerSession) {
     title: outcome.title,
     targetId: cdp.targetInfo.id,
     waitUntil,
-    settled: observed.settled && !connectionClosed,
+    settled,
     loaded: observed.loaded,
     ...(connectionClosed ? { connectionClosed } : {}),
     ...(screenshotSkipped ? { screenshotSkipped } : {}),
@@ -262,23 +304,7 @@ export async function run(cdp: RunnerSession) {
     monitoredMs: observed.summary.actualMonitorMs,
     elapsedMs: Date.now() - started,
     clean: !errors.length && !failedRequests.length,
-    counts: {
-      errors: errors.length,
-      warnings: warnings.length,
-      failedRequests: failedRequests.length,
-      requests: observed.summary.counts.requests,
-      beforeWindow: beforeWindow.length,
-      ...(observed.sharedWorkersNotCaptured.length
-        ? { sharedWorkersNotCaptured: observed.sharedWorkersNotCaptured.length }
-        : {}),
-      ...(observed.unobserved.length
-        ? { unobserved: observed.unobserved.length }
-        : {}),
-      ...(unanswered.length ? { unanswered: unanswered.length } : {}),
-      ...(unresolvedSourceMaps.length
-        ? { unresolvedSourceMaps: unresolvedSourceMaps.length }
-        : {}),
-    },
+    counts,
     errors,
     warnings,
     failedRequests,
@@ -293,6 +319,15 @@ export async function run(cdp: RunnerSession) {
       networkSummary: observed.summaryPath,
     },
   });
+  // The check's verdict and counts, once, as dev-check.json holds them (the monitor's metric line
+  // leaves settled and the unanswered count to this check, which completes them after it).
+  process.stdout.write(
+    `[METRIC] dev-check waitUntil=${waitUntil} settled=${settled} ${Object.entries(
+      counts
+    )
+      .map(([name, value]) => `${name}=${value}`)
+      .join(' ')}\n`
+  );
   if (unresolvedSourceMaps.length)
     process.stdout.write(
       `[FINDING] SOURCEMAP_UNRESOLVED count=${unresolvedSourceMaps.length} reason=DEV_TIMEOUT_MS reached before these maps loaded; their stacks keep generated positions scripts=${unresolvedSourceMaps.join(' ')}\n`

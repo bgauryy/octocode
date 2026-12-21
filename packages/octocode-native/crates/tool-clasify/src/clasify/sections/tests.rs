@@ -855,6 +855,7 @@ fn an_interrupted_continuation_keeps_every_held_section_reachable() {
     }
 }
 
+mod local_pages;
 mod quiet_identity;
 
 #[test]

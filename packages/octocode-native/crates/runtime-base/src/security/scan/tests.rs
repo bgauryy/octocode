@@ -157,3 +157,22 @@ fn a_whole_source_refusal_is_the_reads_refusal() {
     let refused = redact_lines(&Refusing, "a\nb\n", Path::new("x")).expect_err("refused");
     assert_eq!(refused.0, ErrorCode::ContentSecurityLimit);
 }
+
+#[test]
+fn clean_source_borrows_input_without_copy_while_borrowed_replacement_still_marks_changed() {
+    let security = crate::security::ContentSecurity::new();
+    let source = "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n";
+    let (clean, changed) = security
+        .redact_source_lines(source, Path::new("src/math.rs"))
+        .expect("clean read");
+    assert!(!changed);
+    assert!(matches!(clean, std::borrow::Cow::Borrowed(_)));
+    assert!(std::ptr::eq(clean.as_ptr(), source.as_ptr()));
+    assert_eq!(clean.len(), source.len());
+
+    let (replaced, replaced_changed) =
+        super::redact_with("secret", |_| Ok(std::borrow::Cow::Borrowed("[REDACTED]")))
+            .expect("static replacement");
+    assert!(replaced_changed);
+    assert_eq!(replaced, "[REDACTED]");
+}

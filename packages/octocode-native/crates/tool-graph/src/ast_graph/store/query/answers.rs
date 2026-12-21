@@ -62,6 +62,16 @@ pub(super) fn stats(g: &Graph, options: &QueryOptions) -> Result<GraphOutput, Gr
         "languages": m["languages"],
         "diagnostics": m["diagnostics"],
     });
+    if g.scope_prefix.is_some() {
+        answer["counts"] = g.scoped_counts();
+        octocode_runtime_base::response::paging::push_warnings(
+            &mut answer,
+            [format!(
+                "counts cover {}; the other totals describe the whole snapshot.",
+                options.path.as_deref().unwrap_or_default()
+            )],
+        );
+    }
     if !details {
         if let Some(fields) = answer.as_object_mut() {
             fields.retain(|field, _| !STATS_DETAIL_FIELDS.contains(&field.as_str()));

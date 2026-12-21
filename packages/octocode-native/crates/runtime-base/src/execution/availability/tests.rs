@@ -125,7 +125,7 @@ fn each_tool_has_one_reason_with_its_variables() {
     assert_eq!(local.env_vars(), ["OCTOCODE_ENABLE_LOCAL"]);
     assert_eq!(
         local.reason_text(),
-        "it needs local.enabled (OCTOCODE_ENABLE_LOCAL)."
+        format!("it needs local.enabled (OCTOCODE_ENABLE_LOCAL). {WHERE_TO_SET}")
     );
     let listed = cli.get("ghSearchRepo").expect("known");
     assert_eq!(listed.reason_code(), Some("toolsList"));
@@ -187,7 +187,7 @@ fn clone_is_unavailable_under_memory_storage_on_every_surface() {
         assert_eq!(clone.env_vars(), ["OCTOCODE_STORAGE_MODE"]);
         assert_eq!(
             clone.reason_text(),
-            "it needs storage.mode=persistent (OCTOCODE_STORAGE_MODE)."
+            format!("it needs storage.mode=persistent (OCTOCODE_STORAGE_MODE). {WHERE_TO_SET}")
         );
         assert!(tools.is_available("ghSearchCode"));
     }

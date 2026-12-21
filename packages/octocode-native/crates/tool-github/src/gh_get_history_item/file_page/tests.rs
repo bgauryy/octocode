@@ -239,6 +239,23 @@ fn an_include_missing_leading_directories_names_the_directory_holding_it_first()
             "{warning}"
         );
     }
+    // A cut list says how many directories there are; a whole one needs not.
+    let dirs = files
+        .iter()
+        .map(|file| {
+            let name = file["filename"].as_str().expect("name");
+            name.rsplit_once('/').map_or("", |(dir, _)| dir)
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    let cut = warning("nowhere/*.py");
+    let shown = cut.split("changed directories: ").nth(1).expect("list");
+    let shown = shown.split(", ").count();
+    assert!(shown < dirs, "{cut}");
+    assert!(
+        cut.contains(&format!("{shown} of {dirs} changed directories")),
+        "{cut}"
+    );
     // Leading segments shared outrank the same segments deeper down.
     assert_eq!(first_dir(&warning("tests/click/*.py")), "tests/");
 }

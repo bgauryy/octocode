@@ -51,7 +51,9 @@ impl Query<'_> {
                 .g
                 .t
                 .node_ids()
-                .filter(|id| self.g.t.nodes[*id as usize].kind == NodeKind::File)
+                .filter(|id| {
+                    self.g.t.nodes[*id as usize].kind == NodeKind::File && self.g.in_scope(*id)
+                })
                 .collect::<Vec<_>>();
             files.sort_by(|a, b| self.g.key_order(*a, *b));
             return Ok(files);
@@ -184,7 +186,7 @@ impl Query<'_> {
         };
         let mut extra = Map::new();
         let target_json = match &target {
-            TraversalTarget::Node(root) => Value::Object(g.node_json(*root, self.cancel)?),
+            TraversalTarget::Node(root) => Value::Object(g.relation_json(*root, self.cancel)?),
             // A directory is no node: its root-relative path and its kind.
             TraversalTarget::Directory { path, .. } => json!({"id": path, "kind": "directory"}),
         };

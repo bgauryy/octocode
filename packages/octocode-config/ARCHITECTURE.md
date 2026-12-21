@@ -155,6 +155,13 @@ can supply arbitrary JSON in classification content, instructions and criteria.
 Provider extensions and detector-specific dictionaries can also be open.
 An intersection may constrain a field more than one branch alone suggests.
 
+The two `clasify` result-row branches share the same extensible row, metadata,
+diagnostics and evidence fields. Both retain provider extensions when a row
+continues on another page. A split resource map may also contain a complete
+resource alongside an unfinished one. Its score legend preserves the caller's
+criteria, including nested JSON values. The separate schema paths for these
+fields have the same meaning in both branches.
+
 [`wire-replies.json`](tests/wire-replies.json) contains accepted and rejected
 result data. The config and runtime-base tests wrap each case in the same
 single-row response. Both validators must agree with the authored result and

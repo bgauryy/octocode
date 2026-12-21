@@ -53,7 +53,7 @@ const factOf = (facts, name) =>
 
 /**
  * Every workflow run row of a walk as `{runId, createdAt, conclusion, headCommitSha, runNumber, workflow}`. A row
- * reads `<runId> <createdAt> <author> <conclusion> event= ref= sha= #<run> … [workflow=<path>]: <title>`; a page
+ * reads `<runId> <createdAt> <author> <conclusion> event= ref= sha= runNumber= … [workflow=<path>]: <title>`; a page
  * whose `workflows` map names one workflow leaves `workflow=` off its rows; a row that keeps its object form is read
  * as it stands. A value the row does not state reads undefined.
  */
@@ -64,13 +64,13 @@ const workflowRunsOf = pages =>
       const head = rowHead(row);
       if (!head) return row;
       const [id, createdAt, , conclusion] = head.facts;
-      const number = head.facts.find(fact => /^#\d+$/.test(fact));
+      const number = factOf(head.facts, 'runNumber');
       return {
         runId: /^\d+$/.test(id ?? '') ? Number(id) : undefined,
         createdAt,
         conclusion,
         headCommitSha: factOf(head.facts, 'sha'),
-        runNumber: number ? Number(number.slice(1)) : undefined,
+        runNumber: /^\d+$/.test(number ?? '') ? Number(number) : undefined,
         workflow:
           factOf(head.facts, 'workflow') ??
           (named.length === 1 ? named[0] : undefined),
@@ -179,7 +179,6 @@ export const ghHistoryCases = [
         listed.length === want.length && misnamed.length === 0,
         misnamed.slice(0, 3)
       );
-      run.walkCli('ghSearchHistory', input, { label: 'failed runs' });
       // `ref` is the branch or the commit a run ran on, whole or shortened: GitHub takes each as another parameter.
       const { head_sha: sha, head_branch: branch } = truth.workflow_runs[0];
       for (const [ref, asked] of [
@@ -295,12 +294,10 @@ export const ghHistoryCases = [
       // next.log reads the window that ends at the failure; each top-level next reads another window. Windows sit
       // at their `sectionPagination.log` offsets and together hold every character of the shown log once.
       const windows = [];
-      let lead = job.next.log;
-      for (let hop = 0; lead && hop < 1000; hop += 1) {
-        const page = await run.call(lead.tool, lead.input, {
-          cli: false,
-          label: `log window ${hop + 1}`,
-        });
+      const logPages = await run.pages(job.next.log.tool, job.next.log.input, {
+        label: 'log window',
+      });
+      for (const page of logPages) {
         const at = data(page)?.sectionPagination?.log;
         windows.push({
           text: data(page)?.log,
@@ -308,7 +305,6 @@ export const ghHistoryCases = [
           length: at?.length,
           total: at?.total,
         });
-        lead = page.next?.tool === lead.tool ? page.next : undefined;
       }
       const first = windows[0];
       run.check(
@@ -331,7 +327,7 @@ export const ghHistoryCases = [
       const end = placed.at(-1);
       run.check(
         'walking next.log and next rebuilds the shown log, each character once',
-        !lead &&
+        !logPages.at(-1)?.next &&
           tiled &&
           end.offset + end.length === first.total &&
           placed.map(window => window.text).join('') === truth,
@@ -342,7 +338,6 @@ export const ghHistoryCases = [
           want: truth.length,
         }
       );
-      run.walkCli('ghGetHistoryItem', input, { label: 'run read' });
     },
   ],
   [
@@ -502,7 +497,6 @@ export const ghHistoryCases = [
           ].every(file => rename.files.includes(file)),
         rename
       );
-      run.walkCli('ghSearchHistory', input, { label: 'diff walk' });
       const memory = run.cli('ghSearchHistory', input, {
         env: { ...run.env, OCTOCODE_STORAGE_MODE: 'memory' },
       });

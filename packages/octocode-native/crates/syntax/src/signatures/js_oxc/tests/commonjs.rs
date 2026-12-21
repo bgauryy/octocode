@@ -402,3 +402,67 @@ fn a_whole_export_of_a_require_forwards_the_target_module() {
     // A package forwards by its specifier, as `export * from 'pkg'` does.
     assert_eq!(forwards("module.exports = require('pkg');\n"), ["pkg"]);
 }
+
+/// `(specifier, kind)` of every load, in source order.
+fn load_kinds(facts: &Value) -> Vec<(String, String)> {
+    facts["commonJs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|load| {
+            (
+                load["specifier"].as_str().unwrap().to_owned(),
+                load["kind"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// A `require` inside a function body runs when the function does: a lazy
+/// load, as an `import()` is. A top-level one runs with the module.
+#[test]
+fn commonjs_require_in_a_function_body_is_a_lazy_load() {
+    let source = "require('./top');\nfunction f() { return require('./a'); }\nconst g = () => require('./b');\nclass K { m() { require('./c'); } }\n";
+    let kinds = load_kinds(&graph(source, "entry.js"));
+    let want = [
+        ("./top", "commonjs-require"),
+        ("./a", "dynamic-import"),
+        ("./b", "dynamic-import"),
+        ("./c", "dynamic-import"),
+    ];
+    assert_eq!(
+        kinds,
+        want.map(|(s, k)| (s.to_owned(), k.to_owned())).to_vec()
+    );
+}
+
+/// `module.exports = { ...require('./a') }` star re-exports the target as
+/// `export * from './a'` does; any other spread keeps no CommonJS names.
+#[test]
+fn a_spread_of_a_literal_require_is_a_star_export() {
+    let facts = |src: &str| graph(src, "src/index.js");
+    let stars = |facts: &Value| -> Vec<String> {
+        facts["exports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|export| export["name"] == "*")
+            .map(|export| export["source"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let barrel = facts("module.exports = { ...require('./a'), ...require('./b') };\n");
+    assert_eq!(stars(&barrel), ["./a", "./b"]);
+    assert!(!has_export_diagnostic(&barrel));
+    let mixed = facts("function f() {}\nmodule.exports = { f, ...require('./a') };\n");
+    assert_eq!(stars(&mixed), ["./a"]);
+    assert_eq!(exported_as(&mixed, "f"), Some(vec!["f".to_owned()]));
+    for src in [
+        "const a = require('./a');\nfunction f() {}\nmodule.exports = { f, ...a };\n",
+        "function f() {}\nmodule.exports = { f, ...require(name) };\n",
+        "function require() {}\nfunction f() {}\nmodule.exports = { f, ...require('./a') };\n",
+    ] {
+        let facts = facts(src);
+        assert!(stars(&facts).is_empty(), "{src}");
+        assert_eq!(exported_as(&facts, "f"), None, "{src}");
+    }
+}

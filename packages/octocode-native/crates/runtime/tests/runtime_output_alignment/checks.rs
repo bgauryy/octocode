@@ -343,6 +343,12 @@ pub(super) fn echoes(report: &mut Report, request: &Value, data: &Value) {
     let Some(request) = request.as_object() else {
         return;
     };
+    // A resolve detail row identifies the release the registry returned.
+    // Only the same coordinate on that row can match its request field.
+    // Summaries inherit exact coordinates and remain subject to Rule E.
+    let release_details = report.tool == "artifactSearch"
+        && request.get("operation").and_then(Value::as_str) == Some("resolve")
+        && request.get("view").and_then(Value::as_str) == Some("details");
     let locations = finding_locations(data, &collection_places(report.tool));
     let sent: Vec<_> = request
         .iter()
@@ -376,6 +382,15 @@ pub(super) fn echoes(report: &mut Report, request: &Value, data: &Value) {
         .filter(|response| !locations.contains(&response.0))
     {
         for request in sent.iter().filter(|request| restates(request, response)) {
+            if release_details
+                && let [collection, item, field] = response.0.as_slice()
+                && collection == "artifacts"
+                && item == "[]"
+                && matches!(field.as_str(), "packageName" | "version")
+                && request.0.as_slice() == std::slice::from_ref(field)
+            {
+                continue;
+            }
             report.add(
                 "B4 echo",
                 format!("{} <- request {}", place(&response.0), place(&request.0)),

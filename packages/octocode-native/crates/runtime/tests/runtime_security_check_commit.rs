@@ -310,15 +310,12 @@ async fn each_read_that_failed_keeps_its_own_reason() {
     let why = github_entry(&data)["why"].as_str().unwrap_or_default();
     assert!(why.contains("branch heads not read"), "{data}");
     assert!(why.contains("pull requests not read"), "{data}");
-    assert_eq!(
-        why.matches("GitHub did not answer").count(),
-        2,
-        "each read keeps its own reason: {data}"
-    );
-    assert!(
-        why.contains("permissionDenied"),
-        "the second reason is kept: {data}"
-    );
+    for reason in [
+        "GitHub did not answer (server)",
+        "GitHub refused the request (permissionDenied): Resource not accessible by integration",
+    ] {
+        assert!(why.contains(reason), "each read keeps its own: {data}");
+    }
 }
 
 #[tokio::test]

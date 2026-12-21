@@ -4,19 +4,7 @@ export const STARTUP_FAILURE_REPLY_MS = 10_000;
 /** Maximum buffered bytes before giving up on a malformed or unbounded startup request. */
 export const MAX_STARTUP_BUFFER_BYTES = 64 * 1024;
 
-/**
- * Whether these arguments start the MCP server under the native binary's
- * entry rule: bare `mcp`, or no arguments with stdin not a terminal (an MCP
- * client spawned it). Only a failed start asks: the binary decides every other time.
- */
-export function servesMcp(
-  argv: readonly string[],
-  stdinIsTerminal: boolean | undefined
-): boolean {
-  return argv.length === 0
-    ? !stdinIsTerminal
-    : argv.length === 1 && argv[0] === 'mcp';
-}
+export { servesMcp } from './serves-mcp.js';
 
 function hasRequestId(value: unknown): value is { id: string | number } {
   if (typeof value !== 'object' || value === null || !('id' in value)) {

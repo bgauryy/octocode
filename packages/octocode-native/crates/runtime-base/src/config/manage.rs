@@ -9,23 +9,37 @@ use super::{
 };
 use serde_json::{Value, json};
 use std::path::Path;
-fn field_value(field: &ConfigFieldSpec, value: &Value) -> Result<(), String> {
+/// Why a setting's value cannot be saved: what to change, said for the caller.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ConfigValueError(String);
+
+impl std::fmt::Display for ConfigValueError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ConfigValueError {}
+
+fn field_value(field: &ConfigFieldSpec, value: &Value) -> Result<(), ConfigValueError> {
     let mut errors = Vec::new();
     validate_field(field, Some(value), &mut errors);
     if !errors.is_empty() {
-        return Err(format!(
+        return Err(ConfigValueError(format!(
             "Invalid value for {}; check its type and allowed values.",
             field.path
-        ));
+        )));
     }
     Ok(())
 }
-fn url_refusal(key: &str) -> String {
-    format!("Invalid value for {key}: use an API root without credentials, a query or a fragment.")
+fn url_refusal(key: &str) -> ConfigValueError {
+    ConfigValueError(format!(
+        "Invalid value for {key}: use an API root without credentials, a query or a fragment."
+    ))
 }
 /// Whether `value` is one a setting's variable may be saved with: one the
 /// resolver accepts. Undeclared keys are free-form.
-pub(crate) fn validate_env_value(key: &str, value: &str) -> Result<(), String> {
+pub(crate) fn validate_env_value(key: &str, value: &str) -> Result<(), ConfigValueError> {
     if let Some(known) = KNOWN_ENV.iter().find(|known| known.name == key)
         && known.kind == "url"
         && !value.trim().is_empty()
@@ -55,9 +69,9 @@ pub(crate) fn validate_env_value(key: &str, value: &str) -> Result<(), String> {
     )
     .is_none()
     {
-        return Err(format!(
+        return Err(ConfigValueError(format!(
             "Invalid value for {key}; check its type and allowed values."
-        ));
+        )));
     }
     Ok(())
 }
@@ -113,8 +127,8 @@ pub fn edit_setting(
     revision: &str,
     workspace: bool,
 ) -> std::io::Result<SettingEdit> {
-    fn invalid(message: impl Into<String>) -> std::io::Error {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, message.into())
+    fn invalid(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> std::io::Error {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, error)
     }
     let unknown = || invalid("Unknown configuration setting.");
     let field = CONFIG_FIELDS.iter().find(|f| f.path == key);

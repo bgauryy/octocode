@@ -16,14 +16,17 @@ pub use private_state::{BRIEF_FIELDS, state_fields};
 pub(crate) mod output_fields;
 mod schema_facts;
 pub mod security;
+mod shared_scope;
 #[cfg(test)]
 pub(crate) mod undeclared;
 mod validate;
-pub use instructions::{compose_for_storage, compose_instructions};
+pub use instructions::{compose_discovery, compose_for_storage, compose_instructions};
 use octocode_contract_types::ErrorCode;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use validate::pattern_matches;
 pub use validate::{
-    ContractValidationError, ValidationIssue, format_input_error, levenshtein, tool_error,
-    validate, validate_output, validate_query,
+    ContractValidationError, NOTE_RULE_PREFIX, ValidationIssue, format_input_error, levenshtein,
+    tool_error, validate, validate_output, validate_query,
 };
 
 use crate::id::ToolId;
@@ -53,10 +56,9 @@ static CONTRACT: std::sync::OnceLock<Result<serde_json::Value, String>> =
 /// (`classificationNotices.<key>`); empty only if the embedded contract
 /// lacks it, which the contract tests rule out.
 pub fn classification_notice(key: &str) -> &'static str {
-    parsed_contract()
-        .ok()
-        .and_then(|contract| contract.pointer(&format!("/classificationNotices/{key}")))
-        .and_then(serde_json::Value::as_str)
+    generated::CLASSIFICATION_NOTICES
+        .iter()
+        .find_map(|&(k, text)| (k == key).then_some(text))
         .unwrap_or_default()
 }
 
@@ -104,6 +106,54 @@ pub fn tool_contract(tool: ToolId) -> Result<&'static serde_json::Value, &'stati
 /// The embedded tool contract by wire name; `None` for a name the contract lacks.
 pub fn tool_contract_named(name: &str) -> Option<Result<&'static serde_json::Value, &'static str>> {
     ToolId::from_name(name).map(tool_contract)
+}
+
+/// One root `$defs` entry from `CONTRACT_JSON`, parsed on first use from its
+/// build-verified byte span so cold tool calls parse only the definitions they
+/// touch instead of the entire 600+ KB contract.
+pub(crate) fn contract_def(name: &str) -> Option<&'static serde_json::Value> {
+    static DEFS: [std::sync::OnceLock<Result<serde_json::Value, String>>;
+        generated::CONTRACT_DEF_SPANS.len()] =
+        [const { std::sync::OnceLock::new() }; generated::CONTRACT_DEF_SPANS.len()];
+    if let Some(Ok(contract)) = CONTRACT.get() {
+        return contract.get("$defs")?.get(name);
+    }
+    let index = generated::CONTRACT_DEF_SPANS
+        .binary_search_by_key(&name, |&(key, _, _)| key)
+        .ok()?;
+    DEFS[index]
+        .get_or_init(|| {
+            let (_, start, end) = generated::CONTRACT_DEF_SPANS[index];
+            contract_json()
+                .get(start..end)
+                .ok_or_else(|| "def span is outside the embedded contract".to_owned())
+                .and_then(|text| serde_json::from_str(text).map_err(|error| error.to_string()))
+        })
+        .as_ref()
+        .ok()
+}
+
+/// Raw JSON slice of `contract.security` from its build-verified byte span.
+pub(crate) fn contract_security_json() -> Result<&'static str, &'static str> {
+    let (start, end) = generated::CONTRACT_SECURITY_SPAN;
+    contract_json()
+        .get(start..end)
+        .ok_or("security span is outside the embedded contract")
+}
+
+/// Declared collection continuation channels for `tool`, O(1) by `ToolId::index()`.
+pub(crate) fn tool_continuation_collections(tool: ToolId) -> &'static [&'static str] {
+    generated::TOOL_CONTINUATION_COLLECTIONS[tool.index()]
+}
+
+/// Declared linear row continuation channels for `tool`, O(1) by `ToolId::index()`.
+pub(crate) fn tool_linear_row_channels(tool: ToolId) -> &'static [&'static str] {
+    generated::TOOL_LINEAR_ROW_CHANNELS[tool.index()]
+}
+
+/// Build-extracted `(id, tool_field, query_field)` `x-toolQuery` rules.
+pub(crate) fn tool_query_rules() -> &'static [(&'static str, &'static str, &'static str)] {
+    generated::TOOL_QUERY_RULES
 }
 
 /// How many `queries` rows one call of `tool` carries (its schema's
@@ -341,8 +391,39 @@ pub fn research_routing(listed: &[&str]) -> String {
 pub fn cli_presentation() -> Result<&'static serde_json::Value, &'static str> {
     PRESENTATION
         .get_or_init(|| {
-            serde_json::from_str(generated::CLI_PRESENTATION_JSON)
-                .map_err(|error| error.to_string())
+            let mut value: serde_json::Value =
+                serde_json::from_str(generated::CLI_PRESENTATION_JSON)
+                    .map_err(|error| error.to_string())?;
+            if let Some(tools) = value
+                .get_mut("tools")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                for tool in tools {
+                    let Some(object) = tool.as_object_mut() else {
+                        continue;
+                    };
+                    let Some(name) = object
+                        .get("name")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                    else {
+                        continue;
+                    };
+                    if let Some(short) = cli_tool_short_help(&name) {
+                        object.insert(
+                            "shortHelp".to_owned(),
+                            serde_json::Value::String(short.to_owned()),
+                        );
+                    }
+                    if let Some(help) = cli_tool_help(&name) {
+                        object.insert(
+                            "help".to_owned(),
+                            serde_json::Value::String(help.to_owned()),
+                        );
+                    }
+                }
+            }
+            Ok(value)
         })
         .as_ref()
         .map_err(String::as_str)

@@ -208,6 +208,11 @@ fn named_proxy(matcher: &hyper_util::client::proxy::matcher::Matcher, url: &str)
 /// store. An unreadable or malformed explicit trust store fails construction.
 #[cfg(feature = "http")]
 pub fn client(policy: &ClientPolicy) -> Result<reqwest::Client, ClientError> {
+    let mut default_headers = reqwest::header::HeaderMap::new();
+    default_headers.insert(
+        reqwest::header::ACCEPT_ENCODING,
+        reqwest::header::HeaderValue::from_static("gzip"),
+    );
     #[cfg_attr(
         octocode_clippy_ratchet,
         expect(
@@ -220,6 +225,7 @@ pub fn client(policy: &ClientPolicy) -> Result<reqwest::Client, ClientError> {
     // would cap a fan-out of large bodies at one window per round trip: the
     // adaptive window grows them to the measured bandwidth-delay product.
     let mut builder = reqwest::Client::builder()
+        .default_headers(default_headers)
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .http2_adaptive_window(true)

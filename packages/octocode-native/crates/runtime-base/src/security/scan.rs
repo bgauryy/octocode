@@ -15,6 +15,16 @@ pub trait ContentScan {
         text: &str,
         path: &Path,
     ) -> Result<(String, Vec<String>), (ErrorCode, String)>;
+    /// Zero-copy whole-text scan: borrows `text` when clean, allocates only on
+    /// redaction. Defaults to [`Self::sanitize`] so test doubles stay unchanged.
+    fn sanitize_cow<'a>(
+        &self,
+        text: &'a str,
+        path: &Path,
+    ) -> Result<Cow<'a, str>, (ErrorCode, String)> {
+        self.sanitize(text, path)
+            .map(|(redacted, _)| Cow::Owned(redacted))
+    }
     /// The source sizes this scanner judges at; a test double that does not say
     /// is judged at the real ones.
     fn limits(&self) -> super::SourceLimits {
@@ -60,9 +70,7 @@ pub fn redact_lines<'a>(
     source: &'a str,
     path: &Path,
 ) -> Result<(Cow<'a, str>, bool), (ErrorCode, String)> {
-    redact_with(source, |text| {
-        scan.sanitize(text, path).map(|(text, _)| text.into())
-    })
+    redact_with(source, |text| scan.sanitize_cow(text, path))
 }
 
 /// [`redact_lines`] of `source` by `sanitize`, the whole scan of a text.
@@ -72,8 +80,10 @@ pub fn redact_with<'a>(
 ) -> Result<(Cow<'a, str>, bool), (ErrorCode, String)> {
     let lines = |text: &str| text.split_inclusive('\n').count();
     let whole = sanitize(source)?;
-    if whole == source {
-        return Ok((source.into(), false));
+    if matches!(&whole, Cow::Borrowed(borrowed) if std::ptr::eq(borrowed.as_ptr(), source.as_ptr()) && borrowed.len() == source.len())
+        || whole == source
+    {
+        return Ok((Cow::Borrowed(source), false));
     }
     if lines(&whole) == lines(source) {
         return Ok((whole, true));
@@ -111,6 +121,13 @@ impl ContentScan for Passthrough {
     fn sanitize(&self, text: &str, _: &Path) -> Result<(String, Vec<String>), (ErrorCode, String)> {
         Ok((text.to_owned(), vec![]))
     }
+    fn sanitize_cow<'a>(
+        &self,
+        text: &'a str,
+        _: &Path,
+    ) -> Result<Cow<'a, str>, (ErrorCode, String)> {
+        Ok(Cow::Borrowed(text))
+    }
 }
 
 impl ContentScan for super::ContentSecurity {
@@ -129,6 +146,13 @@ impl ContentScan for super::ContentSecurity {
             self.sanitize_text(text, Some(path)).content.into_owned(),
             Vec::new(),
         ))
+    }
+    fn sanitize_cow<'a>(
+        &self,
+        text: &'a str,
+        path: &Path,
+    ) -> Result<Cow<'a, str>, (ErrorCode, String)> {
+        Ok(self.sanitize_text(text, Some(path)).content)
     }
 }
 

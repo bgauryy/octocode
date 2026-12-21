@@ -87,12 +87,13 @@ impl GitHubServices {
             &request_context,
             withholds,
         ));
-        if result
-            .as_ref()
-            .is_err_and(|error| error.kind == ProviderErrorKind::Authentication)
-            && context.github_credential.is_none()
+        if let Err(error) = &result
+            && error.kind == ProviderErrorKind::Authentication
         {
-            self.reject_credential(access.selection(), Some(&request_context));
+            access.refused(self.credential_host(), &request_context);
+            if context.github_credential.is_none() {
+                self.reject_credential(access.selection(), Some(&request_context), &error.message);
+            }
         }
         result
     }
@@ -159,6 +160,7 @@ impl GitHubServices {
             handle,
             access,
             warm,
+            ..
         } = execution;
         let Some(github_tool) = tool.github() else {
             return Err(ExecutionError::WorkerFailed);
@@ -171,15 +173,21 @@ impl GitHubServices {
                     None => request,
                 });
         context.check()?;
-        let mut result = handle.block_on(self.execute_resolved(
+        let rows::Answered {
+            row: mut result,
+            refused,
+        } = handle.block_on(self.execute_resolved(
             github_tool,
             query,
             request_context.as_ref(),
-            context,
+            &execution,
             security,
             paths,
         ))?;
         if let Ok(request) = &request_context {
+            if refused.is_some() {
+                access.refused(self.credential_host(), request);
+            }
             access.collect(request);
             // Only an observation older than this call is news: an answer
             // another row of the call just observed is fresh.
@@ -200,9 +208,9 @@ impl GitHubServices {
                     &mut result.data,
                     [REQUEST_TOKEN_AUTH_HINT],
                 );
-            } else {
+            } else if let Some(said) = refused {
                 // GitHub rejected the credential: the next row selects again without it.
-                self.reject_credential(access.selection(), request_context.as_ref().ok());
+                self.reject_credential(access.selection(), request_context.as_ref().ok(), &said);
             }
         }
         let anonymous = request_context
@@ -224,11 +232,43 @@ impl GitHubServices {
             .map(|request| access.resume(request))
     }
 
-    fn reject_credential(&self, call: &CallSelection, request: Option<&RequestContext>) {
+    fn credential_host(&self) -> &str {
+        self.provider.transport.endpoint().credential_host()
+    }
+
+    /// A check's read of GitHub that `error` ended. A refused token is
+    /// recorded as a tool's row records it, so later calls select without
+    /// it. This call keeps what it selected: its other checks were asked as
+    /// the same identity and say the same of it.
+    pub(super) fn check_failed(
+        &self,
+        context: &ExecutionContext,
+        access: &ResponseAccess,
+        request: &RequestContext,
+        error: &ProviderError,
+    ) {
+        if error.kind != ProviderErrorKind::Authentication {
+            return;
+        }
+        let host = self.credential_host();
+        access.refused(host, request);
+        if context.github_credential.is_none() {
+            self.credentials
+                .reject(host, request.resolved_credential(), &error.message);
+        }
+    }
+
+    fn reject_credential(
+        &self,
+        call: &CallSelection,
+        request: Option<&RequestContext>,
+        said: &str,
+    ) {
         self.credentials.reject_shared(
             call,
-            self.provider.transport.endpoint().credential_host(),
+            self.credential_host(),
             request.and_then(RequestContext::resolved_credential),
+            said,
         );
     }
 
@@ -252,7 +292,7 @@ impl GitHubServices {
         handle: &tokio::runtime::Handle,
         access: &ResponseAccess,
     ) -> Result<String, ProviderError> {
-        let host = self.provider.transport.endpoint().credential_host();
+        let host = self.credential_host();
         if let Some(credential) = &context.github_credential {
             return Ok(Partition::new(host, Some(credential.secret()))
                 .identity()
@@ -265,13 +305,19 @@ impl GitHubServices {
         ))
     }
 
+    /// Whether `identity` is the anonymous reader's: what it read is public.
+    pub(super) fn is_anonymous(&self, identity: &str) -> bool {
+        Partition::new(self.credential_host(), None::<&secrecy::SecretString>).identity()
+            == identity
+    }
+
     /// The call's credential, resolved by its first row and recorded for every entry.
     async fn resolve_request(
         &self,
         context: &ExecutionContext,
         access: &ResponseAccess,
     ) -> Result<RequestContext, ProviderError> {
-        let host = self.provider.transport.endpoint().credential_host();
+        let host = self.credential_host();
         let result = async {
             let budget = self.request_budget(context);
             let credential = match &context.github_credential {
@@ -285,7 +331,9 @@ impl GitHubServices {
             Ok(access.bounded(RequestContext::new(budget, credential), context.deadline))
         }
         .await;
-        access.observe(host, &result);
+        if let Ok(request) = &result {
+            access.observe(host, request);
+        }
         result
     }
 

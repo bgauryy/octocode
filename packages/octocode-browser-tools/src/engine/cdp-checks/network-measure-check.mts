@@ -5,15 +5,15 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Session } from '../cdp-connection.mjs';
+import { capturedFailure } from '../error-message.mjs';
 import { observeTargetEvents } from '../target-events.mjs';
 import {
   captureBound,
   captureGaps,
   captureSetup,
-  capturedFailure,
   noGaps,
   printCaptureGaps,
-  stopCapture,
+  runStart,
   windowSettled,
 } from './live-har-wait.mjs';
 import { requestSessions } from './request-sessions.mjs';
@@ -105,6 +105,9 @@ async function answerFixture(cdp: Session, requestId: string, url: string) {
   else await cdp.send('Fetch.continueRequest', { requestId });
 }
 
+/** The run's bound beyond the window (NET_TIMEOUT_MS): the runner's work on a tab it opened shares it. */
+export const bound = () => captureBound('NET_TIMEOUT_MS');
+
 export async function run(cdp: Session) {
   const existing = process.env.MEASURE_EXISTING === '1';
   const measureUrl = process.env.MEASURE_URL || null;
@@ -112,8 +115,9 @@ export async function run(cdp: Session) {
   const navUrl = measureUrl || (useFixture ? FIXTURE : null);
   const waitMs = Number(process.env.NET_WAIT_MS || (navUrl ? 1500 : 2000));
   // Chrome's answers beyond the window (setup, worker audits, cleanup) wait no later than this.
-  const boundMs = captureBound('NET_TIMEOUT_MS');
-  const deadline = Date.now() + waitMs + boundMs;
+  const boundMs = bound();
+  // Counted from the run's start: the runner's work on a tab it opened is within it too.
+  const deadline = runStart(cdp) + waitMs + boundMs;
   // A setup call unanswered at the bound spends it: the rest is not sent and the window skipped.
   const setup = captureSetup(cdp, deadline);
 
@@ -237,8 +241,8 @@ export async function run(cdp: Session) {
   const targetEvents = setup.spent()
     ? undefined
     : await observeTargetEvents(cdp, ['Network'], undefined, setup.bound);
-  setup.adopt(targetEvents?.unanswered() ?? []);
-  let gaps = noGaps();
+  if (targetEvents) setup.observe(targetEvents);
+  let sources = noGaps();
   let ran = false;
   try {
     if (navUrl) {
@@ -258,15 +262,16 @@ export async function run(cdp: Session) {
     clearInterval(progress);
     if (targetEvents) {
       // Shared workers are checked against their own resource timing while still attached.
-      gaps = await captureGaps(targetEvents, sessionId =>
+      sources = await captureGaps(targetEvents, sessionId =>
         [...history, ...records.values()]
           .filter(record => record.sessionId === sessionId)
           .map(record => record.url)
       );
-      gaps = await stopCapture(targetEvents, gaps);
+      await targetEvents.stop();
     }
-    gaps = setup.gaps(gaps);
   }
+  // Read as the reply is written: every row up to now, the observation's included.
+  const gaps = setup.gaps(sources);
   printCaptureGaps(gaps);
   const rows = [...history, ...records.values()];
   for (const row of rows) if (!row.complete) row.ms = Date.now() - row.start;

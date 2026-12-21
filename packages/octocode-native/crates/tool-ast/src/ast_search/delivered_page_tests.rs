@@ -374,3 +374,31 @@ fn a_first_page_with_its_census_fits_the_window_and_states_the_walks_calls() {
         assert_eq!(files.len(), FILES, "every file once: {row}");
     }
 }
+
+/// A file view that fills several pages says how to narrow the rule or the
+/// scope. It lists no rows, so it does not advise the views that list none.
+#[test]
+fn a_ranked_file_view_advises_no_view_it_could_be() {
+    const FILES: usize = 400;
+    let root = Fixture::new();
+    sources(&root, "src", FILES, 2);
+    let base = root.0.canonicalize().expect("canonical root");
+    let (paths, _) = simple_policy(&base);
+    for view in ["paths", "countMatches"] {
+        let row = json!({"operation":"match","path":base,"rule":{"kind":"function_declaration"},"view":view,"sort":{"by":"matchCount","order":"desc"}});
+        let out = execute_ast(
+            octocode_runtime_base::test_support::BUILD_IDENTITY,
+            &typed(&row),
+            &paths,
+            &NeverCancel,
+            Some(2_000),
+        )
+        .unwrap_or_else(|error| panic!("{row}: {error:?}"));
+        let notes = out[octocode_runtime_base::contracts::envelope::NOTICES].to_string();
+        assert!(notes.contains("pages"), "{view}: {out}");
+        assert!(
+            !notes.contains("countMatches") && !notes.contains("paths"),
+            "{view}: {notes}"
+        );
+    }
+}

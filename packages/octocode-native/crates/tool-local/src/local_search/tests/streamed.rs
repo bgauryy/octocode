@@ -644,3 +644,44 @@ fn a_walk_searches_again_only_the_file_each_cut_stands_in() {
         }
     }
 }
+
+/// The directories a depth limit left unentered are a part of the scope each
+/// page passed: its own page counts each, so the counts of a walk add to the
+/// count one page of the whole scope states.
+#[test]
+fn the_pages_of_a_walk_count_each_unentered_directory_once() {
+    const FOLDERS: u32 = 12;
+    let root = tempfile::tempdir().expect("fixture");
+    for index in 0..FOLDERS {
+        let folder = root.path().join(format!("d{index:02}"));
+        fs::create_dir_all(folder.join("deep")).expect("directory");
+        fs::write(folder.join("deep/x.txt"), "needle\n").expect("unentered");
+        fs::write(folder.join("a.txt"), "a needle on its line\n".repeat(40)).expect("file");
+    }
+    let counts = |window: usize| {
+        let (_, pages) = walk_search(
+            root.path(),
+            serde_json::json!({"path": root.path(), "matchString": ["needle"], "maxDepth": 2}),
+            Some(window),
+        );
+        let counts = pages
+            .iter()
+            .map(|page| {
+                page["warnings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(serde_json::Value::as_str)
+                    .filter(|warning| warning.contains("--max-depth"))
+                    .filter_map(|warning| warning.split(' ').next()?.parse::<u32>().ok())
+                    .sum::<u32>()
+            })
+            .collect::<Vec<_>>();
+        (pages.len(), counts)
+    };
+    let (pages, whole) = counts(400_000);
+    assert_eq!((pages, whole), (1, vec![FOLDERS]));
+    let (pages, parts) = counts(3_000);
+    assert!(pages > 2, "{pages} pages");
+    assert_eq!(parts.iter().sum::<u32>(), FOLDERS, "{parts:?}");
+}

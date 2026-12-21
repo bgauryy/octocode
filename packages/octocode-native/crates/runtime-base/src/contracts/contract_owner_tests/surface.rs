@@ -144,6 +144,25 @@ fn every_tool_publishes_exactly_the_keys_native_admits() {
     for tool in ToolId::ALL {
         let name = tool.as_str();
         let mut admitted = paths_of(&tool_contract(tool).expect("contract")["inputSchema"]);
+        // Canonical file rows contain the complete source. Admit the shared
+        // spelling here only after proving that native validation expands
+        // every envelope key into every row with its original value.
+        if tool == ToolId::GhGetFileContent {
+            let batch = json_fixture(
+                r#"{"owner":"org","repo":"project","ref":"topic","queries":[{"path":"a"},{"path":"b"}]}"#,
+            );
+            let rows = crate::contracts::prepare_rows(name, batch.clone()).expect("shared batch");
+            assert_eq!(rows.len(), batch["queries"].as_array().unwrap().len());
+            for (key, value) in batch.as_object().unwrap() {
+                if key != "queries" {
+                    assert!(
+                        rows.iter()
+                            .all(|row| row.as_ref().unwrap().get(key) == Some(value))
+                    );
+                    admitted.insert(key.clone());
+                }
+            }
+        }
         // A tool that takes its query as one text admits each row as that
         // text and the fields beside it: the checked query it decodes to is
         // native's, never sent.

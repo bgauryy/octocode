@@ -22,6 +22,13 @@ use crate::{ProviderError, ProviderErrorKind};
 /// Disclosed reuse window for every search answer, whatever cache policy GitHub
 /// states ([`SavedAnswer::search_reuse`]). Hits remain leads; source reads verify
 /// them. See [`RequestContext::reused_since`].
+#[cfg_attr(
+    octocode_clippy_ratchet,
+    expect(
+        clippy::disallowed_methods,
+        reason = "Disclosed cache freshness policy, not a request deadline or terminal evidence limit"
+    )
+)]
 pub const SEARCH_REUSE_WINDOW: Duration = Duration::from_secs(300);
 
 /// Disclosed GraphQL PR reuse window (owner decision GHI-3).
@@ -800,8 +807,34 @@ impl GitHubTransport {
         }
     }
 
+    /// Return a regular file verified during this batch, never in place
+    /// of an issued continuation's own evidence. Release the memo lock
+    /// before decoding or reading any more bytes.
+    pub(crate) fn snapshot_page(
+        &self,
+        spec: &RequestSpec,
+        context: &RequestContext,
+    ) -> Option<ResponsePage> {
+        if context.journal_answers(spec) {
+            return None;
+        }
+        let key = (self.answer_scope(context)?, spec.url.to_string());
+        let page = context
+            .ref_memo()?
+            .snapshot_files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)?
+            .clone();
+        if page.body.len() > context.budget.max_body_bytes {
+            return None;
+        }
+        context.journal.record_page(spec, &page);
+        Some(page)
+    }
+
     /// Answers of one API origin and exact credential: never another's.
-    fn answer_scope(&self, context: &RequestContext) -> Option<String> {
+    pub(crate) fn answer_scope(&self, context: &RequestContext) -> Option<String> {
         Some(context.answer_scope(self.endpoint.rest(&[]).ok()?))
     }
 

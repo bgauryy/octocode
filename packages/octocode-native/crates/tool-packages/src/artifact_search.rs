@@ -5,6 +5,7 @@ mod preview;
 pub use preview::preview_destinations;
 mod summary;
 
+use crate::artifact::RepositoryStatus;
 use crate::artifact::query::artifact_search_query;
 use octocode_contract_types::{ArtifactSearchQuery, ArtifactSearchView, ArtifactType, ErrorCode};
 use pages::discovery_page;
@@ -224,13 +225,12 @@ fn respond(
     let mut rows = serde_json::to_value(&artifacts)
         .map_err(|_| ArtifactError::new(ErrorCode::ProviderError, "Failed to encode artifacts."))?;
     let view = artifact_search_query::view(query);
-    for row in rows.as_array_mut().into_iter().flatten() {
+    for (row, artifact) in rows.as_array_mut().into_iter().flatten().zip(&artifacts) {
         name_github_repository(row);
+        name_redirected_repository(row, artifact);
         name_commit(row);
         if view == ArtifactSearchView::Summary {
             summary::row(row, query);
-        } else if let Some(fields) = row.as_object_mut() {
-            summary::drop_echoes(fields, query);
         }
     }
     if view == ArtifactSearchView::Summary && artifact_search_query::package_name(query).is_none() {
@@ -249,6 +249,12 @@ fn respond(
         );
     }
     let exact = artifact_search_query::package_name(query).is_some();
+    if exact
+        && let [artifact] = artifacts.as_slice()
+        && let Some(call) = leads::npm_source(artifact, &data["artifacts"][0])
+    {
+        data["calls"]["npmSource"] = call;
+    }
     // A version no release ref names leads to the commits that may hold it.
     for (index, lead) in artifacts
         .iter()
@@ -360,6 +366,29 @@ fn name_github_repository(row: &mut Value) {
     fields.shift_insert(after + 1, "repo".to_owned(), json!(repo));
     if restated {
         fields.shift_remove("repository");
+    }
+}
+
+/// A repository GitHub redirects to another name is the one the row's
+/// `owner` and `repo` name: the coordinates every GitHub tool takes read
+/// the repository the code is at. The warning keeps the old name beside it.
+fn name_redirected_repository(row: &mut Value, artifact: &ArtifactItem) {
+    if artifact.repository_status != Some(RepositoryStatus::Moved) {
+        return;
+    }
+    let Some((owner, repo)) = artifact
+        .successor_repository
+        .as_deref()
+        .and_then(|successor| successor.split_once('/'))
+    else {
+        return;
+    };
+    let Some(fields) = row.as_object_mut() else {
+        return;
+    };
+    if fields.contains_key("owner") && fields.contains_key("repo") {
+        fields.insert("owner".to_owned(), json!(owner));
+        fields.insert("repo".to_owned(), json!(repo));
     }
 }
 

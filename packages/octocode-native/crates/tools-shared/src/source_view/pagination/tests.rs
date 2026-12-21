@@ -426,3 +426,48 @@ fn only_a_line_longer_than_a_byte_page_is_walked_match_first_or_filled() {
     assert_eq!(plain.text, "head\n");
     assert_eq!(plain.pagination.unit, ReadProgressUnit::Lines);
 }
+
+#[test]
+fn compact_pages_resume_after_a_byte_window_with_earlier_gaps() {
+    use crate::source_view::extraction::OMISSION_LINE;
+    let view = format!(
+        "1:one\n--\n4:{}\n5:five\n6:six\n",
+        "🦀".repeat(LINE_PAGE_BYTES)
+    );
+    let selected = [1, OMISSION_LINE, 4, 5, 6];
+    let source = SourceLines::of_selected_gutter(&view, &selected).expect("ordered selection");
+    let mut q: LocalFetchQuery =
+        serde_json::from_value(json_fixture(r#"{"path":"code.ts"}"#)).expect("query");
+    let mut text = String::new();
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        assert!(
+            seen.insert(serde_json::to_string(&q).expect("query")),
+            "repeated page"
+        );
+        let page = page_within(
+            &view,
+            &q,
+            LineBudget::bytes(LINE_PAGE_BYTES),
+            Some(&source),
+            None,
+            Edges::WHOLE,
+            Gaps::ByText,
+        );
+        text.push_str(&page.text);
+        let Some(next) = continuation(&q, &page.pagination) else {
+            break;
+        };
+        q = next.continue_window.expect("read progress").query;
+    }
+    assert!(
+        text.lines()
+            .filter(|line| *line != "--")
+            .eq(view.lines().filter(|line| *line != "--")),
+        "byte paging lost or repeated selected text"
+    );
+    assert_eq!(
+        source.total,
+        selected.iter().filter(|&&n| n != OMISSION_LINE).count()
+    );
+}

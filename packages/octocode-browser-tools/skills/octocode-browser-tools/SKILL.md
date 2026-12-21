@@ -7,7 +7,7 @@ description: "Load first for live browser actions, tabs, network errors or scree
 
 For advice stay out of the browser. Never retry a submission based on a missing receipt, email or network entry. Check authoritative status independently. If pending or unknown, hold and reconcile. Retry within authority only if the first attempt had no effect and cannot complete later, or the service guarantees deduplication for that intent. Omit secrets from traces. Under a word limit aim for half. Count the entire reply and remove repetition.
 
-Prefer MCP. See `initialize.instructions` for WebMCP and HTTP discovery. MCP and `/cli` share commands. Try this in an isolated session.
+Prefer MCP. For WebMCP and agent discovery files read `schema {topic:"web-research"}`. MCP and `/cli` share commands. Try this in an isolated session.
 
 ```bash
 npx -y @octocodeai/octocode-browser-tools /cli open --url https://app.example.com --headless true --json

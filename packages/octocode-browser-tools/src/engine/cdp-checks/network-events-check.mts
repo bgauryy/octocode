@@ -18,7 +18,7 @@ import {
   captureSetup,
   noGaps,
   printCaptureGaps,
-  stopCapture,
+  runStart,
   windowSettled,
 } from './live-har-wait.mjs';
 import {
@@ -56,6 +56,9 @@ function parseKinds(): Kind[] | string {
   return parsed as Kind[];
 }
 
+/** The run's bound beyond the window (NETEVENTS_TIMEOUT_MS): the runner's work on a tab it opened shares it. */
+export const bound = () => captureBound('NETEVENTS_TIMEOUT_MS');
+
 export async function run(cdp: Session) {
   const ms = Number(env.NETEVENTS_MS);
   if (!env.NETEVENTS_MS || !Number.isSafeInteger(ms) || ms < 1)
@@ -65,7 +68,7 @@ export async function run(cdp: Session) {
   const match = env.NETEVENTS_MATCH ?? '';
   let boundMs: number;
   try {
-    boundMs = captureBound('NETEVENTS_TIMEOUT_MS');
+    boundMs = bound();
   } catch (error) {
     return invalid((error as Error).message);
   }
@@ -75,7 +78,8 @@ export async function run(cdp: Session) {
   writeFileSync(file, '', { mode: 0o600 });
   const started = Date.now();
   // Chrome's answers beyond the window (setup, worker audits, cleanup) wait no later than this.
-  const deadline = started + ms + boundMs;
+  // Counted from the run's start: the runner's work on a tab it opened is within it too.
+  const deadline = runStart(cdp) + ms + boundMs;
   const setup = captureSetup(cdp, deadline);
   const counts: Record<string, number> = { websocket: 0, sse: 0, http: 0 };
   const rows: Payload[] = [];
@@ -300,7 +304,7 @@ export async function run(cdp: Session) {
   // Every listener precedes domain activation and child attachment, both of which may replay events.
   let targetEvents: Awaited<ReturnType<typeof observeTargetEvents>> | undefined;
   let observationCompleted = false;
-  let gaps = noGaps();
+  let sources = noGaps();
   try {
     // A setup call unanswered at the bound spends it: the rest is not sent and the window skipped.
     await setup.send('Network.enable');
@@ -311,7 +315,7 @@ export async function run(cdp: Session) {
         undefined,
         setup.bound
       );
-      setup.adopt(targetEvents.unanswered());
+      setup.observe(targetEvents);
     }
     if (env.NETEVENTS_URL) {
       await setup.send('Page.enable');
@@ -323,7 +327,7 @@ export async function run(cdp: Session) {
         ? nav.errorText
         : setup.closed()
           ? undefined
-          : 'Page.navigate was not answered or not sent within NETEVENTS_TIMEOUT_MS; see unanswered';
+          : "Page.navigate was not answered or not sent within the capture's bound (NETEVENTS_MS + NETEVENTS_TIMEOUT_MS from the run's start); see unanswered";
       if (errorText)
         out(
           `[FINDING] NETWORK_EVENTS_NAVIGATION_FAILED ${JSON.stringify({ errorText })}`
@@ -337,14 +341,16 @@ export async function run(cdp: Session) {
   } finally {
     setup.begin('stop');
     // Shared workers are checked against their own resource timing while still attached.
-    if (targetEvents)
-      gaps = await captureGaps(targetEvents, sessionId =>
+    if (targetEvents) {
+      sources = await captureGaps(targetEvents, sessionId =>
         [...urls]
           .filter(([key]) => JSON.parse(key)[0] === sessionId)
           .map(([, url]) => url)
       );
-    if (targetEvents) gaps = await stopCapture(targetEvents, gaps);
-    gaps = setup.gaps(gaps);
+      await targetEvents.stop();
+    }
+    // Read as the reply is written: every row up to now, the observation's included.
+    const gaps = setup.gaps(sources);
     for (const [event, listener] of listeners) cdp.off(event, listener);
     const coverageFile = join(cdp.outputDir, 'network-events-coverage.json');
     writeFileSync(

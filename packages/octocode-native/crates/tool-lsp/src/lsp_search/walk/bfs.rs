@@ -182,6 +182,31 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
+    /// Add `calls` (`{from, fromRanges}`) of the anchor the server's own
+    /// level-1 answer left out: they join level 1, and expand at the next.
+    pub(in crate::lsp_search) fn join(&mut self, calls: Vec<Value>) {
+        let mut next = Vec::new();
+        self.walker
+            .expand(self.expansion, 1, &Value::Null, calls, &mut next);
+        self.level = self.level.max(2);
+        self.frontier.extend(next);
+    }
+
+    /// The level-1 results' call sites, each raw range under its file URI.
+    pub(in crate::lsp_search) fn first_level_sites(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.walker
+            .walk
+            .edges
+            .iter()
+            .filter(|edge| edge.level == 1)
+            .flat_map(|edge| {
+                let uri = edge.node.get("uri").and_then(Value::as_str);
+                edge.sites
+                    .iter()
+                    .filter_map(move |range| Some((uri?, range)))
+            })
+    }
+
     /// Canonical files of the level-1 results: the files the server's own
     /// answer covers.
     pub(in crate::lsp_search) fn answered_files(&self) -> HashSet<String> {

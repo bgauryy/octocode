@@ -102,22 +102,27 @@ impl RepoPath<'_> {
     /// resolved to (this place's ref, which the recovery leads pin). A full
     /// SHA asked is named by its short form: the leads carry it whole. A 404
     /// at one ref says nothing of another, so an asked ref is always named.
-    pub fn not_found_message(&self, asked: Option<&str>) -> String {
+    pub fn not_found_message(&self, asked: Option<&str>, located: bool) -> String {
         let (owner, repo, path) = (self.owner, self.repo, self.path);
+        let reason = if located {
+            "Path not found"
+        } else {
+            "Not found (parent unverified)"
+        };
         let Some(asked) = asked.filter(|value| !value.is_empty()) else {
-            return format!("Path not found in {owner}/{repo}: {path}");
+            return format!("{reason} in {owner}/{repo}: {path}");
         };
         let short = |sha: &str| sha.get(..7).unwrap_or(sha).to_owned();
         match self.reference.filter(|commit| *commit != asked) {
             Some(commit) => {
                 let short = short(commit);
-                format!("Path not found in {owner}/{repo} at {asked} ({short}): {path}")
+                format!("{reason} in {owner}/{repo} at {asked} ({short}): {path}")
             }
             None if octocode_github::is_full_sha(asked) => {
                 let short = short(asked);
-                format!("Path not found in {owner}/{repo} at {short}: {path}")
+                format!("{reason} in {owner}/{repo} at {short}: {path}")
             }
-            None => format!("Path not found in {owner}/{repo} at {asked}: {path}"),
+            None => format!("{reason} in {owner}/{repo} at {asked}: {path}"),
         }
     }
 }
@@ -361,20 +366,68 @@ pub fn listing_path(path: &str) -> Result<String, ProviderError> {
     }
 }
 
-/// A ghStructure listing of `path` at the caller's ref (and depth, when the
-/// caller set one): a fresh query from page 1, not a page of the failed call.
-/// `approximate` marks a listing of a guessed directory.
-pub fn tree_recovery(at: &RepoPath<'_>, max_depth: Option<i64>) -> Value {
-    let mut tree_query =
-        json!({"operation":"tree","owner": at.owner, "repo": at.repo, "path": repo_path(at.path)});
-    if let Some(reference) = at.reference {
-        tree_query["ref"] = json!(reference);
+/// A fresh one-level listing. A missing subtree's depth, filters, paging and
+/// materialization do not apply to a different directory.
+pub fn tree_recovery(at: &RepoPath<'_>) -> Value {
+    RepoPath {
+        path: &repo_path(at.path),
+        ..*at
     }
-    if let Some(depth) = max_depth {
-        tree_query["maxDepth"] = json!(depth);
+    .lead(ToolId::GhStructure)
+    .build()
+}
+
+impl RepoPath<'_> {
+    /// Keep the original spelling and revision visible if the one corrected
+    /// read also failed. Its provider classification and repair stay intact.
+    pub(crate) fn failed_correction(
+        &self,
+        path: &str,
+        asked: Option<&str>,
+        mut failure: super::GhFailure,
+    ) -> super::GhFailure {
+        failure.message = if missing_path(&failure.error, Some(path)) {
+            let corrected = RepoPath { path, ..*self }.not_found_message(asked, true);
+            format!("{corrected} (tried for `{}`)", self.path)
+        } else {
+            format!("Tried `{path}` for `{}`. {}", self.path, failure.message)
+        };
+        failure
     }
-    let listing = Continuation::related(ToolId::GhStructure, tree_query);
-    listing.build()
+
+    /// List the nearest directory. When even the parent was missing, also
+    /// offer an exact name search below the ancestor that answered. No
+    /// request is sent and a name match is not evidence of a rename.
+    pub(crate) fn path_repairs(&self, found: Option<&PathRecovery>) -> Value {
+        let parent = parent_dir(self.path);
+        let directory = found.map_or_else(|| parent.clone(), |found| repo_path(&found.directory));
+        let listing = RepoPath {
+            path: &directory,
+            ..*self
+        };
+        let mut calls = json!({"viewTree": tree_recovery(&listing)});
+        if !directory.eq_ignore_ascii_case(&parent)
+            && !directory.eq_ignore_ascii_case(self.path)
+            && found.is_some_and(|f| !f.truncated && f.file.is_none())
+            && self.reference.is_some_and(octocode_github::is_full_sha)
+            && let Some((_, name)) = self.path.rsplit_once('/')
+            && is_repo_relative(name)
+        {
+            let mut row = listing.row();
+            row["operation"] = json!("tree");
+            row["include"] = json!([octocode_engine::search::glob::name(name)]);
+            let input = json!({"queries":[row]});
+            if octocode_runtime_base::contracts::validate(
+                ToolId::GhStructure.as_str(),
+                input.clone(),
+            )
+            .is_ok()
+            {
+                calls["findPath"] = Continuation::related_input(ToolId::GhStructure, input).build();
+            }
+        }
+        calls
+    }
 }
 
 #[cfg(test)]

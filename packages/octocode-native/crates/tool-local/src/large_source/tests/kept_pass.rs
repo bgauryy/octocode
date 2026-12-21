@@ -466,3 +466,42 @@ fn a_file_settling_only_during_its_pass_is_not_kept() {
         "the later page proves the bytes again"
     );
 }
+
+/// A disabled cache may still serve the next page of the same read. Neither
+/// direction of a cache setting change may warm a new request.
+#[test]
+fn cache_bypass_isolates_fresh_streams_but_keeps_their_continuations() {
+    use octocode_io::memo::with_cache_bypass;
+    let bytes = lines(b'd');
+    let file = temp(&bytes);
+    octocode_engine::stamp::settle_written_so_far();
+    let (first, _) = pages(&file);
+
+    let before = source_bytes_read();
+    let (fresh, next) = with_cache_bypass(true, || pages(&file));
+    assert!(
+        source_bytes_read() - before >= bytes.len(),
+        "bypass reused a fresh pass"
+    );
+    assert_eq!(fresh.content, first.content);
+
+    let before = source_bytes_read();
+    let second = with_cache_bypass(true, || fetch(&file, &next, Some(2_000)));
+    assert_eq!(second.status, ReadStatus::Success, "{second:?}");
+    assert_eq!(second.source_sha256, first.source_sha256);
+    assert!(
+        source_bytes_read() - before < bytes.len(),
+        "the cursor lost its pass"
+    );
+
+    let cold = temp(&bytes);
+    octocode_engine::stamp::settle_written_so_far();
+    with_cache_bypass(true, || pages(&cold));
+    let before = source_bytes_read();
+    let (enabled, _) = pages(&cold);
+    assert!(
+        source_bytes_read() - before >= bytes.len(),
+        "bypass primed a fresh read"
+    );
+    assert_eq!(enabled.content, fresh.content);
+}

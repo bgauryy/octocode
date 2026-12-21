@@ -154,6 +154,75 @@ fn tag_absence(artifact: &ArtifactItem) -> Option<String> {
         TagAbsence::Unchecked(cause) => {
             format!("no tag could be checked on GitHub ({cause}), so a tag may name this version")
         }
+        TagAbsence::Unproven(said) => said.clone(),
+    })
+}
+
+/// The registry supplies paths unavailable on the resolved row. Only a
+/// file read can establish what the pinned tree contains. Use the final
+/// coordinates (including redirects) without upgrading verification.
+pub(super) fn npm_source(artifact: &ArtifactItem, row: &Value) -> Option<Value> {
+    if artifact.npm_bins.is_empty() || artifact.repository_status == Some(RepositoryStatus::Missing)
+    {
+        return None;
+    }
+    let owner = row["owner"].as_str()?;
+    let repo = row["repo"].as_str()?;
+    let sha = row["commitSha"].as_str()?;
+    let files = artifact
+        .npm_bins
+        .iter()
+        .map(|path| path.trim_start_matches("./"))
+        .filter(|path| *path != "package.json" && relative_path(path))
+        .collect::<std::collections::BTreeSet<_>>();
+    if files.is_empty() {
+        return None;
+    }
+    let checked_lead = |tool, input: Value| {
+        octocode_runtime_base::response::continuations::checked_input(tool, true, &input).ok()?;
+        Some(Continuation::related_input(tool, input).required().build())
+    };
+    // A missing directory is not evidence that the package lives at the root.
+    // Discover candidates without guessing from the npm name or fetching them.
+    let Some(directory) = artifact.repository_directory.as_deref() else {
+        return checked_lead(
+            ToolId::GhStructure,
+            json!({"queries":[{
+                "owner": owner, "repo": repo, "ref": sha,
+                "operation": "tree", "include": ["package.json"]
+            }]}),
+        );
+    };
+    let directory = directory.trim_end_matches('/');
+    if !relative_path(directory) {
+        return None;
+    }
+    let tool = ToolId::GhGetFileContent;
+    // If the complete command map cannot fit one call, the manifest
+    // gives the caller the command names to choose among.
+    let probe = |file: &str| {
+        json!({
+            "owner": owner,
+            "repo": repo,
+            "ref": sha,
+            "path": format!("{directory}/{file}"),
+        })
+    };
+    let mut queries = vec![probe("package.json")];
+    if octocode_runtime_base::contracts::batch_limit(tool).is_none_or(|limit| files.len() < limit) {
+        queries.extend(files.into_iter().map(probe));
+    }
+    checked_lead(tool, json!({"queries":queries}))
+}
+
+/// Registry text cannot redirect a probe outside the package directory.
+fn relative_path(path: &str) -> bool {
+    path.split('/').all(|part| {
+        !matches!(part, "" | "." | "..")
+            && !part.eq_ignore_ascii_case(".git")
+            && part.trim() == part
+            && !part.contains(['\\', ':', '%', '?', '#'])
+            && !part.contains(char::is_control)
     })
 }
 

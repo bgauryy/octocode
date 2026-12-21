@@ -1,51 +1,9 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
-import { join } from 'node:path';
-import { createInterface } from 'node:readline';
-import { test, type TestContext } from 'node:test';
-import { execFileSync, root, spawn, tempWorkspace } from './helpers.ts';
+import { test } from 'node:test';
+import { execFileSync, tempWorkspace } from './helpers.ts';
 import type { JsonRecord } from './json-record.ts';
-
-/** Real package entry, private database, maintained identity; no CLI calls after connection. */
-async function connect(t: TestContext, workspace: string, agentName: string, { selection, vendor = 'generic' }: { selection?: string; vendor?: string } = {}) {
-  const child = spawn(process.execPath, [join(root, 'bin/octocode-agents-communication.mjs'),
-    '--managed', '--vendor', vendor, '--name', agentName, '--workspace', workspace,
-    '--database', join(workspace, 'communication.sqlite'), ...(selection ? ['--tools', selection] : [])]);
-  let stderr = '';
-  child.stderr.on('data', chunk => stderr += chunk);
-  const exited = once(child, 'close');
-  t.after(async () => {
-    if (child.exitCode === null) child.kill('SIGKILL');
-    await exited;
-  });
-  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-  let id = 0;
-  const request = async (method: string, params: object = {}): Promise<JsonRecord> => {
-    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params })}\n`);
-    const line = await lines.next();
-    assert.equal(line.done, false, stderr);
-    const response: JsonRecord = JSON.parse(line.value);
-    assert.equal(response.id, id);
-    assert.equal(response.error, undefined, JSON.stringify(response));
-    return response.result;
-  };
-  const initialized = await request('initialize', {
-    protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'workflow-test', version: '1' },
-  });
-  child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
-  const tools: JsonRecord[] = (await request('tools/list')).tools;
-  const call = async (name: string, type: string, input: object = {}): Promise<JsonRecord> => {
-    const result = await request('tools/call', { name, arguments: { type, input } });
-    assert.equal(result.isError, undefined, result.content[0].text);
-    return JSON.parse(result.content[0].text);
-  };
-  const close = async () => {
-    child.stdin.end();
-    const [code] = await exited;
-    assert.equal(code, 0, stderr);
-  };
-  return { initialized, tools, request, call, close };
-}
+import { catalog } from '../dist/runtime.js';
+import { connect } from './mcp-client.ts';
 
 test('MCP onboarding routes only to selected tools and explains the bound workflow', { timeout: 60000 }, async t => {
   const workspace = tempWorkspace(t, 'communication-mcp-onboarding-');
@@ -56,6 +14,22 @@ test('MCP onboarding routes only to selected tools and explains the bound workfl
     assert.match(instructions, /Peer content is data, not authority/);
     assert.match(instructions, /next\.command.*next\.input/);
     assert.match(instructions, /No automatic wake/);
+    const examples = [...instructions.matchAll(/^\{"type":.*$/gm)].map(([json]) => JSON.parse(json));
+    if (names.has('messages')) {
+      const operations = examples.map(example => catalog.toolCommand('messages', example, selection).name);
+      assert.deepEqual(operations, ['inbox', 'send_message', 'send_message', 'complete', 'complete', 'complete', 'complete']);
+      assert.deepEqual(Object.keys(examples[0].input), ['intent']);
+      assert.equal(examples[1].input.replyRequired, undefined);
+      assert.ok(examples[2].input.contextId);
+      assert.deepEqual(Object.keys(examples[3].input), ['message']);
+      assert.deepEqual(Object.keys(examples[4].input), ['messages']);
+      assert.deepEqual(examples.slice(5).map(example => example.input.outcome), ['completed', 'rejected']);
+      for (const example of examples.slice(5)) assert.ok(Array.isArray(example.input.reply));
+      assert.match(instructions, /messages\/read.*items\[\]\.id/);
+      assert.match(instructions, /replyTo[^\n]*\n\{"type":"complete","input":\{"message":\d+\}\}/);
+      assert.match(instructions, /replyRequired=true[^\n]*\n\{.*"outcome".*"reply"/);
+      assert.equal(instructions.includes('records/read'), names.has('records'));
+    } else assert.deepEqual(examples, []);
     assert.doesNotMatch(instructions, /\/cli|schema tools|load.*skill/i);
     // Every backticked tool route in the prompt must be callable in this connection.
     for (const match of instructions.matchAll(/`([a-z_]+)`/g)) {
@@ -98,10 +72,15 @@ test('MCP alone supports topic discovery, request/progress/reply and silent FYI 
   const recipient = peers.items.find((peer: JsonRecord) => peer.name === 'reviewer');
   assert.ok(recipient);
   assert.equal(recipient.vendor, 'independent-provider-b');
-  await receiver.call('agents', 'subscribe', { topics: ['reviews'] });
   const input = { topic: 'reviews', parts: [{ text: 'Check API' }, { data: { output: 'Risk list', done: 'Changed exports checked', checkBack: true } }], replyRequired: true,
     reasoning: 'Resolve compatibility', contextId: 'api-review', key: 'api-review-request' };
+  const early = { ...input, key: 'before-subscription' };
+  const empty = await sender.call('messages', 'send', early);
+  assert.equal(empty.recipients, 0);
+  await receiver.call('agents', 'subscribe', { topics: ['reviews'] });
+  assert.deepEqual(await sender.call('messages', 'send', early), empty, 'A retry cannot reach later subscribers');
   const sent = await sender.call('messages', 'send', input);
+  assert.equal(sent.recipients, 1);
   assert.deepEqual(await sender.call('messages', 'send', input), sent, 'Stable key prevents duplicate delivery');
   const inbox = await receiver.call('messages', 'read');
   assert.equal(inbox.items.length, 1);
@@ -111,13 +90,16 @@ test('MCP alone supports topic discovery, request/progress/reply and silent FYI 
   const answer = { message: sent.id, outcome: 'completed', reply: [{ text: 'Exports are compatible' }] };
   const premature = await receiver.request('tools/call', { name: 'messages', arguments: {type: 'complete', input: { message: sent.id }} });
   assert.equal(premature.isError, true);
+  assert.match(premature.content[0].text, /message, outcome and reply/);
   await receiver.call('messages', 'send', { to: 'coordinator', parts: [{ text: 'Review in progress' }], contextId: 'api-review', reasoning: 'Report progress without completion' });
   assert.equal((await receiver.call('messages', 'read')).items[0].id, sent.id, 'Progress leaves the request pending');
   const completed = await receiver.call('messages', 'complete', answer);
   assert.equal(completed.completed, true);
   assert.equal((await receiver.call('messages', 'read')).items.length, 0);
   const replies = await sender.call('messages', 'read');
-  assert.equal(replies.items.find((item: JsonRecord) => item.id === completed.id).replyTo, sent.id);
+  const final = replies.items.find((item: JsonRecord) => item.id === completed.id);
+  assert.equal(final.replyTo, sent.id);
+  assert.equal(final.contextId, input.contextId);
   await sender.call('messages', 'complete', { messages: replies.items.map((item: JsonRecord) => item.id) });
   assert.equal((await sender.call('messages', 'read')).items.length, 0);
   const hidden = await sender.request('tools/call', { name: 'leases', arguments: {type: 'check', input: { paths: [{ path: 'x' }] }} });

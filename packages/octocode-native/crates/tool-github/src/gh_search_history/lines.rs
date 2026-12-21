@@ -208,7 +208,7 @@ pub(super) fn commit(row: Value) -> Value {
 
 /// A workflow run row as `"<runId> <createdAt> <author> <outcome>[
 /// <fact>...]: <title>"`, the outcome its conclusion once completed, else
-/// its status; facts in order: `event=`, `ref=`, `sha=`, `#<runNumber>`,
+/// its status; facts in order: `event=`, `ref=`, `sha=`, `runNumber=`,
 /// `attempt=`, `updated@`, `pr=<n>[,<n>]`, and `workflow=<path>` when
 /// `name_workflow` (the page's runs span several workflows). A run's
 /// `name` is its workflow's, stated once per page
@@ -253,8 +253,9 @@ pub(super) fn workflow_run(row: Value, names: &Map<String, Value>, name_workflow
         ] {
             facts.extend(text(fields, key).map(|value| format!("{name}={value}")));
         }
-        facts.extend(count(fields, "runNumber").map(|n| format!("#{n}")));
-        facts.extend(count(fields, "attempt").map(|n| format!("attempt={n}")));
+        for key in ["runNumber", "attempt"] {
+            facts.extend(count(fields, key).map(|n| format!("{key}={n}")));
+        }
         facts.extend(text(fields, "updatedAt").map(|at| format!("updated@{at}")));
         if let Some(pulls) = fields.get("pullRequests") {
             let numbers = pulls

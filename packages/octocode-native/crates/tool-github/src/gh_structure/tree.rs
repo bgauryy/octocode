@@ -75,6 +75,7 @@ pub(super) async fn execute_tree(
     // A folder glob discards the folder itself. Remember whether the walk
     // actually saw it before filtering, without another provider request.
     let child = shallow_child(&scope, &pinned, &traversal);
+    let boundary = scope.boundary_folders(&traversal.entries);
     scope.select(&mut traversal);
     // The windows before this one listed what their reads kept.
     scope.filter_entries(&mut earlier);
@@ -91,6 +92,7 @@ pub(super) async fn execute_tree(
             &scope,
             &commit_sha,
             &traversal.entries,
+            &boundary,
             home,
             blobs,
             context,
@@ -127,7 +129,13 @@ pub(super) async fn execute_tree(
     let targets = if query.materialize == Some(true) {
         LinkTargets::new()
     } else {
-        link_targets(provider, &listing, &rest[..candidates], context).await?
+        link_targets(
+            provider,
+            (listing.owner, listing.repo),
+            &rest[..candidates],
+            context,
+        )
+        .await?
     };
     let page_of = |shown: usize| {
         let page = ListingPage::of(query, &traversal.entries, shown)
@@ -479,7 +487,11 @@ fn shallow_child(
         .iter()
         .find(|entry| entry.kind == EntryKind::Dir && scope.below(&entry.path) == name);
     Some(match folder {
-        Some(entry) if scope.exclude.is_none() && scope.on_kept_side(&entry.path, true) => {
+        Some(entry)
+            if scope.exclude.is_none()
+                && scope.path_regex.is_empty()
+                && scope.on_kept_side(&entry.path, true) =>
+        {
             ShallowChild::Verified(entry.path.clone())
         }
         _ => ShallowChild::Unverified,
@@ -543,7 +555,7 @@ fn broaden_listing(
         &query_row(pinned, &[]),
         &octocode_runtime_base::response::broaden::Broaden {
             strip: &["materialize"],
-            groups: &[&["include"]],
+            groups: &[&["include"], &["pathRegex"]],
             split_lone_keyword: false,
             loosen_phrase: false,
         },

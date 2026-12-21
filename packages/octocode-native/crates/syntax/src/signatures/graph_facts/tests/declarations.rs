@@ -576,7 +576,7 @@ fn scala_enums_and_givens_are_declared() {
         "a.scala",
     );
     assert_eq!(declared[0], row("Color", "enum", true));
-    assert_eq!(declared[1], row("Red", "enumMember", false));
+    assert_eq!(declared[1], row("Red", "enumMember", true));
     assert_eq!(declared[2], row("intOrd", "constant", true));
     // An anonymous given has only the type it provides to name it.
     assert_eq!(declared[3], row("Ord[String]", "constant", true));

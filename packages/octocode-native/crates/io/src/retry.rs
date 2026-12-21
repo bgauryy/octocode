@@ -10,9 +10,13 @@ use crate::http::parse_http_date;
 #[cfg(feature = "http")]
 use bytes::{Bytes, BytesMut};
 #[cfg(feature = "http")]
+use flate2::write::MultiGzDecoder;
+#[cfg(feature = "http")]
 use futures_util::StreamExt;
 #[cfg(feature = "http")]
-use reqwest::header::{HeaderMap, RETRY_AFTER};
+use reqwest::header::{CONTENT_ENCODING, HeaderMap, RETRY_AFTER};
+#[cfg(feature = "http")]
+use std::io::Write;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Full-jitter exponential backoff: uniform in `[0, base * 2^attempt]`,
@@ -108,30 +112,71 @@ pub enum BodyError {
     Decode,
 }
 
-/// What stopped a body stream. reqwest reports every failure of the stream as
-/// a decode error, so its cause tells them apart: the decoder fails with an I/O
-/// error of its own, and the connection with the HTTP client's error.
+/// Whether the response declares gzip content encoding (`gzip` or `x-gzip`,
+/// case-insensitive, trimmed).
 #[cfg(feature = "http")]
-fn body_failure(error: &reqwest::Error) -> BodyError {
-    let decoder = std::error::Error::source(error)
-        .is_some_and(|cause| cause.downcast_ref::<std::io::Error>().is_some());
-    if error.is_decode() && decoder {
-        BodyError::Decode
-    } else {
-        BodyError::Transport
+fn is_gzip_encoded(headers: &HeaderMap) -> bool {
+    headers.get_all(CONTENT_ENCODING).iter().any(|value| {
+        value.to_str().ok().is_some_and(|text| {
+            text.split(',').any(|token| {
+                let token = token.trim();
+                token.eq_ignore_ascii_case("gzip") || token.eq_ignore_ascii_case("x-gzip")
+            })
+        })
+    })
+}
+
+/// Sink for streaming gzip decompression that refuses to grow past `limit`
+/// bytes, aborting inflation as soon as decoded output exceeds the bound.
+#[cfg(feature = "http")]
+struct BoundedVecWriter {
+    buf: Vec<u8>,
+    limit: usize,
+    exceeded: bool,
+}
+
+#[cfg(feature = "http")]
+impl BoundedVecWriter {
+    fn with_capacity(capacity: usize, limit: usize) -> Self {
+        Self {
+            buf: Vec::with_capacity(capacity.min(limit)),
+            limit,
+            exceeded: false,
+        }
+    }
+}
+
+#[cfg(feature = "http")]
+impl Write for BoundedVecWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.exceeded || self.buf.len().saturating_add(data.len()) > self.limit {
+            self.exceeded = true;
+            return Err(std::io::Error::other("body exceeded limit"));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
 /// A response body read within `budget` and at most `limit` bytes. A body
 /// that stalls after its headers is bounded by the request deadline too.
-/// A declared length is read into one buffer of that size, and a declared
-/// length over `limit` is refused before the body is read.
+/// A declared uncompressed length is read into one buffer of that size, and a
+/// declared length over `limit` is refused before the body is read. Gzipped
+/// bodies (`Content-Encoding: gzip` / `x-gzip`) are decompressed in a
+/// streaming fashion bounded by decoded `limit`.
 #[cfg(feature = "http")]
 pub async fn read_bounded(
     response: reqwest::Response,
     budget: &RequestBudget,
     limit: usize,
 ) -> Result<Bytes, BodyError> {
+    if is_gzip_encoded(response.headers()) {
+        return read_bounded_gzip(response, budget, limit).await;
+    }
     let mut body = BytesMut::with_capacity(declared_capacity(response.content_length(), limit)?);
     let mut stream = response.bytes_stream();
     while let Some(chunk) = budget
@@ -139,13 +184,179 @@ pub async fn read_bounded(
         .await
         .map_err(BodyError::Stopped)?
     {
-        let chunk = chunk.map_err(|error| body_failure(&error))?;
+        let chunk = chunk.map_err(|_| BodyError::Transport)?;
         if body.len().saturating_add(chunk.len()) > limit {
             return Err(BodyError::TooLarge);
         }
         body.extend_from_slice(&chunk);
     }
     Ok(body.freeze())
+}
+
+#[cfg(feature = "http")]
+async fn read_bounded_gzip(
+    response: reqwest::Response,
+    budget: &RequestBudget,
+    limit: usize,
+) -> Result<Bytes, BodyError> {
+    let initial_capacity = response
+        .content_length()
+        .and_then(|declared| usize::try_from(declared).ok())
+        .unwrap_or(0)
+        .min(limit);
+    let mut decoder = MultiGzDecoder::new(BoundedVecWriter::with_capacity(initial_capacity, limit));
+    let mut stream = response.bytes_stream();
+    let mut received_any = false;
+    while let Some(chunk) = budget
+        .wait_stalled(stream.next())
+        .await
+        .map_err(BodyError::Stopped)?
+    {
+        let chunk = chunk.map_err(|_| BodyError::Transport)?;
+        if chunk.is_empty() {
+            continue;
+        }
+        received_any = true;
+        if decoder.write_all(&chunk).is_err() {
+            return Err(if decoder.get_ref().exceeded {
+                BodyError::TooLarge
+            } else {
+                BodyError::Decode
+            });
+        }
+    }
+    if !received_any {
+        return Ok(Bytes::new());
+    }
+    if decoder.try_finish().is_err() {
+        return Err(if decoder.get_ref().exceeded {
+            BodyError::TooLarge
+        } else {
+            BodyError::Decode
+        });
+    }
+    let writer = decoder.finish().map_err(|_| BodyError::Decode)?;
+    Ok(Bytes::from(writer.buf))
+}
+
+/// Sink adapter for streaming gzip decompression that enforces a decoded byte
+/// bound and stops inflation immediately when `sink` returns `Break`.
+#[cfg(feature = "http")]
+struct BoundedSinkWriter<F> {
+    sink: F,
+    written: usize,
+    limit: usize,
+    stop: Option<Result<(), BodyError>>,
+}
+
+#[cfg(feature = "http")]
+impl<F> BoundedSinkWriter<F> {
+    fn new(sink: F, limit: usize) -> Self {
+        Self {
+            sink,
+            written: 0,
+            limit,
+            stop: None,
+        }
+    }
+}
+
+#[cfg(feature = "http")]
+impl<F: FnMut(&[u8]) -> std::ops::ControlFlow<()>> Write for BoundedSinkWriter<F> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.stop.is_some() {
+            return Err(std::io::Error::other("sink stopped"));
+        }
+        if data.is_empty() {
+            return Ok(0);
+        }
+        let next = self.written.saturating_add(data.len());
+        if next > self.limit {
+            self.stop = Some(Err(BodyError::TooLarge));
+            return Err(std::io::Error::other("body exceeded limit"));
+        }
+        self.written = next;
+        if (self.sink)(data).is_break() {
+            self.stop = Some(Ok(()));
+            return Err(std::io::Error::other("sink stopped early"));
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Stream a response body into `sink` within `budget` and at most `limit`
+/// delivered/decoded bytes. Does not reject `Content-Length > limit` up front:
+/// `sink` may return [`std::ops::ControlFlow::Break`] after inspecting only
+/// the prefix it needs. Gzipped bodies (`Content-Encoding: gzip` / `x-gzip`)
+/// are decompressed incrementally before delivery.
+#[cfg(feature = "http")]
+pub async fn read_bounded_chunks(
+    response: reqwest::Response,
+    budget: &RequestBudget,
+    limit: usize,
+    mut sink: impl FnMut(&[u8]) -> std::ops::ControlFlow<()>,
+) -> Result<(), BodyError> {
+    if is_gzip_encoded(response.headers()) {
+        return read_bounded_chunks_gzip(response, budget, limit, sink).await;
+    }
+    let mut stream = response.bytes_stream();
+    let mut read = 0usize;
+    while let Some(chunk) = budget
+        .wait_stalled(stream.next())
+        .await
+        .map_err(BodyError::Stopped)?
+    {
+        let chunk = chunk.map_err(|_| BodyError::Transport)?;
+        if chunk.is_empty() {
+            continue;
+        }
+        read = read.saturating_add(chunk.len());
+        if read > limit {
+            return Err(BodyError::TooLarge);
+        }
+        if sink(&chunk).is_break() {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "http")]
+async fn read_bounded_chunks_gzip(
+    response: reqwest::Response,
+    budget: &RequestBudget,
+    limit: usize,
+    sink: impl FnMut(&[u8]) -> std::ops::ControlFlow<()>,
+) -> Result<(), BodyError> {
+    let mut decoder = MultiGzDecoder::new(BoundedSinkWriter::new(sink, limit));
+    let mut stream = response.bytes_stream();
+    let mut received_any = false;
+    while let Some(chunk) = budget
+        .wait_stalled(stream.next())
+        .await
+        .map_err(BodyError::Stopped)?
+    {
+        let chunk = chunk.map_err(|_| BodyError::Transport)?;
+        if chunk.is_empty() {
+            continue;
+        }
+        received_any = true;
+        if decoder.write_all(&chunk).is_err() {
+            return decoder.get_ref().stop.unwrap_or(Err(BodyError::Decode));
+        }
+    }
+    if !received_any {
+        return Ok(());
+    }
+    if decoder.try_finish().is_err() {
+        return decoder.get_ref().stop.unwrap_or(Err(BodyError::Decode));
+    }
+    decoder.finish().map_err(|_| BodyError::Decode)?;
+    Ok(())
 }
 
 /// The buffer a body of `declared` bytes needs, `0` when its length is not

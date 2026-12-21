@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Offline gate: dotted field paths in skill and doc prose, and in native hint, warning and lead strings, against the generated tool contract and the config contract; and the package name in `npx` commands. */
+/** Offline gate: dotted field paths in skill and doc prose, and in native hint, warning and lead strings, against the generated tool contract and the config contract; and the package name in `npx` commands and install links. */
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
@@ -12,8 +12,10 @@ const TOOL_CONTRACT = 'packages/octocode-config/contract/tool-contract.json';
 const CONFIG_CONTRACT = 'packages/octocode-config/config-contract.json';
 /** The launcher's published name; its command name alone is the v19 package on npm. */
 const LAUNCHER = JSON.parse(readFileSync(join(ROOT, 'packages/octocode-mcp/package.json'), 'utf8')).name;
-/** `npx [flags] octocode-mcp`, unless a version pins the old package on purpose. */
-const UNSCOPED_INSTALL = /\bnpx\s+(?:-\S+\s+)*octocode-mcp(?![\w@-])/g;
+/** `npx [flags] octocode-mcp[@latest]`, unless a version pins the old package on purpose. */
+const UNSCOPED_INSTALL = /\bnpx\s+(?:-\S+\s+)*octocode-mcp(?:@latest\b|(?![\w@-]))/g;
+/** A link with a query, where install buttons carry an MCP client's settings. */
+const QUERY_LINK = /\b[a-z][\w+.-]*:[^\s)"'<>]*\?[^\s)"'<>]+/gi;
 const EXCEPTIONS = new URL('./vocabulary-exceptions.json', import.meta.url);
 const NATIVE_HINTS = 'packages/octocode-native/crates/*/src: files or folders named for leads, hints, warnings or notices, tests excluded';
 /** A native source file whose path names a hint, warning, lead or notice producer, outside test code. */
@@ -31,7 +33,7 @@ const HELP = `Usage: node skills-dev/octocode-dev/scripts/check-vocabulary.mjs [
 Checks every \`parent.child\` field path in inline code across skills, docs and package docs, and in the string
 literals of native hint, warning and lead modules (${NATIVE_HINTS}): when the tool contract
 (${TOOL_CONTRACT}) or config contract (${CONFIG_CONTRACT}) declares \`parent\` but no such child,
-the prose names a retired or invented field. An \`npx\` command, in fenced code too, names ${LAUNCHER}. Other fenced code, file names and unknown parents are not checked.
+the prose names a retired or invented field. An \`npx\` command, in fenced code and install links too, names ${LAUNCHER}. Other fenced code, file names and unknown parents are not checked.
 A path that is right in another vocabulary is listed with its reason in vocabulary-exceptions.json; an entry
 that matches nothing fails, so the list only shrinks. Example JSON calls are validated against live schemas by
 check-research-guidance.mjs.`;
@@ -66,9 +68,32 @@ function applyExceptions(findings, exceptions) {
   return [...kept, ...stale];
 }
 
-/** Each `npx` command that names the launcher without its scope, so it would install the v19 package. */
+/** Every `command args…` in MCP client settings, however deep. */
+function settingsCommands(value) {
+  if (typeof value !== 'object' || value === null) return [];
+  const own = typeof value.command === 'string' && Array.isArray(value.args) ? [[value.command, ...value.args].join(' ')] : [];
+  return [...own, ...Object.values(value).flatMap(settingsCommands)];
+}
+
+/** The commands an install link runs: `cmd` and `arg` parameters, or JSON settings, plain or base64. */
+function linkCommands(link) {
+  if (!URL.canParse(link)) return [];
+  const { searchParams } = new URL(link.replaceAll('&amp;', '&'));
+  const settings = [...searchParams.values()].flatMap(value => {
+    // A query reads `+` as a space, which base64 never holds.
+    const decoded = Buffer.from(value.replaceAll(' ', '+'), 'base64').toString('utf8');
+    for (const json of [value, decoded]) {
+      try { return settingsCommands(JSON.parse(json)); } catch { /* Not settings in this encoding. */ }
+    }
+    return [];
+  });
+  return searchParams.has('cmd') ? [[searchParams.get('cmd'), ...searchParams.getAll('arg')].join(' '), ...settings] : settings;
+}
+
+/** Each `npx` command, in the text or inside an install link, that names the launcher without its scope, so it would install the v19 package. */
 export function installFindings(text) {
-  return text.split('\n').flatMap((line, index) => [...line.matchAll(UNSCOPED_INSTALL)]
+  return text.split('\n').flatMap((line, index) => [line, ...[...line.matchAll(QUERY_LINK)].flatMap(([link]) => linkCommands(link))]
+    .flatMap(command => [...command.matchAll(UNSCOPED_INSTALL)])
     .map(([token]) => ({ line: index + 1, token, message: `installs the v19 package; the published name is ${LAUNCHER}` })));
 }
 

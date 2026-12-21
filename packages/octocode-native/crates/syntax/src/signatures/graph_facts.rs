@@ -13,10 +13,13 @@ use octocode_engine::graph::{
 use super::languages;
 use octocode_engine::text::analysis::AdmittedSource;
 
+mod arity;
+#[cfg(test)]
+mod arity_tests;
+mod asm;
 pub(super) mod c_family;
 mod go;
 mod heritage;
-mod java_arity;
 mod js_fallback;
 mod modifiers;
 mod python;
@@ -35,6 +38,7 @@ mod imports;
 mod macro_bodies;
 mod positions;
 mod references;
+mod reflection;
 mod test_adapter;
 mod validity;
 mod walk;
@@ -219,30 +223,42 @@ impl GraphAccumulator {
 pub(crate) use from_tree::named_heritage_from_tree;
 pub use from_tree::{NamedSites, declarations_on_lines, named_sites_from_tree};
 
+pub(crate) use js_fallback::OxcFallbackReason;
+
+#[cfg(test)]
 pub(crate) fn extract_graph_facts_with_metadata_with_extension(
     source: &AdmittedSource<'_>,
     file_path: &str,
     extension: &str,
 ) -> Option<super::GraphFactsExtraction> {
+    extract_graph_facts_with_metadata_with_oxc_reason(
+        source,
+        file_path,
+        extension,
+        OxcFallbackReason::Unknown,
+    )
+}
+
+pub(crate) fn extract_graph_facts_with_metadata_with_oxc_reason(
+    source: &AdmittedSource<'_>,
+    file_path: &str,
+    extension: &str,
+    oxc_reason: OxcFallbackReason,
+) -> Option<super::GraphFactsExtraction> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        extract_graph_facts_with_metadata_inner(source, file_path, extension)
+        extract_facts_before_with_oxc_reason(
+            source,
+            file_path,
+            extension,
+            super::extractor::whole_file_deadline(),
+            false,
+            oxc_reason,
+        )
     }))
     .unwrap_or(None)
 }
 
-fn extract_graph_facts_with_metadata_inner(
-    source: &AdmittedSource<'_>,
-    file_path: &str,
-    extension: &str,
-) -> Option<super::GraphFactsExtraction> {
-    extract_graph_facts_with_metadata_before(
-        source,
-        file_path,
-        extension,
-        super::extractor::whole_file_deadline(),
-    )
-}
-
+#[cfg(test)]
 fn extract_graph_facts_with_metadata_before(
     source: &AdmittedSource<'_>,
     file_path: &str,
@@ -254,12 +270,32 @@ fn extract_graph_facts_with_metadata_before(
 
 /// The facts of `source` parsed with `extension`'s grammar before
 /// `deadline`, named by the source's digest.
+#[cfg(test)]
 pub(super) fn extract_facts_before(
     source: &AdmittedSource<'_>,
     file_path: &str,
     extension: &str,
     deadline: std::time::Instant,
     declarations_only: bool,
+) -> Option<super::GraphFactsExtraction> {
+    extract_facts_before_with_oxc_reason(
+        source,
+        file_path,
+        extension,
+        deadline,
+        declarations_only,
+        OxcFallbackReason::Unknown,
+    )
+}
+
+/// Extract Tree-sitter graph facts before `deadline`, carrying any prior Oxc failure reason.
+pub(super) fn extract_facts_before_with_oxc_reason(
+    source: &AdmittedSource<'_>,
+    file_path: &str,
+    extension: &str,
+    deadline: std::time::Instant,
+    declarations_only: bool,
+    oxc_reason: OxcFallbackReason,
 ) -> Option<super::GraphFactsExtraction> {
     let entry = languages::find_entry(extension)?.admitted(if declarations_only {
         octocode_engine::text::analysis::AnalysisOperation::Declarations
@@ -276,6 +312,7 @@ pub(super) fn extract_facts_before(
         deadline,
         declarations_only,
         parsed.as_ref(),
+        oxc_reason,
     )
 }
 
@@ -287,7 +324,7 @@ fn parse_facts_tree(
 ) -> Result<tree_sitter::Tree, super::extractor::ParseFailure> {
     let tree = super::extractor::parse_with_deadline(text, language, deadline)?;
     if extension == "java"
-        && let Some(masked) = java_arity::annotated_spread_source(&tree, text)
+        && let Some(masked) = arity::annotated_spread_source(&tree, text)
     {
         return super::extractor::parse_with_deadline(&masked, language, deadline);
     }

@@ -204,7 +204,7 @@ fn file_graph(
 ) -> Result<FileGraph, GraphOutput> {
     let mut files =
         g.t.node_ids()
-            .filter(|id| g.t.nodes[*id as usize].kind == NodeKind::File)
+            .filter(|id| g.t.nodes[*id as usize].kind == NodeKind::File && g.in_scope(*id))
             .collect::<Vec<_>>();
     files.sort_by(|a, b| g.key_order(*a, *b));
     let mut index = vec![usize::MAX; g.t.nodes.len()];

@@ -25,12 +25,21 @@ pub(super) fn unreached_files(v: &View, entries: &[u32]) -> (Vec<(u32, bool)>, V
         }))
         .collect::<Vec<_>>();
     let test_reach = v.reach(&tests, true);
-    // Edges into a file or its symbols from any other file, in one pass.
-    let mut external_in = vec![0usize; v.t.nodes.len()];
+    // Files another file's edge enters, and files with an import of their own,
+    // in one pass. Every import counts (dynamic, type-only, of a package, of a
+    // test file): `v.out` holds only the static ones between authored files.
+    let mut entered = vec![false; v.t.nodes.len()];
+    let mut imports = vec![false; v.t.nodes.len()];
     for edge in &v.t.edges {
         let (src, dst) = (v.file_of[edge.src as usize], v.file_of[edge.dst as usize]);
-        if dst != NONE && src != dst {
-            external_in[dst as usize] += 1;
+        if src == dst {
+            continue;
+        }
+        if dst != NONE {
+            entered[dst as usize] = true;
+        }
+        if src != NONE && edge.kind == EdgeKind::Imports {
+            imports[src as usize] = true;
         }
     }
     let mut unreachable = Vec::new();
@@ -44,7 +53,7 @@ pub(super) fn unreached_files(v: &View, entries: &[u32]) -> (Vec<(u32, bool)>, V
             skipped_library += 1;
             continue;
         }
-        let orphan = external_in[*file as usize] == 0 && v.out[*file as usize].is_empty();
+        let orphan = !entered[*file as usize] && !imports[*file as usize];
         if test_reach[*file as usize] {
             test_only.push(*file);
         } else {

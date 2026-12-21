@@ -1,5 +1,5 @@
 //! Page text a classifier judges and a line reader addresses: HTML parsed
-//! with html5ever (the browser algorithm, so unclosed and misnested markup
+//! with a browser-compatible HTML5 subset parser (so unclosed and misnested markup
 //! nests as a browser shows it) and rendered as one line per block, in
 //! document order. Headings keep their level as `#` marks, list items a `- `
 //! marker, table rows their cells joined by ` | `, and preformatted blocks
@@ -11,8 +11,9 @@
 //! before a heading, selects through the next heading of the same or a
 //! higher level; any other anchor selects its own element's text.
 mod dom;
+mod entities;
 mod markup;
-mod sink;
+mod parser;
 mod walk;
 
 use dom::Dom;

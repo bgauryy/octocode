@@ -9,6 +9,7 @@ mod entries;
 pub(in crate::local_search) use entries::pagination_chars_of;
 mod stream;
 
+use super::enclosing::KeyPaths;
 use super::local_search_query;
 #[cfg(test)]
 pub(super) use costs::priced_on_this_thread;
@@ -352,6 +353,7 @@ impl Layout {
                 show_all,
                 page_budget,
                 &mut costs,
+                &KeyPaths::default(),
                 pricing,
                 (walking.start_row, &walking.totals),
             )?
@@ -383,6 +385,37 @@ impl Layout {
             merge_context,
             walk: None,
         })
+    }
+
+    /// Price the verified document keys together with their hits. This cut
+    /// only shrinks the original candidate page, so it needs no new outlines.
+    pub(super) fn fit_keys(
+        &mut self,
+        scope: &super::verify::PageScope<
+            '_,
+            impl octocode_runtime_base::execution::cancel::CancellationCheck,
+        >,
+        files: &[octocode_engine::types::TextSearchFile],
+        budget: usize,
+        walking: &Walking,
+        pricing: &NamePricing<'_>,
+        keys: &KeyPaths,
+    ) -> Result<(), ToolError> {
+        let mut costs = PageCosts::new(scope.query, scope.paths, scope.output_root);
+        costs.owners = pricing.priced.clone();
+        let (shown, rest) = Self::stream(
+            files,
+            false,
+            budget,
+            &mut costs,
+            keys,
+            None,
+            (walking.start_row, &walking.totals),
+        )?;
+        self.length = shown_rows(&shown, files);
+        self.shown = shown;
+        self.more = rest || !walking.ended;
+        Ok(())
     }
 
     /// State that this page is one of a traversal stream: it starts after
@@ -428,6 +461,7 @@ impl Layout {
         show_all: bool,
         page_budget: usize,
         costs: &mut PageCosts,
+        keys: &KeyPaths,
         pricing: Option<&mut NamePricing<'_>>,
         (start, totals): (usize, &[usize]),
     ) -> Result<(PageRows, bool), ToolError> {
@@ -439,9 +473,9 @@ impl Layout {
                 show_all,
                 page_budget,
                 StreamCosts {
-                    file: &|file| costs.file(file),
-                    row: &|file, row| costs.row_at(file, row),
-                    joins: &|file, row| costs.joins(file, row),
+                    file: &|file| costs.file(file) + keys.file_cost(file),
+                    row: &|file, row| costs.row_at(file, row) + keys.row_cost(file, row),
+                    joins: &|file, row| !keys.contains(&file.path) && costs.joins(file, row),
                     name: &|index, row| match costs.name(index, &files[index], row) {
                         RowName::Reserved if free => RowName::None,
                         name => name,

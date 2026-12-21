@@ -135,3 +135,26 @@ fn encode_frame_writes_header_and_body_in_one_buffer() {
     // "é" is two UTF-8 bytes: Content-Length counts bytes, not chars.
     assert_eq!(text, "Content-Length: 10\r\n\r\n{\"a\":\"é\"}");
 }
+
+#[test]
+fn many_header_lines_reuse_one_buffer_and_keep_the_last_content_length() {
+    block_on(async {
+        let mut raw = Vec::new();
+        for index in 0..200 {
+            raw.extend_from_slice(format!("X-Pad-{index}: {}\r\n", "v".repeat(index)).as_bytes());
+        }
+        raw.extend_from_slice(b"content-length: 2\r\n\r\n{}");
+        let frames = frames_from(&raw).await;
+        assert!(matches!(&frames[0], Ok(Frame::Body(body)) if body == b"{}"));
+    });
+}
+
+#[test]
+fn a_long_header_line_does_not_leak_into_the_next_one() {
+    block_on(async {
+        let mut raw = format!("X-Long: {}\r\n", "a".repeat(4000)).into_bytes();
+        raw.extend_from_slice(b"Content-Length: 2\r\n\r\n{}");
+        let frames = frames_from(&raw).await;
+        assert!(matches!(&frames[0], Ok(Frame::Body(body)) if body == b"{}"));
+    });
+}

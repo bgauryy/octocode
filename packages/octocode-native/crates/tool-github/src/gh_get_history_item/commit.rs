@@ -112,6 +112,17 @@ pub(super) async fn commit(
         Header::Section
     };
     let continued = read == Header::Continuation;
+    let named_pr = commit_pull_request(
+        commit.message,
+        gh_get_history_item_query::owner(query),
+        gh_get_history_item_query::repo(query),
+    );
+    let linked_pr = if read.states_commit() && named_pr.is_none() {
+        linked_pull_request(source, query, &commit.sha, context).await?
+    } else {
+        None
+    };
+    let pull_request = named_pr.or(linked_pr);
     // The row's patch window fits its share as the row publishes: shaping
     // the loaded page again costs no request.
     let out = fit_patches(query, |query| {
@@ -141,11 +152,7 @@ pub(super) async fn commit(
             );
         }
         if read.states_commit() {
-            out["pullRequest"] = json!(commit_pull_request(
-                commit.message,
-                gh_get_history_item_query::owner(query),
-                gh_get_history_item_query::repo(query),
-            ));
+            out["pullRequest"] = json!(pull_request);
         }
         // A filter that left no file is an empty answer, not a bare `files: []`:
         // the row says so and its leads show.
@@ -199,10 +206,9 @@ pub(super) async fn commit(
         if scope_removed_all {
             out["status"] = json!("empty");
         }
-        let leads = commit_leads(query, &commit, page, read);
-        // Which pull request merged the commit is the next fact a reader needs:
-        // when the message names none, the warning says so beside its search,
-        // which the row needs ([`find_pull_request`]).
+        let leads = commit_leads(query, &commit, page, read, pull_request);
+        // A message or one merged association can identify a related PR.
+        // Otherwise the reader still needs the SHA search ([`find_pull_request`]).
         if leads.iter().any(|(name, _)| name == FIND_PULL_REQUEST) {
             push_warnings(&mut out, [no_pull_request_named(commit.message)]);
         }
@@ -211,6 +217,40 @@ pub(super) async fn commit(
         Ok::<_, ProviderError>(out)
     })?;
     Ok(ToolData::from(out))
+}
+
+/// A complete, unambiguous association identifies the merged PR.
+async fn linked_pull_request(
+    source: &Source<'_>,
+    query: &HistoryItemRequest,
+    sha: &str,
+    context: &RequestContext,
+) -> Result<Option<u64>, ProviderError> {
+    let owner = gh_get_history_item_query::owner(query);
+    let repo = gh_get_history_item_query::repo(query);
+    let rows = match super::fetch(
+        source,
+        &["repos", owner, repo, "commits", sha, "pulls"],
+        &[],
+        context,
+    )
+    .await
+    {
+        Err(error) if error.is_cancelled_or_timed_out() => return Err(error),
+        Ok((Value::Array(rows), false)) => rows,
+        _ => return Ok(None),
+    };
+    let repository = format!("{owner}/{repo}");
+    let mut matches = rows
+        .iter()
+        .filter(|row| {
+            str_at(row, "/merged_at").is_some_and(|date| !date.is_empty())
+                && str_at(row, "/base/repo/full_name")
+                    .is_some_and(|name| name.eq_ignore_ascii_case(&repository))
+        })
+        .filter_map(|row| row.get("number").and_then(Value::as_u64).filter(|n| *n > 0));
+    let first = matches.next();
+    Ok(first.filter(|_| matches.next().is_none()))
 }
 
 /// The facts of one commit a read names it by.
@@ -444,16 +484,12 @@ fn commit_leads(
     commit: &CommitFacts<'_>,
     page: FilePage,
     read: Header,
+    linked_pr: Option<u64>,
 ) -> Vec<Lead> {
     let mut leads = Vec::from_iter(page.without_match);
-    let named = commit_pull_request(
-        commit.message,
-        gh_get_history_item_query::owner(query),
-        gh_get_history_item_query::repo(query),
-    );
     // The page that states the commit states which pull request holds it,
     // or the search for it: a later page and a sections read carry neither.
-    let pull_request = (named.is_none() && read.states_commit())
+    let pull_request = (linked_pr.is_none() && read.states_commit())
         .then(|| find_pull_request(query, &commit.sha))
         .flatten()
         .map(|find| (FIND_PULL_REQUEST, find));

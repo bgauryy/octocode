@@ -399,7 +399,7 @@ fn a_rows_identity_leads_its_data_in_reading_order() {
 #[test]
 fn a_row_states_its_status_disclosures_and_totals_before_its_evidence() {
     let tool = ToolId::LocalSearch;
-    let lead = lead_names(tool);
+    let lead = &row_order(tool).lead;
     for name in ["partialReasons", "warnings", "matchCount", "filesScanned"] {
         assert!(lead.iter().any(|known| known == name), "{name} in {lead:?}");
     }
@@ -437,5 +437,50 @@ fn a_row_states_its_status_disclosures_and_totals_before_its_evidence() {
     assert!(
         ranks.windows(2).all(|pair| pair[0] <= pair[1]),
         "identity, then the lead in its order, then evidence: {data:?}"
+    );
+}
+
+/// A disclosure that is itself a list a row pages by (structureSearch's
+/// `diagnostics`, one entry per skipped or broken file) follows the
+/// evidence: a list that outgrows the page is then split after the rows,
+/// never sent before them. Every other disclosure still leads.
+#[test]
+fn a_disclosure_that_pages_follows_the_evidence() {
+    let mut paged = 0;
+    for tool in ToolId::ALL {
+        let contract = crate::contracts::tool_contract(tool).expect("contract");
+        let listed = |name: &str| {
+            contract["collectionPaths"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|path| path == &json!(format!("/data/{name}")))
+        };
+        let declared: Vec<&str> = contract["hoistPlan"]["lead"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let lead = &row_order(tool).lead;
+        for name in declared {
+            paged += usize::from(listed(name));
+            assert_eq!(
+                lead.iter().any(|known| known == name),
+                !listed(name),
+                "{tool:?} {name}"
+            );
+        }
+    }
+    assert!(paged > 0, "the contract leads with a paged list");
+    let mut row = json!({"results": [{"index": 0, "data": {
+        "diagnostics": [{"code": "c", "message": "m"}],
+        "partialReasons": ["parseRecovered"],
+        "files": [{"path": "a.rs"}]
+    }}]});
+    order_rows(ToolId::StructureSearch, &mut row);
+    assert_eq!(
+        keys(&row["results"][0]["data"]),
+        ["partialReasons", "files", "diagnostics"]
     );
 }

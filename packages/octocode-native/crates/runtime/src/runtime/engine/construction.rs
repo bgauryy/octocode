@@ -97,6 +97,13 @@ impl ToolRuntime {
                 .start_default(runtime.config.home.clone(), runtime.limits.capture_ttl);
         }
         match options.timeout_secs {
+            #[cfg_attr(
+                octocode_clippy_ratchet,
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "Converts the caller-configured `timeout_secs` option into a Duration"
+                )
+            )]
             Some(secs) => runtime.with_request_budget(std::time::Duration::from_secs(secs)),
             None => Ok(runtime),
         }
@@ -137,18 +144,7 @@ impl ToolRuntime {
         lsp_pool: Option<Arc<octocode_lsp::pool::LspClientPool>>,
         lifetime: HostLifetime,
     ) -> Result<Self, RuntimeError> {
-        let analysis_capabilities = serde_json::to_value(
-            octocode_syntax::signatures::languages::analysis_capabilities(),
-        )
-        .and_then(serde_json::from_value)
-        .map_err(|error| {
-            RuntimeError::new(
-                ErrorCode::ExecutionFailed,
-                format!(
-                    "Runtime analysis capabilities do not match the embedded contract: {error}"
-                ),
-            )
-        })?;
+        let analysis_capabilities = cached_analysis_capabilities()?;
         let config = Arc::new(config::resolve_config(&input));
         let local = &config.resolved.local;
         let octocode_home = config.home.clone();
@@ -351,9 +347,10 @@ impl ToolRuntime {
         octocode_io::notice::set_scrubber(octocode_runtime_base::security::scrub_error_text);
         Ok(Self {
             requests,
-            input,
+            input: Arc::new(input),
             config,
             analysis_capabilities,
+            lifetime,
             limits,
             availability,
             evaluator,
@@ -380,9 +377,33 @@ impl ToolRuntime {
     }
 }
 
+/// Analysis capabilities converted once per process from `octocode_syntax`
+/// into the contract type, then shared across every runtime.
+fn cached_analysis_capabilities()
+-> Result<Arc<octocode_contract_types::AnalysisCapabilities>, RuntimeError> {
+    static CAPABILITIES: std::sync::OnceLock<
+        Result<Arc<octocode_contract_types::AnalysisCapabilities>, String>,
+    > = std::sync::OnceLock::new();
+    match CAPABILITIES.get_or_init(|| {
+        serde_json::to_value(octocode_syntax::signatures::languages::analysis_capabilities())
+            .and_then(serde_json::from_value)
+            .map(Arc::new)
+            .map_err(|error| {
+                format!("Runtime analysis capabilities do not match the embedded contract: {error}")
+            })
+    }) {
+        Ok(capabilities) => Ok(Arc::clone(capabilities)),
+        Err(message) => Err(RuntimeError::new(
+            ErrorCode::ExecutionFailed,
+            message.clone(),
+        )),
+    }
+}
+
 /// The one classification evaluator of a runtime: public clasify and every
 /// ranked read share its client and accounting. Every assessment executes
-/// against the current source; derived judgments are not retained.
+/// against the current source. Identical requests may reuse a finished
+/// answer in memory when caching is enabled.
 fn evaluator(
     config: &ConfigOutput,
     limits: &RuntimeLimits,

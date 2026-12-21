@@ -92,7 +92,7 @@ fn short(c: char) -> Option<Flag> {
         'f' => Flag::Refused(FROM_FILE),
         'm' => Flag::PerFile,
         'r' => Flag::Refused("rewrites matches (--replace); localSearch shows what the files hold"),
-        'T' => Flag::Refused("-T has no localSearch form: exclude a type's files with -g '!*.ext'"),
+        'T' => Flag::Refused("has no localSearch form: exclude a type's files with -g '!*.ext'"),
         'a' => Flag::Refused("searches binary files as text; localSearch skips binary files"),
         _ => return None,
     })
@@ -165,9 +165,9 @@ fn long(name: &str) -> Option<Flag> {
         "replace" | "passthru" | "passthrough" => Flag::Refused(
             "rewrites or passes through output (--replace, --passthru); localSearch shows what the files hold",
         ),
-        "type-not" => Flag::Refused(
-            "--type-not has no localSearch form: exclude a type's files with -g '!*.ext'",
-        ),
+        "type-not" => {
+            Flag::Refused("has no localSearch form: exclude a type's files with -g '!*.ext'")
+        }
         "text" | "binary" => {
             Flag::Refused("searches binary files as text; localSearch skips binary files")
         }
@@ -222,7 +222,17 @@ fn number(flag: &str, value: &str) -> Result<u64, String> {
 /// The words of a command, the program name gone, read as flags and
 /// positionals.
 pub(super) fn read(words: &[String]) -> Result<Read, String> {
+    read_inner(words, false).map(|(read, _)| read)
+}
+
+pub(super) fn without_follow(words: &[String]) -> Option<Read> {
+    let (read, dropped) = read_inner(words, true).ok()?;
+    dropped.then_some(read)
+}
+
+fn read_inner(words: &[String], drop_follow: bool) -> Result<(Read, bool), String> {
     let mut read = Read::default();
+    let mut dropped = false;
     let mut words = words.iter();
     let mut flags_end = false;
     while let Some(word) = words.next() {
@@ -243,6 +253,10 @@ pub(super) fn read(words: &[String]) -> Result<Read, String> {
                 None => (body, None),
             };
             let flag = long(name).ok_or_else(|| unsupported(word))?;
+            if drop_follow && name == "follow" && joined.is_none() {
+                dropped = true;
+                continue;
+            }
             let value = if flag.takes_value() {
                 Some(match joined {
                     Some(value) => value,
@@ -261,6 +275,10 @@ pub(super) fn read(words: &[String]) -> Result<Read, String> {
         for (at, c) in cluster.iter().enumerate() {
             let shown = format!("-{c}");
             let flag = short(*c).ok_or_else(|| unsupported(&shown))?;
+            if drop_follow && *c == 'L' {
+                dropped = true;
+                continue;
+            }
             if flag.takes_value() {
                 let rest: String = cluster[at + 1..].iter().collect();
                 let value = if rest.is_empty() {
@@ -277,7 +295,7 @@ pub(super) fn read(words: &[String]) -> Result<Read, String> {
             read.apply(&shown, flag, None)?;
         }
     }
-    Ok(read)
+    Ok((read, dropped))
 }
 
 /// The sort key ripgrep names and the field value localSearch gives it.
@@ -495,6 +513,12 @@ impl Read {
         }
         // An empty pattern matches every line, whatever stands beside it.
         let lines = !matches!(view, Some("countMatches" | "matchOnly")) && !self.whole_word;
+        if !lines && patterns.iter().any(String::is_empty) {
+            return Err(
+                "An empty pattern has no hit to count or show; use -c '' to count matching lines."
+                    .to_owned(),
+            );
+        }
         if lines && patterns.iter().any(String::is_empty) {
             patterns = vec!["^".to_owned()];
             self.engine = None;

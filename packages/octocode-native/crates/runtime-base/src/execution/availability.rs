@@ -26,6 +26,9 @@ pub enum Availability {
     MissingConfiguration(Vec<&'static ConfigFieldSpec>),
 }
 
+/// Where a missing setting is set and how to see what is set.
+pub const WHERE_TO_SET: &str = "Set it in the environment, ~/.octocode/.env or a workspace .env (inspect with octocode-mcp config --json).";
+
 impl Availability {
     #[must_use]
     pub fn is_available(&self) -> bool {
@@ -55,7 +58,7 @@ impl Availability {
                 "it is a beta tool, run through its own CLI, never listed on MCP.".into()
             }
             Self::MissingConfiguration(settings) => format!(
-                "it needs {}.",
+                "it needs {}. {WHERE_TO_SET}",
                 settings
                     .iter()
                     .map(needed_text)

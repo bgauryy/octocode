@@ -104,10 +104,11 @@ export const REPLY_SUMMARY_LINES = 12;
 export const REPLY_SUMMARY_BYTES = 1500;
 /**
  * The few [NOTE] lines that carry a next step the agent must see: they ride in the reply `warnings`
- * (a connection-bound override, a domain without getters, the protocol index hint).
+ * (a connection-bound override, a domain without getters, the protocol index hint, a tab the call
+ * opened and kept open).
  */
 const REPLY_NOTE =
-  /^\[NOTE\] (?:\S+ applies only to this connection|\S+ has no parameterless getters|use member:'\*'|WebMCP tools on page)/;
+  /^\[NOTE\] (?:\S+ applies only to this connection|\S+ has no parameterless getters|use member:'\*'|WebMCP tools on page|new tab \S+ kept open)/;
 type Artifact = { label: string; path: string };
 /**
  * The path of an [ARTIFACT] line. A recipe may append prose (`<path> (note)`): when the whole text is

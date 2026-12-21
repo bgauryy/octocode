@@ -153,6 +153,25 @@ fn fill<'a>(
     takes.then(|| received.clone())
 }
 
+/// A text or a list of them sent for an object whose one required field is a
+/// list: that list (`symbolFilter: ["x"]` is `{"terms": ["x"]}`). The caller
+/// validates it.
+fn in_required_list(schema: &Value, defs: &Value, received: &Value) -> Option<Value> {
+    let [required] = schema.get("required")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let required = required.as_str()?;
+    let list = super::super::child_schemas(schema, defs, required)
+        .into_iter()
+        .any(|property| super::super::resolve_ref(property, defs)["type"] == "array");
+    let held = match received {
+        Value::Array(_) => received.clone(),
+        Value::String(_) => Value::Array(vec![received.clone()]),
+        _ => return None,
+    };
+    list.then(|| serde_json::json!({ required: held }))
+}
+
 /// A text sent for an object that requires nothing, set as the first
 /// declared field whose declarations all take a value of its type: the object's
 /// first reading of it, which the caller validates against the whole form.
@@ -425,6 +444,10 @@ pub(super) fn repaired_value(schema: &Value, defs: &Value, received: &Value) -> 
             if selection_overflow(schema, defs, received).is_some() {
                 return None;
             }
+            // An empty list holds nothing to keep: so does an empty object.
+            if received.as_array().is_some_and(Vec::is_empty) {
+                return Some(serde_json::json!({}));
+            }
             if takes_selection(schema) && !received.is_object() {
                 let values = if received.is_array() {
                     received.clone()
@@ -447,7 +470,9 @@ pub(super) fn repaired_value(schema: &Value, defs: &Value, received: &Value) -> 
             {
                 return Some(range);
             }
-            filled(schema, defs, received).or_else(|| in_first_taking_field(schema, defs, received))
+            filled(schema, defs, received)
+                .or_else(|| in_required_list(schema, defs, received))
+                .or_else(|| in_first_taking_field(schema, defs, received))
         }
         "string" => match received {
             Value::Number(_) | Value::Bool(_) => Some(Value::String(received.to_string())),
@@ -481,6 +506,22 @@ fn spelled_short(sent: &str) -> String {
     }
 }
 
+/// A registry site's own name read as the registry's name here: the site
+/// without its domain suffix (`rubygems.org` → `rubygems`), and the one
+/// site named other than its registry (`npmjs` → `npm`). `None` for any
+/// other text.
+pub(super) fn registry_site(folded: &str) -> Option<&str> {
+    let site = [".org", ".com", ".io", ".net"]
+        .iter()
+        .find_map(|domain| folded.strip_suffix(domain))
+        .unwrap_or(folded);
+    match site {
+        "npmjs" => Some("npm"),
+        _ if site.len() < folded.len() => Some(site),
+        _ => None,
+    }
+}
+
 /// The literal of `schema`'s `enum` a text outside it means, when it has one
 /// reading: the one literal it spells in another case or separator style
 /// (`pypi` for `PyPI`), or a direction spelled out (`descending` for
@@ -498,9 +539,20 @@ pub(crate) fn literal_reading(schema: &Value, received: &Value) -> Option<Value>
     }
 }
 
+/// Whether `name` holds every letter of `sent`, as often as `sent` does.
+fn holds_letters(name: &str, sent: &str) -> bool {
+    let mut left = name.chars().collect::<Vec<_>>();
+    sent.chars().all(|letter| {
+        let at = left.iter().position(|held| *held == letter);
+        at.map(|at| left.swap_remove(at)).is_some()
+    })
+}
+
 /// The candidates `sent` most likely means, each once in candidate order:
 /// the same name in another case or separator style, else every one at the
-/// nearest distance within two edits. Nothing near is none.
+/// nearest distance within two edits. Edits of half of a word make it another
+/// one (`rust`, `SUSE`), unless no letter sent is lost (`nmp` of `npm`, `mvn`
+/// of `maven`). Nothing near is none.
 pub(super) fn nearest<'a>(
     sent: &str,
     candidates: impl IntoIterator<Item = &'a str>,
@@ -508,9 +560,14 @@ pub(super) fn nearest<'a>(
     let sent = folded(sent);
     let mut least: Option<usize> = None;
     let mut found = Vec::new();
+    let letters = sent.chars().count();
     for candidate in candidates {
-        let distance = super::levenshtein(&sent, &folded(candidate));
-        if distance > 2 || distance >= sent.chars().count() {
+        let name = folded(candidate);
+        let distance = super::levenshtein(&sent, &name);
+        if distance > 2
+            || distance >= letters
+            || distance * 2 >= letters && !holds_letters(&name, &sent)
+        {
             continue;
         }
         match least {
@@ -571,6 +628,28 @@ pub(super) fn sharing_words<'a>(
         }
     }
     found
+}
+
+/// The candidates `sent` is short for: it starts as they do and its letters
+/// come in their order (`defn` for `definition`). Under three letters is too
+/// short to say.
+pub(super) fn short_for<'a>(
+    sent: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+) -> Vec<&'a str> {
+    let sent = folded(sent);
+    let spells = |name: &str| {
+        let mut rest = name.chars();
+        sent.chars()
+            .all(|letter| rest.any(|character| character == letter))
+    };
+    candidates
+        .into_iter()
+        .filter(|candidate| {
+            let name = folded(candidate);
+            sent.chars().count() >= 3 && name.chars().next() == sent.chars().next() && spells(&name)
+        })
+        .collect()
 }
 
 /// The one candidate `sent` most likely means ([`nearest`]); a tie or

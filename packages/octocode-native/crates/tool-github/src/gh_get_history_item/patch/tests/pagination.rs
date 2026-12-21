@@ -360,8 +360,9 @@ fn a_patch_that_fits_its_page_arrives_whole() {
             .find(|lines| view_chars(&added_lines(*lines)) >= stream)
             .expect("a patch of that size");
         let patch = added_lines(lines);
-        let query = with_budget(patch_request(json!({"sections": ["patches"]})), share);
-        let shaped = shape_patch_page_reserving(vec![file("a.rs", &patch)], &query, reserve);
+        let mut query = with_budget(patch_request(json!({"sections": ["patches"]})), share);
+        query.patch_room = Some(share - reserve);
+        let shaped = shape_patch_page(vec![file("a.rs", &patch)], &query);
         assert_eq!(shaped.cursor, None, "{share}: cut at {:?}", shaped.stream);
         let published = octocode_engine::json_size::utf16_units(&shaped.rows).unwrap_or(0);
         assert!(

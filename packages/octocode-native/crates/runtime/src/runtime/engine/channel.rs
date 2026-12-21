@@ -36,9 +36,7 @@ type RunResult = Result<Result<ToolOutcome, RuntimeError>, ExecutionError>;
 pub(super) struct OutputSettings {
     pub(super) redact_emails: bool,
     pub(super) redact_uuid: bool,
-    /// The automatic page of one query; once the call runs, the call's own
-    /// automatic page: one per query it answers
-    /// ([`octocode_runtime_base::response::page_model::automatic_page`]).
+    /// One automatic response budget shared by all rows of the call.
     pub(super) auto_page_chars: usize,
 }
 
@@ -98,6 +96,12 @@ impl ChannelRun {
             return Ok(());
         };
         context.check().map_err(runtime_execution_error)?;
+        // A login GitHub refused falls back to anonymous in the process that
+        // met the refusal: another process still selects that login, and it
+        // may read what is public.
+        if self.dispatcher.read_anonymously(expected) {
+            return Ok(());
+        }
         let identity = self.dispatcher.github_response_identity(context);
         context.check().map_err(runtime_execution_error)?;
         if identity.as_ref().is_ok_and(|identity| identity == expected) {
@@ -115,12 +119,6 @@ impl ChannelRun {
 
     pub(super) fn run(mut self, context: &ExecutionContext) -> RunResult {
         let id = self.id;
-        // Each query the call answers, admitted or rejected, brings its own
-        // automatic page; a saved page reads at the length its cursor names.
-        self.output.auto_page_chars = octocode_runtime_base::response::page_model::automatic_page(
-            self.output.auto_page_chars,
-            self.queries.len() + self.rejected_rows.len(),
-        );
         // Both branches answer through here, once the response is final:
         // its calls were routed, published and validated with their `kind`,
         // which a served call no longer states.
@@ -186,6 +184,11 @@ impl ChannelRun {
         };
         let scope = continuations::Scope {
             is_available: &available,
+            materializes: available(
+                octocode_runtime_base::execution::availability::MATERIALIZE_READER.as_str(),
+            ) && octocode_runtime_base::config::is_persistent_storage_enabled(
+                &self.dispatcher.config.resolved,
+            ),
         };
         match self.run_rows(rejected, &scope, context)? {
             Rows::Answered(result) => contract(Ok(*result)),
@@ -240,7 +243,6 @@ impl ChannelRun {
             rejected_at,
             mut failure,
             continues_page,
-            fills,
         } = self.shape_rows(rejected, context)?;
         // Original repair notes belong to the response being reproduced;
         // notes about this cursor call are added outside its page plan.
@@ -273,9 +275,7 @@ impl ChannelRun {
         let queries = response_query["queries"]
             .as_array()
             .map_or(&[][..], Vec::as_slice);
-        // The page the reply fills: the call's automatic page, or the
-        // bounded page a reply bounded by its own requests fills whole.
-        let page = self.reply_page(&structured, queries, fills);
+        let page = self.output.auto_page_chars;
         let fits_page = match self.hoist_walks(
             &mut structured,
             &mut pending,
@@ -378,7 +378,7 @@ impl ChannelRun {
     /// Respond over a settled envelope; the stage keeps a copy of it (the
     /// replay seed) only when the response windows. `fits_page`: the
     /// envelope was measured as it is and fits one `page`, the page the
-    /// reply fills when the caller sized none ([`Self::reply_page`]).
+    /// reply fills when the caller sized none.
     fn respond_settled(
         &self,
         settled: &Settled<'_>,

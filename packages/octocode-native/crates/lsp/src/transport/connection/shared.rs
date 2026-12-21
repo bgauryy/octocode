@@ -30,7 +30,7 @@ pub(super) struct Outbound {
 /// Whether the connection still serves requests.
 pub(super) enum ConnState {
     /// Serving: the waiter of each request still pending, by id.
-    Open(rustc_hash::FxHashMap<u64, PendingSender>),
+    Open(std::collections::HashMap<u64, PendingSender, foldhash::fast::FixedState>),
     /// Failed, for this reason (the first wins): new requests are refused
     /// with it and every waiter has already been failed.
     Failed(Error),
@@ -64,7 +64,7 @@ pub(super) struct Shared {
 
 impl Shared {
     pub(super) fn new_state() -> Mutex<ConnState> {
-        Mutex::new(ConnState::Open(rustc_hash::FxHashMap::default()))
+        Mutex::new(ConnState::Open(std::collections::HashMap::default()))
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, ConnState> {

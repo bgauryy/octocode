@@ -25,7 +25,12 @@ import { canonicalDir } from './registry.ts';
 import { beginRun, freshOut, runHeader } from './lib/run-output.ts';
 import { withOutLock } from './out-lock.ts';
 import { postServer, serverOf, type ServerAnswer } from './lib/served.ts';
-import type { RefreshedPayload, RunEvent, RunOptions } from './types.ts';
+import type {
+  RefreshedPayload,
+  RunEvent,
+  RunOptions,
+  StoppedLanguage,
+} from './types.ts';
 import type { CacheEvent } from './graph-cache.ts';
 
 export interface BuildOptions extends Partial<Omit<RunOptions, 'file'>> {
@@ -60,6 +65,8 @@ export interface BuildSummary {
   crossChunkImports?: number;
   crossChunkCalls?: number;
   lsp: string;
+  /** Languages whose LSP probing stopped after a systemic failure, with the action that fixes it (lsp.ts). */
+  lspStopped?: StoppedLanguage[];
   brief: string;
   /** The enclosing workspaces whose packages this build treated as externals, and the build that stitches them. */
   workspaceExternals?: WorkspaceExternals[];
@@ -143,6 +150,7 @@ export async function buildGraph(
     crossChunkImports: D.coverage.crossChunkImports,
     crossChunkCalls: D.coverage.crossChunkCalls,
     lsp: D.callStats?.lsp ?? 'off',
+    ...(D.callStats?.stopped?.length && { lspStopped: D.callStats.stopped }),
     brief: join(out, 'brief.txt'),
     ...(D.coverage.workspaceExternals && {
       workspaceExternals: D.coverage.workspaceExternals,

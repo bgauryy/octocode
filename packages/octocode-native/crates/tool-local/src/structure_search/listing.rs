@@ -241,13 +241,13 @@ pub(super) fn execute_listing<Q: Listing>(
     // window it is served in.
     // Only at the core's own budget: a tighter one is a test's or a caller's
     // wish to see the walk cut where it would cut.
-    let query =
-        (offset == 0 && q.snapshot().is_none() && budget == super::WALK_BUDGET).then(|| {
-            memo::query_key(&octocode_runtime_base::digest::json_sha256(&json!([
-                &identity,
-                Q::LAYOUT,
-            ])))
-        });
+    // Without a lookup key a bypassed read neither serves nor seeds a
+    // first-page cache. Its continuation can still use the snapshot.
+    let query = (offset == 0
+        && q.snapshot().is_none()
+        && budget == super::WALK_BUDGET
+        && !octocode_io::memo::is_cache_bypassed())
+    .then(|| memo::query_key(&identity, Q::LAYOUT, &policy));
     let (walk, source) = walked(offset, (q.snapshot(), query.as_deref()), &policy, || {
         windows::ranked_window(q, (root, security), &policy, requested).map_or_else(
             || {

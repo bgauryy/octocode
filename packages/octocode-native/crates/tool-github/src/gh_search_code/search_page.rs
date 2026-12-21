@@ -164,7 +164,7 @@ pub(super) async fn search_page(
     withholds: Withholds<'_>,
     pinned: Option<&str>,
 ) -> Result<SearchPage, ProviderError> {
-    // A glob that does not compile is refused before anything is read.
+    // A pattern that does not compile is refused before anything is read.
     let filters = PathFilters::of(query)?;
     let at = Probe {
         current,
@@ -361,7 +361,7 @@ async fn probe_path(
                         unmet: Unmet::default(),
                     };
                     return Ok(PathKind::File(Box::new(file_page(
-                        query, current, None, read, filters,
+                        query, current, None, read,
                     ))));
                 }
                 Case::Unknown => return Ok(PathKind::Undecided),
@@ -376,6 +376,24 @@ async fn probe_path(
         }
         read => (path.to_owned(), read),
     };
+    // A confirmed file rejected by path has no text evidence to check or
+    // recover, even when its body would exceed the read bound.
+    if matches!(read, Read::File(..) | Read::TooLarge)
+        && let Some(filter) = filters.leaves_out(&path)
+    {
+        let read = FileRead {
+            source: None,
+            commit: commit.clone(),
+            path,
+            found: true,
+            directory: String::new(),
+            unscanned: None,
+            unmet: Unmet::default(),
+        };
+        let mut page = file_page(query, current, None, read);
+        page.left_out.count(filter);
+        return Ok(PathKind::File(Box::new(page)));
+    }
     let (mut source, target) = match read {
         Read::File(source, target) => (source, target),
         Read::Folder => return Ok(PathKind::Folder),
@@ -396,7 +414,7 @@ async fn probe_path(
                 unmet: Unmet::default(),
             };
             return Ok(PathKind::File(Box::new(file_page(
-                query, current, None, read, filters,
+                query, current, None, read,
             ))));
         }
         Read::Missing | Read::Unread => return Ok(PathKind::Undecided),
@@ -432,7 +450,7 @@ async fn probe_path(
         unmet,
     };
     Ok(PathKind::File(Box::new(file_page(
-        query, current, hit, read, filters,
+        query, current, hit, read,
     ))))
 }
 
@@ -634,7 +652,6 @@ fn file_page(
     current: usize,
     hit: Option<CodeSearchItem>,
     read: FileRead,
-    filters: &PathFilters,
 ) -> SearchPage {
     let found = usize::from(hit.is_some());
     let mut page = SearchPage {
@@ -652,17 +669,11 @@ fn file_page(
         left_out: LeftOut::default(),
         overlapping: false,
     };
-    if current == 1 {
-        page.add(
-            CodeSearchPage {
-                total_count: found,
-                incomplete_results: false,
-                items: hit.into_iter().collect(),
-                sso_partial_organizations: Vec::new(),
-            },
-            filters,
-            &mut HashSet::new(),
-        );
+    if current == 1
+        && let Some(item) = hit
+    {
+        page.fetched = 1;
+        page.add_selected(item);
     }
     page
 }
@@ -812,6 +823,16 @@ async fn search_as(
             if !reserved {
                 refuse(provider, &requests, 0, context)?;
             }
+        } else if filters.is_empty() {
+            // OR searches often repeat the same file. Fill the space from
+            // already held pages only, without spending another search.
+            if provider
+                .transport
+                .code_search_unanswered(&requests, context)?
+                != 0
+            {
+                break;
+            }
         } else if refuse(provider, &requests, 0, context).is_err() {
             // No room for another search: the page is returned short.
             break;
@@ -826,10 +847,16 @@ async fn search_as(
             page.add(data, filters, &mut excluded);
         }
         page.last = number;
-        if filters.is_empty()
-            || page.items.len() >= per
-            || number >= merged_pages(&reach_pages(&totals))
-        {
+        // At exactly the requested count, check held slices for one more
+        // distinct file before offering a cursor. A remainder stays in the
+        // normal within-page continuation. Never probe a new provider page
+        // for this lookahead (the unanswered check above).
+        let filled = if filters.is_empty() {
+            !page.overlapping || page.items.len() > per
+        } else {
+            page.items.len() >= per
+        };
+        if filled || number >= merged_pages(&reach_pages(&totals)) {
             break;
         }
         number += 1;
@@ -942,10 +969,14 @@ impl SearchPage {
                 }
                 continue;
             }
-            match self.listed.insert(&item) {
-                Seen::New | Seen::Shown => self.items.push(item),
-                Seen::Repeat => self.dropped += 1,
-            }
+            self.add_selected(item);
+        }
+    }
+
+    fn add_selected(&mut self, item: CodeSearchItem) {
+        match self.listed.insert(&item) {
+            Seen::New | Seen::Shown => self.items.push(item),
+            Seen::Repeat => self.dropped += 1,
         }
     }
 

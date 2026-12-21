@@ -9,6 +9,7 @@ use super::{HistoryItemRequest, validation};
 use crate::gh_get_history_item::Source;
 use crate::gh_get_history_item::gh_get_history_item_query;
 use crate::gh_get_history_item::sections::Section;
+use crate::gh_shared::history;
 use load::{InlineWindow, load_inline, load_pr};
 use octocode_github::{ProviderError, RequestContext};
 use octocode_runtime_base::response::result::ToolData;
@@ -17,6 +18,7 @@ use shape::shape_pr;
 
 mod files;
 mod head_sources;
+mod landed;
 mod load;
 mod shape;
 
@@ -94,9 +96,23 @@ pub(super) async fn pull_request(
     if let Some(count) = whole_comments {
         loads.raw[super::pr_finish::WHOLE_COUNT_KEY] = json!(count);
     }
-    if let Some(bots) = counts.and_then(|counts| counts.bot_entries) {
+    let counts_unread = if !summary {
+        None
+    } else {
+        summary_counts_warning(counts.as_ref(), context)
+    };
+    let (bots, landed) = counts.map_or((None, None), |counts| {
+        (counts.bot_entries, counts.landed_commit)
+    });
+    if let Some(bots) = bots {
         loads.raw[super::pr_finish::BOT_ENTRIES_KEY] = bots;
     }
+    let known = match &graphql {
+        Some(_) => landed::Known::Served,
+        None => landed::Known::Rest(landed),
+    };
+    let commit_unread =
+        landed::settle(source, query, &plan, &mut loads.raw, known, context).await?;
     let head = str_at(&loads.raw, "/head/sha").map(str::to_owned);
     // A pin names the head by its SHA or an abbreviation of it.
     if let Some(pinned) = gh_get_history_item_query::head_sha(&query.query)
@@ -129,12 +145,13 @@ pub(super) async fn pull_request(
         let again = refits.then(|| loads.clone());
         let shaped = shape_pr(source, &fitted, context, &wants, &plan, loads).await?;
         let mut data = finish_pr(&fitted, &plan, shaped);
-        if summary && whole_comments.is_none() {
-            octocode_runtime_base::response::paging::push_warnings(
-                &mut data.data,
-                [crate::gh_shared::history::WHOLE_COUNT_UNREAD.to_owned()],
-            );
-        }
+        octocode_runtime_base::response::paging::push_warnings(
+            &mut data.data,
+            counts_unread
+                .clone()
+                .into_iter()
+                .chain(commit_unread.clone()),
+        );
         if let (Some(head), Some(number)) =
             (head.as_deref(), gh_get_history_item_query::number(query))
         {
@@ -160,7 +177,18 @@ pub(super) async fn pull_request(
 fn pin_head_pages(value: &mut Value, head: &str, number: u64) {
     match value {
         Value::Object(object) => {
-            if let Some(Value::Object(next)) = object.get_mut("calls") {
+            // Section pages still hold their walks under `next` until
+            // publish_section_pages moves them onto the row.
+            for (key, child) in object.iter_mut() {
+                if !matches!(key.as_str(), "calls" | "next") {
+                    if key != "hints" {
+                        pin_head_pages(child, head, number);
+                    }
+                    continue;
+                }
+                let Some(next) = child.as_object_mut() else {
+                    continue;
+                };
                 let tool = octocode_runtime_base::id::ToolId::GhGetHistoryItem;
                 for page in next.values_mut() {
                     if page["kind"] != "continue" || page["tool"] != tool.as_str() {
@@ -176,11 +204,6 @@ fn pin_head_pages(value: &mut Value, head: &str, number: u64) {
                             row["headSha"] = json!(head);
                         }
                     }
-                }
-            }
-            for (key, child) in object.iter_mut() {
-                if key != "calls" && key != "hints" {
-                    pin_head_pages(child, head, number);
                 }
             }
         }
@@ -201,9 +224,54 @@ struct SummaryCounts {
     whole_comments: Option<u64>,
     /// What bots wrote per discussion section ([`super::graphql::bot_entries`]).
     bot_entries: Option<Value>,
+    /// Discussion sections whose bot counts could not be read (`comments`,
+    /// `reviewComments`, `reviews`, in that order).
+    unread_bot_sections: Vec<&'static str>,
+    /// The commit of the pull request's merged event.
+    landed_commit: Option<String>,
 }
 
-/// The summary's GraphQL counts. `None` when GraphQL is unavailable or does
+fn summary_counts_warning(
+    counts: Option<&SummaryCounts>,
+    context: &RequestContext,
+) -> Option<String> {
+    let Some(counts) = counts else {
+        return Some(history::summary_counts_unread(context));
+    };
+    let all_bots_unread = counts.unread_bot_sections.len() == 3;
+    if counts.whole_comments.is_none() && counts.unread_bot_sections.is_empty() {
+        return Some(history::whole_count_unread(context));
+    }
+    if counts.whole_comments.is_none() && all_bots_unread {
+        return Some(history::summary_counts_unread(context));
+    }
+    let mut fields = Vec::new();
+    if counts.whole_comments.is_none() {
+        fields.push("totalCommentsCount");
+    }
+    if all_bots_unread {
+        fields.push("botEntries");
+    } else {
+        fields.extend_from_slice(&counts.unread_bot_sections);
+    }
+    let joined = match fields.as_slice() {
+        [] => return None,
+        [only] => (*only).to_owned(),
+        [first, second] => format!("{first} and {second}"),
+        [head @ .., last] => format!("{} and {last}", head.join(", ")),
+    };
+    let because = history::unread_because(context);
+    if counts.whole_comments.is_none() {
+        Some(format!(
+            "{joined} unread ({because}); commentsCount counts the conversation only."
+        ))
+    } else {
+        Some(format!("{joined} unread ({because})."))
+    }
+}
+
+/// The summary's GraphQL counts (and any follow-up node read of bot-written
+/// inline review comment bodies). `None` when GraphQL is unavailable or does
 /// not answer; a cancelled or expired request fails the read.
 async fn summary_counts(
     source: &Source<'_>,
@@ -221,14 +289,72 @@ async fn summary_counts(
         .execute_pull_request_graphql(&document, variables, context)
         .await
     {
-        Ok(page) => Ok(page
-            .data
-            .as_ref()
-            .and_then(|data| data.pointer("/repository/pullRequest"))
-            .map(|pr| SummaryCounts {
-                whole_comments: pr.get("totalCommentsCount").and_then(Value::as_u64),
-                bot_entries: super::graphql::bot_entries(pr),
-            })),
+        Ok(mut page) => {
+            let Some(mut pr) = page
+                .data
+                .as_mut()
+                .and_then(|data| data.pointer_mut("/repository/pullRequest"))
+                .map(Value::take)
+                .filter(Value::is_object)
+            else {
+                return Ok(None);
+            };
+            // An error outside `repository.pullRequest.<field>` leaves no field
+            // of the summary read trustworthy.
+            let Some(errored) = page
+                .errors
+                .iter()
+                .map(super::graphql::error_field)
+                .collect::<Option<Vec<_>>>()
+            else {
+                return Ok(None);
+            };
+            let field_errored = |name: &str| errored.contains(&name);
+            let connection_missing = |pr: &Value, key: &str| {
+                field_errored(key)
+                    || !pr
+                        .pointer(&format!("/{key}/nodes"))
+                        .is_some_and(Value::is_array)
+            };
+            let comments_unread = connection_missing(&pr, "comments");
+            let reviews_unread = connection_missing(&pr, "reviews");
+            let threads_errored = connection_missing(&pr, "reviewThreads");
+            if let Some(obj) = pr.as_object_mut() {
+                if comments_unread {
+                    obj.remove("comments");
+                }
+                if reviews_unread {
+                    obj.remove("reviews");
+                }
+                if threads_errored {
+                    obj.remove("reviewThreads");
+                }
+            }
+            let bots = super::graphql::bot_entries(source, &pr, context).await?;
+            let inline_unread = threads_errored || bots.inline_unread;
+            let mut unread_bot_sections = Vec::new();
+            for (unread, label) in [
+                (comments_unread, "botEntries.comments"),
+                (inline_unread, "botEntries.reviewComments"),
+                (reviews_unread, "botEntries.reviews"),
+            ] {
+                if unread {
+                    unread_bot_sections.push(label);
+                }
+            }
+            let whole_comments = (!field_errored("totalCommentsCount"))
+                .then(|| pr.get("totalCommentsCount").and_then(Value::as_u64))
+                .flatten();
+            let landed_commit = (!field_errored("mergedEvent"))
+                .then(|| crate::gh_shared::merge_commit::merged_event(&pr).map(str::to_owned))
+                .flatten();
+            Ok(Some(SummaryCounts {
+                whole_comments,
+                bot_entries: bots.entries,
+                unread_bot_sections,
+                landed_commit,
+            }))
+        }
         Err(error) if error.is_cancelled_or_timed_out() => Err(error),
         Err(_) => Ok(None),
     }
@@ -241,9 +367,6 @@ async fn fast_path(
     query: &HistoryItemRequest,
     context: &RequestContext,
 ) -> Result<Option<GraphqlPr>, ProviderError> {
-    if !graphql_complete_collection_eligible(query) {
-        return Ok(None);
-    }
     match graphql_pull_request(source, query, context).await {
         Err(error) if error.is_cancelled_or_timed_out() => Err(error),
         // REST serves the whole read and answers any failure itself.

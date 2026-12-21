@@ -28,6 +28,35 @@ fn empty_optional_refs_are_absent() {
     }
 }
 
+/// A context window signals a targeted read. Losing its match must never turn
+/// the request into an unrestricted read of a file or history section.
+#[test]
+fn context_requires_a_match_on_evidence_reads() {
+    for (tool, mut row) in [
+        ("localFetch", json!({"path": "a.ts"})),
+        (
+            "ghGetFileContent",
+            json!({"owner":"a","repo":"b","path":"a.ts"}),
+        ),
+        (
+            "ghGetHistoryItem",
+            json!({"owner":"a","repo":"b","operation":"pullRequest","number":1}),
+        ),
+    ] {
+        row["contextLines"] = json!({"before": 2, "after": 3});
+        let (_, _, refused) = run(tool, request(&row));
+        let why = refused.unwrap_or_else(|| panic!("{tool} widened {row}"));
+        assert!(why.contains("matchString"), "{tool}: {why}");
+        row["matchString"] = json!(["run"]);
+        let (input, _, refused) = run(tool, request(&row));
+        assert_eq!(refused, None, "{tool}");
+        assert_eq!(
+            input["queries"][0]["contextLines"], row["contextLines"],
+            "{tool}"
+        );
+    }
+}
+
 /// An empty text for what the call reads is no read of everything: without
 /// the `path` it stands instead of, an empty `content` is refused, and beside
 /// one it is a filler.
@@ -277,6 +306,7 @@ fn takes(form: &Value, field: &str) -> bool {
 #[test]
 fn a_structure_filter_of_another_operation_is_refused_never_dropped() {
     let scope = json!({"start": {"line": 1}, "end": {"line": 20}});
+    let mut runnable_examples = 0;
     for (field, value) in [
         ("testCode", json!("exclude")),
         ("scope", scope),
@@ -322,9 +352,21 @@ fn a_structure_filter_of_another_operation_is_refused_never_dropped() {
                 .flatten()
                 .filter_map(Value::as_str)
                 .find_map(|detail| detail.strip_prefix("Example: "))
-                .and_then(|example| serde_json::from_str::<Value>(example).ok())
-                .unwrap_or_else(|| panic!("a runnable example: {shown}"));
+                .and_then(|example| serde_json::from_str::<Value>(example).ok());
+            let Some(example) = example else {
+                assert!(
+                    crate::contracts::field_effects::filters(
+                        crate::id::ToolId::StructureSearch,
+                        field
+                    ),
+                    "a runnable example: {shown}"
+                );
+                assert!(line.contains("drop it"), "{line}");
+                refused_rows += 1;
+                continue;
+            };
             let repaired = &example["queries"][0];
+            runnable_examples += 1;
             if operations.contains(repaired["operation"].as_str().unwrap_or_default()) {
                 assert_eq!(operations.len(), 1, "{shown}");
                 assert_eq!(repaired[field], value, "{shown}");
@@ -336,6 +378,7 @@ fn a_structure_filter_of_another_operation_is_refused_never_dropped() {
         }
         assert!(refused_rows > 0, "{field} is refused somewhere");
     }
+    assert!(runnable_examples > 0, "no runnable repairs");
 }
 
 /// A tool's forms (core's variants) and the operations whose forms take
@@ -1003,7 +1046,9 @@ fn compare_commits_keep_include() {
     assert_eq!((input, notes), (sent, Vec::new()));
     let refused = refused.expect("refused");
     assert!(
-        refused.contains("add files, patches or commitFiles"),
+        ["files", "patches", "commitFiles", "reviewPath"]
+            .iter()
+            .all(|field| refused.contains(field)),
         "{refused}"
     );
 }

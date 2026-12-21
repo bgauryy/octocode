@@ -3,6 +3,8 @@
 mod record_projection;
 #[path = "registry_version_tests.rs"]
 mod registry_versions;
+#[path = "repository_name_tests.rs"]
+mod repository_names;
 #[path = "view_tests.rs"]
 mod views;
 
@@ -635,6 +637,49 @@ fn one_advisory_claimed_alike_by_two_sources_is_stated_once() {
         sentence.contains(">=3.0.0 <4.17.21 as GitHub writes it"),
         "{sentence}"
     );
+}
+
+/// OSV joins a package's intervals in one `affected` entry; GitHub spreads
+/// them over entries, in another order: they claim the same ranges, stated once.
+#[test]
+fn intervals_spread_over_entries_claim_what_one_entry_joins() {
+    let osv = json_fixture(
+        r#"{
+            "id": "GHSA-multi",
+            "affected": [
+                {
+                    "packageName": "org.apache.logging.log4j:log4j-core",
+                    "ranges": [
+                        {"type": "ECOSYSTEM", "events": [{"introduced": "2.0-beta9"}, {"fixed": "2.12.2"}]},
+                        {"type": "ECOSYSTEM", "events": [{"introduced": "2.13.0"}, {"fixed": "2.15.0"}]},
+                        {"type": "ECOSYSTEM", "events": [{"introduced": "2.3"}, {"fixed": "2.3.1"}]}
+                    ]
+                }
+            ]
+        }"#,
+    );
+    let entry = |range: &str, fixed: &str| {
+        json!({
+            "packageName": "org.apache.logging.log4j:log4j-core",
+            "ecosystemSpecific": {
+                "vulnerable_version_range": range,
+                "first_patched_version": fixed
+            }
+        })
+    };
+    let github = json!({
+        "id": "GHSA-multi",
+        "affected": [
+            entry(">= 2.13.0, < 2.15.0", "2.15.0"),
+            entry(">= 2.0-beta9, < 2.12.2", "2.12.2"),
+            entry(">= 2.3, < 2.3.1", "2.3.1"),
+        ]
+    });
+    let lead = super::answer::advisory_lead(&json!({"advisories": [osv, github]}));
+    let sentence = lead["answer"].as_str().expect("answer");
+    assert_eq!(sentence.matches("GHSA-multi").count(), 1, "{sentence}");
+    assert_eq!(sentence.matches("<2.12.2").count(), 1, "{sentence}");
+    assert!(!sentence.contains("as GitHub writes it"), "{sentence}");
 }
 
 /// GitHub writes a fixed range by its last affected version (`<= 2.14.1`),
@@ -1275,7 +1320,11 @@ async fn a_bare_version_distro_evaluates_a_version_without_a_release() {
     let bare = &contract.ecosystems.bare_versions;
     assert!(!bare.is_empty());
     for name in bare {
-        let http = RouteHttp::new().osv_pages(vec![(200, json!({}))]);
+        // None at the version, and the name is one OSV lists.
+        let http = RouteHttp::new().osv_pages(vec![
+            (200, json!({})),
+            (200, json_fixture(r#"{"vulns": [{"id": "X-1"}]}"#)),
+        ]);
         let data = answer(&http, distro_row(name, None)).await.expect("row");
         assert_eq!(data["affected"], false, "{name}: {data}");
         assert_eq!(data["sources"][0]["status"], "noneKnown", "{name}: {data}");
@@ -1301,7 +1350,10 @@ async fn a_rolling_distro_version_needs_no_release() {
     let rolling = distros(false);
     assert!(!rolling.is_empty());
     for name in rolling {
-        let http = RouteHttp::new().osv_pages(vec![(200, json!({}))]);
+        let http = RouteHttp::new().osv_pages(vec![
+            (200, json!({})),
+            (200, json_fixture(r#"{"vulns": [{"id": "X-1"}]}"#)),
+        ]);
         let data = answer(&http, distro_row(&name, None)).await.expect("row");
         assert_eq!(data["affected"], false, "{name}: {data}");
         assert_eq!(data["sources"][0]["status"], "noneKnown", "{name}: {data}");
@@ -1613,17 +1665,35 @@ async fn a_record_that_cannot_be_compared_is_listed_not_claimed() {
 }
 
 /// No registry reads this ecosystem: a none-known verdict gets a warning
-/// that the name was not confirmed, as a misspelt name reads the same; a
-/// row with advisories claims nothing a misspelling could fake, and its
+/// that the version was not confirmed, as one nobody published reads the same;
+/// a row with advisories claims nothing that could fake, and its
 /// `registryConfirmed:false` says the rest. The warning names no package, so
 /// a batch of such rows states it once; the answer leaves it to the warning.
+/// A name OSV lists at no version gets no verdict to warn of: the answer says
+/// that nothing tells it from a misspelt one, in both views.
 #[tokio::test]
 async fn an_unconfirmed_none_known_is_said_in_a_warning() {
-    for (vulns, warns) in [
-        (json!([]), true),
-        (json_fixture(r#"[{"id": "GHSA-1"}]"#), false),
-    ] {
-        let http = RouteHttp::new().osv_pages(vec![(200, json!({ "vulns": vulns }))]);
+    let listed = json_fixture(r#"[{"id": "GHSA-1"}]"#);
+    for view in ["details", "summary"] {
+        let http = RouteHttp::new().osv_pages(vec![(200, json!({}))]);
+        let data = answer(
+            &http,
+            json!({"operation": "package", "ecosystem": "Hex", "packageName": "pheonix",
+                "version": "1.4.0", "view": view}),
+        )
+        .await
+        .expect("row");
+        for claim in ["affected", "advisories", "advisoryCount", "warnings"] {
+            assert!(data.get(claim).is_none(), "{claim}: {data}");
+        }
+        assert_eq!(data["sources"][0]["status"], "notCovered", "{data}");
+        assert!(data["answer"].is_string(), "{data}");
+    }
+    for (vulns, warns) in [(json!([]), true), (listed.clone(), false)] {
+        let http = RouteHttp::new().osv_pages(vec![
+            (200, json!({ "vulns": vulns })),
+            (200, json!({ "vulns": listed })),
+        ]);
         let data = answer(
             &http,
             json_fixture(
@@ -2485,4 +2555,58 @@ async fn follow_aliases_caps_in_flight_osv_gets_at_eight_and_preserves_order() {
     expected_ids.extend(aliases);
     assert_eq!(returned_ids, expected_ids);
     octocode_runtime_base::test_support::assert_row_contract(ToolId::SecurityCheck, &data);
+}
+
+/// A page of one advisory names the advisory, on OSV's own site (the link this
+/// tool's rows hold), on a database's and on any other page that has the id in
+/// its address: its record is read by that id and nothing else is sent.
+#[tokio::test]
+async fn a_page_of_an_advisory_is_read_as_that_advisory() {
+    for (url, id) in [
+        (
+            "https://osv.dev/vulnerability/GHSA-35jh-r3h4-6jhm",
+            "GHSA-35jh-r3h4-6jhm",
+        ),
+        (
+            "https://osv.dev/vulnerability/PYSEC-2021-98",
+            "PYSEC-2021-98",
+        ),
+        (
+            "https://nvd.nist.gov/vuln/detail/CVE-2021-23337",
+            "CVE-2021-23337",
+        ),
+        (
+            "https://www.cve.org/CVERecord?id=CVE-2021-23337",
+            "CVE-2021-23337",
+        ),
+        (
+            "https://access.redhat.com/security/cve/cve-2021-23337",
+            "cve-2021-23337",
+        ),
+        ("https://pkg.go.dev/vuln/GO-2023-1571", "GO-2023-1571"),
+        (
+            "https://rustsec.org/advisories/RUSTSEC-2022-0013.html",
+            "RUSTSEC-2022-0013",
+        ),
+    ] {
+        let http = RouteHttp::new().json(
+            &format!("/v1/vulns/{id}"),
+            json!({"id": id, "summary": "s"}),
+        );
+        let data = answer(&http, json!({"operation": "url", "url": url}))
+            .await
+            .unwrap_or_else(|error| panic!("{url}: {}", error.message));
+        assert_eq!(data["advisories"][0]["id"], id, "{url}: {data}");
+        assert_eq!(http.targets(), [format!("/v1/vulns/{id}")], "{url}");
+    }
+    // A credential in the address refuses it, whatever it names.
+    let http = RouteHttp::new();
+    let error = answer(
+        &http,
+        json!({"operation": "url", "url": "https://u:p@nvd.nist.gov/vuln/detail/CVE-2021-23337"}),
+    )
+    .await
+    .expect_err("credentials");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert!(http.seen().is_empty());
 }

@@ -33,7 +33,6 @@ hex = { workspace = true }
 memchr = { workspace = true }
 compact_str = { workspace = true }
 foldhash = { workspace = true }
-rustc-hash = { workspace = true }
 simdutf8 = { workspace = true }
 # DEFLATE compression for packed localSearch page streams (`local_search/packed.rs`).
 flate2 = { workspace = true }

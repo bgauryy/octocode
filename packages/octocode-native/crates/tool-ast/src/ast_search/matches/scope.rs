@@ -350,12 +350,13 @@ pub(super) fn resolve_scope(
         && let Some(extensions) = &extensions
         && let Err(every) = compile_check(extensions, None, q.rule().as_ref())
     {
-        let error = if named {
-            every
+        let (error, present) = if named {
+            (every, extensions.clone())
         } else {
             super::gaps::scope_rejection(q, &p.canonical, &parsers, (paths, cancel), every)?
         };
-        let compiles = |rule: &Value| compile_check(extensions, None, Some(rule)).is_ok();
+        let compiles =
+            |rule: &Value| !present.is_empty() && compile_check(&present, None, Some(rule)).is_ok();
         return Err(super::continuations::body_lead(
             ToolError::new(error.code, error.message),
             q,

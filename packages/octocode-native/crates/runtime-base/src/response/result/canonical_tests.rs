@@ -97,9 +97,6 @@ fn sample(schema: &Value, defs: &Value) -> Option<Value> {
             let patterns = parts
                 .iter()
                 .filter_map(|part| part["pattern"].as_str())
-                .map(|pattern| {
-                    regress::Regex::with_flags(pattern, "u").expect("contract pattern compiles")
-                })
                 .collect::<Vec<_>>();
             STRINGS
                 .iter()
@@ -107,7 +104,9 @@ fn sample(schema: &Value, defs: &Value) -> Option<Value> {
                     let length = text.chars().count() as u64;
                     bound("minLength").is_none_or(|min| length >= min)
                         && bound("maxLength").is_none_or(|max| length <= max)
-                        && patterns.iter().all(|pattern| pattern.find(text).is_some())
+                        && patterns
+                            .iter()
+                            .all(|pattern| crate::contracts::pattern_matches(pattern, text))
                         && (get("format").and_then(Value::as_str) != Some("uri")
                             || text.starts_with("https:"))
                 })

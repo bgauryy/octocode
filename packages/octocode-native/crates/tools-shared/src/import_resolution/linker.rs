@@ -34,6 +34,7 @@ const BY_GRAMMAR: &[(&str, Linker)] = &[
     ("C", Linker::CFamily),
     ("C++", Linker::CFamily),
     ("CUDA", Linker::CFamily),
+    ("Assembly", Linker::CFamily),
 ];
 
 /// The grammar `file` is read with: the one its extension selects, else the

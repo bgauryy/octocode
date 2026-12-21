@@ -58,6 +58,7 @@ pub(super) fn next_page(
         "sections":["files"],"page":page,"pageSize":page_size});
     for key in [
         "include",
+        "pathRegex",
         "fileStatus",
         "matchString",
         "caseMode",

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 /// The declarations an exact `symbolFilter.terms` entry left out because they only
 /// contain it (`prune` equals `Prune`, so `prunes` is not listed): their
 /// count and distinct names, so a prefix or substring search is not
-/// answered by the one exact name alone. The notice names every one; the
+/// answered by the one exact name alone. The notice lists names when shorter than the call. The
 /// `broadenSearch` lead runs them.
 #[derive(Clone, serde::Serialize)]
 pub(super) struct Suppressed {
@@ -38,6 +38,26 @@ impl Suppressed {
             count,
             names: names.into_iter().collect(),
         })
+    }
+
+    /// Long lists are more useful as an executable search with locations.
+    pub(super) fn disclosure(&self, q: &StructureSearchQuerySymbols) -> (String, Value) {
+        let lead = Self::lead(q);
+        let size = octocode_engine::json_size::bytes_or(&lead, usize::MAX);
+        if self.names.iter().map(String::len).sum::<usize>() <= size {
+            let notice = self.notice();
+            if notice.len() <= size {
+                return (notice, lead);
+            }
+        }
+        let summary = format!(
+            "Exact terms hid {}. See related[] for substring matches.",
+            octocode_engine::text::counted(self.count as u64, "declaration", "declarations")
+        );
+        (
+            summary,
+            octocode_runtime_base::response::result::required_call(lead),
+        )
     }
 
     /// Every suppressed name, so none is lost: passing them lists them.

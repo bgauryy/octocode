@@ -46,6 +46,14 @@ fn a_monorepo_package_is_tagged_by_the_names_it_goes_by() {
     }
 }
 
+/// A lookup of an npm package whose registry names no commit, tag or link.
+const UNNAMED: Lookup<'static> = Lookup {
+    declared: None,
+    commit: None,
+    ecosystem: octocode_contract_types::ArtifactType::Npm,
+    link: &[],
+};
+
 fn tag_client<'a>(
     http: &'a super::super::test_http::RouteHttp,
     budget: &'a octocode_io::budget::RequestBudget,
@@ -73,7 +81,7 @@ async fn each_release_lookup_checks_current_upstream_tags() {
                 Some("packages/widget"),
                 "widget",
                 "1.0.0",
-                Lookup::default(),
+                UNNAMED,
                 &client
             )
             .await,
@@ -100,15 +108,7 @@ async fn each_release_lookup_checks_current_upstream_tags() {
     let client = tag_client(&http, &budget, &failing);
     for _ in 0..2 {
         assert_eq!(
-            github_release_tag(
-                repository,
-                None,
-                "other",
-                "2.0.0",
-                Lookup::default(),
-                &client
-            )
-            .await,
+            github_release_tag(repository, None, "other", "2.0.0", UNNAMED, &client).await,
             TagSearch::Unlisted {
                 cause: super::CheckFailure::Request,
                 shapes_checked: false
@@ -127,14 +127,18 @@ async fn each_release_lookup_checks_current_upstream_tags() {
 }
 
 /// A monorepo package with no registry commit asks its own tags first and
-/// the plain ones after them; the earliest candidate of a round that exists
-/// wins whatever order the answers arrive in.
+/// the plain ones after them, whose tag its manifest must name; the earliest
+/// candidate of a round that exists wins whatever order the answers arrive in.
 #[tokio::test]
 async fn a_monorepo_package_asks_its_own_tags_before_the_plain_ones() {
     let http = super::super::test_http::RouteHttp::new();
     let budget = super::super::test_http::test_budget();
     let candidates = tag_candidates("widget", "core", Some("packages/core"), "1.0.0");
-    let plain = super::super::test_http::KnownTags::new(vec!["acme/widget@v1.0.0"]);
+    let plain = super::super::test_http::KnownTags::new(vec!["acme/widget@v1.0.0"]).with_file(
+        "commit-of-v1.0.0",
+        "packages/core/package.json",
+        r#"{"name": "core", "version": "1.0.0"}"#,
+    );
     let client = tag_client(&http, &budget, &plain);
     assert_eq!(
         github_release_tag(
@@ -142,7 +146,7 @@ async fn a_monorepo_package_asks_its_own_tags_before_the_plain_ones() {
             Some("packages/core"),
             "core",
             "1.0.0",
-            Lookup::default(),
+            UNNAMED,
             &client
         )
         .await
@@ -157,7 +161,14 @@ async fn a_monorepo_package_asks_its_own_tags_before_the_plain_ones() {
         .chain(&candidates.plain)
         .map(|tag| format!("acme/widget@{tag}"))
         .collect::<Vec<_>>();
-    assert_eq!(plain.seen(), asked);
+    assert_eq!(plain.seen()[..asked.len()], asked);
+    assert!(
+        plain.seen()[asked.len()..]
+            .iter()
+            .all(|seen| seen.contains("commit-of-v1.0.0")),
+        "only the tag's own commit is read besides: {:?}",
+        plain.seen()
+    );
     let stems = super::super::test_http::KnownTags::new(vec![
         "acme/widget@core@1.0.0",
         "acme/widget@core-v1.0.0",
@@ -170,7 +181,7 @@ async fn a_monorepo_package_asks_its_own_tags_before_the_plain_ones() {
             Some("packages/core"),
             "core",
             "1.0.0",
-            Lookup::default(),
+            UNNAMED,
             &client
         )
         .await
@@ -243,6 +254,7 @@ async fn a_plain_tag_counts_for_a_monorepo_package_only_at_the_registry_commit()
     let lookup = Lookup {
         declared: None,
         commit: Some("ABC"),
+        ..UNNAMED
     };
     let search = github_release_tag(
         "https://github.com/babel/babel",
@@ -269,6 +281,7 @@ async fn a_plain_tag_counts_for_a_monorepo_package_only_at_the_registry_commit()
         Lookup {
             declared: None,
             commit: Some("registry"),
+            ..UNNAMED
         },
         &client,
     )
@@ -296,7 +309,7 @@ async fn a_listed_tag_led_by_the_package_name_is_its_own() {
         "BurntSushi/ripgrep@0.4.7=aaa",
         "BurntSushi/ripgrep@ignore-0.4.7=bbb",
     ]);
-    let own = super::listing::OwnNames::new("ripgrep", "ignore", None);
+    let own = super::listing::OwnNames::new("BurntSushi", "ripgrep", "ignore", None);
     assert_eq!(
         super::listing::listed_release_tag(&tags, "BurntSushi", "ripgrep", "0.4.7", &own, true)
             .await,
@@ -310,8 +323,8 @@ async fn a_listed_tag_led_by_the_package_name_is_its_own() {
 /// A release tag of a shape no candidate spells is found in the
 /// repository's own tag list: whatever prefix the project's tags carry
 /// (`rel/`, `release-`, `<name>-`, `release/v`), a tag naming the version
-/// is its release. A tag of another version (`rel/11.4.0`, `rel/1.4.0-rc1`)
-/// never is.
+/// whose commit's manifest names this package is its release. A tag of
+/// another version (`rel/11.4.0`, `rel/1.4.0-rc1`) never is.
 #[tokio::test]
 async fn a_release_tag_of_any_prefix_is_found_in_the_repository_tag_list() {
     let http = super::super::test_http::RouteHttp::new();
@@ -329,14 +342,19 @@ async fn a_release_tag_of_any_prefix_is_found_in_the_repository_tag_list() {
             "acme/monorepo@v1.3.9",
             octocode_test_support::kept::<str>(named),
         ];
-        let tags = super::super::test_http::KnownTags::new(known);
+        let commit = octocode_test_support::kept::<str>(format!("commit-of-{shape}"));
+        let tags = super::super::test_http::KnownTags::new(known).with_file(
+            commit,
+            "packages/widget-core/package.json",
+            r#"{"name": "widget-core", "version": "1.4.0"}"#,
+        );
         let client = tag_client(&http, &budget, &tags);
         let found = github_release_tag(
             "https://github.com/acme/monorepo",
             None,
             "widget-core",
             "1.4.0",
-            Lookup::default(),
+            UNNAMED,
             &client,
         )
         .await
@@ -367,7 +385,7 @@ async fn listed_tags_name_one_release_or_are_stated_as_ambiguous() {
             None,
             "r",
             "1.2.6",
-            Lookup::default(),
+            UNNAMED,
             &client
         )
         .await,
@@ -436,7 +454,7 @@ async fn a_listed_lightweight_tag_needs_no_further_read() {
         None,
         "r",
         "1.2.1",
-        Lookup::default(),
+        UNNAMED,
         &client,
     )
     .await
@@ -469,7 +487,7 @@ async fn a_tree_is_read_only_when_a_stem_decides_the_release() {
             None,
             "r",
             "1.2.1",
-            Lookup::default(),
+            UNNAMED,
             &client
         )
         .await,
@@ -493,7 +511,7 @@ async fn a_tree_is_read_only_when_a_stem_decides_the_release() {
         None,
         "r",
         "1.2.1",
-        Lookup::default(),
+        UNNAMED,
         &client,
     )
     .await;
@@ -560,6 +578,11 @@ async fn a_repository_github_lacks_or_redirects_is_recorded_on_the_row() {
     }
     // A tag that exists settles it: no further check.
     let tags = super::super::test_http::KnownTags::new(vec!["o/r@v1.2.6"])
+        .with_file(
+            "commit-of-v1.2.6",
+            "package.json",
+            r#"{"name": "minimist", "version": "1.2.6"}"#,
+        )
         .with_repository(CommitCheck::RepositoryMissing);
     let client = tag_client(&http, &budget, &tags);
     let mut item = unpinned("https://github.com/o/r");
@@ -706,10 +729,10 @@ async fn a_tag_pin_reads_at_the_tag_commit_and_names_the_tag() {
     let http = super::super::test_http::RouteHttp::new();
     let budget = super::super::test_http::test_budget();
     let tags = super::super::test_http::KnownTags::new(vec![
-        "o/r@v1.2.6=1234567890abcdef1234567890abcdef12345678",
+        "o/minimist@v1.2.6=1234567890abcdef1234567890abcdef12345678",
     ]);
     let client = tag_client(&http, &budget, &tags);
-    let mut item = unpinned("https://github.com/o/r");
+    let mut item = unpinned("https://github.com/o/minimist");
     pin_release_tag(&mut item, "minimist", "1.2.6", None, &client).await;
     assert_eq!(
         item.source_ref.as_deref(),
@@ -740,7 +763,7 @@ async fn a_known_tag_spelling_is_asked_first() {
             None,
             "r",
             version,
-            Lookup::default(),
+            UNNAMED,
             &client,
         )
     };
@@ -775,7 +798,7 @@ async fn a_missing_tag_is_kept_for_the_registry_answers_lifetime() {
             None,
             "r",
             "1.0.0",
-            Lookup::default(),
+            UNNAMED,
             &client,
         )
     };
@@ -791,4 +814,23 @@ async fn a_missing_tag_is_kept_for_the_registry_answers_lifetime() {
     let told = tags.kept_absent();
     let last = told.last().copied().flatten().expect("a lifetime");
     assert!(last <= lifetime && last > lifetime / 2, "{last:?}");
+}
+
+/// A refusal says how to sign in, and that a saved login stays unused while
+/// an env token is set: without that, the sign-in changes nothing.
+#[test]
+fn a_refusal_says_what_a_sign_in_cannot_override() {
+    let said = super::CheckFailure::Refused("Bad credentials.".into()).describe();
+    assert!(
+        said.starts_with("GitHub refused it: Bad credentials; "),
+        "{said}"
+    );
+    assert!(
+        said.contains(octocode_runtime_base::response::rows::GITHUB_LOGIN_COMMAND),
+        "{said}"
+    );
+    assert!(
+        said.ends_with("an env token overrides that login"),
+        "{said}"
+    );
 }

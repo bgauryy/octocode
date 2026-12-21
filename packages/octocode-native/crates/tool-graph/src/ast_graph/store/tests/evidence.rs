@@ -196,13 +196,10 @@ fn mixed_languages_keep_call_capability_and_empty_populations_separate() {
             "linked.ts",
             "function target() {} export function run() { target(); }\n",
         ),
-        (
-            "labels.asm",
-            "target:\n mov body_marker, %rax\n call helper\n ret\n",
-        ),
+        ("labels.cfg", "target = 1\n"),
         ("quiet.py", "def quiet():\n    return 42\n"),
     ]);
-    let built = ingest_root(&dir.0, &dir.0.join("app"), None, false);
+    let built = ingest_with_callless_provider(&dir.0, &dir.0.join("app"));
     assert_eq!(built.class, ExitClass::Success, "{}", built.value);
     assert_eq!(built.value["linkage"]["ratio"], 1.0);
     let supported = ask(&dir.0, "callees", Some("linked.ts"), |_| {});
@@ -212,7 +209,7 @@ fn mixed_languages_keep_call_capability_and_empty_populations_separate() {
     let stats = ask(&dir.0, "stats", None, |_| {});
     assert_eq!(stats.value["linkage"]["ratio"], 1.0);
     for operation in ["callers", "callees"] {
-        let unsupported = ask(&dir.0, operation, Some("labels.asm"), |_| {});
+        let unsupported = ask(&dir.0, operation, Some("labels.cfg"), |_| {});
         let coverage = &unsupported.value["coverage"];
         assert_eq!(
             coverage["callExtraction"], "unsupported",

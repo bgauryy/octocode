@@ -94,6 +94,53 @@ async fn pull_request_rows_read_one_aliased_request_and_a_failed_alias_reads_res
     assert_eq!(graphql, 1, "rows 7 and 8 sent nothing; row 9 read REST");
 }
 
+/// Low reported quota does not hold the aliased read back: each row would
+/// otherwise send its own GraphQL read, so one request is the cheapest path.
+#[tokio::test]
+async fn a_batch_still_sends_one_aliased_read_when_the_reported_graphql_quota_is_low() {
+    let server = MockServer::builder().start().await;
+    let reset = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_secs()
+        + 3600;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .and(body_string_contains("viewer"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-ratelimit-remaining", "1")
+                .insert_header("x-ratelimit-reset", reset.to_string().as_str())
+                .insert_header("x-ratelimit-resource", "graphql")
+                .set_body_json(json!({"data": {"viewer": {"login": "me"}}})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .and(body_string_contains("r0: repository"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {}})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = one_shot_provider(&server);
+    let context = default_context();
+    provider
+        .transport
+        .execute_graphql("query { viewer { login } }", json!({}), &context)
+        .await
+        .expect("a read that reports the bucket");
+    let warms = [7, 8]
+        .map(row)
+        .iter()
+        .map(|row| super::super::PullRequestWarm::of(row).expect("GraphQL serves the first page"))
+        .collect::<Vec<_>>();
+    let memo = Arc::new(octocode_github::RefMemo::new().warming_pull_requests());
+    super::super::warm_pull_requests(&provider.transport, &warms, &memo, &context).await;
+    memo.refs_known();
+}
+
 /// What a batch reads together: a first page GraphQL serves, or a
 /// summary's whole comment count; a patches read (REST only) is not.
 #[test]
@@ -115,13 +162,24 @@ fn first_pages_and_summaries_plan_a_batch_read_and_patches_do_not() {
 #[tokio::test]
 async fn summary_rows_read_their_whole_counts_in_one_request() {
     let server = MockServer::builder().start().await;
+    let empty = json!({"totalCount": 0, "nodes": []});
     Mock::given(method("POST"))
         .and(path("/api/graphql"))
         .and(body_string_contains("r1: repository"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "data": {
-                "r0": {"pullRequest": {"totalCommentsCount": 222}},
-                "r1": {"pullRequest": {"totalCommentsCount": 3}}
+                "r0": {"pullRequest": {
+                    "totalCommentsCount": 222,
+                    "comments": empty,
+                    "reviews": empty,
+                    "reviewThreads": empty,
+                }},
+                "r1": {"pullRequest": {
+                    "totalCommentsCount": 3,
+                    "comments": empty,
+                    "reviews": empty,
+                    "reviewThreads": empty,
+                }}
             }
         })))
         .expect(1)

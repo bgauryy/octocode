@@ -9,6 +9,10 @@ use octocode_runtime_base::response::read_share::published_chars;
 use octocode_tools_shared::source_view::extraction::MATCH_MARGIN;
 use serde_json::Value;
 
+/// These tests judge the page a huge file gives, never how fast the machine
+/// cuts it: longer than any run of them.
+const NO_DEADLINE: Duration = Duration::from_secs(3600);
+
 /// The chars `data` takes as the response stage publishes it.
 fn served_chars(data: &Value) -> usize {
     let mut published = data.as_object().cloned().expect("data");
@@ -29,7 +33,7 @@ async fn page_of(files: &[(&str, String)]) -> (Value, usize) {
     let out = super::super::run(
         &provider,
         &query,
-        Ok(&fixture_context(Duration::from_secs(20), 8 << 20)),
+        Ok(&fixture_context(NO_DEADLINE, 8 << 20)),
         &Passthrough,
         &octocode_runtime_base::policy::discovery::is_sensitive_repository_file,
         Some(window),
@@ -185,7 +189,7 @@ async fn a_megabyte_line_is_listed_as_located_windows_and_read_from_its_first_hi
         let out = crate::gh_get_file_content::run(
             &provider,
             &query,
-            Ok(&fixture_context(Duration::from_secs(20), 8 << 20)),
+            Ok(&fixture_context(NO_DEADLINE, 8 << 20)),
             Some(window),
             crate::gh_get_file_content::Shaping {
                 security: super::shared_rows::Plain,

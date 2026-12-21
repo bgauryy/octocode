@@ -128,7 +128,8 @@ impl BackoffCache {
     }
 }
 
-pub(super) fn restart_backoff_delay(failures: u32) -> Duration {
+/// How long a server's next start waits after `failures` failed ones in a row.
+pub fn restart_backoff_delay(failures: u32) -> Duration {
     let exponent = failures.saturating_sub(1).min(16);
     RESTART_BACKOFF_BASE
         .saturating_mul(1_u32 << exponent)

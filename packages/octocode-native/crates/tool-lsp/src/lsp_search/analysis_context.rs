@@ -1,6 +1,6 @@
 //! Observed diagnostic health, separate from server readiness and binding.
 use super::failure::mark_anchor_line_errors;
-use super::lsp_search_query;
+use super::{Op, lsp_search_query};
 use octocode_contract_types::{LspDocumentOperation, LspSearchQuery};
 use serde_json::{Value, json};
 
@@ -41,7 +41,13 @@ pub(super) fn annotate_diagnostics(
     });
     assessment["errorCount"] = json!(error_count);
     assessment["anchorErrorCount"] = json!(anchor_errors);
-    if error_count == 0 {
+    // A resolved point lookup is complete even when an unrelated diagnostic
+    // could hide members of a list. Keep the counts visible in both cases.
+    let resolved = matches!(
+        lsp_search_query::op(query),
+        Op::Definition | Op::TypeDefinition | Op::Hover
+    ) && row.get("status").is_none();
+    if error_count == 0 || (anchor_errors == 0 && resolved) {
         return;
     }
     if let Some(first) = first_anchor

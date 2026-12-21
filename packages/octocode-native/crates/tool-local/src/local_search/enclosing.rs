@@ -37,7 +37,7 @@ use super::types::*;
 use octocode_runtime_base::security::ContentSecurity;
 
 mod match_keys;
-pub(super) use match_keys::annotate_match_keys;
+pub(super) use match_keys::KeyPaths;
 mod saved;
 pub use saved::SavedOutlines;
 

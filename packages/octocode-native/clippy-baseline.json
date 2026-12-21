@@ -10,9 +10,6 @@
       "crates/engine/src/search/text_search/pcre2.rs": 1
     },
     "github": {
-      "crates/github/src/budget/key_state.rs": 1,
-      "crates/github/src/budget/key_state/facts.rs": 1,
-      "crates/github/src/budget/slots.rs": 1,
       "crates/github/src/transport.rs": 1,
       "crates/github/src/transport/saved.rs": 1
     },
@@ -21,7 +18,6 @@
       "crates/lsp/src/client/lifecycle.rs": 1,
       "crates/lsp/src/client/requests.rs": 1,
       "crates/lsp/src/client/status.rs": 1,
-      "crates/lsp/src/config/probe.rs": 1,
       "crates/lsp/src/pool/acquire.rs": 1,
       "crates/lsp/src/pool/state.rs": 1,
       "crates/lsp/src/transport/connection/shared.rs": 1,
@@ -30,9 +26,6 @@
     "providers": {
       "crates/providers/src/github/auth/discovery.rs": 1,
       "crates/providers/src/github/login/refresh.rs": 1
-    },
-    "runtime": {
-      "crates/runtime/src/runtime/engine/cursors.rs": 1
     },
     "syntax": {
       "crates/syntax/src/fact_scan/evaluate/ordered.rs": 1
@@ -73,10 +66,8 @@
       "crates/engine/src/stamp.rs": 1
     },
     "github": {
-      "crates/github/src/budget/key_state/facts.rs": 1,
       "crates/github/src/budget/persist.rs": 1,
       "crates/github/src/transport.rs": 1,
-      "crates/github/src/transport/execute.rs": 1,
       "crates/github/src/transport/saved.rs": 1
     },
     "lsp": {
@@ -89,20 +80,17 @@
       "crates/providers/src/github/auth/home_store.rs": 1,
       "crates/providers/src/github/login.rs": 2,
       "crates/providers/src/github/login/device.rs": 1,
-      "crates/providers/src/github/login/http.rs": 1,
       "crates/providers/src/github/login/refresh.rs": 1
     },
     "runtime": {
       "crates/runtime/src/runtime/auth.rs": 1,
-      "crates/runtime/src/runtime/engine/construction.rs": 1,
       "crates/runtime/src/runtime/maintenance.rs": 2
     },
     "runtime-base": {
       "crates/runtime-base/src/cache.rs": 1,
       "crates/runtime-base/src/cache/disk/capacity.rs": 1,
       "crates/runtime-base/src/config/edit.rs": 1,
-      "crates/runtime-base/src/execution/lifecycle.rs": 1,
-      "crates/runtime-base/src/execution/limits.rs": 2
+      "crates/runtime-base/src/execution/lifecycle.rs": 1
     },
     "syntax": {
       "crates/syntax/src/signatures/extractor/parse.rs": 1
@@ -131,12 +119,6 @@
     }
   },
   "clippy::disallowed_methods(std::thread::sleep)": {
-    "github": {
-      "crates/github/src/budget/key_state/facts.rs": 1
-    },
-    "lsp": {
-      "crates/lsp/src/config/probe.rs": 1
-    },
     "tool-graph": {
       "crates/tool-graph/src/ast_graph/graph/checkpoint/lock.rs": 1
     },

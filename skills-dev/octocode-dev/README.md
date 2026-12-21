@@ -1,3 +1,3 @@
 # octocode-dev
 
-Repo-internal skill for developing this monorepo; not published. Start at [`SKILL.md`](SKILL.md); developer docs are in [`docs/`](docs/DEVELOPMENT.md), scripts in [`scripts/`](scripts/README.md).
+Internal monorepo skill (unpublished). [`SKILL.md`](SKILL.md), [`docs/`](docs/DEVELOPMENT.md), [`scripts/`](scripts/README.md).

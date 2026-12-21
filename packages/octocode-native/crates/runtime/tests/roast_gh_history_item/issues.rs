@@ -44,6 +44,17 @@ fn references(nodes: Value) -> Value {
         "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": nodes})
 }
 
+/// The closing read of an issue pull request `number` closed, with the
+/// `linked` pull requests beside it.
+fn closed_by_pull(number: u64, linked: Value) -> Value {
+    let close = json!({"__typename": "ClosedEvent", "createdAt": "2026-11-10T18:28:25Z",
+        "stateReason": "COMPLETED", "actor": {"login": "maintainer", "__typename": "User"},
+        "closer": {"__typename": "PullRequest", "number": number, "state": "MERGED",
+            "mergedAt": "2026-11-10T18:28:24Z", "repository": {"nameWithOwner": "a/b"}}});
+    json!({"timelineItems": {"totalCount": 1, "nodes": [close]},
+        "closedByPullRequestsReferences": references(linked)})
+}
+
 fn closed_by(commit: &str, reason: &str, at: &str) -> Value {
     json!({"__typename": "ClosedEvent", "createdAt": at, "stateReason": reason,
         "actor": {"login": "maintainer"},
@@ -126,6 +137,8 @@ async fn one_transition_lists_no_events() {
                     "closer": {
                         "__typename": "PullRequest",
                         "number": 9,
+                        "state": "MERGED",
+                        "mergedAt": "2026-11-10T18:28:24Z",
                         "repository": {"nameWithOwner": "a/b"}
                     }
                 }
@@ -183,7 +196,7 @@ async fn a_closed_issue_states_its_reason_without_graphql() {
 }
 
 /// GitHub nulled a linked pull request the token may not read: the read
-/// lists the closer it could read, says it is partial, and searches for
+/// states the closer it could read, says it is partial, and searches for
 /// the pull requests that name the issue.
 #[tokio::test]
 async fn a_withheld_closing_pull_request_makes_the_read_partial() {
@@ -201,7 +214,7 @@ async fn a_withheld_closing_pull_request_makes_the_read_partial() {
     );
     mount_graphql(
         &server,
-        json!({"closedByPullRequestsReferences": references(nodes)}),
+        closed_by_pull(5, nodes),
         Some(json_fixture(
             r#"[
                 {
@@ -256,12 +269,7 @@ async fn a_complete_closing_answer_is_not_partial() {
             }
         ]"#,
     );
-    mount_graphql(
-        &server,
-        json!({"closedByPullRequestsReferences": references(nodes)}),
-        None,
-    )
-    .await;
+    mount_graphql(&server, closed_by_pull(5, nodes), None).await;
     let served = served(&server, issue_read()).await;
     let data = data(&served);
     assert_eq!(data["issues"][0]["closedBy"][0]["number"], 5, "{served}");

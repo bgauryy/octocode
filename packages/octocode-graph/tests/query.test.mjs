@@ -158,6 +158,11 @@ test('cycle: the strongly connected set, ordered along one ring through the file
   const none = runQuery(D, 'cycle a/x.mjs');
   assert.deepEqual([none.ok, none.rows.length], [true, 0]);
   assert.match(none.summary, /no dependency cycle/);
+  // An empty answer says what it assessed: every file and import edge of the walked graph.
+  const acyclic = runQuery({ ...D, metrics: { ...D.metrics, cycles: [] } }, 'cycle');
+  assert.match(acyclic.summary, new RegExp(`no dependency cycle in this graph; assessed ${D.files.length} files and \\d+ import edges`));
+  assert.equal(acyclic.stats.filesScanned, D.files.length);
+  assert.ok(acyclic.stats.edgesScanned > 0);
 });
 
 test('community: members by PageRank and links to other communities, by file or id', () => {
@@ -452,80 +457,25 @@ test('search preserves ranking while executable continuations reach every match'
   assert.equal(rows.length, many.symbols.length);
 });
 
-/** A paged answer's printed rows, rebuilt by its legend line's rules. */
-function rebuiltRows(text, from) {
-  const lines = text.split('\n');
-  const printed = lines.filter((line) => line.startsWith('  rows: ')).map((line) => JSON.parse(line.slice('  rows: '.length)));
-  const legend = lines.find((line) => line.startsWith('  rows omit ') || line.startsWith('  rows chunk ')) ?? '';
-  const chunk = legend.match(/chunk ("(?:[^"\\]|\\.)*") on every row/)?.[1];
-  const rebuilt = printed.map((row, at) => {
-    if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
-    const whole = { ...row };
-    if (legend.includes('id (') && typeof whole.symbol === 'string' && !('id' in whole)) whole.id = whole.symbol.slice(0, whole.symbol.indexOf('#'));
-    if (legend.includes('label (') && typeof whole.id === 'string' && !('label' in whole)) whole.label = whole.id.split('/').pop();
-    if (legend.includes('loc.path (') && whole.loc && !('path' in whole.loc)) whole.loc = { path: whole.id, ...whole.loc };
-    if (legend.includes('name (') && typeof whole.symbol === 'string' && !('name' in whole)) whole.name = whole.symbol.slice(whole.id.length + 1).replace(/@\d+$/, '').split('.').pop();
-    if (legend.includes('rank (') && !('rank' in whole)) whole.rank = from + at + 1;
-    if (chunk !== undefined && !('chunk' in whole)) whole.chunk = JSON.parse(chunk);
-    return whole;
-  });
-  return { printed, legend, rebuilt };
-}
-
-const sortedDeep = (row) => JSON.parse(JSON.stringify(row, (key, value) => (value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort()) : value)));
-
-test('a page omits a restated field only when every row it would rebuild restates it', () => {
-  const page = {
-    ok: true,
-    summary: 'mixed',
-    rows: [
-      { id: 'a/x.mjs', label: 'x.mjs', chunk: 'my app', loc: { path: 'a/x.mjs', line: 1 }, symbol: 'a/x.mjs#run', name: 'run', rank: 1 },
-      // A row without rank, label or loc.path, whose name holds a `#`, and a
-      // row whose id holds a `#`: no rule may invent or misread them.
-      { id: 'b/y.mjs', chunk: 'my app', loc: { line: 2 }, symbol: 'b/y.mjs#Foo#bar', name: 'Foo#bar', group: 'package' },
-      { id: 'src/c#/z.cs', label: 'z.cs', chunk: 'my app', symbol: 'src/c#/z.cs#Bar', name: 'Bar', rank: 3 },
-    ],
-    pagination: { from: 0, shown: 3, total: 3 },
-  };
-  const { rebuilt, legend } = rebuiltRows(formatResult(page), 0);
-  assert.deepEqual(rebuilt.map(sortedDeep), page.rows.map(sortedDeep), legend);
-  assert.match(legend, /chunk "my app" on every row/);
-});
-
-test('a row without an id keeps its label on a page whose other labels restate their ids', () => {
-  const page = {
-    ok: true,
-    summary: 'groups',
-    rows: [
-      { id: 'a/x.mjs', label: 'x.mjs', bytes: 9 },
-      { label: 'lodash', group: 'package', bytes: 4 },
-    ],
-    pagination: { from: 0, shown: 2, total: 2 },
-  };
-  const { rebuilt, printed, legend } = rebuiltRows(formatResult(page), 0);
-  assert.equal('label' in printed[0], false, legend);
-  assert.deepEqual(rebuilt.map(sortedDeep), page.rows.map(sortedDeep), legend);
-});
-
-test('a paged answer prints each row once without the fields it restates; its legend rebuilds them', () => {
-  // A member's name is the last segment of its symbol (`Router.handler3`),
-  // an overload's before its `@<n>` (`handler4@1`).
+test('a paged answer prints each row as a text row and never as raw row JSON', () => {
   const many = { ...D, symbols: Array.from({ length: 25 }, (_, i) => ({ ...sym(`a/x.mjs#${i % 2 ? 'Router.' : ''}handler${i}${i % 4 === 0 ? '@1' : ''}`, i + 1), name: `handler${i}` })) };
   let query = 'search handler --tokens 600';
   let pages = 0;
+  let printed = 0;
   while (query) {
     const page = runQuery(many, query);
-    const text = formatResult(page);
-    const { printed, legend, rebuilt } = rebuiltRows(text, page.pagination.from);
-    assert.equal(printed.length, page.rows.length, text);
-    // Rebuilt by the legend's rules, each printed row is the row the answer holds.
-    assert.deepEqual(rebuilt.map(sortedDeep), page.rows.map(sortedDeep));
-    assert.ok(printed.every((row) => !('id' in row) && !('label' in row) && !('rank' in row) && !('name' in row) && !('path' in (row.loc ?? {}))), text);
-    assert.ok(legend, text);
+    const lines = formatResult(page).split('\n');
+    assert.ok(!lines.some((line) => line.startsWith('  rows: ')), 'no raw row JSON');
+    assert.ok(!lines.some((line) => line.startsWith('  rows omit ')), 'no legend to rebuild fields');
+    // Each row is one text line at its location, like a short answer's.
+    const rowLines = lines.filter((line) => /^ {2}\S+:\d+ /.test(line));
+    assert.equal(rowLines.length, page.rows.length, lines.join('\n'));
+    printed += rowLines.length;
     pages += 1;
     query = page.next?.query;
   }
   assert.ok(pages > 1);
+  assert.equal(printed, many.symbols.length);
 });
 
 test('about a file: its metrics and community, direct dependencies and dependents, and its declarations', () => {

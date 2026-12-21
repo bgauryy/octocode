@@ -119,7 +119,13 @@ pub fn widened_source_issues(
                 "they select"
             };
             octocode_runtime_base::contracts::ValidationIssue {
-                rule_id: "clasify.source-scope".to_owned(),
+                // A note on the unknown-field issues beside it: the
+                // example repairs only those, so it keeps the caller's own
+                // file, ref and questions.
+                rule_id: format!(
+                    "{}clasify-source-scope",
+                    octocode_runtime_base::contracts::NOTE_RULE_PREFIX
+                ),
                 path,
                 message: format!(
                     "{tool} reads {named}, but a clasify source takes only the file and its ranges: dropped, the source is the whole file, so every part of the file is judged and billed (requests and input tokens grow with the file, not with what {it}) and next.read opens every yes part. To judge only what that read returns, read it with {tool} first and send the lines it returns as source.query.ranges; with maxRequests: 1 a row states its price before anything is billed."
@@ -171,6 +177,9 @@ pub(super) struct Plan {
     /// The provider's request window `tokens` was priced in, when they are a
     /// price (`None`: an unpriced plan): what one named request may cost.
     pub window: Option<u64>,
+    /// What sized and priced the plan, for a refusal to state (`None`: an
+    /// unpriced plan).
+    pub basis: Option<crate::judgment::PlanBasis>,
 }
 
 impl Plan {
@@ -182,14 +191,6 @@ impl Plan {
             && self
                 .window
                 .is_some_and(|window| self.tokens <= named.saturating_mul(window))
-    }
-
-    /// The window each first-round request was priced at whole: no request
-    /// of the model was taken here yet, so nothing bounds the provider's own
-    /// prompt below it ([`crate::judgment::Evaluator::tokens_at_most`]).
-    pub(super) fn whole_windows(&self) -> Option<u64> {
-        self.window
-            .filter(|&window| self.first > 0 && self.tokens >= self.first.saturating_mul(window))
     }
 }
 
@@ -230,7 +231,7 @@ pub(super) fn admit(
             limit,
             room: retries,
             spent: 0,
-            whole_windows: plan.whole_windows(),
+            basis: plan.basis,
             learned: 0,
         })
     };

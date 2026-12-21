@@ -22,9 +22,9 @@ impl ClassificationProvider {
     pub fn build(
         &self,
         state: &Value,
-        questions: &[&Value],
+        questions: &[Value],
         model: &str,
-        assets: Option<&Value>,
+        assets: Option<Value>,
     ) -> Value {
         let keyed: Map<String, Value> = questions
             .iter()
@@ -35,13 +35,17 @@ impl ClassificationProvider {
                 } else {
                     batch_answer_key(index)
                 };
-                (key, (*question).clone())
+                (key, question.clone())
             })
             .collect();
         let security = ContentSecurity::new();
-        let mut request = json!({"model": model, "questions": keyed, "state": state});
+        let mut request = Value::Object(Map::from_iter([
+            ("model".into(), Value::from(model)),
+            ("questions".into(), Value::Object(keyed)),
+            ("state".into(), state.clone()),
+        ]));
         if let Some(assets) = assets {
-            request["assets"] = assets.clone();
+            request["assets"] = assets;
         }
         security.sanitize_request_data(&mut request);
         request
@@ -50,8 +54,7 @@ impl ClassificationProvider {
     /// Serialized bytes of all questions and the largest screened single
     /// question. Measure the same payload a send uses, without cloning its state.
     pub fn request_sizes(&self, state: &Value, questions: &[Value], model: &str) -> (usize, usize) {
-        let refs: Vec<_> = questions.iter().collect();
-        let request = self.build(state, &refs, model, None);
+        let request = self.build(state, questions, model, None);
         let bytes = |value: &Value| octocode_engine::json_size::bytes(value).unwrap_or(usize::MAX);
         let all = bytes(&request);
         if questions.len() <= 1 {
@@ -82,19 +85,19 @@ impl ClassificationProvider {
         model: &str,
         assets_for: &dyn Fn(&Value) -> Option<Value>,
     ) -> Singles {
-        let refs: Vec<_> = questions.iter().collect();
         // Per-question assets join the same walk, so a secret detected in
         // state is also hidden in asset keys and values. The temporary array
         // is dismantled as the requests are built; every sent request has its
         // own assets object.
-        let assets: Vec<_> = questions
-            .iter()
-            .map(|question| match assets_for(question) {
-                Some(assets) => json!({"assets": assets}),
-                None => json!({}),
-            })
-            .collect();
-        let mut base = self.build(state, &refs, model, Some(&json!(assets)));
+        let mut assets = Vec::new();
+        for (index, question) in questions.iter().enumerate() {
+            if let Some(selected) = assets_for(question) {
+                assets.resize(index, Value::Null);
+                assets.push(Value::Object(Map::from_iter([("assets".into(), selected)])));
+            }
+        }
+        let assets = (!assets.is_empty()).then_some(Value::Array(assets));
+        let mut base = self.build(state, questions, model, assets);
         let keyed = base["questions"].take();
         let assets = base
             .as_object_mut()
@@ -153,7 +156,7 @@ impl Iterator for Singles {
             .get_mut(&key)
             .map(Value::take)
             .unwrap_or_default();
-        single["questions"] = json!({SINGLE_ANSWER_KEY: question});
+        single["questions"] = Value::Object(Map::from_iter([(SINGLE_ANSWER_KEY.into(), question)]));
         if let Some(assets) = self
             .assets
             .get_mut(index)

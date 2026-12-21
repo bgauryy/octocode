@@ -74,7 +74,16 @@ pub struct ByteAdmission {
 }
 
 struct Admitted {
+    /// Bytes admitted and live: what the limit bounds.
     used: usize,
+    /// Bytes requested by the live tickets; above `used` while an oversized
+    /// request runs clamped.
+    requested_used: usize,
+    /// Admissions whose request passed the limit, ever.
+    oversized_count: u64,
+    /// Requested bytes beyond the limit that those admissions were clamped
+    /// out of, ever.
+    oversized_clamped_bytes: u64,
     /// The waiting requests, oldest first, by the number each was given.
     queue: std::collections::VecDeque<u64>,
     next: u64,
@@ -82,10 +91,72 @@ struct Admitted {
     since_relief: usize,
 }
 
+/// A [`ByteAdmission`]'s counters at one moment. Live fields return to `0`
+/// when every ticket drops; the oversized fields only grow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AdmissionAccounting {
+    pub limit_bytes: usize,
+    /// Non-evictable bytes of live tickets, clamped to the limit.
+    pub in_flight_admitted_bytes: usize,
+    /// Bytes the live tickets asked for, before clamping.
+    pub in_flight_requested_bytes: usize,
+    /// Admissions whose request passed the limit.
+    pub oversized_admissions: u64,
+    /// Requested bytes beyond the limit across those admissions.
+    pub oversized_clamped_bytes: u64,
+}
+
+/// The two memory scopes side by side: evictable retained memo cache and
+/// pinned credits ([`MEMORY`]), and in-flight whole-file admissions
+/// ([`WHOLE_FILES`]). Neither's bytes are counted in the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryScopes {
+    pub retained: octocode_io::memo::BudgetAccounting,
+    pub whole_files: AdmissionAccounting,
+}
+
+/// [`MemoryScopes`] now.
+#[must_use]
+pub fn memory_scopes() -> MemoryScopes {
+    MemoryScopes {
+        retained: MEMORY.accounting(),
+        whole_files: WHOLE_FILES.accounting(),
+    }
+}
+
+/// A value that owns its [`WHOLE_FILES`]-style admission. As
+/// `Arc<AdmittedLease<T>>` the bytes stay admitted until the last owner
+/// drops, on any thread and also while unwinding.
+pub struct AdmittedLease<T> {
+    value: T,
+    ticket: Ticket<'static>,
+}
+
+impl<T> AdmittedLease<T> {
+    /// Own `value` for as long as `ticket` holds its bytes.
+    pub fn new(ticket: Ticket<'static>, value: T) -> Self {
+        Self { value, ticket }
+    }
+
+    /// The admission this value owns.
+    pub fn ticket(&self) -> &Ticket<'static> {
+        &self.ticket
+    }
+}
+
+impl<T> std::ops::Deref for AdmittedLease<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
 /// Bytes admitted; they are released when it is dropped.
 pub struct Ticket<'a> {
     gate: &'a ByteAdmission,
     bytes: usize,
+    requested: usize,
     admitted: usize,
     counts_for_relief: bool,
     #[cfg(test)]
@@ -108,6 +179,9 @@ impl ByteAdmission {
             limit,
             state: std::sync::Mutex::new(Admitted {
                 used: 0,
+                requested_used: 0,
+                oversized_count: 0,
+                oversized_clamped_bytes: 0,
                 queue: std::collections::VecDeque::new(),
                 next: 0,
                 since_relief: 0,
@@ -133,7 +207,7 @@ impl ByteAdmission {
         let limit = self.limit();
         let effective = bytes.min(limit);
         if state.queue.is_empty() && state.used.saturating_add(effective) <= limit {
-            return Some(self.admit(&mut state, effective));
+            return Some(self.admit(&mut state, bytes, effective));
         }
         let turn = state.next;
         state.next += 1;
@@ -145,7 +219,7 @@ impl ByteAdmission {
             let effective = bytes.min(limit);
             if state.queue.front() == Some(&turn) && state.used.saturating_add(effective) <= limit {
                 state.queue.pop_front();
-                let ticket = self.admit(&mut state, effective);
+                let ticket = self.admit(&mut state, bytes, effective);
                 // The next in line may fit beside this one.
                 self.freed.notify_all();
                 return Some(ticket);
@@ -178,8 +252,32 @@ impl ByteAdmission {
         (self.limit)().max(1)
     }
 
-    fn admit(&self, state: &mut Admitted, bytes: usize) -> Ticket<'_> {
+    /// The gate's live and cumulative byte counters, read together.
+    #[must_use]
+    pub fn accounting(&self) -> AdmissionAccounting {
+        let limit_bytes = self.limit();
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        AdmissionAccounting {
+            limit_bytes,
+            in_flight_admitted_bytes: state.used,
+            in_flight_requested_bytes: state.requested_used,
+            oversized_admissions: state.oversized_count,
+            oversized_clamped_bytes: state.oversized_clamped_bytes,
+        }
+    }
+
+    fn admit(&self, state: &mut Admitted, requested: usize, bytes: usize) -> Ticket<'_> {
         state.used += bytes;
+        state.requested_used = state.requested_used.saturating_add(requested);
+        if requested > bytes {
+            state.oversized_count = state.oversized_count.saturating_add(1);
+            state.oversized_clamped_bytes = state
+                .oversized_clamped_bytes
+                .saturating_add(crate::num::saturating_u64(requested - bytes));
+        }
         #[cfg(test)]
         self.peak
             .fetch_max(state.used, std::sync::atomic::Ordering::Relaxed);
@@ -193,6 +291,7 @@ impl ByteAdmission {
         Ticket {
             gate: self,
             bytes,
+            requested,
             admitted: bytes,
             counts_for_relief: true,
             #[cfg(test)]
@@ -238,6 +337,19 @@ impl ByteAdmission {
 }
 
 impl Ticket<'_> {
+    /// The bytes the request asked for, which may pass the limit.
+    #[must_use]
+    pub fn requested_bytes(&self) -> usize {
+        self.requested
+    }
+
+    /// The bytes held now against the limit: the request, clamped to the
+    /// limit, less what [`Self::shrink_to`] gave back.
+    #[must_use]
+    pub fn admitted_bytes(&self) -> usize {
+        self.bytes
+    }
+
     /// Keep only `bytes` of what was admitted (no more than it holds): the
     /// rest is released to the requests that wait.
     pub fn shrink_to(&mut self, bytes: usize) {
@@ -246,12 +358,15 @@ impl Ticket<'_> {
             return;
         }
         self.bytes -= release;
+        let released_request = self.requested - self.requested.min(bytes);
+        self.requested -= released_request;
         let mut state = self
             .gate
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.used = state.used.saturating_sub(release);
+        state.requested_used = state.requested_used.saturating_sub(released_request);
         let has_waiters = !state.queue.is_empty();
         drop(state);
         if has_waiters {
@@ -286,6 +401,7 @@ impl Drop for Ticket<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.used = state.used.saturating_sub(self.bytes);
+        state.requested_used = state.requested_used.saturating_sub(self.requested);
         if self.counts_for_relief {
             state.since_relief = state.since_relief.saturating_add(self.admitted);
         }

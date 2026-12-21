@@ -181,24 +181,17 @@ fn shared_dir(data: &mut Map<String, Value>, flat: bool) -> Option<String> {
     Some(root)
 }
 
-/// A row's whole-number fields as one note, in their order, a run of equal
-/// values naming its fields together: `matchCount=matchedLineCount 13
-/// matchedFiles 5 filesScanned 1255`. Returns the note and the other fields.
+/// A row's whole-number fields as one note, in their order, each key with
+/// its own value (`matchCount 13 matchedLineCount 13 matchedFiles 5`): equal
+/// values are never folded into one `a=b` that reads as a relation. Returns
+/// the note and the other fields.
 pub(super) fn counters(fields: Map<String, Value>) -> (Option<String>, Map<String, Value>) {
     let (counts, rest): (Map<String, Value>, Map<String, Value>) = fields
         .into_iter()
         .partition(|(_, value)| value.as_u64().is_some());
-    let mut runs: Vec<(Vec<String>, u64)> = Vec::new();
-    for (key, value) in counts {
-        let value = value.as_u64().unwrap_or_default();
-        match runs.last_mut() {
-            Some((keys, last)) if *last == value => keys.push(key),
-            _ => runs.push((vec![key], value)),
-        }
-    }
-    let note = runs
+    let note = counts
         .into_iter()
-        .map(|(keys, value)| format!("{} {value}", keys.join("=")))
+        .map(|(key, value)| format!("{key} {}", value.as_u64().unwrap_or_default()))
         .collect::<Vec<_>>()
         .join(" ");
     ((!note.is_empty()).then_some(note), rest)

@@ -51,8 +51,7 @@ fn grouped(
     model: &str,
     provider: &ClassificationProvider,
 ) -> Option<(Value, bytes::Bytes)> {
-    let questions: Vec<&Value> = input.questions.iter().collect();
-    let request = provider.build(input.state, &questions, model, input.assets);
+    let request = provider.build(input.state, input.questions, model, input.assets.cloned());
     let body = serde_json::to_vec(&request).ok()?;
     (body.len() <= MAX_REQUEST_BYTES).then(|| (request, body.into()))
 }
@@ -296,10 +295,9 @@ async fn answer_inner(
     let requests = provider.build_singles(input.state, asked, model, &assets_for);
     let singles = stream::iter(asked.iter().zip(requests))
         .map(|(question, request)| async move {
-            let assets = request.get("assets").cloned();
             let single = EvaluationInput {
                 questions: std::slice::from_ref(question),
-                assets: assets.as_ref(),
+                assets: request.get("assets"),
                 companions: 0,
                 ..input
             };

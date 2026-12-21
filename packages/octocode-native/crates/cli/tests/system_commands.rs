@@ -228,6 +228,22 @@ fn login_refresh_without_a_stored_credential_is_an_authentication_failure() {
     assert!(value["error"].is_string(), "{value}");
 }
 
+/// With no stored login the platform store is asked, from inside the CLI's
+/// runtime: on Linux that panicked (exit 101) before anything was said. The
+/// first login of a machine must reach the terminal check.
+#[test]
+fn a_first_login_reaches_the_terminal_check() {
+    let workspace = Workspace::new();
+    let output = cli(&workspace)
+        .args(["auth", "login", "--hostname", "no-login.storage.test"])
+        .env("OCTOCODE_GITHUB_CLIENT_ID", "fixture-client")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("auth login");
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(stderr(&output).contains("terminal"), "{}", stderr(&output));
+}
+
 /// A live stored login is kept; only `--force` starts a new one.
 #[cfg(unix)]
 #[test]

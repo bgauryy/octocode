@@ -10,8 +10,11 @@ use std::collections::BTreeSet;
 /// row says so.
 pub(in crate::local_search) fn add_window_reads(
     row: &mut LocalSearchResult,
-    context: octocode_engine::types::SearchContext,
+    query: &LocalSearchQuery,
+    paths: &octocode_runtime_base::policy::path::PathPolicy,
+    root: &std::path::Path,
 ) {
+    let context = local_search_query::context(query);
     let files = row.files.iter().filter_map(|file| {
         let lines = file
             .matches
@@ -36,6 +39,39 @@ pub(in crate::local_search) fn add_window_reads(
         );
     }
     let calls = row.next.get_or_insert_with(|| json!({}));
+    // Narrow a directory search to the files with hits beyond the first
+    // read page. A search already scoped to one file keeps just its read.
+    // Avoid replaying a regex over a source too large to judge whole.
+    let page = octocode_runtime_base::response::page_windows::page_chars(None, 0);
+    let limit = octocode_runtime_base::security::SourceLimits::REAL.whole_source_bytes();
+    let mut around = None;
+    for (index, file) in row
+        .files
+        .iter()
+        .filter(|file| {
+            file.matches
+                .iter()
+                .flatten()
+                .any(|hit| hit.window_start.is_some() && hit.byte_offset as usize >= page)
+        })
+        .enumerate()
+    {
+        if !paths.validate_read(&file.path).is_ok_and(|p| {
+            p.canonical != root && p.canonical.metadata().is_ok_and(|meta| meta.len() <= limit)
+        }) {
+            continue;
+        }
+        let changes = around.get_or_insert_with(|| {
+            local_search_query::around_hits(
+                query,
+                2 * octocode_tools_shared::source_view::extraction::MATCH_MARGIN,
+            )
+        });
+        changes["path"] = json!(file.path);
+        if let Ok(call) = restart_lead(query, changes.clone()) {
+            calls[octocode_runtime_base::id::numbered("around", index)] = call;
+        }
+    }
     for (channel, call) in reads {
         calls[channel] = call;
     }

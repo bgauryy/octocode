@@ -223,10 +223,10 @@ fn dimensions(bytes: &[u8]) -> Result<(&'static str, usize, usize), Classificati
     }
     let format = octocode_engine::text::judgeable_image_format(bytes)
         .ok_or_else(|| invalid("The asset is not a PNG or JPEG image."))?;
-    let size = imagesize::blob_size(bytes)
-        .map_err(|_| invalid("The image header is incomplete or invalid."))?;
-    validate_dimensions(size.width, size.height)?;
-    Ok((format, size.width, size.height))
+    let (width, height) = octocode_engine::text::judgeable_image_dimensions(bytes)
+        .ok_or_else(|| invalid("The image header is incomplete or invalid."))?;
+    validate_dimensions(width, height)?;
+    Ok((format, width, height))
 }
 
 /// Source images this large are refused before decoding; anything smaller

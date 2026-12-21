@@ -97,7 +97,7 @@ async fn rejected_stored_token_falls_back_to_gh_on_the_next_request() {
     let request = || auth.resolve_with("github.com", AuthMode::Request, &budget, &backend);
     let first = request().await.unwrap().unwrap();
     assert_eq!(first.token(), "stored-token");
-    auth.reject("github.com", Some(&first.credential));
+    auth.reject("github.com", Some(&first.credential), "Bad credentials");
     let next = request().await.unwrap().unwrap();
     assert_eq!(next.token(), "gh-token");
     assert_eq!(next.source_label(), "gh-cli");
@@ -149,6 +149,7 @@ async fn rejected_expired_stored_token_refreshes() {
             "stored-token",
             CredentialSource::Storage,
         )),
+        "Bad credentials",
     );
     let next = auth
         .resolve_with("github.com", AuthMode::Request, &budget(), &backend)
@@ -173,7 +174,7 @@ async fn saved_response_inspection_rejects_known_rejected_credentials_and_honors
         first,
         octocode_github::Partition::new("github.com", Some(credential.secret())).identity()
     );
-    auth.reject("github.com", Some(&credential));
+    auth.reject("github.com", Some(&credential), "Bad credentials");
     let rejected = auth
         .inspect_identity_with("github.com", &budget(), &backend)
         .await

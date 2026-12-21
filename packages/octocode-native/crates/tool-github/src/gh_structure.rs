@@ -3,8 +3,7 @@
 use crate::gh_git::blobs::BlobSource;
 use crate::gh_shared::{
     GhFailure, PathRecovery, RepoPath, WarmTarget, default_branch, locate_path, missing_path,
-    parent_dir, push_warning_front, read_failure_scope, search_failure, tree_recovery,
-    with_read_recovery,
+    push_warning_front, read_failure_scope, search_failure, with_read_recovery,
 };
 use octocode_contract_types::{
     GhStructureQuery, GhStructureQueryLanguages, GhStructureQueryRefs, GhStructureQueryTree,
@@ -218,16 +217,25 @@ async fn run_tree(
             query,
             &serde_json::json!({"path": path, "ref": at.reference}),
         )
-        && let Ok(mut page) =
-            execute_tree(provider, &query, context, home, blobs, (&mut None, window)).await
     {
-        octocode_runtime_base::response::paging::push_warnings(
-            &mut page.data,
-            [crate::gh_shared::failure::read_in_its_case(at.path, path)],
-        );
-        return Ok(page);
+        let said = crate::gh_shared::failure::read_in_its_case(at.path, path);
+        return match execute_tree(provider, &query, context, home, blobs, (&mut None, window)).await
+        {
+            Ok(mut page) => {
+                octocode_runtime_base::response::paging::push_warnings(&mut page.data, [said]);
+                Ok(page)
+            }
+            Err(error) => {
+                let failure = if missing_path(&error, Some(path)) {
+                    path_failure(error, &RepoPath { path, ..at }, requested, found.as_ref())
+                } else {
+                    search_failure(error)
+                };
+                Err(at.failed_correction(path, requested, failure))
+            }
+        };
     }
-    Err(path_failure(error, &at, requested, query.max_depth, found))
+    Err(path_failure(error, &at, requested, found.as_ref()))
 }
 
 /// The query with its `path` as the repository names it
@@ -339,6 +347,7 @@ struct Scope {
     path: String,
     depth: usize,
     filter: Option<crate::include_globs::IncludeGlobs>,
+    path_regex: octocode_engine::search::path_regex::PathRegex,
     exclude: Option<ExcludeGlobs>,
     test_code: Option<octocode_contract_types::TestCode>,
 }
@@ -375,6 +384,7 @@ impl Scope {
     /// the globs keep its path too.
     fn select(&self, traversal: &mut Traversal) {
         let filters = self.filter.is_some()
+            || !self.path_regex.is_empty()
             || self.exclude.is_some()
             || self
                 .test_code
@@ -393,14 +403,35 @@ impl Scope {
         });
     }
 
+    /// The folders of the walk at the listing's depth, whose contents the walk
+    /// did not list: those no `exclude` prunes and no `testCode` side drops,
+    /// and an `include` keeps or can reach below. Read before [`Self::select`]
+    /// drops the folders an `include` glob does not name.
+    fn boundary_folders(&self, entries: &[TreeEntry]) -> Vec<String> {
+        entries
+            .iter()
+            .filter(|entry| {
+                entry.kind == EntryKind::Dir
+                    && relative(&entry.path, &self.path).split('/').count() >= self.depth
+                    && !self.pruned(&entry.path, true)
+                    && self.on_kept_side(&entry.path, true)
+                    && self.filter.as_ref().is_none_or(|filter| {
+                        let below = self.below(&entry.path);
+                        filter.matches(below, true) || filter.reaches(below)
+                    })
+            })
+            .map(|entry| entry.path.clone())
+            .collect()
+    }
+
     /// Earlier windows only contribute to totals and offsets. Apply the same
     /// filters without sorting or computing folder counts for those windows.
     fn filter_entries(&self, traversal: &mut Traversal) {
         // These are only for folder counts. The current window already
         // recorded them before filtering; earlier windows never show them.
         traversal.deeper = Vec::new();
-        if let Some(filter) = &self.filter {
-            let kept = |path: &str, is_dir: bool| filter.matches(self.below(path), is_dir);
+        if self.filter.is_some() || !self.path_regex.is_empty() {
+            let kept = |path: &str, is_dir: bool| self.included(path, is_dir);
             traversal
                 .entries
                 .retain(|entry| kept(&entry.path, entry.kind == EntryKind::Dir));
@@ -413,7 +444,7 @@ impl Scope {
         let unpruned = |entry: &TreeEntry| !self.pruned(&entry.path, entry.kind == EntryKind::Dir);
         traversal.entries.retain(unpruned);
         for paths in traversal.omitted.values_mut() {
-            paths.retain(|path| !self.pruned(path, false));
+            paths.retain(|path| !self.pruned(path, false) && self.on_kept_side(path, false));
         }
         traversal.omitted.retain(|_, paths| !paths.is_empty());
         traversal.excluded = listed - traversal.entries.len();
@@ -424,14 +455,21 @@ impl Scope {
         traversal.test_code_excluded = listed - traversal.entries.len();
     }
 
+    /// Keep entries below the listed base. Regex misses never prune descent.
+    fn included(&self, path: &str, is_dir: bool) -> bool {
+        let below = self.below(path);
+        self.filter
+            .as_ref()
+            .is_none_or(|filter| filter.matches(below, is_dir))
+            && self.path_regex.matches(below)
+    }
+
     /// Whether the listing keeps `entry`, as [`Self::select`] judges it: the
     /// `include` globs keep it, no `exclude` glob prunes it, and `testCode`
     /// keeps its side.
     fn keeps(&self, entry: &TreeEntry) -> bool {
         let is_dir = entry.kind == EntryKind::Dir;
-        self.filter
-            .as_ref()
-            .is_none_or(|filter| filter.matches(self.below(&entry.path), is_dir))
+        self.included(&entry.path, is_dir)
             && !self.pruned(&entry.path, is_dir)
             && self.on_kept_side(&entry.path, is_dir)
     }
@@ -483,6 +521,10 @@ impl Scope {
     }
 
     fn of(query: &GhStructureQueryTree) -> Result<Self, ProviderError> {
+        let path_regex = octocode_engine::search::path_regex::PathRegex::compile(
+            query.path_regex.as_deref().map(String::as_str),
+        )
+        .map_err(|error| ProviderError::new(ProviderErrorKind::Validation, error.to_string()))?;
         let filter = if query.include.is_empty() {
             None
         } else {
@@ -490,7 +532,9 @@ impl Scope {
                 crate::include_globs::IncludeGlobs::new(
                     query.include.iter().map(|glob| glob.as_str()),
                 )
-                .map_err(|error| ProviderError::new(ProviderErrorKind::Validation, error))?,
+                .map_err(|error| {
+                    ProviderError::new(ProviderErrorKind::Validation, error.to_string())
+                })?,
             )
         };
         let exclude = if query.exclude.is_empty() {
@@ -506,7 +550,11 @@ impl Scope {
         // the caller bounds them: each selects files, and a folder is not one.
         let depth = match query.max_depth {
             Some(depth) => octocode_engine::num::saturating_usize(depth.get()),
-            None if filter.is_some() || query.materialize == Some(true) || ranks_by_size(query) => {
+            None if filter.is_some()
+                || !path_regex.is_empty()
+                || query.materialize == Some(true)
+                || ranks_by_size(query) =>
+            {
                 max_listing_depth()
             }
             None => 1,
@@ -515,6 +563,7 @@ impl Scope {
             path,
             depth,
             filter,
+            path_regex,
             exclude,
             test_code: query.test_code,
         })

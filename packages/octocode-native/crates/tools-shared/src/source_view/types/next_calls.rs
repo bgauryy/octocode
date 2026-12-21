@@ -133,10 +133,13 @@ pub struct NextCalls {
     #[serde(rename = "reclone", skip_serializing_if = "Option::is_none", default)]
     pub reclone: Option<serde_json::Value>,
     /// `ranges` reads of the declarations a paged match read's `[hits]`
-    /// index names, one range per distinct declaration span (rows outside any
-    /// declaration get no range) and at most
+    /// index names, merging overlapping or adjacent spans before splitting
+    /// the union into reads of at most
     /// [`HITS_RANGES_PER_READ`] ranges a read: `readSpans`, `readSpans2`, …
-    /// together cover every span of the index once.
+    /// together cover every span of the index once. On a pinned remote
+    /// `ranges` read, the saved reads (continued work) of the lines it
+    /// leaves unread of the declarations it touches, the innermost
+    /// declaration's first, each line once.
     #[serde(flatten, serialize_with = "serialize_read_spans")]
     pub read_spans: Vec<FetchCall>,
 }

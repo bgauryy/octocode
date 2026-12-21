@@ -2,15 +2,17 @@ use super::*;
 use octocode_test_support::json_fixture;
 
 fn query() -> LspSearchQuery {
-    serde_json::from_value(json_fixture(
-        r#"{
-            "operation": "definition",
-            "path": "/repo/src/main.rs",
-            "symbolName": "work",
-            "line": 20,
-            "workspaceRoot": "/repo"
-        }"#,
-    ))
+    asking("definition")
+}
+
+fn asking(operation: &str) -> LspSearchQuery {
+    serde_json::from_value(json!({
+        "operation": operation,
+        "path": "/repo/src/main.rs",
+        "symbolName": "work",
+        "line": 20,
+        "workspaceRoot": "/repo"
+    }))
     .expect("query")
 }
 
@@ -59,6 +61,31 @@ fn document_errors_are_not_limited_to_the_anchor_and_keep_context() {
         .expect("valid follow-up");
 }
 
+/// A lookup that resolved is whole, whatever else the document reports: its
+/// errors are counted, and the row is not partial. One that found nothing,
+/// and a list of uses, may lack what an error hides.
+#[test]
+fn errors_elsewhere_in_the_document_leave_a_resolved_lookup_whole() {
+    let items = json_fixture(r#"[{"severity": "error", "message": "no such module", "line": 3}]"#);
+    let judged = |operation: &str, mut row: Value| {
+        annotate_diagnostics(&mut row, &asking(operation), Some(&items), 20);
+        assert_eq!(row["lsp"]["analysisContext"]["errorCount"], 1, "{row}");
+        (row["isPartial"] == true, row.get("related").is_some())
+    };
+    let found = || json!({"matches": [{"path": "/repo/target.rs", "line": 4}]});
+    for operation in ["definition", "typeDefinition", "hover"] {
+        assert_eq!(judged(operation, found()), (false, false), "{operation}");
+        assert_eq!(
+            judged(operation, json!({"status": "empty"})),
+            (true, true),
+            "{operation}"
+        );
+    }
+    for operation in ["references", "callers", "implementation", "subtypes"] {
+        assert_eq!(judged(operation, found()), (true, true), "{operation}");
+    }
+}
+
 #[test]
 fn unavailable_and_complete_clean_diagnostics_stay_distinct() {
     let q = query();
@@ -84,13 +111,13 @@ fn unavailable_and_complete_clean_diagnostics_stay_distinct() {
 fn successful_answers_retain_their_evidence_when_diagnostics_degrade_coverage() {
     let mut row = json_fixture(
         r#"{
-            "operation": "definition",
+            "operation": "references",
             "matches": [{"path": "/repo/target.rs", "line": 4}]
         }"#,
     );
     let expected = row["matches"].clone();
     let items = json_fixture(r#"[{"severity": "error", "message": "bad configuration"}]"#);
-    annotate_diagnostics(&mut row, &query(), Some(&items), 20);
+    annotate_diagnostics(&mut row, &asking("references"), Some(&items), 20);
     assert_eq!(row["matches"], expected);
     assert_eq!(
         row["partialReasons"],

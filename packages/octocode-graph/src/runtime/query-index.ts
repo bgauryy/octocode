@@ -118,6 +118,8 @@ export class QueryError extends Error {
   readonly arg: string | null;
   /** The `:line[:column]` suffix of an ambiguous source location, kept on each candidate. */
   anchor: string | undefined;
+  /** A symbol the argument resolves to, with why: the query is re-run on it and the answer says "read as". */
+  readonly redirect: { to: string; note: string } | undefined;
 
   constructor(
     message: string,
@@ -125,12 +127,19 @@ export class QueryError extends Error {
       candidates = [],
       arg = null,
       anchor,
-    }: { candidates?: string[]; arg?: string | null; anchor?: string } = {}
+      redirect,
+    }: {
+      candidates?: string[];
+      arg?: string | null;
+      anchor?: string;
+      redirect?: { to: string; note: string };
+    } = {}
   ) {
     super(message);
     this.candidates = candidates;
     this.arg = arg;
     this.anchor = anchor;
+    this.redirect = redirect;
   }
 }
 
@@ -586,34 +595,106 @@ export function resolveLocation(I: QueryIndex, arg: unknown): Location {
 export const resolveFile = (I: QueryIndex, arg: unknown) =>
   resolveLocation(I, arg).id;
 
+// The part of a symbol id after the file, without the overload suffix: `Functor.map` of `cats/Functor.scala#Functor.map@2`.
+const qualifiedOf = (id: string) =>
+  id.slice(id.indexOf('#') + 1).replace(/@\d+$/, '');
+const isQualifiedSuffix = (id: string, name: string) => {
+  const q = qualifiedOf(id);
+  return q === name || q.endsWith(`.${name}`);
+};
+
+const HEADER = /\.(?:h|hh|hpp|hxx|h\+\+|cuh|inc)$/i;
+const CALLABLE = new Set(['function', 'method']);
+
+/**
+ * The one definition a C or C++ prototype stands for: the declaration with a body (an end line) of the same
+ * qualified name, when the prototype is a bodiless callable in a header and no other definition competes.
+ */
+function definitionOf(I: QueryIndex, id: string) {
+  const { byId, byName } = I.symbols();
+  const s = byId.get(id);
+  if (!s || s.endLine != null || !CALLABLE.has(s.kind) || !HEADER.test(s.file))
+    return undefined;
+  const q = qualifiedOf(id);
+  const defs = (byName.get(s.name) ?? []).filter(other => {
+    const o = byId.get(other)!;
+    return o.endLine != null && o.kind === s.kind && qualifiedOf(other) === q;
+  });
+  return defs.length === 1 ? defs[0] : undefined;
+}
+
+function redirectTo(id: string, to: string, arg: string) {
+  return new QueryError(`${arg} is a prototype; its definition is ${to}`, {
+    arg,
+    redirect: { to, note: `${id} is a prototype: its definition is ${to}` },
+  });
+}
+
 function symbolsInFile(I: QueryIndex, fileArg: string, name: string) {
   const file = resolveFile(I, fileArg);
   const { byId, byName } = I.symbols();
   if (byId.has(`${file}#${name}`)) return [`${file}#${name}`];
   // A partial qualifier (A.run in Outer.A.run) shares the indexed final name.
-  return (byName.get(shortName(name)) ?? []).filter(id => {
+  const same = (byName.get(shortName(name)) ?? []).filter(id => {
     const s = byId.get(id)!;
-    return s.file === file && (s.name === name || s.name.endsWith(`.${name}`));
+    return (
+      s.file === file &&
+      (s.name === name ||
+        s.name.endsWith(`.${name}`) ||
+        isQualifiedSuffix(id, name))
+    );
   });
+  if (same.length) return same;
+  // Scala and C# ids carry the type in the id, not in the symbol name.
+  return [...byId.keys()].filter(
+    id => byId.get(id)!.file === file && isQualifiedSuffix(id, name)
+  );
 }
 
 /** A symbol argument (file#name with any file form, or a bare name) → its symbol id; ambiguity lists candidates. */
-export function resolveSymbol(I: QueryIndex, arg: unknown) {
+export function resolveSymbol(
+  I: QueryIndex,
+  arg: unknown,
+  { definition = false }: { definition?: boolean } = {}
+) {
   const raw = textOf(arg).trim();
   if (!raw) throw new QueryError('missing symbol argument');
   const { byId, byName } = I.symbols();
-  if (byId.has(raw)) return raw;
+  if (byId.has(raw)) {
+    const def = definition ? definitionOf(I, raw) : undefined;
+    if (def) throw redirectTo(raw, def, raw);
+    return raw;
+  }
   const at = raw.indexOf('#');
-  const hits =
+  let hits =
     at > 0
       ? symbolsInFile(I, raw.slice(0, at), raw.slice(at + 1))
       : (byName.get(raw) ?? []);
+  // `Type.member` names the member through its type: the symbol part of the id, not the bare member name.
+  if (!hits.length && at < 0)
+    hits = [...byId.keys()].filter(id => isQualifiedSuffix(id, raw));
   if (hits.length === 1) return hits[0];
-  if (hits.length > 1)
-    throw new QueryError(`${raw} is ambiguous: ${hits.length} symbols match`, {
-      candidates: hits.toSorted(byText),
-      arg: raw,
-    });
+  if (hits.length > 1) {
+    const sorted = hits.toSorted(byText);
+    // A prototype in a header and its definition are one function: answer with the definition.
+    const bodies = sorted.filter(id => byId.get(id)!.endLine != null);
+    if (
+      bodies.length === 1 &&
+      sorted.every(id => id === bodies[0] || definitionOf(I, id) === bodies[0])
+    )
+      throw redirectTo(
+        sorted.find(id => id !== bodies[0])!,
+        bodies[0],
+        raw
+      );
+    const overloads = sorted.every(id => /@\d+$/.test(id));
+    throw new QueryError(
+      overloads && new Set(sorted.map(qualifiedOf)).size === 1
+        ? `${raw} has ${hits.length} overloads (${sorted.map(id => id.slice(id.lastIndexOf('@'))).join(', ')}); name one`
+        : `${raw} is ambiguous: ${hits.length} symbols match`,
+      { candidates: sorted, arg: raw }
+    );
+  }
   const lower = raw.toLowerCase();
   const near = [...byId.keys()]
     .filter(id => id.toLowerCase().includes(lower))

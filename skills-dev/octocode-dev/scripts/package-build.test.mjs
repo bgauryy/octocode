@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { publishOutputs, REPO_BLOB_URL, stagePackage } from './package-build.mjs';
+import { bundleDocs, publishOutputs, REPO_BLOB_URL, stagePackage } from './package-build.mjs';
 
 const files = dir => readdirSync(dir, { withFileTypes: true, recursive: true })
   .filter(entry => entry.isFile())
@@ -50,6 +50,41 @@ test('stagePackage refuses a repository without docs instead of shipping none', 
   try {
     rmSync(join(root, 'docs'), { recursive: true, force: true });
     assert.throws(() => stagePackage(pkg, 'dist', root), /documentation directory is missing/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('bundleDocs warm stamp skips rewriting untouched outputs and invalidates on source or target changes', () => {
+  const { root, pkg } = repo();
+  const stampDir = join(root, 'stamps');
+  try {
+    const out = bundleDocs(pkg, 'dist', root, { stampDir });
+    const readmeOut = join(out, 'README.md');
+    const toolsOut = join(out, 'guides', 'TOOLS.md');
+    assert.equal(existsSync(join(out, 'OLD.md')), false);
+    assert.equal(existsSync(join(root, '.octocode')), false, 'synthetic repo leaves no .octocode folder');
+
+    const before = statSync(readmeOut);
+    assert.equal(bundleDocs(pkg, 'dist', root, { stampDir }), out);
+    const after = statSync(readmeOut);
+    assert.equal(after.ino, before.ino, 'warm hit keeps existing output file without recreating it');
+    assert.equal(after.mtimeMs, before.mtimeMs, 'warm hit does not rewrite untouched output file');
+
+    // Source doc edit invalidates stamp.
+    writeFileSync(join(root, 'docs', 'guides', 'TOOLS.md'), 'updated tools doc');
+    bundleDocs(pkg, 'dist', root, { stampDir });
+    assert.equal(readFileSync(toolsOut, 'utf8'), 'updated tools doc');
+
+    // Target doc modification invalidates stamp.
+    writeFileSync(toolsOut, 'tampered');
+    bundleDocs(pkg, 'dist', root, { stampDir });
+    assert.equal(readFileSync(toolsOut, 'utf8'), 'updated tools doc');
+
+    // Target doc deletion invalidates stamp.
+    rmSync(toolsOut);
+    bundleDocs(pkg, 'dist', root, { stampDir });
+    assert.equal(readFileSync(toolsOut, 'utf8'), 'updated tools doc');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

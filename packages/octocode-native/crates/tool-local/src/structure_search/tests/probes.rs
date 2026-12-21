@@ -73,6 +73,7 @@ fn a_name_filter_miss_leads_to_the_listing_without_its_name_filters() {
     for query in [
         json!({"operation":"files","path":root.0,"nameRegex":"^nomatch$","entryType": "file"}),
         json!({"operation":"files","path":root.0,"include":["*.nomatch"]}),
+        json!({"operation":"files","path":root.0,"pathRegex":"^missing/"}),
     ] {
         let out = run(&root.0, query.clone()).expect("empty listing");
         assert_eq!(out["status"], "empty", "{out}");
@@ -83,7 +84,7 @@ fn a_name_filter_miss_leads_to_the_listing_without_its_name_filters() {
         let lead = &related(&out, "structureSearch");
         assert_eq!(lead["tool"], "structureSearch", "{out}");
         let row = &lead["input"]["queries"][0];
-        for field in ["nameRegex", "include", "extensions"] {
+        for field in ["nameRegex", "pathRegex", "include", "extensions"] {
             assert!(row.get(field).is_none(), "{field}: {row}");
         }
         assert_eq!(row["operation"], query["operation"], "{row}");
@@ -182,4 +183,28 @@ fn an_empty_listing_says_a_name_regex_with_a_separator_matches_no_name() {
     let skipped = run(&root.0, query("deep/.*\\.rs")).expect("empty listing");
     assert_eq!(skipped["status"], "empty", "{skipped}");
     assert!(said(&skipped), "{skipped}");
+}
+
+#[test]
+fn path_regex_matches_below_the_listing_root_and_combines_with_name_filters() {
+    let root = Fixture::new();
+    for dir in ["src/server", "src/client"] {
+        std::fs::create_dir_all(root.0.join(dir)).expect("dir");
+        for name in ["index.ts", "index.js", "other.ts"] {
+            std::fs::write(root.0.join(dir).join(name), "").expect("file");
+        }
+    }
+    let mut query = json!({"operation":"files","path":"src","pathRegex":"^server/","nameRegex":"^index","include":["*.ts"]});
+    let out = run(&root.0, query.clone()).expect("listing");
+    assert_eq!(paths(&out), ["src/server/index.ts"], "{out}");
+    query["nameRegex"] = json!("[.]ts$");
+    let whole = paths(&run(&root.0, query.clone()).expect("whole"));
+    assert_eq!(whole.len(), 2);
+    query["limit"] = json!(1);
+    let pages = walk_pages(&root.0, query.clone());
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages.iter().flat_map(paths).collect::<Vec<_>>(), whole);
+    query["pathRegex"] = json!("(");
+    let error = run(&root.0, query).expect_err("invalid regex");
+    assert!(error.message.contains("pathRegex"), "{error:?}");
 }

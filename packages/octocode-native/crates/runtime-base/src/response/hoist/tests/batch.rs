@@ -713,3 +713,42 @@ fn an_artifact_batch_offers_one_security_check_for_its_packages() {
         assert!(result["data"].get("related").is_none(), "{envelope}");
     }
 }
+
+#[test]
+fn independent_empty_matches_share_recovery_without_losing_their_files() {
+    let plan = batch_plan(&[], true, true);
+    let search = json!({"tool":"ghSearchCode","input":{"queries":[{"owner":"o","repo":"r","matchString":["missing"]}]}});
+    let empty = |index, path: &str| {
+        row(
+            index,
+            Some("empty"),
+            json!({"totalLines":index+1,"related":[
+                {"tool":"ghGetFileContent","input":{"queries":[{"owner":"o","repo":"r","view":"symbols","path":path}]}}, search
+            ]}),
+        )
+    };
+    let mut original = json!({"results":[empty(0,"a.ts"),empty(1,"b.ts"),empty(2,"a.ts")]});
+    let stated = super::hoisted(&plan, &original, &super::optional);
+    assert_eq!(stated["related"][1], search, "{stated}");
+    assert_eq!(
+        stated["related"][0]["input"]["queries"],
+        json!([
+            original["results"][0]["data"]["related"][0]["input"]["queries"][0],
+            original["results"][1]["data"]["related"][0]["input"]["queries"][0]
+        ])
+    );
+    for (at, result) in stated["results"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(result["data"]["totalLines"], at + 1);
+        assert!(result["data"].get("related").is_none());
+    }
+    // A hint may already have moved to the envelope before related calls are processed.
+    for result in original["results"].as_array_mut().unwrap() {
+        result["data"]["hints"] = json!(["First inspect the file's outline."]);
+    }
+    let guided = super::hoisted(&plan, &original, &super::optional);
+    assert!(guided.get("related").is_none());
+    assert_eq!(
+        guided["results"][1]["data"]["related"],
+        original["results"][1]["data"]["related"]
+    );
+}

@@ -456,6 +456,7 @@ var PROTECTED_KEY_NAMES = ["PATH", "HOME", "SHELL", "USER", "LOGNAME", "PWD", "T
 var HOME_TRUSTED_ENV_KEYS = ["TAVILY_BASE_URL", "EXA_BASE_URL", "SERPER_BASE_URL", "DEEPSEEK_BASE_URL", "OCTOCODE_GITHUB_CLIENT_ID", "OCTOCODE_CARGO", "GITHUB_API_URL", "OCTOCODE_ENABLE_LOCAL", "ALLOWED_PATHS", "WORKSPACE_ROOT", "OCTOCODE_GRAPH_HOME", "OCTOCODE_TOOLS_PRESET", "OCTOCODE_ENABLE_CLONE", "OCTOCODE_ENABLE_SECURITY", "OCTOCODE_ALLOW_PRIVATE_REGISTRY", "OCTOCODE_LSP_AUTO_INSTALL", "OCTOCODE_TRUST_PROJECT_LSP_CONFIG", "OCTOCODE_LSP_TRUST_FETCHED_CODE", "OCTOCODE_REDACT_EMAILS", "OCTOCODE_REDACT_UUID", "OCTOCODE_CACHE", "OCTOCODE_STORAGE_MODE", "OCTOCODE_CLONE_CACHE_LIMIT", "OCTOCODE_TYPESAFE_KEY", "OCTOCODE_TYPESAFE_HOST"];
 var WORKSPACE_NARROW_ONLY_ENV = { "OCTOCODE_ENABLE_LOCAL": "false", "OCTOCODE_ENABLE_CLONE": "false", "OCTOCODE_ENABLE_SECURITY": "false", "OCTOCODE_LSP_TRUST_FETCHED_CODE": "false", "OCTOCODE_REDACT_EMAILS": "true", "OCTOCODE_REDACT_UUID": "true", "OCTOCODE_CACHE": "false", "OCTOCODE_STORAGE_MODE": "memory" };
 var DEFAULT_CONFIG_VALUE = { "github": { "apiUrl": "https://api.github.com" }, "local": { "enabled": false, "allowedPaths": [], "workspaceRoot": void 0, "graphHome": void 0 }, "tools": { "preset": "default", "enabled": null, "disabled": null, "enableClone": false, "enableSecurity": false }, "network": { "allowPrivateRegistry": false }, "lsp": { "autoInstall": "prompt", "trustProjectConfig": false, "trustFetchedCode": false, "prewarm": "targeted" }, "output": { "redactEmails": false, "redactUuid": false, "minifyDefault": false }, "storage": { "cache": true, "mode": "persistent", "cloneCacheLimit": "5GiB" }, "classification": { "apiHost": void 0, "model": void 0 } };
+var DEFAULT_CONFIG = Object.freeze(DEFAULT_CONFIG_VALUE);
 function osHome(env) {
   const fromHome = env["HOME"]?.trim();
   if (fromHome) return fromHome;
@@ -774,7 +775,6 @@ function runKeysCli(argv, {
     `unknown command ${command} (list, get, set)`
   );
 }
-var DEFAULT_CONFIG = Object.freeze(DEFAULT_CONFIG_VALUE);
 
 // scripts/lib/entrypoint.mjs
 import { realpathSync } from "node:fs";

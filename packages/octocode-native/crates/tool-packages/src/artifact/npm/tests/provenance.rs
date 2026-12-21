@@ -43,6 +43,10 @@ async fn npm_provenance_pins_the_attested_commit_only_when_bound() {
     let item = &page.artifacts[0];
     assert_eq!(item.source_ref.as_deref(), Some(COMMIT));
     assert!(item.source_attested);
+    assert_eq!(
+        json!(item)["verificationUrl"],
+        "https://registry.npmjs.org/-/npm/v1/attestations/zod@4.6.5"
+    );
 
     for (repo, digest) in [
         ("https://github.com/evil/zod", sha512(TARBALL)),
@@ -73,6 +77,10 @@ async fn npm_provenance_pins_the_attested_commit_only_when_bound() {
         .expect("unbound attestation");
         let item = &page.artifacts[0];
         assert!(!item.source_attested, "{repo}");
+        assert_eq!(
+            json!(item)["verificationUrl"],
+            "https://registry.npmjs.org/zod/4.6.5"
+        );
         assert_eq!(
             item.source_ref.as_deref(),
             Some("aaaaaaa1"),
@@ -278,4 +286,39 @@ async fn npm_path_scoped_credentials_authorize_metadata_requests() {
             .all(|(url, auth)| url.starts_with("https://registry.npmjs.org/api/npm/") && *auth),
         "{requests:?}"
     );
+}
+
+#[test]
+fn scoped_verification_url_requires_the_public_version_bound_record() {
+    use crate::artifact::npm::{manifest_row, verification_url};
+    let public = super::test_registry("https://registry.npmjs.org/");
+    let private = super::test_registry("https://registry.npmjs.org/private/");
+    let mut row = manifest("4.6.5", true);
+    row["name"] = json!("@scope/zod");
+    let expected = "https://registry.npmjs.org/-/npm/v1/attestations/@scope%2Fzod@4.6.5";
+    row["dist"]["attestations"]["url"] = json!(expected.replace("%2F", "%2f"));
+    let (mut artifact, version) =
+        manifest_row("@scope/zod", row.as_object().unwrap(), &public).unwrap();
+    artifact.source_attested = true;
+    artifact.source_ref = Some(COMMIT.into());
+    let cite = |registry, body: &serde_json::Value| {
+        verification_url(
+            &artifact,
+            registry,
+            "@scope%2Fzod",
+            &version,
+            body.as_object().unwrap(),
+        )
+    };
+    assert_eq!(cite(&public, &row).as_deref(), Some(expected));
+    assert_eq!(cite(&private, &row), None);
+    for unsafe_url in [
+        format!("{expected}?token=secret"),
+        expected.replace("https://", "https://user:pass@"),
+        expected.replace("4.6.5", "latest"),
+        expected.replace("registry.npmjs.org", "other.example"),
+    ] {
+        row["dist"]["attestations"]["url"] = json!(unsafe_url);
+        assert_eq!(cite(&public, &row), None);
+    }
 }

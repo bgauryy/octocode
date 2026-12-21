@@ -50,6 +50,7 @@ async fn row(registered: Registered, github: Option<&dyn RepositoryRead>) -> Val
     };
     let mut data = json_fixture(r#"{"sources": [{"source": "osv", "status": "found"}]}"#);
     let confirmed = crate::security_check::source::Confirmed {
+        path: None,
         ecosystem: crate::artifact::query::artifact_type::osv_ecosystem(
             octocode_contract_types::ArtifactType::Npm,
         ),

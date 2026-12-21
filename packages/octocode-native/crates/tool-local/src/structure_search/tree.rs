@@ -36,7 +36,7 @@ super::listing::listing_fields!(StructureSearchQueryTree {
             root,
             &self.include,
             &self.extensions.iter().map(ToString::to_string).collect::<Vec<_>>(),
-            None,
+            None, None,
         )
     }
     fn engine_options(&self, root: &std::path::Path) -> FileSystemQueryOptions {

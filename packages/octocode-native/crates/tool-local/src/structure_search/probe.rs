@@ -59,7 +59,7 @@ pub(super) fn note_path_in_name_regex(out: &mut Value, query: &impl serde::Seria
     }
 }
 
-pub(super) const PATH_IN_NAME_REGEX: &str = "nameRegex holds a `/`, and it matches an entry's name, which never holds one: a pattern that needs a `/` lists nothing. Keep the name part in nameRegex and select directories with include (a path glob).";
+pub(super) const PATH_IN_NAME_REGEX: &str = "nameRegex holds a `/`, and it matches an entry's name, which never holds one: a pattern that needs a `/` lists nothing. Keep the name part in nameRegex and use pathRegex for relative paths or include for globs.";
 
 /// An empty listing that skipped nothing worth lifting (no `includeSkipped`)
 /// and filtered by name, else by metadata, leads to the same listing without
@@ -196,19 +196,25 @@ impl FilterProbe {
         include: &[String],
         extensions: &[String],
         name_regex: Option<&str>,
+        path_regex: Option<&str>,
     ) -> Result<Self, ToolError> {
-        octocode_engine::search::fs_query::NameFilter::new(root, include, extensions, name_regex)
-            .map(|filter| Self {
-                filter,
-                by_name: !include.is_empty() || !extensions.is_empty() || name_regex.is_some(),
-            })
-            .map_err(|error| {
-                let code = match error.kind() {
-                    octocode_engine::error::ErrorKind::InvalidPattern => ErrorCode::InvalidPattern,
-                    _ => ErrorCode::InvalidGlob,
-                };
-                ToolError::new(code, error.to_string())
-            })
+        octocode_engine::search::fs_query::NameFilter::new(
+            root, include, extensions, name_regex, path_regex,
+        )
+        .map(|filter| Self {
+            filter,
+            by_name: !include.is_empty()
+                || !extensions.is_empty()
+                || name_regex.is_some()
+                || path_regex.is_some(),
+        })
+        .map_err(|error| {
+            let code = match error.kind() {
+                octocode_engine::error::ErrorKind::InvalidPattern => ErrorCode::InvalidPattern,
+                _ => ErrorCode::InvalidGlob,
+            };
+            ToolError::new(code, error.to_string())
+        })
     }
 
     /// A directory, or a link to one (the walk follows none), may hold

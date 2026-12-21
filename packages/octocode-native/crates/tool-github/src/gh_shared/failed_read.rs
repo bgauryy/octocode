@@ -258,6 +258,6 @@ fn submodule_recovery(
         reference: pinned,
     };
     failure.hints.clear();
-    failure.calls = Some(Box::new(json!({ "viewTree": tree_recovery(&at, None) })));
+    failure.calls = Some(Box::new(json!({ "viewTree": tree_recovery(&at) })));
     failure
 }

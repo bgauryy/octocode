@@ -5,6 +5,7 @@ use octocode_runtime_base::test_support::Fixture;
 use serde_json::{Value, json};
 use std::path::Path;
 
+mod bare_names;
 mod c_family;
 mod commonjs;
 mod commonjs_values;
@@ -20,6 +21,7 @@ mod languages;
 mod local_bindings;
 mod markup;
 mod module_roots;
+mod overloads;
 mod parser_fallback;
 mod python;
 mod python_roots;

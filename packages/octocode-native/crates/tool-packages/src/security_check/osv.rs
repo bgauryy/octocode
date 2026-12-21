@@ -24,6 +24,17 @@ use url::Url;
 /// not a limit on how many it reads.
 pub(super) const CONCURRENT_READS: usize = 8;
 
+/// Count only a validated answer that avoided a provider request. A window
+/// hit also needs its observation disclosed, unlike a fresh or pinned answer.
+fn record_hit(net: &Net<'_>, observed: Option<u64>) {
+    if let Some(stats) = net.budget.stats() {
+        stats.count_reused();
+    }
+    if let Some(observed) = observed {
+        net.reused.record(observed);
+    }
+}
+
 /// What one OSV query asks about.
 enum Ask<'a> {
     Package {
@@ -106,17 +117,23 @@ impl Ask<'_> {
 pub(super) async fn ask(target: &Target, net: &Net<'_>) -> Result<SourceResult, ArtifactError> {
     match target {
         Target::Package(confirmed) => {
-            let names = [confirmed.name.clone()];
-            walk(
-                net,
-                &Ask::Package {
+            let names =
+                super::repository_name::filed_under(&confirmed.name, confirmed.path.as_deref());
+            let by_name = !ecosystem::osv_orders_versions(confirmed.ecosystem)?;
+            let asks = names
+                .iter()
+                .map(|name| Ask::Package {
                     ecosystem: confirmed.ecosystem,
                     release: confirmed.release.as_deref(),
-                    name: &confirmed.name,
+                    name,
                     version: confirmed.version.as_deref(),
                     import: confirmed.import.as_deref(),
-                    by_name: !ecosystem::osv_orders_versions(confirmed.ecosystem)?,
-                },
+                    by_name,
+                })
+                .collect::<Vec<_>>();
+            walk(
+                net,
+                &asks,
                 &Selection::Named(confirmed.ecosystem, &names, confirmed.release.as_deref()),
                 confirmed.resume.as_deref(),
             )
@@ -125,7 +142,7 @@ pub(super) async fn ask(target: &Target, net: &Net<'_>) -> Result<SourceResult, 
         Target::Commit { commit, resume } => {
             walk(
                 net,
-                &Ask::Commit(commit),
+                &[Ask::Commit(commit)],
                 &Selection::All,
                 resume.as_deref(),
             )
@@ -135,25 +152,73 @@ pub(super) async fn ask(target: &Target, net: &Net<'_>) -> Result<SourceResult, 
     }
 }
 
-/// Every page of the query from `start` until no token follows, and every record
-/// it lists. A page with no `vulns` and a token is not empty: only the end of
+/// Every page of the first query from `start` until no token follows, and every
+/// record it lists, with what the others (the same target under its other
+/// names) list besides. A page with no `vulns` and a token is not empty: only the end of
 /// the walk says so. A later page or record lost to time or a transient failure
 /// saves what was read with the state that reaches the rest, so the row lists
 /// its advisories once the walk finished or not at all; anything else fails
 /// whole, so a record is never dropped and a failure never reads as clean.
 async fn walk(
     net: &Net<'_>,
-    ask: &Ask<'_>,
+    asks: &[Ask<'_>],
     selection: &Selection<'_>,
     start: Option<&str>,
 ) -> Result<SourceResult, ArtifactError> {
+    let Some(ask) = asks.first() else {
+        return Err(malformed("no query", "a target with no name"));
+    };
     let target = ask.target();
-    let walked = walk::walk_one(net, ask, start).await?;
+    let starts = asks
+        .iter()
+        .enumerate()
+        .map(|(index, ask)| walk::Start {
+            ask,
+            resume: start.filter(|_| index == 0),
+        })
+        .collect::<Vec<_>>();
+    let mut walks = walk::walk_all(net, &starts).await.into_iter();
+    let mut walked = walks
+        .next()
+        .unwrap_or_else(|| Err(malformed("no answer", &target)))?;
     if let Some(stopped) = walked.stopped {
         return Ok(SourceResult::new(Source::Osv).stopped(stopped.saved, stopped.reason));
     }
+    for other in walks {
+        let other = other?;
+        // Its saved state has no place in the row's one walk: not read whole,
+        // it is OSV not answering, never a name with no advisory.
+        if let Some(stopped) = other.stopped {
+            return Err(ArtifactError::new(ErrorCode::ProviderError, stopped.reason));
+        }
+        for record in other.read {
+            let Some(known) = walked
+                .read
+                .iter_mut()
+                .find(|known| known["id"] == record["id"])
+            else {
+                walked.read.push(record);
+                continue;
+            };
+            // A resumed walk can predate the record an alias just read.
+            // Only a strictly newer instant supersedes it, in its original slot.
+            if !std::sync::Arc::ptr_eq(known, &record)
+                && let (Some(old), Some(new)) = (modified(known), modified(&record))
+                && new > old
+            {
+                *known = record;
+            }
+        }
+    }
     let mut result = SourceResult::new(Source::Osv);
-    let (kept, apart) = imports::split(walked.read, walked.import.as_deref(), selection);
+    // Alias walks have merged. Take ownership of each unique record without
+    // copying its JSON, preserving any intentional repeats within one walk.
+    let records = walked
+        .read
+        .into_iter()
+        .map(std::sync::Arc::unwrap_or_clone)
+        .collect();
+    let (kept, apart) = imports::split(records, walked.import.as_deref(), selection);
     let kept = match ask.compared() {
         Some(version) => {
             let narrowed = versions::narrow(kept, selection, version);
@@ -166,6 +231,10 @@ async fn walk(
     result.advisories = rows(&kept, selection, &target)?;
     result.module_only = rows(&apart, selection, &target)?;
     Ok(result)
+}
+
+fn modified(record: &Value) -> Option<(i64, u32)> {
+    octocode_runtime_base::civil_date::parse_rfc3339(record.get("modified")?.as_str()?)
 }
 
 /// Whether OSV lists the package in the release at all, whatever the version.
@@ -462,7 +531,7 @@ mod imports;
 mod versions;
 mod walk;
 
-pub(super) use versions::{is_whole_tag, written_ranges_clear};
+pub(super) use versions::{is_whole_tag, whole, written_ranges_clear};
 
 #[cfg(test)]
 mod tests;

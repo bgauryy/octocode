@@ -1,8 +1,9 @@
 //! Security-alert listing (`operation: "codeScanningAlert"` and
 //! `"dependabotAlert"`): a repository's alerts as GitHub orders them, one
 //! REST page at a time. GitHub serves them only to a token with the
-//! `security_events` (or `repo`) scope whose account may see the
-//! repository's alerts: a refusal says so and never reads as "no alerts".
+//! `security_events` or `repo` scope (`public_repo` for public repositories)
+//! whose account may see the repository's alerts: a refusal says so and never
+//! reads as "no alerts".
 use crate::gh_shared::GhFailure;
 use octocode_contract_types::GhSearchHistoryQuery;
 use octocode_github::{
@@ -36,7 +37,7 @@ pub(super) async fn run(
     let listed = transport
         .security_alerts(&request, context)
         .await
-        .map_err(|error| failure(error, &request))?;
+        .map_err(|error| failure(error, &request, context))?;
     let mut rows = listed
         .items
         .iter()
@@ -172,24 +173,43 @@ fn row(kind: AlertKind, alert: &Value) -> Value {
     Value::Object(row)
 }
 
-/// The scope a token needs to list `kind`, as the refusal names it.
+/// The scope a token needs to list `kind`, as the refusal names it and
+/// GitHub's REST reference documents it (`public_repo` included).
 fn needs(kind: AlertKind) -> &'static str {
     match kind {
         AlertKind::CodeScanning => {
-            "a token with the security_events (or repo) scope, or the fine-grained \"Code scanning alerts: read\" permission, from an account with write or admin access to the repository"
+            "a token with the security_events or repo scope (public_repo is enough for a public repository), or the fine-grained \"Code scanning alerts: read\" permission, from an account with write or admin access to the repository"
         }
         AlertKind::Dependabot => {
-            "a token with the security_events (or repo) scope, or the fine-grained \"Dependabot alerts: read\" permission, from an account with admin or security-manager access to the repository"
+            "a token with the security_events or repo scope (public_repo is enough for a public repository), or the fine-grained \"Dependabot alerts: read\" permission, from an account with admin or security-manager access to the repository"
         }
     }
 }
 
+/// Beside the refusal of a call that had no token: the reply's anonymous
+/// notice says how to sign in, not that alerts need more than that.
+const NO_TOKEN_HINT: &str = "Signing in helps only with an account that has that access.";
+
 /// A refused or missing listing, worded so it never reads as an empty one:
 /// which scope and access the listing needs, on which repository, and
 /// GitHub's own words.
-fn failure(error: ProviderError, request: &AlertRequest) -> GhFailure {
+fn failure(error: ProviderError, request: &AlertRequest, context: &RequestContext) -> GhFailure {
+    let anonymous = crate::gh_shared::failure::lacks_token(&error, context);
     let (owner, repo, label) = (&request.owner, &request.repo, request.kind.label());
     let said = &error.message;
+    let lower = said.to_ascii_lowercase();
+    if error.kind == ProviderErrorKind::Permission
+        && (lower.contains("code scanning") || lower.contains("dependabot"))
+        && (lower.contains("disabled")
+            || lower.contains("not enabled")
+            || lower.contains("must be enabled"))
+    {
+        let message = format!(
+            "GitHub refused the {label} of {owner}/{repo} (HTTP {}: {said}). They are unknown, not zero.",
+            error.status.unwrap_or(403)
+        );
+        return GhFailure::new(error, message);
+    }
     let message = match error.kind {
         ProviderErrorKind::Permission | ProviderErrorKind::Authentication => Some(format!(
             "GitHub refused the {label} of {owner}/{repo} (HTTP {}: {said}). Listing them needs {}. They are unknown, not zero.",
@@ -197,7 +217,7 @@ fn failure(error: ProviderError, request: &AlertRequest) -> GhFailure {
             needs(request.kind),
         )),
         ProviderErrorKind::NotFound => Some(format!(
-            "GitHub answered 404 for the {label} of {owner}/{repo} ({said}): the repository is missing or private to this token, or {} is not set up there. Listing them needs {}. They are unknown, not zero.",
+            "GitHub answered 404 for the {label} of {owner}/{repo} ({said}): the repository is missing or private to this call, or {} is not set up there. Listing them needs {}. They are unknown, not zero.",
             match request.kind {
                 AlertKind::CodeScanning => "code scanning",
                 AlertKind::Dependabot => "Dependabot",
@@ -209,10 +229,11 @@ fn failure(error: ProviderError, request: &AlertRequest) -> GhFailure {
     let mut failure = crate::gh_shared::history::history_tool_failure(error, false);
     if let Some(message) = message {
         failure.message = message;
-        failure.error.message = failure.message.clone().into_boxed_str();
         // Preserve provider-specific recovery (SSO, authentication). The
         // server may use a different credential from the local GitHub CLI.
-        if failure.hints.is_empty() {
+        if anonymous {
+            failure = failure.hint(NO_TOKEN_HINT);
+        } else if failure.hints.is_empty() {
             let hint = if failure.error.kind == ProviderErrorKind::NotFound {
                 "Check repository access and whether this alert type is enabled."
             } else {

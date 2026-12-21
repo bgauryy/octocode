@@ -93,6 +93,14 @@ fn package_pages_name_their_package_and_version() {
             "golang.org/x/text/language",
             None,
         ),
+        // A package of the module at a version: the version ends at the next
+        // segment, and the rest is the package's import path.
+        (
+            "https://pkg.go.dev/golang.org/x/net@v0.7.0/html/atom",
+            Ecosystem::Go,
+            "golang.org/x/net/html/atom",
+            Some("v0.7.0"),
+        ),
         (
             "https://mvnrepository.com/artifact/org.apache.logging.log4j/log4j-core/2.14.1",
             Ecosystem::Maven,
@@ -175,6 +183,32 @@ fn a_github_advisory_page_names_the_advisory_and_not_a_repository() {
             refused.reason.contains("github.com/advisories/GHSA-")
                 && refused.reason.contains("<owner>/<repo>"),
             "the refusal names what is accepted: {}",
+            refused.reason
+        );
+    }
+}
+
+#[test]
+fn a_repository_scoped_advisory_page_names_the_advisory_and_not_the_repository() {
+    for text in [
+        "https://github.com/lodash/lodash/security/advisories/GHSA-35jh-r3h4-6jhm",
+        "https://github.com/lodash/lodash/security/advisories/ghsa-35jh-r3h4-6jhm/",
+    ] {
+        let Some(Ok(GithubUrl::Advisory { id })) = github(text) else {
+            panic!("{text}: not an advisory");
+        };
+        assert!(id.eq_ignore_ascii_case("GHSA-35jh-r3h4-6jhm"), "{text}");
+    }
+    for text in [
+        "https://github.com/lodash/lodash/security/advisories",
+        "https://github.com/lodash/lodash/security/advisories/CVE-2021-23337",
+        "https://github.com/lodash/lodash/security/advisories/GHSA-35jh-r3h4",
+    ] {
+        let refused = github(text).expect("a github page").expect_err(text);
+        assert!(
+            refused.reason.contains("names no advisory")
+                && refused.reason.contains("/security/advisories/GHSA-"),
+            "{}",
             refused.reason
         );
     }
@@ -314,6 +348,13 @@ fn purls_of_the_other_ecosystems_name_their_package() {
             Ecosystem::GitHubActions,
             "tj-actions/changed-files",
             Some("40.0.0"),
+        ),
+        // An action's subpath is its path in the repository.
+        (
+            "pkg:githubactions/github/codeql-action@v3.28.0#init",
+            Ecosystem::GitHubActions,
+            "github/codeql-action/init",
+            Some("v3.28.0"),
         ),
         (
             "pkg:cran/jsonlite@1.8.0",

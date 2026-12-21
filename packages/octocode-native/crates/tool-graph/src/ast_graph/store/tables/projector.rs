@@ -215,6 +215,7 @@ impl<'a> Projector<'a> {
             symbols.indexes.insert(file.as_str(), index);
         }
         self.c_definitions(&mut symbols);
+        self.overload_stubs(&mut symbols);
         symbols
     }
 

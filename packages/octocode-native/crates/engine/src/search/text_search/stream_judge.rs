@@ -29,6 +29,7 @@ enum Left {
     Rule(Skipped, bool),
     Pruned(Option<std::fs::FileType>),
     Symlink,
+    DepthCut,
 }
 
 pub(super) struct StreamJudge<'a> {
@@ -78,6 +79,9 @@ impl<'a> StreamJudge<'a> {
                 }
                 Left::Pruned(file_type) => {
                     let _ = self.filter.allows_entry(&path, file_type);
+                }
+                Left::DepthCut => {
+                    self.state().depth_cut_dirs.fetch_add(1, Ordering::Relaxed);
                 }
                 Left::Symlink => self.filter.skipped_symlink(&path),
             }
@@ -157,7 +161,10 @@ impl Judge for StreamJudge<'_> {
             };
         }
         if is_dir {
-            self.scope.note_depth_cut(entry, true);
+            if self.scope.depth_cut(entry, true) {
+                self.left
+                    .push((self.emitted, entry.path.to_path_buf(), Left::DepthCut));
+            }
             return Step::Enter;
         }
         if entry.file_type.is_some_and(|kind| kind.is_file()) {

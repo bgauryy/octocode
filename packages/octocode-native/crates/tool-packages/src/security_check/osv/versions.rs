@@ -44,6 +44,11 @@ pub(in super::super) fn is_whole_tag(tag: &str) -> bool {
     asked(tag).is_some()
 }
 
+/// The whole version a record's own short one (`3`) is, as it is read here.
+pub(in super::super) fn whole(tag: &str) -> Option<String> {
+    parse(tag).map(|version| version.to_string())
+}
+
 /// The numbers of `tag`, its leading `v` dropped, and the prerelease and build
 /// after them.
 fn parts_of(tag: &str) -> (&str, &str) {
@@ -83,9 +88,19 @@ enum Verdict {
     Unknown,
 }
 
-/// Whether `version` is inside the intervals a range's events open and close;
+/// Where a range's events leave a version.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Place {
+    Outside,
+    /// Inside an interval a later event closes.
+    Inside,
+    /// Inside an interval no event closes: the record names no end.
+    Unclosed,
+}
+
+/// Where `version` lies in the intervals a range's events open and close;
 /// `None` when an event's version cannot be read.
-fn in_range(range: &Value, version: &Version) -> Option<bool> {
+fn in_range(range: &Value, version: &Version) -> Option<Place> {
     let mut events = Vec::new();
     for event in range.get("events")?.as_array()? {
         let Some((kind, text)) = ["introduced", "fixed", "last_affected"]
@@ -103,16 +118,28 @@ fn in_range(range: &Value, version: &Version) -> Option<bool> {
         events.push((at, kind));
     }
     events.sort_by(|(left, _), (right, _)| left.cmp(right));
-    let mut affected = false;
+    let mut place = Place::Outside;
     for (at, kind) in events {
-        match kind {
-            "introduced" if *version >= at => affected = true,
-            "fixed" if *version >= at => affected = false,
-            "last_affected" if *version > at => affected = false,
-            _ => {}
-        }
+        place = match kind {
+            "introduced" if *version >= at => Place::Unclosed,
+            "fixed" if *version >= at => Place::Outside,
+            "last_affected" if *version > at => Place::Outside,
+            "fixed" | "last_affected" if place == Place::Unclosed => Place::Inside,
+            _ => place,
+        };
     }
-    Some(affected)
+    Some(place)
+}
+
+/// Whether the last range an entry says is known affected leaves `version` out
+/// (`database_specific.last_known_affected_version_range`, `< 3.0.0`). GitHub
+/// writes it where no release fixes the package, and the events then name no
+/// end: without it every later version would read as affected.
+fn past_last_known(entry: &Value, version: &Version) -> bool {
+    entry["database_specific"]["last_known_affected_version_range"]
+        .as_str()
+        .and_then(|range| text_includes(range, version))
+        == Some(false)
 }
 
 fn entry(entry: &Value, tag: &str, version: &Version) -> Verdict {
@@ -138,7 +165,13 @@ fn entry(entry: &Value, tag: &str, version: &Version) -> Verdict {
                 Some("SEMVER" | "ECOSYSTEM")
             )
         })
-        .map(|range| in_range(range, version))
+        .map(|range| {
+            in_range(range, version).map(|place| match place {
+                Place::Outside => false,
+                Place::Inside => true,
+                Place::Unclosed => !past_last_known(entry, version),
+            })
+        })
         .collect::<Vec<_>>();
     if verdicts.contains(&Some(true)) {
         Verdict::Affected
@@ -217,13 +250,19 @@ pub(in super::super) fn written_ranges_clear(entries: &[Value], tag: &str) -> bo
             .all(|entry| written_range_includes(entry, &version) == Some(false))
 }
 
-/// Whether one entry's written range includes `version`: every comparator
-/// holds. `None` when the range is absent or a part of it is not read.
+/// Whether one entry's written range includes `version`. `None` when the range
+/// is absent or a part of it is not read.
 fn written_range_includes(entry: &Value, version: &Version) -> Option<bool> {
     let range = entry
         .get("ecosystemSpecific")?
         .get("vulnerable_version_range")?
         .as_str()?;
+    text_includes(range, version)
+}
+
+/// Whether the comparators GitHub writes as text (`>= 6.0.0, <= 6.4.4`) all
+/// hold for `version`. `None` when there are none or one is not read.
+fn text_includes(range: &str, version: &Version) -> Option<bool> {
     let comparators = super::super::advisories::comparators(range);
     if comparators.is_empty() {
         return None;

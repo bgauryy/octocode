@@ -54,6 +54,7 @@ pub(super) fn map_comments(values: Vec<Value>) -> Vec<Value> {
                     .filter(|id| !id.is_null())
                     .map(|id| id.to_string().trim_matches('"').to_owned()),
             });
+            super::source::carry_body_note(&v, &mut out);
             review_anchor(&v, &mut out);
             remove_nulls(&mut out);
             out
@@ -120,6 +121,7 @@ fn review_anchor(raw: &Value, out: &mut Value) {
     }
 }
 /// Shallow object merge: `right`'s keys overwrite `left`'s.
+#[cfg(test)]
 pub(super) fn merge(mut left: Value, right: Value) -> Value {
     if let (Some(l), Some(r)) = (left.as_object_mut(), right.as_object()) {
         l.extend(r.clone());

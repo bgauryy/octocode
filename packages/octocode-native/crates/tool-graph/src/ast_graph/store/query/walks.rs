@@ -105,7 +105,7 @@ pub(super) fn walk(
                 }
                 WalkRows::Nodes => {}
             }
-            let mut row = g.node_json(next, cancel)?;
+            let mut row = g.relation_json(next, cancel)?;
             row.insert("depth".into(), json!(level + 1));
             if target != Some(id) {
                 row.insert("from".into(), json!(g.key(id)));
@@ -169,14 +169,14 @@ pub(super) fn path(
     let mut cursor = to;
     while cursor != from {
         let (prev, edge) = previous[cursor as usize];
-        let mut row = g.node_json(cursor, cancel)?;
+        let mut row = g.relation_json(cursor, cancel)?;
         if let Some(edge) = edge {
             g.edge_fields(&mut row, edge);
         }
         hops.push(Value::Object(row));
         cursor = prev;
     }
-    hops.push(Value::Object(g.node_json(from, cancel)?));
+    hops.push(Value::Object(g.relation_json(from, cancel)?));
     hops.reverse();
     // The walk's hops, target first; their count states its length.
     Ok(GraphOutput::ok(json!({
@@ -217,7 +217,7 @@ pub(super) struct CycleGroup {
 /// with no runtime verdict.
 pub(super) fn cycle_groups(g: &Graph, filter: &EdgeFilter) -> Vec<CycleGroup> {
     if filter.kinds == [EdgeKind::Imports] {
-        let graph = super::super::detect::file_graph(&g.t, &|_| true);
+        let graph = super::super::detect::file_graph(&g.t, &|id| g.in_scope(id));
         let cycles = crate::ast_graph::algorithms::Cycles::of(&graph);
         let adj = |id: u32| {
             let fid = *graph.table_to_fid.get(id as usize).unwrap_or(&u32::MAX);
@@ -256,11 +256,14 @@ pub(super) fn cycle_groups(g: &Graph, filter: &EdgeFilter) -> Vec<CycleGroup> {
     let successors = |id: u32| {
         g.t.out(id)
             .iter()
-            .filter(|edge| filter.admits(edge))
+            .filter(|edge| filter.admits(edge) && g.in_scope(edge.dst))
             .map(|edge| edge.dst)
             .collect::<Vec<_>>()
     };
-    let nodes = g.t.node_ids().collect::<Vec<_>>();
+    let nodes =
+        g.t.node_ids()
+            .filter(|id| g.in_scope(*id))
+            .collect::<Vec<_>>();
     super::super::detect::tarjan(&nodes, &successors, n, &|component| {
         component.len() > 1 || successors(component[0]).contains(&component[0])
     })
@@ -301,6 +304,24 @@ fn ring(
             (g.key(hop[0]).to_owned(), line)
         })
         .collect()
+}
+
+/// What a `cycles` answer assessed: the files in scope, the edges `filter`
+/// admits between them, and the cycles found among them.
+pub(super) fn cycle_coverage(g: &Graph, filter: &EdgeFilter, cycles: usize) -> Value {
+    let mut files = 0_u64;
+    let mut edges = 0_u64;
+    for id in g.t.node_ids().filter(|id| g.in_scope(*id)) {
+        if g.t.nodes[id as usize].kind == NodeKind::File {
+            files += 1;
+        }
+        edges +=
+            g.t.out(id)
+                .iter()
+                .filter(|edge| filter.admits(edge) && g.in_scope(edge.dst))
+                .count() as u64;
+    }
+    json!({"files": files, "edges": edges, "cycles": cycles})
 }
 
 pub(super) fn cycles(
@@ -467,7 +488,7 @@ pub(super) fn hubs(
             RankBy::Degree => counted > 0,
             RankBy::PageRank => fan_in + fan_out > 0,
         };
-        if listed && kind.is_none_or(|kind| g.t.nodes[id as usize].kind == kind) {
+        if listed && g.in_scope(id) && kind.is_none_or(|kind| g.t.nodes[id as usize].kind == kind) {
             hubs.push(Hub {
                 id,
                 fan_in,
@@ -525,7 +546,7 @@ pub(super) fn hubs(
         .take(range.end.saturating_sub(start))
     {
         check(cancel)?;
-        let mut row = g.node_json(hub.id, cancel)?;
+        let mut row = g.relation_json(hub.id, cancel)?;
         // The id says what a node is (`pkg:` a package, `#` a symbol, else a
         // file) and the extension its language: neither repeats per row. A
         // symbol's declaration kind (function, class) says more and stays.

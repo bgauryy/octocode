@@ -337,10 +337,10 @@ async fn a_clone_suffix_repository_leads_to_the_bare_name_read() {
     assert_eq!(first["input"]["queries"][0]["path"], "README.md", "{out}");
 }
 
-/// GraphQL's answer for the one file `path` of `a/b` at [`SHA`]: `blob` for
-/// the file's object and, for its folder's, a tree listing it as a regular
-/// file whose object is that blob. Read at a ref (`c0`), the ref names
-/// commit `head`, whose tree holds the same file.
+/// GraphQL's answer for the one file `path` of `a/b` at [`SHA`]: a regular
+/// `TreeEntry` (`mode` `100644`, `type` `"blob"`, `oid`) holding `blob` as its
+/// `object`. Read at a ref (`c0 != SHA`), `c0` names commit `head`, whose tree
+/// holds the same file.
 struct OneFile {
     path: &'static str,
     blob: Value,
@@ -350,38 +350,33 @@ struct OneFile {
 impl wiremock::Respond for OneFile {
     fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
         let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
-        let (dir, name) = self.path.rsplit_once('/').unwrap_or(("", self.path));
-        let entries =
-            json!([{"name": name, "mode": 0o100_644, "type": "blob", "oid": self.blob["oid"]}]);
         let variables = body["variables"].as_object().cloned().unwrap_or_default();
-        if variables.contains_key("c0") {
-            let mut commit = serde_json::Map::new();
-            commit.insert("oid".into(), json!(self.head));
-            for (alias, at) in &variables {
-                let Some(at) = at.as_str() else { continue };
-                if alias.starts_with('f') && at == self.path {
-                    commit.insert(alias.clone(), json!({"object": self.blob}));
-                } else if alias.starts_with('d') && at == dir {
-                    commit.insert(alias.clone(), json!({"object": {"entries": entries}}));
-                }
-            }
-            return ResponseTemplate::new(200)
-                .set_body_json(json!({"data": {"r0": {"c0": commit}}}));
-        }
-        let mut objects = serde_json::Map::new();
-        for (alias, expression) in &variables {
-            let Some(expression) = expression.as_str() else {
-                continue;
-            };
-            if expression == format!("{SHA}:{}", self.path) {
-                objects.insert(alias.clone(), self.blob.clone());
-            } else if dir.is_empty() && expression == SHA {
-                objects.insert(alias.clone(), json!({"tree": {"entries": entries}}));
-            } else if expression == format!("{SHA}:{dir}") {
-                objects.insert(alias.clone(), json!({"entries": entries}));
+        let expression = variables
+            .get("c0")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let oid = if expression.eq_ignore_ascii_case(SHA) {
+            SHA
+        } else {
+            self.head
+        };
+        let mut commit = serde_json::Map::new();
+        commit.insert("oid".into(), json!(oid));
+        for (alias, at) in &variables {
+            let Some(at) = at.as_str() else { continue };
+            if alias.starts_with('f') && at == self.path {
+                commit.insert(
+                    alias.clone(),
+                    json!({
+                        "mode": 0o100_644,
+                        "type": "blob",
+                        "oid": self.blob["oid"],
+                        "object": self.blob,
+                    }),
+                );
             }
         }
-        ResponseTemplate::new(200).set_body_json(json!({"data": {"r0": objects}}))
+        ResponseTemplate::new(200).set_body_json(json!({"data": {"r0": {"c0": commit}}}))
     }
 }
 

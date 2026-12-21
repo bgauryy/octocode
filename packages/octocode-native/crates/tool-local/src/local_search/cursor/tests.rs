@@ -84,7 +84,7 @@ fn the_snapshot_binds_every_row_field_and_no_stamp() {
     assert!(malformed_snapshot(&query).is_none());
 
     type Edit = fn(&mut Vec<TextSearchFile>, &mut TextSearchStats);
-    let bound: [(&str, Edit); 16] = [
+    let bound: [(&str, Edit); 15] = [
         ("path", |f, _| f[0].path.push('x')),
         ("matchCount", |f, _| f[0].match_count += 1),
         ("line", |f, _| f[0].matches[0].line += 1),
@@ -93,7 +93,6 @@ fn the_snapshot_binds_every_row_field_and_no_stamp() {
         ("matchLen", |f, _| f[0].matches[0].match_len += 1),
         ("value", |f, _| f[0].matches[0].value.push('x')),
         ("valueDigest", |f, _| f[0].matches[0].value_digest[0] ^= 1),
-        ("rank", |f, _| f[0].matches[0].rank = Some(3)),
         ("sourceDigest", |f, _| {
             if let Some(source) = &mut f[0].source {
                 source.digest[0] ^= 1;
@@ -170,6 +169,19 @@ fn the_snapshot_binds_every_row_field_and_no_stamp() {
         ),
         base,
         "stamps only"
+    );
+    // Rank derives from the bound value and source, so it is not bound.
+    let (mut ranked, _) = scan();
+    ranked[0].matches[0].rank = Some(3);
+    assert_eq!(
+        fingerprint(
+            octocode_runtime_base::test_support::BUILD_IDENTITY,
+            "key",
+            &ranked,
+            &stats
+        ),
+        base,
+        "rank"
     );
     // An error count of zero is no error, as before.
     let mut zero = stats.clone();

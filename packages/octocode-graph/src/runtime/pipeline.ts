@@ -634,11 +634,14 @@ export function stitchPhase(ctx: RunContext) {
   const shared =
     chunks.length === 1 && chunks[0].path === '.' && !chunks[0].exclude?.length;
   D.coverage.bindingScope = shared ? 'repository' : 'partitioned';
-  D.exportPartitions = ctx.partitions?.map(({ id, path, files: count }) => ({
-    id,
-    path,
-    files: count,
-  }));
+  D.exportPartitions = ctx.partitions?.map(
+    ({ id, path, files: count, exclude }) => ({
+      id,
+      path,
+      files: count,
+      ...(exclude?.length && { exclude }),
+    })
+  );
   if (shared) {
     D.coverage.note =
       'One native snapshot resolves the requested repository scope. Export partitions share its binding context. Native unresolved calls and confidence remain authoritative; syntax candidates still need language-server confirmation.';

@@ -55,6 +55,62 @@ async fn device_login_waits_for_authorization_then_saves_complete_credentials_on
 }
 
 #[tokio::test]
+async fn device_login_decodes_gzipped_oauth_json_responses() {
+    use flate2::{Compression, write::GzEncoder};
+    use std::io::Write;
+    let gzip_json = |value: &serde_json::Value| {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder
+            .write_all(&serde_json::to_vec(value).expect("serialize"))
+            .expect("encode");
+        encoder.finish().expect("finish")
+    };
+    let server = MockServer::builder().start().await;
+    let device_body = gzip_json(&json!({
+        "device_code": "synthetic-device",
+        "user_code": "ABCD-EFGH",
+        "verification_uri": "https://fixture.example/device",
+        "interval": 1,
+        "expires_in": 15
+    }));
+    Mock::given(method("POST"))
+        .and(path("/login/device/code"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-encoding", "gzip")
+                .insert_header("content-type", "application/json")
+                .set_body_bytes(device_body),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let token_body = gzip_json(&token());
+    Mock::given(method("POST"))
+        .and(path("/login/oauth/access_token"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-encoding", "gzip")
+                .insert_header("content-type", "application/json")
+                .set_body_bytes(token_body),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    user(&server).await;
+    let returned = login_device_flow_with_store(
+        &endpoints(&server),
+        "client",
+        &Cancellation::new(),
+        &|_| Ok(()),
+        TEST_SECOND,
+    )
+    .await
+    .expect("gzipped OAuth responses must decode");
+    assert_eq!(returned.username, "fixture-user");
+    assert_eq!(returned.token.token, "synthetic-access");
+}
+
+#[tokio::test]
 async fn device_login_reports_failed_save_instead_of_success() {
     let server = MockServer::builder().start().await;
     device(&server, 15).await;

@@ -172,8 +172,9 @@ fn other_homes(home: &Path, root: &Path, paths: &PathPolicy) -> Vec<PathBuf> {
 
 const BUILD_LEAD: &str =
     "Use an existing snapshot ID, or run graphBuild for this path and use its returned ID.";
-/// For a query that sent neither `graph` nor `path`: what selects a snapshot.
-const UNSCOPED_LEAD: &str = "The query sent neither `graph` nor `path`: pass `graph` (an existing snapshot id, e.g. from .octocode/graph) or `path` (the scope a snapshot was built for), or build one.";
+/// For a query of the workspace root, the `path` the input contract fills in
+/// when none is sent: what selects a snapshot.
+const ROOT_LEAD: &str = "Pass `graph` (an existing snapshot id, e.g. from .octocode/graph) or the `path` a snapshot was built for, or build one.";
 
 fn missing_snapshot(
     message: &str,
@@ -371,10 +372,7 @@ fn options(
                 return lead;
             }
             let (error, lead) = if default_path && row.get("graph").is_none() {
-                (
-                    "no snapshot for the workspace root (no path sent)",
-                    UNSCOPED_LEAD,
-                )
+                ("no snapshot for the workspace root (path \".\")", ROOT_LEAD)
             } else {
                 ("no snapshot for this exact path", BUILD_LEAD)
             };
@@ -429,6 +427,7 @@ fn options(
     Ok(QueryOptions {
         op: text(row, "operation").unwrap_or_default(),
         path: Some(row["path"].as_str().unwrap_or(".").to_owned()),
+        scope: root.is_dir().then(|| root.clone()),
         include_provenance: row["includeProvenance"] == true,
         workspace: Some(workspace),
         home: configured.map(Path::to_path_buf),

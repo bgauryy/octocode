@@ -118,6 +118,11 @@ fn normalize(tool_name: &str, input: Value) -> (Value, Vec<Note>, Vec<Note>) {
         return (input, dropped, Vec::new());
     }
     let mut request = shaped(id, input, &mut quiet);
+    if super::shared_scope::expand(id, &mut request).is_err() {
+        // The envelope validator reports the conflict. A repair must never
+        // move a shared field into a different row to make the request pass.
+        return (request, said, quiet);
+    }
     read_commands(id, &mut request, &mut said);
     drop_row_brief(id, &mut request, &mut said);
     repository::read_named(id, &mut request, &mut quiet);
@@ -301,16 +306,36 @@ fn drop_row_brief(id: ToolId, request: &mut Value, said: &mut Vec<Note>) {
     }
 }
 
-/// Each regex row's `matchString` item that does not compile, but does with
-/// its unpaired brackets read as text
+/// Each regex row's `matchString` item or `nameRegex` that does not compile,
+/// but does with its unpaired brackets read as text
 /// ([`with_unpaired_as_text`](octocode_engine::search::text_pattern::with_unpaired_as_text)):
-/// that reading, said of the item. A literal row has no regex to read.
+/// that reading, said of the item with the original input quoted. A literal
+/// row has no regex to read.
 fn read_unpaired_brackets(request: &mut Value, notes: &mut Vec<Note>) {
     use octocode_engine::search::text_pattern::{validate_text_pattern, with_unpaired_as_text};
     let Some(rows) = request.get_mut("queries").and_then(Value::as_array_mut) else {
         return;
     };
+    let repair =
+        |item: &mut Value, label: &str, pcre2: bool, notes: &mut Vec<Note>, index: usize| {
+            let Some(text) = item.as_str() else {
+                return;
+            };
+            if validate_text_pattern(text, false, pcre2).valid {
+                return;
+            }
+            let Some(read) = with_unpaired_as_text(text)
+                .filter(|read| validate_text_pattern(read, false, pcre2).valid)
+            else {
+                return;
+            };
+            notes.push((Some(index), format!("{label} `{text}` as `{read}`")));
+            *item = Value::String(read);
+        };
     for (index, row) in rows.iter_mut().enumerate() {
+        if let Some(name_regex) = row.get_mut("nameRegex") {
+            repair(name_regex, "nameRegex", false, notes, index);
+        }
         let pcre2 = match row.get("regexEngine").and_then(Value::as_str) {
             Some("rust") => false,
             Some("pcre2") => true,
@@ -320,19 +345,7 @@ fn read_unpaired_brackets(request: &mut Value, notes: &mut Vec<Note>) {
             continue;
         };
         for (at, item) in items.iter_mut().enumerate() {
-            let Some(text) = item.as_str() else {
-                continue;
-            };
-            if validate_text_pattern(text, false, pcre2).valid {
-                continue;
-            }
-            let Some(read) = with_unpaired_as_text(text)
-                .filter(|read| validate_text_pattern(read, false, pcre2).valid)
-            else {
-                continue;
-            };
-            notes.push((Some(index), format!("matchString[{at}] as `{read}`")));
-            *item = Value::String(read);
+            repair(item, &format!("matchString[{at}]"), pcre2, notes, index);
         }
     }
 }

@@ -1,0 +1,15 @@
+tool,mcpReplies,cliJsonReplies,cursorRepairs,tableReplies,changedReplyTokensBefore,changedReplyTokensAfter,changedBytesBefore,changedBytesAfter
+artifactSearch,26,18,1,1,462,429,1239,1097
+clasify,21,2,1,0,92,39,426,157
+ghCloneRepo,5,2,1,0,65,39,242,157
+ghGetFileContent,24,13,1,0,76,39,290,157
+ghGetHistoryItem,38,16,1,4,8215,7898,27214,25788
+ghSearchCode,12,6,1,0,79,39,301,157
+ghSearchHistory,25,17,1,0,76,39,298,157
+ghSearchRepo,13,5,1,0,73,39,298,157
+ghStructure,14,7,1,0,87,39,340,157
+localFetch,71,21,1,0,58,39,221,157
+localSearch,30,14,1,0,66,39,242,157
+lspSearch,58,38,1,0,67,39,259,157
+securityCheck,22,13,1,6,12219,11547,36104,33029
+structureSearch,64,25,1,0,66,39,251,157

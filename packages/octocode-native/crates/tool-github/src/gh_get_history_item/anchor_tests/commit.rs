@@ -296,7 +296,7 @@ async fn commit_stats_state_the_commit_once_beside_its_lists() {
     let summary = read(&server, row.clone()).await;
     let mut stats = row.clone();
     stats["sections"] = json!(["stats"]);
-    assert_eq!(read_with_stats(&server, stats).await, summary);
+    assert_eq!(read(&server, stats).await, summary);
     let facts = [
         "message",
         "author",
@@ -311,7 +311,7 @@ async fn commit_stats_state_the_commit_once_beside_its_lists() {
         let mut asked = row.clone();
         asked["sections"] = sections.clone();
         asked["pageSize"] = json!(3);
-        let first = read_with_stats(&server, asked).await;
+        let first = read(&server, asked).await;
         for key in facts {
             assert_eq!(first[key], summary[key], "{sections} {key}: {first}");
         }
@@ -387,11 +387,10 @@ fn a_file_continuation_carries_only_file_sections() {
         (json!(["stats"]), None),
         (json!(["stats", "files"]), Some(json!(["files"]))),
     ] {
-        let mut request = HistoryItemRequest::from_row(
-            json!({"operation":"commit","owner":"o","repo":"r","ref":"main"}),
+        let request = HistoryItemRequest::from_row(
+            json!({"operation":"commit","owner":"o","repo":"r","ref":"main","sections":sections}),
         )
         .expect("commit row");
-        request.public["sections"] = sections.clone();
         let continued = crate::gh_get_history_item::patch_hop::commit_query(&request, HEAD);
         assert_eq!(continued.get("sections"), kept.as_ref(), "{sections}");
     }
@@ -681,6 +680,44 @@ async fn a_commit_states_its_pull_request_or_carries_its_sha_search() {
         let kept =
             checks::find_related_call(&served["results"][0]["data"], "ghSearchHistory", |_| true);
         assert_eq!(kept.is_some(), !named, "{served}");
+    }
+}
+
+/// GitHub links a commit to the pull request that merged it: where the
+/// message names none, that one is stated instead of a search, which also
+/// lists every pull request stacked on the commit. An open one, or several
+/// merged ones, settle nothing: the search stays.
+#[tokio::test]
+async fn a_commit_states_the_merged_pull_request_github_links_to_it() {
+    let merged = |number: u64, base: &str| {
+        json!({"number": number,
+        "merged_at": "2026-01-02T00:00:00Z", "base": {"repo": {"full_name": base}}})
+    };
+    let open = json!({"number": 8, "merged_at": null, "base": {"repo": {"full_name": "o/r"}}});
+    for (linked, stated) in [
+        (json!([merged(7, "O/R")]), Some(7)),
+        (json!([open, merged(7, "o/r")]), Some(7)),
+        (json!([merged(7, "o/r"), merged(5, "upstream/r")]), Some(7)),
+        (json!([merged(7, "o/r"), merged(9, "o/r")]), None),
+        (json!([open]), None),
+        (json!([]), None),
+    ] {
+        let server = MockServer::builder().start().await;
+        let mut raw = commit_raw(HEAD, "Fix parser");
+        raw["parents"] = json!([{"sha": BASE}]);
+        raw["files"] = json!([changed_file("src/a.rs")]);
+        let commit = format!("/api/v3/repos/o/r/commits/{HEAD}");
+        mount_json(&server, format!("{commit}/pulls"), 200, linked.clone()).await;
+        mount_json(&server, commit, 200, raw).await;
+        let row = json!({"operation": "commit", "owner": "o", "repo": "r", "ref": HEAD});
+        let out = read(&server, row).await;
+        assert_eq!(
+            out.get("pullRequest").cloned(),
+            stated.map(|n| json!(n)),
+            "{linked}: {out}"
+        );
+        let searched = checks::find_related_call(&out, "ghSearchHistory", |_| true);
+        assert_eq!(searched.is_some(), stated.is_none(), "{linked}: {out}");
     }
 }
 

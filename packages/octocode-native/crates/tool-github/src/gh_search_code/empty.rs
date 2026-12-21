@@ -7,24 +7,50 @@ use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::{Continuation, ToolData, fresh_query_row, query_row};
 use serde_json::json;
 
+/// A page the index left empty, or one the path filters emptied.
+pub(super) enum IndexMiss {
+    NoCandidates(Option<RepositoryMetadata>),
+    Filtered,
+}
+
 /// Why a search is empty, with the route that verifies it.
 pub(super) async fn page(
     provider: &GitHubProvider,
     query: &GhSearchCodeQuery,
     context: &RequestContext,
-    checked: Option<RepositoryMetadata>,
+    source: IndexMiss,
+    pinned: Option<&str>,
+    withholds: super::Withholds<'_>,
     output: &mut ToolData,
 ) -> Result<(), ProviderError> {
     let value = &mut output.data;
-    let scope = code_output::empty_scope(
-        value,
-        &mut output.diagnostics,
-        query,
-        &provider.transport,
-        checked,
-        context,
-    )
-    .await?;
+    // Keep the original ref in the diagnosis and the executable retry.
+    // Only verification reads and listings use its resolved commit.
+    let pinned_query = pinned.and_then(|sha| {
+        Some(GhSearchCodeQuery {
+            ref_: Some(sha.try_into().ok()?),
+            ..query.clone()
+        })
+    });
+    let verify = pinned_query.as_ref().unwrap_or(query);
+    let withheld = query
+        .path
+        .as_deref()
+        .is_some_and(|path| withholds(path.trim_matches('/')));
+    code_output::scope_leads(value, &mut output.diagnostics, verify, withheld);
+    let IndexMiss::NoCandidates(checked) = source else {
+        // GitHub did return files. Do not repeat metadata or claim an index
+        // miss just because every candidate failed a path filter.
+        let mut coverage = super::page_facts::coverage(true, provider.transport.endpoint())
+            .unwrap_or_else(|| json!({}));
+        coverage["reason"] = json!(
+            "No new default-branch candidates after path filters on this page. Absence unproven. List the scope and batch reads at one commit per repo."
+        );
+        value["coverage"] = coverage;
+        return Ok(());
+    };
+    let scope =
+        code_output::empty_scope(value, query, &provider.transport, checked, context).await?;
     // An archived repository's empty answer is its coverage, with the
     // listing as recovery: no search-side lead or hint applies to it.
     let unindexed = scope.archived;
@@ -50,18 +76,8 @@ pub(super) async fn page(
             value,
             code_output::empty_hints(query, default_branch),
         );
-        if query.path.is_some() {
-            crate::gh_shared::ensure_calls(value);
-            if value["calls"].get("read").is_none()
-                && let Some(read) = leads::unsearched_ref_read(query)
-            {
-                value["calls"]["read"] = read;
-            }
-            if value["calls"].get("cloneRef").is_none()
-                && let Some(clone) = leads::unsearched_ref_clone(query, None)
-            {
-                value["calls"]["cloneRef"] = clone;
-            }
+        if !withheld && let Some(clone) = leads::unsearched_ref_clone(verify, None) {
+            value["calls"]["cloneRef"] = clone;
         }
     }
     octocode_runtime_base::response::result::add_hints(
@@ -71,7 +87,8 @@ pub(super) async fn page(
     // A broader index search strips ref. Never offer that scope change as
     // recovery for a missing revision or an unindexed repository.
     if !unindexed
-        && !off_index
+        && code_output::requested_ref(query).is_none()
+        && value["isPartial"] != true
         && let Some(broader) =
             leads::broaden_search(query, provider.transport.code_search_room(context))
     {

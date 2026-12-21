@@ -24,10 +24,14 @@ flowchart LR
   behave the same.
 - `src/index.ts` forwards `process.argv.slice(2)` unchanged.
   `src/cli/native-delegate.ts` resolves the platform binary through the native
-  package's shared resolver and runs it with inherited stdin, stdout, stderr,
-  environment and working directory; the shared `bin/launch-native.cjs`
-  forwards SIGINT and SIGTERM and returns the child's exit status. Once the
-  binary starts, its stdout, stderr and exit status pass through unchanged.
+  package's shared resolver and, in the standalone launcher (`execOrDelegateToNative`),
+  replaces the Node process in-place via POSIX `process.execve` (restoring
+  blocking mode on piped stdio first). On Windows—and through the `./native`
+  export (`delegateToNative`), where callers such as `octocode-graph` run code
+  after the binary exits—it spawns the binary via `bin/launch-native.cjs` with
+  inherited stdio, environment, working directory and SIGINT/SIGTERM forwarding.
+  Once the binary starts, its stdout, stderr and exit status pass through
+  unchanged.
 - `OCTOCODE_NATIVE_BIN` points the launcher at a candidate binary; the bundled
   build honors it only with `NODE_ENV=development` or `test` (the shared rule in
   `@octocodeai/config`).
@@ -68,8 +72,9 @@ There is no TypeScript tool fallback and no addon.
 octocode-mcp (bin) → dist/index.js → native binary → Rust ToolRuntime
 ```
 
-The bin, `out/octocode-mcp`, is a stub (`src/bin.mjs`) that imports the
-launcher. The package has no install script: npm, pnpm and Bun block or ask
+The bin, `out/octocode-mcp`, is the launcher bundled a second time (same
+`src/index.ts` as `dist/index.js`, which the desktop extension runs), so a call
+loads one file with no stub and no dynamic `import()`. The package has no install script: npm, pnpm and Bun block or ask
 about scripts, Windows and Yarn 2+ start bins through Node anyway, so the bin
 is the same file everywhere and every call pays one Node start. Scripts that
 call the binary many times can run the path `resolveNativeBinaryPath()` returns
@@ -78,15 +83,18 @@ call the binary many times can run the path `resolveNativeBinaryPath()` returns
 ## Build and distribution
 
 - `build.mjs` bundles `src/index.ts` to `dist/index.js`, `src/native.ts` to
-  `dist/native.js` (the `./native` export), copies the bin stub to
-  `out/octocode-mcp`, and stages the
-  public skills into `skills/` with `scripts/stage-skills.mjs`. The build
-  rejects undeclared external runtime imports.
+  `dist/native.js` (the `./native` export), `out/octocode-mcp` (the bin; its
+  first line stays `#!/usr/bin/env node`), and the shared cold registry-fallback
+  chunk `dist/fetch-binary.js` (externalized from the three entrypoints so the
+  hot bundles stay small). `build` and `prepack` run `package-build.mjs stage dist`
+  to stage `skills/` and `dist/docs/`, leaving `build:dev` to JS bundling only.
+  The build rejects undeclared external runtime imports.
 - The resolver, the registry fallback and the signal-forwarding launcher from
   `packages/octocode-native/bin/` are bundled at build time. Every call
-  evaluates only the resolver and the launcher: the registry fallback loads
-  when the platform package is missing, and `@octocodeai/config` (a private
-  workspace package, bundled) only when `OCTOCODE_NATIVE_BIN` is set.
+  evaluates only the resolver and the launcher: the registry fallback loads from
+  `dist/fetch-binary.js` only when the platform package is missing, and the
+  tree-shaken `@octocodeai/config` helpers (`src/cli/native-config.ts`) load
+  only when `OCTOCODE_NATIVE_BIN` is set or the fallback downloads.
 - `optionalDependencies` pin every `@octocodeai/octocode-native-<platform>`
   package in `PLATFORMS` at the release version (written by
   `packages/octocode-native/scripts/platform-packages.cjs`), so npm installs

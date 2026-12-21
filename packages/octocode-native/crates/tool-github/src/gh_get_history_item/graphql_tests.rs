@@ -11,7 +11,9 @@ use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 mod batch;
+mod bot_names;
 mod fallback;
+mod merge_commit;
 mod pages;
 mod redaction;
 mod references;

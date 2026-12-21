@@ -26,7 +26,6 @@ octocode-security = { path = "../security" }
 globset = { workspace = true }
 hex = { workspace = true }
 foldhash = { workspace = true }
-rustc-hash = { workspace = true }
 simdutf8 = { workspace = true }
 ignore = { workspace = true }
 indexmap = { workspace = true }

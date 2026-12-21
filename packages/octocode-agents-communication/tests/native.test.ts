@@ -111,7 +111,9 @@ test('Pi provider errors after prompt acceptance fail the worker', {skip:process
 test('duration also bounds a blocked vendor stdin write', {skip:process.platform==='win32'},t=>{
  const f=fixture(t);const bin=join(f.workspace,'path');mkdirSync(bin);
  writeFileSync(join(bin,'claude'),'#!/bin/sh\nexec /bin/sleep 60\n',{mode:0o755});
- assert.throws(()=>invoke(f,['run','--vendor','claude','--model','test','--prompt','x'.repeat(128*1024),'--duration-ms','1000'],{env:{...process.env,PATH:bin},timeout:6000}),(error: unknown)=>{
+ // JSON escapes expand on the wire. Keep argv below Linux's per-string limit while filling the pipe.
+ const prompt = `Blocked write\n${'\u0001'.repeat(96 * 1024)}`;
+ assert.throws(()=>invoke(f,['run','--vendor','claude','--model','test','--prompt',prompt,'--duration-ms','1000'],{env:{...process.env,PATH:bin},timeout:6000}),(error: unknown)=>{
   assert.ok(isChildFailure(error));assert.equal(error.status,1);assert.match(error.stderr.toString(),/Timed out writing/);return true;
  });
  assert.deepEqual(invoke(f,['peers']).items,[]);

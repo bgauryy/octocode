@@ -6,8 +6,10 @@
 //                   tests and typecheck, which touch nothing the build does and time out when
 //                   they share the machine with the Rust suite
 //   2. side by side deny, shear, native script tests, dev script tests, docs:rust,
-//                   contract check, config tests, mcp tests, docs, skills
-//                   (at most one target/-locking Cargo writer per stage so slots never idle on .cargo-lock)
+//                   check:cross, contract check, config tests, mcp tests, docs, skills
+//                   (at most one target/-locking Cargo writer per stage so slots never idle on .cargo-lock;
+//                   check:cross type-checks a Windows and a Linux target through their cross tools in
+//                   target/platforms/<platform>/, dirs no other gate writes, so it takes the slot docs:rust leaves)
 //   3. check        lint/typecheck + the clippy ratchet & release-feature cargo check, alone on target/;
 //                   beside it e2e local, every local tool's end-to-end cases on the host binary of
 //                   stage 1, through the CLI and one MCP session (dev e2e --tier local)
@@ -32,9 +34,29 @@ const CORE = path.resolve(
   'octocode-core'
 );
 
+const BUILD_NATIVE = path.join(
+  ROOT,
+  'packages',
+  'octocode-native',
+  'scripts',
+  'build-native.cjs'
+);
+/**
+ * The cross targets every gate run type-checks: Windows covers non-unix `cfg`,
+ * Linux glibc covers unix outside macOS. Keys of `PLATFORMS` (bin/platform.cjs).
+ */
+export const CROSS_TARGETS = ['win32-x64-msvc', 'linux-x64-gnu'];
+
 const dev = (...args) => ['node', [DEV, ...args]];
 const yarn = (...args) => ['yarn', args];
 const last = pattern => log => log.match(pattern)?.at(-1)?.trim();
+/** build-native's failed platform rows (platform, result, seconds, first error), else its summary line. */
+const platformFailures = log => {
+  const failed = log.match(/^\S+ +failed +\d+\.\d +.*$/gm);
+  return failed
+    ? failed.map(row => row.replace(/ {2,}/g, ' · ')).join(' | ')
+    : last(/^build-native: .*$/gm)(log);
+};
 
 /**
  * The gates by stage. A stage starts when the one before it has ended; the gates
@@ -79,6 +101,18 @@ export const STAGES = [
       fact: last(/ℹ pass \d+/gm),
     },
     { name: 'docs:rust', run: dev('docs:rust') },
+    {
+      name: 'check:cross',
+      run: [
+        'node',
+        [
+          BUILD_NATIVE,
+          '--check',
+          ...CROSS_TARGETS.flatMap(target => ['--target', target]),
+        ],
+      ],
+      fact: platformFailures,
+    },
     {
       name: 'check:tool-contract',
       run: yarn('workspace', '@octocodeai/config', 'check:tool-contract'),

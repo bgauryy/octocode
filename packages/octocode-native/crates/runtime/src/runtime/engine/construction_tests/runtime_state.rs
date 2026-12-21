@@ -38,7 +38,7 @@ fn the_graph_workspace_and_lsp_invocation_dir_follow_the_runtime_cwd() {
     let cwd = repo.join("sub");
     std::fs::create_dir_all(repo.join(".git")).expect("git");
     std::fs::create_dir_all(&cwd).expect("sub");
-    let mut input = runtime(home.path(), &[]).input.clone();
+    let mut input = runtime(home.path(), &[]).input.as_ref().clone();
     input.cwd = cwd.clone();
     input
         .env
@@ -302,7 +302,7 @@ fn workspace_dotenv_cannot_inject_lsp_toolchain_or_global_ignore_variables() {
     )
     .expect("trusted gitconfig");
 
-    let mut untrusted = runtime(home.path(), &[]).input.clone();
+    let mut untrusted = runtime(home.path(), &[]).input.as_ref().clone();
     untrusted.cwd = workspace.clone();
     untrusted.project_env = config::FileInput::Read {
         path: workspace.join(".octocode/.env"),
@@ -325,6 +325,7 @@ fn workspace_dotenv_cannot_inject_lsp_toolchain_or_global_ignore_variables() {
     // Trusted home `.env` (`global_env`) and process `env` still take effect.
     let mut trusted = runtime(home.path(), &[("PYTHONPATH", "/trusted/proc-py")])
         .input
+        .as_ref()
         .clone();
     trusted.cwd = workspace;
     trusted.global_env = config::FileInput::Read {

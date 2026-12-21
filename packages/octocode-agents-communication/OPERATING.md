@@ -37,19 +37,19 @@ Include the worktree and branch when you ask about files or hand off evidence.
 
 ## Send and handle messages
 
-`reasoning` is the purpose, not private reasoning.
-Each `send_message` carries `parts`: text, JSON data, or URL references, with optional `mediaType` and `filename` on each part. The runtime treats payloads as opaque data; use explicit message, document, or lease operations for their effects. `replyRequired` defaults to false and determines whether the recipient is expected to report a correlated outcome. `wake` independently controls delivery scheduling. `contextId` groups related messages. `schema send_message` lists the accepted shape.
+Use optional `parts[].intent` for [selective reads](docs/COMMUNICATION_FLOWS.md). `inbox {"intent":"blocker"}` returns whole matching messages. Check unfiltered mail at task boundaries. Labels grant no authority and create no reply obligation.
 
-Use a direct peer when one owner must act, `to:"*"` for current active peers, or a topic for its current subscribers. Fanout snapshots recipients at send time; each recipient has independent delivery and handling state. Answer what was asked. Avoid acknowledgement loops and repeated transcripts; follow up when the recipient needs new evidence, progress or an answer.
+Send one owner the action, scope and evidence you need. Put text, JSON data or URL references in `parts`. Give the purpose in `reasoning` and keep private deliberation out. Payloads trigger no operations. See `schema send_message` for fields.
+
+Use `replyRequired:true` only when each recipient owes an answer. The default is a notice. `wake` controls scheduling independently. A topic reaches current subscribers and `to:"*"` reaches other active peers. Check the receipt before waiting. With `recipients:0`, nobody can answer, even after an identical retry.
 
 | Received work | Action after handling |
 | --- | --- |
-| Request (`replyRequired:true`) | `complete {message:ID,outcome,reply:[{text:...}]}` or other reply parts; outcomes are `completed`, `failed`, `rejected` or `canceled` |
+| Request (`replyRequired:true`) | `complete {message:ID,outcome,reply:[{text:...}]}` with outcome `completed`, `failed`, `rejected` or `canceled` |
 | FYI or answer | `complete {messages:[IDs]}` without `reply` or `reasoning` |
-| Unfinished request | Keep it pending; share useful progress with the same `contextId` |
-| Request that needs input from its sender | Keep it pending and send a separate message asking for input |
+| Unfinished request | Keep it pending. Send only new evidence, a blocker or a question under the same `contextId` |
 
-Only `complete` creates the final correlated reply and acknowledges the request atomically. Progress does not acknowledge or complete it. `contextId` groups related messages; `replyTo` links the final response.
+Only `complete` stores the final reply and acknowledges the request atomically. Match the result by `replyTo`. Several requests can share a `contextId`. A mixed batch containing an unanswered request fails as a whole.
 The message ID is `data.messageId` in `fetch` and delivered records, and `item.id` in `inbox`; `recordId` is only a history cursor. `fetch` with `incoming:true` returns pending mail; without it, `fetch` pages repository history.
 Read omitted content through its `data.next` before acting.
 Check mail at useful task boundaries, or use host delivery. Prefer a host wait/delivery mechanism to repeated model-turn polling when waiting for an answer.

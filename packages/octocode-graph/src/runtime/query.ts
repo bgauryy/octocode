@@ -103,7 +103,7 @@ export function graphPath(arg: string, home = registryHome()): FoundGraph {
   // A path that names nothing is refused: its parent directory is never read in its place.
   if (!s)
     throw new Error(
-      `no graph at ${p}: name a result directory, its data.json or a project directory`
+      `no graph at ${p}: name a result directory, its data.json or a project directory, or build one with ${graphCli(`build ${shellArg(p)}`)}`
     );
   if (!s.isDirectory()) return { path: p, chosen: null };
   const own = resultGraph(p);
@@ -146,9 +146,11 @@ export function assertRefreshableExport(path: string, data: QueryData) {
  * GraphFileError naming it. data.json is this package's own output: the query engine tolerates any missing field.
  */
 export function readGraphFile(path: string, bytes?: Buffer): QueryData {
+  let raw: Buffer;
   let data: unknown;
   try {
-    data = JSON.parse((bytes ?? readFileSync(path)).toString('utf8'));
+    raw = bytes ?? readFileSync(path);
+    data = JSON.parse(raw.toString('utf8'));
   } catch (error) {
     throw new GraphFileError(
       `${path} is not a saved graph (a data.json written by build): ${errorMessage(error)}`
@@ -158,7 +160,7 @@ export function readGraphFile(path: string, bytes?: Buffer): QueryData {
     throw new GraphFileError(
       `${path} is not a saved graph (a data.json written by build): it holds no JSON object`
     );
-  return withSearchIndex(data, path);
+  return withSearchIndex(data, path, { initialBytes: raw });
 }
 
 // The graph's own source files with their absolute paths: package nodes name no file.

@@ -14,7 +14,7 @@ import type { CommandResults } from './catalog-types.generated.js';
 export const SQL: string = schemaSql;
 
 const BUSY_TIMEOUT_MS = 5000;
-const OPEN_RETRY_MS = 20;
+const BUSY_SLICE_MS = 20;
 const STATEMENT_CACHE = 128;
 
 /** A value SQLite accepts. Booleans bind as 0/1 and whole numbers as INTEGER. */
@@ -144,8 +144,34 @@ export function execute(db: Database, sql: string, args: readonly SqlValue[] = [
   return db.run(sql, args).changes;
 }
 
-function within<T>(db: Database, begin: string, body: () => T): T {
-  db.exec(begin);
+/** Short SQLite waits give competing processes more chances to take the writer slot.
+ * Keep the connection's total wait budget. Never retry a body or commit. */
+function beginWrite(db: Database): void {
+  const budget = db.integer('PRAGMA busy_timeout');
+  const begin = 'BEGIN IMMEDIATE';
+  if (budget <= BUSY_SLICE_MS) return db.exec(begin);
+  const deadline = monotonic() + budget;
+  db.exec(`PRAGMA busy_timeout=${BUSY_SLICE_MS}`);
+  try {
+    for (;;) {
+      try {
+        db.exec(begin);
+        return;
+      } catch (error) {
+        const code = (error as { errcode?: number }).errcode;
+        // SQLITE_BUSY, including extended result codes. Other failures must surface immediately.
+        if (code === undefined || (code & 255) !== 5 || db.inTransaction) throw error;
+        const remaining = Math.floor(deadline - monotonic());
+        if (remaining <= 0) throw error;
+        if (remaining < BUSY_SLICE_MS) db.exec(`PRAGMA busy_timeout=${remaining}`);
+      }
+    }
+  } finally {
+    db.exec(`PRAGMA busy_timeout=${budget}`);
+  }
+}
+
+function within<T>(db: Database, body: () => T): T {
   try {
     const result = body();
     if (result instanceof Promise) throw new TypeError('A transaction body must be synchronous');
@@ -165,12 +191,14 @@ function within<T>(db: Database, begin: string, body: () => T): T {
 
 /** Runs `body` inside `BEGIN IMMEDIATE … COMMIT`, rolling back when it throws. */
 export function transaction<T>(db: Database, body: () => T): T {
-  return within(db, 'BEGIN IMMEDIATE', body);
+  beginWrite(db);
+  return within(db, body);
 }
 
 /** Runs `body` inside one deferred read snapshot. */
 export function readTransaction<T>(db: Database, body: () => T): T {
-  return within(db, 'BEGIN DEFERRED', body);
+  db.exec('BEGIN DEFERRED');
+  return within(db, body);
 }
 
 let engineVersion: number[] | undefined;
@@ -364,7 +392,7 @@ export function openDatabase(path: string, readOnly = false, create = false): Da
       return openConnection(path, readOnly, create);
     } catch (error) {
       if (!busy(error) || monotonic() >= deadline) throw error;
-      sleepSync(OPEN_RETRY_MS);
+      sleepSync(BUSY_SLICE_MS);
     }
   }
 }

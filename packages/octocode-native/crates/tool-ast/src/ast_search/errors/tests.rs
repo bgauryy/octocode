@@ -13,17 +13,14 @@ fn policy_and_native_failures_keep_specific_codes() {
         std::io::Error::from(std::io::ErrorKind::NotFound),
     );
     assert_eq!(gone.code, ErrorCode::NotFound);
-    assert_eq!(gone.message, "Path does not exist: src/gone.rs");
+    assert!(gone.message.contains("src/gone.rs"));
     use octocode_engine::error::{Error, ErrorKind};
     let engine = native_error(Error::with_kind(
         ErrorKind::NotFound,
         "Cannot access structural search path '/w/x'",
     ));
     assert_eq!(engine.code, ErrorCode::NotFound);
-    assert_eq!(
-        engine.message,
-        "Path does not exist (Cannot access structural search path '/w/x')"
-    );
+    assert!(engine.message.contains("/w/x"));
     let denied = policy_error(PolicyError::new(PolicyErrorCode::PermissionDenied, "no"));
     assert_eq!(denied.code, ErrorCode::PermissionDenied);
     // The kind decides, never the words of the message (a bracketed

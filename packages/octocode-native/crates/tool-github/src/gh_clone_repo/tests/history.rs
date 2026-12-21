@@ -25,15 +25,46 @@ async fn search(bench: &Bench, provider: &GitHubProvider, row: Value) -> Value {
 }
 
 async fn search_as(bench: &Bench, provider: &GitHubProvider, row: Value, token: &str) -> Value {
+    search_within(bench, provider, row, token, None).await
+}
+
+struct ReplyBound(std::time::Instant);
+impl octocode_runtime_base::execution::cancel::CancellationCheck for ReplyBound {
+    fn check(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn deadline(&self) -> Option<std::time::Instant> {
+        Some(self.0)
+    }
+}
+
+/// [`search_as`] for a caller whose host stops listening at `bound`, sooner
+/// than the request's deadline (`None`: at the deadline).
+async fn search_within(
+    bench: &Bench,
+    provider: &GitHubProvider,
+    row: Value,
+    token: &str,
+    bound: Option<std::time::Instant>,
+) -> Value {
     let credential = credential(token);
-    let request = RequestContext::new(
+    let mut request = RequestContext::new(
         octocode_io::budget::RequestBudget::with_timeout(Duration::from_secs(20), 1 << 20),
         Some(credential.clone()),
     );
+    if let Some(bound) = bound {
+        request = request.with_wait_bound(bound);
+    }
     let query: octocode_contract_types::GhSearchHistoryQuery =
         serde_json::from_value(row.clone()).expect("diff query");
     let search = Search::of(&query).unwrap_or_else(|failure| panic!("{}", failure.message));
-    let setup = bench.setup_as(Some(&credential));
+    let mut setup = bench.setup_as(Some(&credential));
+    // As the runtime hands a row its git side.
+    let row_setup = std::sync::Arc::get_mut(&mut setup).expect("one holder");
+    row_setup.git_limiter = row_setup.git_limiter.clone().for_row(&request);
+    if let Some(bound) = bound {
+        row_setup.cancellation = std::sync::Arc::new(ReplyBound(bound));
+    }
     // The history the runtime pins with ghCloneRepo's machinery.
     let history = super::super::history::history_store(
         provider,
@@ -255,4 +286,114 @@ async fn repeated_diff_rechecks_git_access_but_reuses_later_counts() {
         2,
         "cache bypass must fetch every window"
     );
+}
+
+/// A host that stops listening before the request's deadline gets a page
+/// while it listens: past the midpoint of what it waits for, a walk stops
+/// after the commits it has read and says where it goes on. Walking those
+/// pages reads every commit once and finds what one long walk finds.
+#[tokio::test]
+async fn a_walk_past_half_its_reply_time_returns_a_page_and_goes_on() {
+    let server = wiremock::MockServer::builder().start().await;
+    let bench = Bench::committing(mock_endpoint(&server));
+    let fixture = &bench.fixture;
+    let bare = Path::new(fixture.bare_url.strip_prefix("file://").unwrap());
+    git(bare, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    let added = push_file(fixture, "a.rs", "needle\n", "add");
+    let mut head = push_file(fixture, "b.rs", "other\n", "other");
+    let trees = ["HEAD^{tree}", "HEAD~1^{tree}"].map(|tree| {
+        git_output(&fixture.work, &["rev-parse", tree])
+            .trim()
+            .to_owned()
+    });
+    // Two more windows of real changes that never touch the needle.
+    for i in 0..2 * octocode_github::MAX_PER_PAGE {
+        head = git_output(
+            &fixture.work,
+            &["commit-tree", &trees[1 - i % 2], "-p", &head, "-m", "edit"],
+        )
+        .trim()
+        .to_owned();
+    }
+    git(&fixture.work, &["reset", "--hard", &head]);
+    let removed = push_file(fixture, "a.rs", "gone\n", "remove");
+    let walked: usize = git_output(&fixture.work, &["rev-list", "--count", "HEAD"])
+        .trim()
+        .parse()
+        .expect("count");
+    let provider = one_shot_provider(&server);
+    answer_commit(&server, "main", ALICE, commit(&removed)).await;
+    answer_commit(&server, &removed, ALICE, commit(&removed)).await;
+    let row = json!({"operation": "diff", "owner": "fixture-owner", "repo": "fixture-repo",
+        "matchString": ["needle"], "ref": "main"});
+    let shas = |page: &Value| {
+        crate::gh_search_history::lines::parse::rows(page, "commits")
+            .iter()
+            .map(|commit| commit["commitSha"].as_str().expect("sha").to_owned())
+            .collect::<Vec<_>>()
+    };
+    let whole = search(&bench, &provider, row.clone()).await;
+    assert!(whole.get("next").is_none(), "{whole}");
+    assert_eq!(whole["searched"]["commits"], walked, "{whole}");
+    assert_eq!(shas(&whole), [removed, added], "{whole}");
+    let (mut found, mut pages, mut at, mut row) = (Vec::new(), 0, 0, row);
+    loop {
+        let passed = Some(std::time::Instant::now());
+        let page = search_within(&bench, &provider, row, ALICE, passed).await;
+        pages += 1;
+        found.extend(shas(&page));
+        let to = page["searched"]["commits"].as_u64().expect("commits");
+        assert!(
+            to > at && to - at <= octocode_github::MAX_PER_PAGE as u64,
+            "each page walks on, and by one window: {page}"
+        );
+        at = to;
+        match page["next"]["nextPage"]["input"]["queries"][0].clone() {
+            Value::Object(next) => row = Value::Object(next),
+            _ => break,
+        }
+    }
+    assert_eq!(pages, walked.div_ceil(octocode_github::MAX_PER_PAGE));
+    assert_eq!(at, walked as u64);
+    assert_eq!(found, shas(&whole));
+}
+
+/// An empty search says what may hide a match: it is case-sensitive where
+/// other searches are not, and a path no commit touches was never searched.
+#[tokio::test]
+async fn an_empty_diff_search_says_what_may_hide_a_match() {
+    let server = wiremock::MockServer::builder().start().await;
+    let bench = Bench::committing(mock_endpoint(&server));
+    let fixture = &bench.fixture;
+    let bare = Path::new(fixture.bare_url.strip_prefix("file://").unwrap());
+    git(bare, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    let head = push_file(fixture, "src/env.ts", "loadEnv()\n", "add");
+    let provider = one_shot_provider(&server);
+    answer_commit(&server, "main", ALICE, commit(&head)).await;
+    let read = async |term: &str, path: &str| {
+        let row = json!({"operation": "diff", "owner": "fixture-owner", "repo": "fixture-repo",
+            "matchString": [term], "ref": "main", "path": path});
+        search(&bench, &provider, row).await
+    };
+    let cased = read("loadenv", "src/env.ts").await;
+    assert_eq!(cased["status"], "empty", "{cased}");
+    assert!(
+        cased["hints"].to_string().contains("case-sensitive"),
+        "{cased}"
+    );
+    // Nothing to spell another way: the search simply found nothing.
+    let caseless = read("=>", "src/env.ts").await;
+    assert_eq!(caseless["status"], "empty", "{caseless}");
+    assert!(caseless.get("hints").is_none(), "{caseless}");
+    let missing = read("loadEnv", "src/gone.ts").await;
+    assert_eq!(missing["searched"]["commits"], 0, "{missing}");
+    assert!(
+        missing["hints"].to_string().contains("src/gone.ts"),
+        "{missing}"
+    );
+    let listing = &missing["related"][0];
+    assert_eq!(listing["tool"], "ghStructure", "{missing}");
+    assert_eq!(listing["input"]["queries"][0]["path"], "src", "{missing}");
+    let found = read("loadEnv", "src/env.ts").await;
+    assert!(found.get("hints").is_none(), "{found}");
 }

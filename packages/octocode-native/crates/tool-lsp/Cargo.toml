@@ -36,7 +36,6 @@ reqwest = { workspace = true }
 futures-util = { workspace = true }
 hex = { workspace = true }
 foldhash = { workspace = true }
-rustc-hash = { workspace = true }
 simdutf8 = { workspace = true }
 # `.gitignore` matching for lspSearch file walks (already in the tree via the engine).
 ignore = { workspace = true }

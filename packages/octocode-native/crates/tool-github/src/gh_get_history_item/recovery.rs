@@ -96,6 +96,15 @@ pub(crate) async fn recover(
         .into_boxed_str();
     }
     let (message, hint) = crate::gh_shared::history::history_failure(&error, false);
+    let hint = if crate::gh_shared::failure::lacks_token(&error, context) {
+        Some(NO_TOKEN_HINT)
+    } else if error.reason == Some(ProviderErrorReason::UnrelatedHistories) {
+        Some(UNRELATED_HINT)
+    } else if error.status == Some(410) && query.get("jobId").is_some() {
+        Some(EXPIRED_LOG_HINT)
+    } else {
+        hint
+    };
     let mut failure = GhFailure::new(error, message);
     if let Some(hint) = hint {
         failure = failure.hint(hint);
@@ -103,6 +112,18 @@ pub(crate) async fn recover(
     failure.calls = next.map(Box::new);
     failure
 }
+
+/// Beside the refusal of a read that had no token (a job's log): the reply's
+/// anonymous notice says how to sign in, not which account is enough.
+const NO_TOKEN_HINT: &str = "Any account that can read the repository is enough to sign in with.";
+
+/// Beside a comparison GitHub refuses for want of a common ancestor, whose
+/// related calls list each side.
+const UNRELATED_HINT: &str = "Both refs exist and share no commit, so GitHub compares nothing. Each side's commits are all its own: list them apart.";
+
+/// Beside an expired job log: what GitHub keeps longer.
+const EXPIRED_LOG_HINT: &str =
+    "Read the run without jobId: its jobs and the step that failed outlive the log.";
 
 /// What a missing ref leaves to say: a replacing message, the version-tag
 /// spelling that exists and the default-branch retry.
@@ -200,6 +221,9 @@ fn recovery(
     reason: Option<ProviderErrorReason>,
     query: &Value,
 ) -> Option<Value> {
+    if reason == Some(ProviderErrorReason::UnrelatedHistories) {
+        return each_side(query);
+    }
     // A commit read of a name (not a SHA) that did not resolve, or a
     // comparison ref: the refs listing names the branches and tags.
     let operation = query.get("operation").and_then(Value::as_str);
@@ -263,6 +287,28 @@ fn recovery(
         Continuation::related_query(wire_query::<GhGetHistoryItemQuery>(Value::Object(next))?)
             .build();
     Some(Value::Object(Map::from_iter([(name.to_owned(), read)])))
+}
+
+/// The commits of each side of a comparison that has none, the head's first
+/// (what the range was asked for). A fork's head (`owner:branch`) is no ref
+/// of this repository: that side is left out.
+fn each_side(query: &Value) -> Option<Value> {
+    let text = |name: &str| query.get(name).and_then(Value::as_str);
+    let (owner, repo) = (text("owner")?, text("repo")?);
+    let sides = [("headCommits", "headRef"), ("baseCommits", "baseRef")]
+        .into_iter()
+        .filter_map(|(name, field)| {
+            let reference = text(field).filter(|reference| !reference.contains(':'))?;
+            let listing = wire_query::<GhSearchHistoryQuery>(json!({
+                "operation": "commit", "owner": owner, "repo": repo, "ref": reference,
+                "limit": crate::gh_shared::RECOVERY_LIMIT}))?;
+            Some((
+                name.to_owned(),
+                Continuation::related_query(listing).build(),
+            ))
+        })
+        .collect::<Map<_, _>>();
+    (!sides.is_empty()).then_some(Value::Object(sides))
 }
 
 /// The history listing a missing item is found in: the repository's recent

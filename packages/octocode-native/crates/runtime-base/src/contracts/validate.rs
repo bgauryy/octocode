@@ -16,6 +16,8 @@ mod pattern_tests;
 mod repair;
 #[cfg(test)]
 mod repair_tests;
+#[cfg(test)]
+mod rule_tests;
 mod sample;
 mod schema;
 mod switches;
@@ -47,6 +49,21 @@ pub(crate) use switches::takes;
 
 use super::text_query::{self, Caller};
 use crate::id::ToolId;
+
+/// The rule id prefix of an issue that states what other issues cost (a
+/// clasify source field dropped widens its read to the whole file) and is
+/// no fault of its own: it is said beside them, and the example that
+/// repairs the row repairs only the faults, so the caller's own values
+/// stand where the note points.
+pub const NOTE_RULE_PREFIX: &str = "note.";
+
+impl ValidationIssue {
+    /// Whether this issue is a note on other issues ([`NOTE_RULE_PREFIX`]).
+    #[must_use]
+    pub fn is_note(&self) -> bool {
+        self.rule_id.starts_with(NOTE_RULE_PREFIX)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValidationIssue {
@@ -165,6 +182,15 @@ pub(crate) fn validate_batch(
     answers::record_checked(tool_name, &input);
     let saved = caller == Caller::Saved;
     let (id, tool) = contract_tool(tool_name)?;
+    if let Err(issue) = super::shared_scope::expand(id, &mut input) {
+        return Ok((
+            input,
+            BatchIssues {
+                rows: Vec::new(),
+                envelope: vec![*issue],
+            },
+        ));
+    }
     let plan = RowPlan::of(id, tool);
     let mut rows = Vec::new();
     let item_schema = plan.item_schema.as_ref();
@@ -244,7 +270,19 @@ fn validate_envelope_with(
     plan: &RowPlan,
     input: &mut Value,
 ) -> Result<(), ContractValidationError> {
-    validate_input_schema(&tool["inputSchema"], &plan.envelope, input, &mut Vec::new())
+    let schema = &tool["inputSchema"];
+    let mode = if plan.checked_items {
+        schema::ValidationMode::Envelope
+    } else {
+        schema::ValidationMode::Input
+    };
+    schema::validate_with_mode(
+        schema,
+        schema,
+        schema::ValueSlot::Mut(input),
+        &mut Vec::new(),
+        mode,
+    )
 }
 
 /// How one tool's rows validate, decided once from its contract.
@@ -253,8 +291,9 @@ struct RowPlan {
     /// validate against both. Equal schemas (under the same `$defs`) are one
     /// pass.
     item_schema: Option<Value>,
-    /// The input schema without its row schema: rows are validated already.
-    envelope: Value,
+    /// One row contract is shared by all request forms. When branches
+    /// disagree, the envelope must still check its selected row schema.
+    checked_items: bool,
 }
 
 impl RowPlan {
@@ -281,9 +320,7 @@ impl RowPlan {
                 }
             }
         }
-        let mut envelope = input.clone();
         let item_schema = if let [item] = items.as_slice() {
-            strip_query_items(&mut envelope);
             (without_marker(item) != without_marker(query)
                 || (item.to_string().contains("\"$ref\"") && input["$defs"] != query["$defs"]))
                 .then(|| (*item).clone())
@@ -294,23 +331,7 @@ impl RowPlan {
         };
         Self {
             item_schema,
-            envelope,
-        }
-    }
-}
-
-fn strip_query_items(schema: &mut Value) {
-    if let Some(queries) = schema
-        .pointer_mut("/properties/queries")
-        .and_then(Value::as_object_mut)
-    {
-        queries.remove("items");
-    }
-    for keyword in ["anyOf", "oneOf", "allOf"] {
-        if let Some(branches) = schema.get_mut(keyword).and_then(Value::as_array_mut) {
-            for branch in branches {
-                strip_query_items(branch);
-            }
+            checked_items: items.len() == 1,
         }
     }
 }

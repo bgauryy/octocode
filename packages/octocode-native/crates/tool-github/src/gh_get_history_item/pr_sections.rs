@@ -267,6 +267,7 @@ pub(super) fn shape_pr_reviews(
             "bodyPagination": (!raw_body.is_empty() && (gh_get_history_item_query::char_offset(query).unwrap_or(0)>0 || body_page["hasMore"]==true)).then_some(body_page),
             "submittedAt": utc_value(review.get("submitted_at")), "commitSha": review.get("commit_id")
         });
+        super::source::carry_body_note(&review, &mut item);
         remove_nulls(&mut item);
         shaped.push(item);
     }

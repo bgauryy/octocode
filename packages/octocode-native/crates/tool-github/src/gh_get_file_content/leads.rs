@@ -12,7 +12,7 @@ use octocode_runtime_base::response::result::{Continuation, query_row};
 /// The runnable next steps of a match that found nothing: the file's symbols
 /// outline when its language has one (the name may be a declaration the
 /// literal spells differently), and, for a read at the default branch, a
-/// ghSearchCode of the repository for the literal (it may live in another
+/// ghSearchCode of the repository for the literals (they may live in another
 /// file; code search indexes only the default branch, so a pinned ref gets
 /// no such lead). History leads are not offered: agents followed none.
 /// A regex has no literal to search. `outline`: the outline is not offered
@@ -45,11 +45,13 @@ pub(super) fn empty_match_leads(
         ));
     }
     if reference.is_none() {
-        let code = json!({"owner": owner, "repo": repo, "keywords": [first]});
-        leads.push((
-            "findCode",
-            Continuation::related(ToolId::GhSearchCode, code).build(),
-        ));
+        // Preserve alternatives even for one literal. In keywords a leading
+        // NOT can turn that literal into a repository-wide exclusion.
+        let code = json!({"owner": owner, "repo": repo, "matchString": literals});
+        let tool = ToolId::GhSearchCode;
+        if octocode_runtime_base::contracts::validate_query(tool.as_str(), code.clone()).is_ok() {
+            leads.push(("findCode", Continuation::related(tool, code).build()));
+        }
     }
     leads
 }
@@ -95,10 +97,10 @@ pub(super) fn last_window_repair(
 /// matcher and saved `readProgress`. A whole-source recovery keeps the
 /// corresponding whole-source reader variant.
 fn github_row(
-    mut query: serde_json::Map<String, Value>,
+    query: &mut serde_json::Map<String, Value>,
     source: &GhGetFileContentQuery,
     resolved_ref: &str,
-) -> Value {
+) {
     query.insert(
         "owner".into(),
         Value::String(access::owner(source).to_owned()),
@@ -111,7 +113,6 @@ fn github_row(
     query.remove("snapshot");
     // The read states the view it ran in (the runtime stated the minify
     // setting's on a row that left it out), so its continuations carry it.
-    Value::Object(query)
 }
 
 pub(super) fn rewrite_continuations(
@@ -119,7 +120,9 @@ pub(super) fn rewrite_continuations(
     source: &GhGetFileContentQuery,
     resolved_ref: &str,
 ) -> Option<Value> {
-    let mut value = serde_json::to_value(result.next.take()?).ok()?;
+    let next = result.next.take()?;
+    let span_count = next.read_spans.len();
+    let mut value = serde_json::to_value(next).ok()?;
     let Value::Object(object) = &mut value else {
         return None;
     };
@@ -128,23 +131,22 @@ pub(super) fn rewrite_continuations(
     // file's directory) has no GitHub form here and is dropped; the GitHub
     // miss adds its own repository-level lead.
     object.retain(|_, continuation| continuation["tool"] == ToolId::LocalFetch.as_str());
+    batch_remainders(object, span_count);
     for continuation in object.values_mut() {
         let Some(rows) = continuation
-            .pointer("/input/queries")
-            .and_then(Value::as_array)
+            .pointer_mut("/input/queries")
+            .and_then(Value::as_array_mut)
         else {
             continue;
         };
-        let rows = rows
-            .iter()
-            .filter_map(Value::as_object)
-            .map(|row| github_row(row.clone(), source, resolved_ref))
-            .collect::<Vec<_>>();
+        for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+            github_row(row, source, resolved_ref);
+        }
+        let input = continuation["input"].take();
         let call = if continuation["kind"] == "continue" {
-            Continuation::continued_input(ToolId::GhGetFileContent, json!({"queries": rows}))
+            Continuation::continued_input(ToolId::GhGetFileContent, input)
         } else {
-            let related =
-                Continuation::related_input(ToolId::GhGetFileContent, json!({"queries": rows}));
+            let related = Continuation::related_input(ToolId::GhGetFileContent, input);
             // A read the row needs stays needed: the response stage keeps
             // only those on an evidence row.
             if continuation[octocode_runtime_base::response::result::REQUIRED_KEY] == true {
@@ -156,6 +158,41 @@ pub(super) fn rewrite_continuations(
         *continuation = call.build();
     }
     (!object.is_empty()).then_some(value)
+}
+
+/// Pack disjoint, saved declaration reads into fewer cursors. Keep their
+/// numeric order (the inner block first), separate progress and selection.
+/// An index's related reads are independent options, never batched here.
+fn batch_remainders(calls: &mut serde_json::Map<String, Value>, count: usize) {
+    use octocode_runtime_base::id::numbered;
+    if count < 2 {
+        return;
+    }
+    let names: Vec<_> = (0..count).map(|i| numbered("readSpans", i)).collect();
+    if !names.iter().all(|name| {
+        calls.get(name).is_some_and(|call| {
+            call["kind"] == "continue"
+                && call["input"]["queries"]
+                    .as_array()
+                    .is_some_and(|rows| rows.len() == 1)
+        })
+    }) {
+        return;
+    }
+    let limit = octocode_runtime_base::contracts::batch_limit(ToolId::GhGetFileContent)
+        .unwrap_or(count)
+        .max(1);
+    for (index, group) in names.chunks(limit).enumerate() {
+        let mut batch = calls.remove(&group[0]).unwrap_or_default();
+        let mut rows = vec![batch["input"]["queries"][0].take()];
+        for name in &group[1..] {
+            if let Some(mut call) = calls.remove(name) {
+                rows.push(call["input"]["queries"][0].take());
+            }
+        }
+        batch["input"]["queries"] = Value::Array(rows);
+        calls.insert(names[index].clone(), batch);
+    }
 }
 
 #[cfg(test)]

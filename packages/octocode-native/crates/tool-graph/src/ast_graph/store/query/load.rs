@@ -272,8 +272,15 @@ pub(super) fn load_with(
     let id = manifest["id"].as_str().unwrap_or_default().to_owned();
     #[cfg(not(test))]
     let _: Option<Value> = validation;
+    let scope_prefix = options
+        .scope
+        .as_deref()
+        .and_then(|scope| scope.strip_prefix(root).ok())
+        .map(octocode_engine::text::slash_path)
+        .filter(|relative| !relative.is_empty());
     Ok(Graph {
         explicit_path: explicit_path.then_some(dir),
+        scope_prefix,
         id,
         manifest,
         t,
@@ -325,14 +332,14 @@ fn full_decode(
 }
 
 pub(super) fn decode_failure(
-    message: String,
+    message: impl std::fmt::Display,
     manifest: &Value,
     cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
 ) -> Failure {
     if let Err(cancelled) = cancel.check() {
         fail(ErrorCode::Cancelled, cancelled)
     } else {
-        integrity_failure(message, manifest)
+        integrity_failure(message.to_string(), manifest)
     }
 }
 

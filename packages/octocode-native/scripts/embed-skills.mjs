@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   readdirSync,
@@ -7,6 +8,7 @@ import {
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { deflateRawSync } from 'node:zlib';
 import {
   skillRoots,
   stageSkills,
@@ -51,6 +53,24 @@ function description(manifest, skill) {
   }
   return value;
 }
+const blobIndexBySha = new Map();
+const blobPaths = [];
+
+function internBlob(filePath) {
+  const raw = readFileSync(filePath);
+  const sha = createHash('sha256').update(raw).digest('hex');
+  let blobIndex = blobIndexBySha.get(sha);
+  if (blobIndex === undefined) {
+    blobIndex = blobPaths.length;
+    const compressed = deflateRawSync(raw, { level: 9 });
+    const blobFile = join(output, `skill-blob-${blobIndex}.deflate`);
+    writeFileSync(blobFile, compressed);
+    blobPaths.push(blobFile);
+    blobIndexBySha.set(sha, blobIndex);
+  }
+  return { blobIndex, rawLen: raw.length };
+}
+
 function files(directory, prefix = '') {
   return readdirSync(directory, { withFileTypes: true })
     .sort((a, b) => (a.name < b.name ? -1 : 1))
@@ -59,8 +79,9 @@ function files(directory, prefix = '') {
       const relative = prefix + entry.name;
       if (entry.isDirectory()) return files(path, `${relative}/`);
       if (!entry.isFile()) throw new Error(`Unsupported skill entry: ${path}`);
+      const { blobIndex, rawLen } = internBlob(path);
       return [
-        `EmbeddedFile { path: ${literal(relative)}, bytes: include_bytes!(${literal(path)}), executable: ${(statSync(path).mode & 0o111) !== 0} }`,
+        `EmbeddedFile { path: ${literal(relative)}, blob_index: ${blobIndex}, raw_len: ${rawLen}, executable: ${(statSync(path).mode & 0o111) !== 0} }`,
       ];
     });
 }
@@ -72,10 +93,12 @@ const skills = readdirSync(staged, { withFileTypes: true })
     const manifest = join(directory, 'SKILL.md');
     if (!existsSync(manifest) || !statSync(manifest).isFile())
       throw new Error(`Missing SKILL.md: ${entry.name}`);
-    return `EmbeddedSkill { name: ${literal(entry.name)}, instructions: include_str!(${literal(manifest)}), description: ${literal(description(manifest, entry.name))}, files: &[${files(directory).join(',\n')}] }`;
+    const { blobIndex: instructionsBlob } = internBlob(manifest);
+    return `EmbeddedSkill { name: ${literal(entry.name)}, instructions_blob: ${instructionsBlob}, description: ${literal(description(manifest, entry.name))}, files: &[${files(directory).join(',\n')}] }`;
   });
 if (!skills.length) throw new Error('The public skill bundle is empty');
+const blobs = blobPaths.map(path => `include_bytes!(${literal(path)})`);
 writeFileSync(
   join(output, 'skills.rs'),
-  `pub(super) static SKILLS: &[EmbeddedSkill] = &[${skills.join(',\n')}];\n`
+  `const BLOBS: &[&[u8]] = &[${blobs.join(',\n')}];\npub(super) static SKILLS: &[EmbeddedSkill] = &[${skills.join(',\n')}];\n`
 );

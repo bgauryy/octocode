@@ -61,8 +61,11 @@ pub(in crate::gh_get_history_item) fn refit(
 ) -> Option<usize> {
     let share = auto_page(query.auto_page_chars);
     let published = crate::gh_get_history_item::published_chars(query, row);
+    if published <= share {
+        return None;
+    }
     let spent = patch_row_chars(row);
-    if published <= share || spent == 0 {
+    if spent == 0 {
         return None;
     }
     let over = published - share;

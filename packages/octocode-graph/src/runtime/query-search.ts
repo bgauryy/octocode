@@ -528,6 +528,13 @@ export function search(I: QueryIndex, { args, tests }: QueryArgs): OpResult {
     hits.length > rows.length
       ? `; showing ${rows.length}: \`search ${asked} --all\` lists all ${hits.length}`
       : '';
+  const exact = byMatch.exact ?? 0;
+  // A fuzzy best is not named as the answer: the summary counts exact matches and says when there is none.
+  const bestText = !best
+    ? ''
+    : exact
+      ? `${count(exact, 'exact match', 'exact matches')}; best ${best.id}${hits[0].match === 'exact' ? ' (exact)' : ''}`
+      : `no exact match; closest ${best.id} (${hits[0].match})`;
   const unknownSigned =
     leftOut || hits.filter(h => h.signature === 'unknown').length;
   const warnings = [
@@ -561,6 +568,7 @@ export function search(I: QueryIndex, { args, tests }: QueryArgs): OpResult {
     ...(best && { next: { read: readCall(I, best.file, best) } }),
     stats: {
       matches: hits.length,
+      exact,
       shown: rows.length,
       files,
       symbols: hits.length - files,
@@ -578,7 +586,7 @@ export function search(I: QueryIndex, { args, tests }: QueryArgs): OpResult {
       ...(a.switches.has('--provider') && { provider: 'requested' }),
     },
     summary: hits.length
-      ? `${count(hits.length, 'match', 'matches')} for ${label} (${plural(files, 'file')}, ${plural(hits.length - files, 'symbol')})${fuzzy ? ' by letters in order' : ''}; best ${best.id} (${hits[0].match})${unknownSigned ? `; ${plural(unknownSigned, 'symbol')} with no recorded signature ${leftOut ? 'left out (--unsigned keeps them)' : 'listed after the matches'}` : ''}${rest}`
+      ? `${count(hits.length, 'match', 'matches')} for ${label} (${plural(files, 'file')}, ${plural(hits.length - files, 'symbol')})${fuzzy ? ' by letters in order' : ''}; ${bestText}${unknownSigned ? `; ${plural(unknownSigned, 'symbol')} with no recorded signature ${leftOut ? 'left out (--unsigned keeps them)' : 'listed after the matches'}` : ''}${rest}`
       : `nothing matches ${label}${leftOut ? `; ${plural(leftOut, 'symbol')} with no recorded signature left out (--unsigned keeps them)` : ''}`,
   };
 }

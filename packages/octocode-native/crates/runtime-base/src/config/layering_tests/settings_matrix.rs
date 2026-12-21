@@ -228,7 +228,7 @@ fn a_url_that_embeds_a_secret_is_refused_on_save_and_fails_closed_when_hand_edit
                     binding.name
                 );
             };
-            assert!(!error.contains(secret), "{error}");
+            assert!(!error.to_string().contains(secret), "{error}");
 
             let process = [(binding.name, raw.as_str())];
             let from_env = resolve(Layers {

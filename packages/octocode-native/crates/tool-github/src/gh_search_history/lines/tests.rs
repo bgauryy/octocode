@@ -127,7 +127,8 @@ fn a_run_line_states_its_outcome_and_names_its_workflow_once_per_page() {
     let names = workflow_names(&runs);
     assert_eq!(names.len(), 2);
     assert_eq!(names["lint.yml"], "Lint and test");
-    let (head, title) = split(&workflow_run(runs[1].clone(), &names, true));
+    let line = workflow_run(runs[1].clone(), &names, true);
+    let (head, title) = split(&line);
     assert_eq!(
         head,
         [
@@ -138,7 +139,7 @@ fn a_run_line_states_its_outcome_and_names_its_workflow_once_per_page() {
             "event=push",
             "ref=main",
             "sha=3e85c6c1",
-            "#9",
+            "runNumber=9",
             "attempt=2",
             "updated@2026-12-01T00:10:00Z",
             "pr=4,5",
@@ -146,6 +147,8 @@ fn a_run_line_states_its_outcome_and_names_its_workflow_once_per_page() {
         ]
     );
     assert_eq!(title, "ci: x");
+    let page = json!({"workflows": names, "workflowRuns": [line]});
+    assert_eq!(parse::line_row(&page, "workflowRuns", 0), runs[1]);
     let one = workflow_run(runs[0].clone(), &names, false);
     assert!(!one.as_str().expect("line").contains("workflow="), "{one}");
     // A run whose name differs from its workflow's stated name keeps it.

@@ -235,7 +235,7 @@ pub(super) fn resolve_file(
                 );
                 validated
             }
-            _ => return Err(Box::new(path_failure(q, *failure))),
+            _ => return Err(Box::new(path_failure(q, *failure, paths))),
         },
     };
     // Open first, then stat the handle: a path swapped for a FIFO or a
@@ -404,7 +404,44 @@ fn resolved_against(display: &str, resolved: Option<&Path>) -> &'static str {
     }
 }
 
-fn path_failure(q: &LocalFetchQuery, failure: PathFailure) -> LocalFetchResult {
+/// Consider a copied source location only after the literal path failed.
+/// A numeric suffix must point into an allowed regular file.
+fn location_read(path: &str, paths: &impl PathAccess) -> Option<LocalFetchQuery> {
+    let (base, first, last) = if let Some((base, place)) = path.rsplit_once("#L") {
+        let (first, last) = place.split_once("-L").unwrap_or((place, place));
+        (base, first, last)
+    } else {
+        let (base, place) = path.rsplit_once(':')?;
+        if let Some((base, line)) = base
+            .rsplit_once(':')
+            .filter(|(_, line)| line.parse::<u64>().is_ok())
+        {
+            place.parse::<u64>().ok()?;
+            (base, line, line)
+        } else {
+            let (first, last) = place.split_once('-').unwrap_or((place, place));
+            (base, first, last)
+        }
+    };
+    let (start, end) = (first.parse::<u64>().ok()?, last.parse::<u64>().ok()?);
+    if start == 0
+        || end < start
+        || !paths
+            .validate_read(Path::new(base))
+            .ok()?
+            .canonical
+            .is_file()
+    {
+        return None;
+    }
+    local_fetch_query::ranges_lead(base, &[(start, end)])
+}
+
+fn path_failure(
+    q: &LocalFetchQuery,
+    failure: PathFailure,
+    paths: &impl PathAccess,
+) -> LocalFetchResult {
     if let Some(kind) = failure.not_a_file {
         return not_a_file(q, kind);
     }
@@ -457,8 +494,14 @@ fn path_failure(q: &LocalFetchQuery, failure: PathFailure) -> LocalFetchResult {
         // else the checkout that covers the path; else the parent's tree,
         // which shows what is there.
         let read = failure
-            .corrected
-            .and_then(|path| local_fetch_query::updated(q, serde_json::json!({"path":path})).ok())
+            .resource_missing
+            .then(|| location_read(local_fetch_query::path(q), paths))
+            .flatten()
+            .or_else(|| {
+                failure.corrected.and_then(|path| {
+                    local_fetch_query::updated(q, serde_json::json!({"path":path})).ok()
+                })
+            })
             .map(FetchCall::related);
         let reclone = reclone.filter(|_| read.is_none());
         let next = NextCalls {

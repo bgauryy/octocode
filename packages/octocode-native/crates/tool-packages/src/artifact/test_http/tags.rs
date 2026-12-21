@@ -1,7 +1,7 @@
 //! The GitHub release-tag double artifact tests share.
 use super::super::release_ref::{
-    CheckFailure, CommitCheck, CommitFuture, ReleaseTags, TagCommitFuture, TagCommitsFuture,
-    TagRefsFuture, TreeFiles, TreeFilesFuture,
+    CheckFailure, CommitCheck, CommitFuture, FileTextFuture, ReleaseTags, TagCommitFuture,
+    TagCommitsFuture, TagRefsFuture, TreeFiles, TreeFilesFuture,
 };
 use octocode_github::{TagObject, TagRef};
 use std::sync::Mutex;
@@ -12,8 +12,10 @@ use std::sync::Mutex;
 /// `tag=<sha>` lists as a lightweight tag naming `<sha>`, a bare `tag` as an
 /// annotated one, whose commit `tag_commits` answers as `tag_commit` does.
 /// A tree read at a commit lists the files set for it (`with_tree`), none
+/// otherwise; a file read answers the text set for it (`with_file`), none
 /// otherwise. Records every check; a tag-list read as `owner/repo#tags`, a
-/// tree read as `owner/repo^tree@<commit>`.
+/// tree read as `owner/repo^tree@<commit>`, a file read as
+/// `owner/repo^file@<commit>:<path>`.
 pub struct KnownTags {
     answer: Answer,
     /// What every commit check answers about the repository, when set.
@@ -24,6 +26,10 @@ pub struct KnownTags {
     listing_failure: Option<CheckFailure>,
     /// The files of the tree at each commit set.
     trees: Vec<(&'static str, Vec<&'static str>)>,
+    /// The text of each file set: its commit, its path, its text.
+    texts: Vec<(&'static str, &'static str, &'static str)>,
+    /// Why every file read fails, when set.
+    text_failure: Option<CheckFailure>,
     seen: Mutex<Vec<String>>,
     /// The lifetime each tag check was told to keep a missing tag for.
     kept_absent: Mutex<Vec<Option<std::time::Duration>>>,
@@ -42,6 +48,8 @@ impl KnownTags {
             failure: None,
             listing_failure: None,
             trees: Vec::new(),
+            texts: Vec::new(),
+            text_failure: None,
             seen: Mutex::new(Vec::new()),
             kept_absent: Mutex::new(Vec::new()),
         }
@@ -54,6 +62,8 @@ impl KnownTags {
             failure: None,
             listing_failure: None,
             trees: Vec::new(),
+            texts: Vec::new(),
+            text_failure: None,
             seen: Mutex::new(Vec::new()),
             kept_absent: Mutex::new(Vec::new()),
         }
@@ -92,6 +102,23 @@ impl KnownTags {
     /// The tree at `commit` holds `files`.
     pub fn with_tree(mut self, commit: &'static str, files: Vec<&'static str>) -> Self {
         self.trees.push((commit, files));
+        self
+    }
+
+    /// The file `path` at `commit` holds `text`, and the tree there lists it.
+    pub fn with_file(
+        mut self,
+        commit: &'static str,
+        path: &'static str,
+        text: &'static str,
+    ) -> Self {
+        self.texts.push((commit, path, text));
+        self.with_tree(commit, vec![path])
+    }
+
+    /// Every file read fails with `failure`.
+    pub fn with_text_failure(mut self, failure: CheckFailure) -> Self {
+        self.text_failure = Some(failure);
         self
     }
 
@@ -157,15 +184,20 @@ impl ReleaseTags for KnownTags {
             (None, Answer::Known(known)) => Ok(known
                 .iter()
                 .filter_map(|entry| entry.strip_prefix(prefix.as_str()))
-                .map(|tag| match tag.split_once('=') {
-                    Some((name, commit)) => TagRef {
-                        name: name.to_owned(),
-                        object: Some(TagObject::Tagged(commit.to_owned())),
-                    },
-                    None => TagRef {
-                        name: tag.to_owned(),
-                        object: Some(TagObject::Annotated(format!("object-of-{tag}"))),
-                    },
+                .map(|tag| {
+                    match tag
+                        .rsplit_once('=')
+                        .filter(|(name, _)| !name.ends_with('='))
+                    {
+                        Some((name, commit)) => TagRef {
+                            name: name.to_owned(),
+                            object: Some(TagObject::Tagged(commit.to_owned())),
+                        },
+                        None => TagRef {
+                            name: tag.to_owned(),
+                            object: Some(TagObject::Annotated(format!("object-of-{tag}"))),
+                        },
+                    }
                 })
                 .collect()),
             (None, Answer::Always(Some(_))) => Ok(Vec::new()),
@@ -236,5 +268,25 @@ impl ReleaseTags for KnownTags {
         };
         self.record(format!("{owner}/{repo}^tree@{commit}"));
         Box::pin(async move { files })
+    }
+
+    fn file_text<'a>(
+        &'a self,
+        owner: &'a str,
+        repo: &'a str,
+        commit: &'a str,
+        path: &'a str,
+    ) -> FileTextFuture<'a> {
+        let text = match (&self.text_failure, &self.answer) {
+            (Some(failure), _) => Err(failure.clone()),
+            (None, Answer::Always(None)) => Err(CheckFailure::Request),
+            (None, _) => Ok(self
+                .texts
+                .iter()
+                .find(|(at, file, _)| *at == commit && *file == path)
+                .map(|(_, _, text)| (*text).to_owned())),
+        };
+        self.record(format!("{owner}/{repo}^file@{commit}:{path}"));
+        Box::pin(async move { text })
     }
 }

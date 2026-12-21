@@ -368,3 +368,80 @@ fn a_wait_for_a_second_ticket_on_the_holding_thread_is_seen_as_holding() {
         "a wait behind another thread's ticket counted as holding"
     );
 }
+
+#[test]
+fn oversized_admission_clamps_runs_alone_and_returns_counters_to_zero() {
+    use super::{AdmittedLease, ByteAdmission};
+    use std::sync::Arc;
+    static GATE: ByteAdmission = ByteAdmission::new(|| 100);
+
+    let first = GATE.acquire(250, &|| false).expect("admitted");
+    assert_eq!(
+        (first.requested_bytes(), first.admitted_bytes()),
+        (250, 100)
+    );
+    let live = GATE.accounting();
+    assert_eq!(live.limit_bytes, 100);
+    assert_eq!(
+        (
+            live.in_flight_admitted_bytes,
+            live.in_flight_requested_bytes
+        ),
+        (100, 250)
+    );
+    assert_eq!(
+        (live.oversized_admissions, live.oversized_clamped_bytes),
+        (1, 150)
+    );
+
+    // A second request waits behind the oversized one: it runs alone, then
+    // the next in arrival order.
+    let order = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            let ticket = GATE.acquire(300, &|| false).expect("admitted");
+            order.lock().unwrap().push(ticket.admitted_bytes());
+            assert_eq!(GATE.accounting().in_flight_admitted_bytes, 100);
+        });
+        // The first ticket is the only holder until it drops.
+        assert_eq!(GATE.accounting().in_flight_admitted_bytes, 100);
+        drop(first);
+        waiter.join().unwrap();
+    });
+    assert_eq!(*order.lock().unwrap(), vec![100]);
+    let done = GATE.accounting();
+    assert_eq!(
+        (
+            done.in_flight_admitted_bytes,
+            done.in_flight_requested_bytes
+        ),
+        (0, 0)
+    );
+    assert_eq!(
+        (done.oversized_admissions, done.oversized_clamped_bytes),
+        (2, 150 + 200)
+    );
+
+    // An in-limit request records nothing oversized; a lease frees on the last owner.
+    let lease = Arc::new(AdmittedLease::new(
+        GATE.acquire(40, &|| false).expect("admitted"),
+        7_u8,
+    ));
+    assert_eq!(**lease, 7);
+    assert_eq!(lease.ticket().requested_bytes(), 40);
+    let clone = Arc::clone(&lease);
+    drop(lease);
+    assert_eq!(GATE.accounting().in_flight_requested_bytes, 40);
+    let result = std::thread::spawn(move || {
+        let _held = clone;
+        panic!("worker failed");
+    })
+    .join();
+    assert!(result.is_err());
+    let end = GATE.accounting();
+    assert_eq!(
+        (end.in_flight_admitted_bytes, end.in_flight_requested_bytes),
+        (0, 0)
+    );
+    assert_eq!(end.oversized_admissions, 2);
+}

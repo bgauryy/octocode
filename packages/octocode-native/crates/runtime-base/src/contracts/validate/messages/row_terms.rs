@@ -5,45 +5,42 @@ use super::examples::{in_order, without_faults};
 use super::named_repository;
 use serde_json::Value;
 
-/// `example` in the rejected row's own terms, so copying it runs what the
-/// row asked: the row's value of each field the example sets that the row
-/// sent without an issue (a graphBuild of `src` is shown a graphBuild of
-/// `src`, not of the whole workspace), a placeholder or else the example's
-/// value of a field at fault, no field the row did not send that the request runs without, and
-/// each other field the row sent without an issue (a graphQuery `hubs` keeps
-/// its `path`), apart from its brief (`crate::contracts::BRIEF_FIELDS`) and page position
-/// (its state fields), which describe the call rather than its form. A
-/// field at fault only by a value its message names the meaning of (`sort`
-/// with `by: "modified"`, which means `modifiedAt`) is the row's own with
-/// that value, so the example still asks what the row did. A text field at
-/// fault as a whole shows a visible placeholder (`placeholder`), so the
-/// example never pairs core's values with the row's own. Each change is
-/// kept only while the request validates, so the example stays one the tool
-/// accepts. A row at fault as a whole (two forms mixed) names no field at
-/// fault: its own values stand wherever the request still validates, so a
-/// commit row mixing `keywords` and `path` is shown its own repository's
-/// search, not core's example repository. A field whose faults all lie
-/// inside it is the row's own with those keys removed (a clasify
-/// `source.query` keeps the tool it names). A required value the row lacks
-/// is a visible placeholder (`placeholder`), never core's example value.
+/// `example`, core's request of a form, in the rejected row's own terms, so
+/// copying it runs what the row asked. One rule holds for every tool
+/// (`rule_tests`):
+/// - It keeps what the row sent without an issue, apart from its brief
+///   (`crate::contracts::BRIEF_FIELDS`) and page position (its state fields),
+///   which describe the call rather than its form.
+/// - A value at fault stays in the reading its field gives it (`sampled`: a
+///   pair put in order, one value as a list, a number as its nearest bound),
+///   or leaves with its field. For an unknown operation, the example names
+///   the suggested form explicitly. The original call remains rejected.
+/// - It adds only what the request cannot run without, as a visible
+///   placeholder (`placeholder`) for a text, never core's value, which reads as
+///   the caller's own.
+///
+/// Each change is kept only while the request validates, so the example stays
+/// one the tool accepts. A row at fault as a whole (two forms mixed) names no
+/// field at fault: its own values stand wherever the request still validates,
+/// so a commit row mixing `keywords` and `path` is shown its own repository's
+/// search. `None` when a value the request needs cannot be kept.
 pub(super) fn in_row_terms(
     tool_name: &str,
     example: &Value,
     rejected: Option<&Rejected<'_>>,
-) -> Value {
+) -> Option<Value> {
     let (
         Some(Rejected {
             row,
             faulted,
             faults,
-            meant,
             formed,
             ..
         }),
         Some(fields),
     ) = (rejected, example.as_object())
     else {
-        return example.clone();
+        return Some(example.clone());
     };
     let accepted = |candidate: &serde_json::Map<String, Value>| {
         check(tool_name, &serde_json::json!({ "queries": [candidate] })).is_ok()
@@ -51,6 +48,8 @@ pub(super) fn in_row_terms(
     // A repository sent as one value names both fields the example sets.
     let named = named_repository(row);
     let mut shown = fields.clone();
+    // The fields of the example that hold core's value still.
+    let mut unplaced = Vec::new();
     for (field, value) in fields {
         let derived = named
             .as_ref()
@@ -77,12 +76,6 @@ pub(super) fn in_row_terms(
                         .filter(|fault| fault.first() == Some(field))
                         .map(Vec::as_slice)
                         .collect::<Vec<_>>();
-                    // A value at fault as a whole shows a placeholder before
-                    // core's example value, which beside the row's own values
-                    // could name something that does not exist (core's owner
-                    // with the row's repository). Where the field takes no
-                    // placeholder (an object), the value sent in the shape the
-                    // field takes stands in.
                     // An ordered pair sent out of order is shown in order, both
                     // bounds kept (`in_order`).
                     // A field refused only for its form keeps the value sent
@@ -101,11 +94,16 @@ pub(super) fn in_row_terms(
                     }
                     candidates.extend(without_faults(own, &inside));
                     if candidates.is_empty() {
-                        candidates.extend(placeholder(field, value));
-                    }
-                    if candidates.is_empty() {
                         candidates.extend(sampled(tool_name, row, own, &inside));
                     }
+                    // Never repair an unknown operation by silently running
+                    // the default. Show the nearest form's explicit operation
+                    // in the labelled example only, after literal repairs.
+                    if field == "operation" && own.is_string() && value.is_string() {
+                        candidates.push(value.clone());
+                    }
+                    // Left out where no reading of it stands.
+                    candidates.push(Value::Null);
                     candidates
                 }
                 // A row that sent inline source to a form that reads files
@@ -119,17 +117,18 @@ pub(super) fn in_row_terms(
                     .chain(placeholder(field, value))
                     .collect::<Vec<_>>(),
             });
-        for value in candidates {
+        let placed = candidates.into_iter().find_map(|value| {
             let mut candidate = shown.clone();
             if value.is_null() {
                 candidate.shift_remove(field);
             } else {
                 candidate.insert(field.clone(), value);
             }
-            if accepted(&candidate) {
-                shown = candidate;
-                break;
-            }
+            accepted(&candidate).then_some(candidate)
+        });
+        match placed {
+            Some(candidate) => shown = candidate,
+            None => unplaced.push(field),
         }
     }
     let state = crate::id::ToolId::from_name(tool_name).map(crate::contracts::state_fields);
@@ -138,14 +137,20 @@ pub(super) fn in_row_terms(
             || state.is_some_and(|state| state.contains(field))
     };
     for (field, value) in row.iter() {
-        if is_of_the_call(field) || shown.contains_key(field) || faulted.contains(field) {
+        let placed = shown.contains_key(field) && !unplaced.contains(&field);
+        if is_of_the_call(field) || placed || faulted.contains(field) {
             continue;
         }
         let mut candidate = shown.clone();
         candidate.insert(field.clone(), value.clone());
         if accepted(&candidate) {
             shown = candidate;
+            unplaced.retain(|known| *known != field);
         }
+    }
+    // Core's value of a field the row sent asks what the row did not.
+    if unplaced.iter().any(|field| row.contains_key(*field)) {
+        return None;
     }
     // A field at fault that the example does not set stays in the example,
     // in a shape its schema accepts.
@@ -224,51 +229,66 @@ pub(super) fn in_row_terms(
             }
         }
     }
-    // A field at fault by values whose meaning the messages name: the
-    // row's own, each such value replaced by the literal it means.
-    let mut repaired = Value::Object((*row).clone());
-    for (path, literal) in meant {
-        repaired = with_literal(repaired.clone(), path, literal).unwrap_or(repaired);
-    }
-    for field in faulted {
-        let Some(value) = repaired.get(field) else {
-            continue;
-        };
-        if !meant.iter().any(|(path, _)| path.first() == Some(field)) {
+    // What the form's example brought and the request now runs without.
+    for (field, value) in fields {
+        let core = shown.get(field) == Some(value)
+            || placeholder(field, value).as_ref() == shown.get(field);
+        // Inline source names the file it means (above).
+        let named = field == "path" && row.contains_key("content");
+        if row.contains_key(field) || !core || named {
             continue;
         }
         let mut candidate = shown.clone();
-        candidate.insert(field.clone(), value.clone());
-        if tool_name == "ghStructure"
-            && field == "operation"
-            && value == "refs"
-            && !candidate.contains_key("refKinds")
-            && let Some(sent_op) = row.get("operation").and_then(Value::as_str)
-        {
-            let kind = if super::super::repair::same_name(sent_op, "tag")
-                || super::super::repair::same_name(sent_op, "tags")
-            {
-                Some("tags")
-            } else if super::super::repair::same_name(sent_op, "branch")
-                || super::super::repair::same_name(sent_op, "branches")
-            {
-                Some("branches")
-            } else {
-                None
-            };
-            if let Some(kind) = kind {
-                let mut narrowed = candidate.clone();
-                narrowed.insert("refKinds".into(), serde_json::json!([kind]));
-                if accepted(&narrowed) {
-                    candidate = narrowed;
-                }
-            }
-        }
+        candidate.shift_remove(field);
         if accepted(&candidate) {
             shown = candidate;
         }
     }
-    Value::Object(shown)
+    Some(Value::Object(shown))
+}
+
+/// The rejected row with each value outside its enum replaced by the one literal
+/// its message says it means (`sort` with `by: "modified"`, which means
+/// `modifiedAt`), its brief and page position aside: what else the row gets wrong
+/// is then said in terms of what it meant. `None` when no message names one.
+pub(super) fn with_meant_values(tool_name: &str, rejected: &Rejected<'_>) -> Option<Value> {
+    if rejected.meant.is_empty() {
+        return None;
+    }
+    let mut repaired = Value::Object(rejected.without_call_fields(tool_name));
+    for (path, literal) in &rejected.meant {
+        repaired = with_literal(repaired, path, literal)?;
+    }
+    let sent = rejected.row.get("operation").and_then(Value::as_str);
+    if let Some(sent) = sent.filter(|_| repaired["operation"] == "refs")
+        && repaired.get("refKinds").is_none()
+    {
+        // The kind of ref the operation sent named is the one it asked for.
+        for kind in ["tags", "branches"] {
+            let mut narrowed = repaired.clone();
+            narrowed["refKinds"] = serde_json::json!([kind]);
+            let named = super::super::repair::same_name(sent, kind)
+                || kind.starts_with(&sent.to_ascii_lowercase());
+            if named && check(tool_name, &serde_json::json!({ "queries": [narrowed] })).is_ok() {
+                repaired = narrowed;
+                break;
+            }
+        }
+    }
+    Some(serde_json::json!({ "queries": [repaired] }))
+}
+
+/// The rejected row with a regular expression its form does not take as the
+/// globs that ask the same of that form (`own_globs`), its brief and page
+/// position aside. `None` when no field at fault is one.
+pub(super) fn with_own_globs(tool_name: &str, rejected: &Rejected<'_>) -> Option<Value> {
+    let (field, (globs, value)) = rejected.faulted.iter().find_map(|field| {
+        super::vocabulary::own_globs(tool_name, rejected.row, field).map(|own| (field, own))
+    })?;
+    let mut row = rejected.without_call_fields(tool_name);
+    row.shift_remove(field);
+    row.insert(globs.to_owned(), value);
+    Some(serde_json::json!({ "queries": [row] }))
 }
 
 /// The form of `variants` that takes the most fields of `row`, among those
@@ -359,6 +379,20 @@ pub(super) struct Rejected<'a> {
 }
 
 impl Rejected<'_> {
+    /// The row without its brief and page position, which describe the call
+    /// rather than what it asks.
+    pub(super) fn without_call_fields(&self, tool_name: &str) -> serde_json::Map<String, Value> {
+        let state = crate::id::ToolId::from_name(tool_name).map(crate::contracts::state_fields);
+        self.row
+            .iter()
+            .filter(|(field, _)| {
+                !crate::contracts::BRIEF_FIELDS.contains(&field.as_str())
+                    && !state.is_some_and(|state| state.contains(*field))
+            })
+            .map(|(field, value)| (field.clone(), value.clone()))
+            .collect()
+    }
+
     /// Whether `example` (a row) holds each mistyped value where it was
     /// sent, as it is or inside the value shown there (`"x"` in `["x"]`,
     /// `5` as `"5"`).
@@ -420,7 +454,7 @@ pub(super) fn sent_row<'a>(
     error: &'a ContractValidationError,
     sent: &'a Value,
 ) -> Option<Rejected<'a>> {
-    let path = &error.issues.first()?.path;
+    let path = &error.issues.iter().find(|issue| !issue.is_note())?.path;
     let [queries, index, ..] = path.as_slice() else {
         return None;
     };
@@ -438,7 +472,9 @@ pub(super) fn sent_row<'a>(
     let mut switches = Vec::new();
     let mut formed = Vec::new();
     let mut misvalued = Vec::new();
-    for issue in &error.issues {
+    // A note on other issues names no fault: the example keeps what it
+    // points at the caller's own.
+    for issue in error.issues.iter().filter(|issue| !issue.is_note()) {
         if let [queries, at, field, ..] = issue.path.as_slice()
             && queries == "queries"
             && at == index
@@ -466,7 +502,11 @@ pub(super) fn sent_row<'a>(
                 missing.push(field.clone());
             }
             if issue.rule_id == "schema.type"
-                && issue.message.contains("send ")
+                && (issue.message.contains("send ")
+                    || issue
+                        .schema
+                        .as_ref()
+                        .is_some_and(|schema| schema["type"] == "object"))
                 && let Some(sent) = issue.received.as_ref()
                 && (sent.is_string() || sent.is_number() || sent.is_boolean())
             {

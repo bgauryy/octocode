@@ -22,14 +22,39 @@ mod words;
 /// The query field a localSearch row states its command in.
 pub const FIELD: &str = "rgCommand";
 
+/// Why a command did not read, or a query has no command: what to change,
+/// said for the caller.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RgCommandError(String);
+
+impl std::fmt::Display for RgCommandError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RgCommandError {}
+
+impl From<String> for RgCommandError {
+    fn from(message: String) -> Self {
+        Self(message)
+    }
+}
+
+impl From<&str> for RgCommandError {
+    fn from(message: &str) -> Self {
+        Self(message.to_owned())
+    }
+}
+
 /// The command's search as localSearch query fields, or what to change.
-pub fn decode(command: &str) -> Result<Map<String, Value>, String> {
+pub fn decode(command: &str) -> Result<Map<String, Value>, RgCommandError> {
     let mut words = words::split(command)?;
     if words.first().is_none_or(|first| first != "rg") {
-        return Err(NOT_RG.to_owned());
+        return Err(NOT_RG.into());
     }
     words.remove(0);
-    flags::read(&words)?.into_row()
+    Ok(flags::read(&words)?.into_row()?)
 }
 
 /// The commands a command is read as, each one row's, and whether its cap
@@ -64,11 +89,14 @@ pub(crate) fn readings(command: &str) -> Option<Readings> {
 /// Another search program's command (`grep -w x src`) as rg's: the same
 /// words after rg, when they read as rg's flags, pattern and path; written
 /// as [`encode`] states that search; a grep's recursion flags are dropped
-/// ([`recursive_dropped`]). `None` for an rg command or one whose words rg
-/// does not read.
+/// ([`recursive_dropped`]). An rg command that follows links is repaired by
+/// dropping that switch. `None` when no repair applies or the result cannot read.
 pub(crate) fn mended(command: &str) -> Option<String> {
     let words = words::split(command).ok()?;
     let (program, rest) = words.split_first()?;
+    if program == "rg" {
+        return encode(&flags::without_follow(rest)?.into_row().ok()?).ok();
+    }
     if !SEARCHERS.contains(&program.as_str()) {
         return None;
     }
@@ -188,11 +216,11 @@ const STATED: [&str; 17] = [
 
 /// `row` (a localSearch query, defaults stated or left out) as the command
 /// [`decode`] reads back as the same search.
-pub fn encode(row: &Map<String, Value>) -> Result<String, String> {
+pub fn encode(row: &Map<String, Value>) -> Result<String, RgCommandError> {
     if let Some(field) = row.keys().find(|field| !STATED.contains(&field.as_str())) {
-        return Err(format!(
-            "{field} has no rg flag: a localSearch command cannot state it"
-        ));
+        return Err(
+            format!("{field} has no rg flag: a localSearch command cannot state it").into(),
+        );
     }
     let terms: Vec<&str> = row
         .get("matchString")
@@ -211,7 +239,7 @@ pub fn encode(row: &Map<String, Value>) -> Result<String, String> {
         "countLines" => flag("-c"),
         "countMatches" => flag("--count-matches"),
         "matchOnly" => flag("-o"),
-        other => return Err(format!("view {other} has no rg flag")),
+        other => return Err(format!("view {other} has no rg flag").into()),
     }
     match text("regexEngine").unwrap_or("literal") {
         "literal" if terms.iter().any(|term| has_regex_syntax(term)) => flag("-F"),

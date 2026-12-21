@@ -17,9 +17,14 @@ mod tests;
 
 /// `body` as a reader sees it ([module docs](self)).
 pub(in crate::gh_get_history_item) fn body(body: &str) -> Cow<'_, str> {
+    render(body).0
+}
+
+/// Whether a comment was hidden is independent of folding duplicate details.
+pub(in crate::gh_get_history_item) fn render(body: &str) -> (Cow<'_, str>, bool) {
     match without_html_comments(body) {
-        Cow::Borrowed(body) => details::fold_repeats(body),
-        Cow::Owned(shown) => Cow::Owned(details::fold_repeats(&shown).into_owned()),
+        Cow::Borrowed(body) => (details::fold_repeats(body), false),
+        Cow::Owned(shown) => (Cow::Owned(details::fold_repeats(&shown).into_owned()), true),
     }
 }
 

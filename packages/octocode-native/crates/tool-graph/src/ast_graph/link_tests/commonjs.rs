@@ -495,3 +495,53 @@ fn exports_defined_in_place_own_their_calls_and_nothing_else_declares() {
         [edge("lib/a.js", "local", "high")]
     );
 }
+
+/// A `require` inside a function is a lazy load (a deferred edge), and its
+/// proven binding still links calls over that function.
+#[test]
+fn a_lazy_require_binding_links_calls_in_its_function() {
+    let temp = fixture(&[
+        (
+            "lib/util.js",
+            "function pad(s) { return s; }\nmodule.exports = { pad };\n",
+        ),
+        (
+            "a.js",
+            "function main(x) { const util = require('./lib/util'); return util.pad(x); }\nmodule.exports = main;\n",
+        ),
+    ]);
+    let root = ingested(&temp);
+    assert_eq!(
+        caller_edges(root, "lib/util.js#pad"),
+        [edge("a.js#main", "namespace", "medium")]
+    );
+    let deps = ask(root, "deps", Some("a.js"));
+    assert_eq!(files(&deps), ["lib/util.js"], "{deps}");
+}
+
+#[test]
+fn a_spread_require_barrel_links_calls_through_to_the_target() {
+    let temp = fixture(&[
+        (
+            "src/a.js",
+            "function greet(n) { return n; }\nclass Base {}\nmodule.exports = { greet, Base };\n",
+        ),
+        (
+            "src/index.js",
+            "module.exports = { ...require(\"./a\"), ...require(\"./b\") };\n",
+        ),
+        (
+            "src/b.js",
+            "function other() {}\nmodule.exports = { other };\n",
+        ),
+        (
+            "src/use.js",
+            "const { greet } = require(\"./index\");\nfunction use() { return greet(\"b\"); }\nmodule.exports = { use };\n",
+        ),
+    ]);
+    let root = ingested(&temp);
+    assert_eq!(
+        caller_edges(root, "src/a.js#greet"),
+        [edge("src/use.js#use", "import", "high")]
+    );
+}

@@ -3,7 +3,8 @@
 // Usage: node tool-inventory.mjs [toolName ...] [--json] [--root <repo>]
 //        node tool-inventory.mjs [toolName ...] --schema-diff <old contract json> [--root <repo>]
 //        node tool-inventory.mjs [toolName ...] --sizes [--root <repo>]
-// Reads the generated native contract + field-effect coverage, then counts how often
+// Reads the generated native contract (tool-contract.json: input schemas), cli-presentation.json (field and tool
+// descriptions, which tool-contract.json lacks) and field-effect coverage, then counts how often
 // each input field name (camelCase and snake_case) appears in that tool's evidence files.
 // A path with no coverage entry inherits its nearest declared ancestor's effects
 // (`ranges[].startLine` -> `ranges[]` -> `ranges`), else the `common` entry for its

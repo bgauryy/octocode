@@ -14,6 +14,7 @@ use serde_json::Value;
 /// instructions.
 pub(super) struct Listing {
     pub tools: Vec<Value>,
+    pub discovery: String,
     pub instructions: String,
 }
 
@@ -111,6 +112,8 @@ pub(super) fn build(presentation: &Value, catalog: &Value) -> Result<Listing, St
     }
     Ok(Listing {
         tools,
+        discovery: octocode_runtime_base::contracts::compose_discovery(presentation, &names)
+            .ok_or("Missing MCP discovery instructions")?,
         instructions: instructions(presentation, catalog, |name| names.contains(&name)),
     })
 }

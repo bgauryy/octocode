@@ -1,0 +1,9 @@
+arm,q,input,cached,uncached,output,wallMs,requests,actions,errors,reviewPath,botsFalse,groupedRanges,customBudget
+pilot1,Review,50610,40387,10223,670,25402,6,3,1,0,1,0,1
+pilot1,Read,33826,31979,1847,478,16442,3,1,0,0,0,0,0
+pilot2,Review,40228,35749,4479,551,21039,5,4,1,0,1,0,0
+pilot2,Read,32626,29917,2709,540,15709,3,1,0,0,0,0,0
+candidate1,Review,31998,27682,4316,549,19399,4,2,0,1,1,0,1
+candidate1,Read,44564,41755,2809,526,17263,4,2,0,0,0,0,0
+candidate2,Review,32007,27696,4311,578,20272,4,2,0,1,1,0,1
+candidate2,Read,44476,41691,2785,688,21192,4,2,0,0,0,0,0

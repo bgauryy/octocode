@@ -29,7 +29,9 @@ fn a_larger_take_lifts_a_refusal() {
     assert!(refuses(endpoint, model, false, 801));
 }
 
-/// Unseen, a window holds one byte per stated token. A taken request's
+/// Unseen, a window holds its stated tokens at the stated prior (a body
+/// byte at [`PRIOR_TOKENS_PER_BYTE`] past a prompt of [`PRIOR_PROMPT_TOKENS`]).
+/// A taken request's
 /// tokens past its body's bytes are a floor of the provider's own prompt,
 /// and the tokens a request reported past that floor size the window at the
 /// densest body taken, below the smallest refusal and never under the
@@ -40,22 +42,16 @@ fn a_larger_take_lifts_a_refusal() {
 fn a_request_size_follows_the_stated_window_at_the_learned_body_density() {
     let (endpoint, model) = ("http://windows.test/d", "m");
     let fit = |stated, questions| request_bytes(endpoint, model, false, stated, questions);
-    assert_eq!(
-        fit(1_000, 1),
-        RequestFit {
-            bytes: 1_000,
-            learned: false
-        }
-    );
-    // 200 body bytes reported 700 tokens: the prompt is at least 500.
+    let prior = |stated: u64, floor: u64| RequestFit {
+        bytes: ((stated - floor) as f64 / PRIOR_TOKENS_PER_BYTE).floor() as usize,
+        learned: false,
+    };
+    let prior_floor = PRIOR_PROMPT_TOKENS;
+    assert_eq!(fit(1_000, 1), prior(1_000, prior_floor));
+    // 200 body bytes reported 700 tokens: the prompt is at least 500, less
+    // than the prior's; no body cost is learned yet.
     took(endpoint, model, false, 200, 1, Some(700));
-    assert_eq!(
-        fit(32_000, 1),
-        RequestFit {
-            bytes: 32_000,
-            learned: false
-        }
-    );
+    assert_eq!(fit(32_000, 1), prior(32_000, prior_floor.max(500)));
     // 4,000 bytes reported 1,500: at most 1,000 past the prompt, 0.25 a byte.
     took(endpoint, model, false, 4_000, 1, Some(1_500));
     assert_eq!(
@@ -78,6 +74,68 @@ fn a_request_size_follows_the_stated_window_at_the_learned_body_density() {
     assert_eq!(fit(10, 1).bytes, 40_000);
     // The long window is its own.
     assert!(!request_bytes(endpoint, model, true, 1_000, 1).learned);
+}
+
+/// A cold window (E1, round 7) sizes a request at the stated prior, not at
+/// one token a byte, which planned a 5,098-line file as 14 requests cold and
+/// 3 warm; its basis says so. Once a request was taken, the basis names the
+/// requests that taught it, and a price scales the nearest of them to the
+/// request's bytes at [`PRICE_MARGIN`] and its questions (E2: a price at one
+/// token a byte quoted 2.5x what was billed).
+#[test]
+fn a_cold_window_is_sized_at_its_prior_and_a_learned_one_priced_at_its_margin() {
+    let (endpoint, model) = ("http://windows.test/prior", "m");
+    let stated = 32_000_u64;
+    let cold = request_bytes(endpoint, model, false, stated, 1);
+    assert!(!cold.learned);
+    assert!(
+        cold.bytes > stated as usize,
+        "a byte is planned at less than a token: {cold:?}"
+    );
+    let planned = cold.bytes as f64 * PRIOR_TOKENS_PER_BYTE + PRIOR_PROMPT_TOKENS as f64;
+    assert!(planned <= stated as f64, "{planned}");
+    assert_eq!(
+        basis_at(None, endpoint, model, false),
+        Basis {
+            takes: 0,
+            tokens_per_byte: PRIOR_TOKENS_PER_BYTE,
+            prompt_bounded: false,
+        }
+    );
+    let price = |bytes: usize, questions: usize| {
+        request_tokens_at_most_at(None, endpoint, model, false, bytes, questions)
+    };
+    assert_eq!(price(10_000, 1), None, "nothing taken prices nothing");
+    // 4,000 bytes asking 2 questions reported 1,000 tokens: 0.25 a byte,
+    // prompt included.
+    took(endpoint, model, false, 4_000, 2, Some(1_000));
+    let learned = basis_at(None, endpoint, model, false);
+    assert_eq!(learned.takes, 1);
+    assert!(learned.prompt_bounded);
+    assert!((learned.tokens_per_byte - 0.25).abs() < f64::EPSILON);
+    // Ten times the bytes: the take scaled by them at the margin, below a
+    // token a byte.
+    let scaled = price(40_000, 2).expect("priced");
+    assert_eq!(scaled, (1_000.0 * PRICE_MARGIN * 10.0).ceil() as u64);
+    assert!(scaled < 40_000);
+    // More questions than taken scale the prompt; fewer bytes never price
+    // below the take itself.
+    assert_eq!(price(100, 8), Some(4_000));
+    assert_eq!(price(100, 1), Some(1_000));
+    // The same store prices and plans the same row the same way.
+    assert_eq!(price(40_000, 2), price(40_000, 2));
+    assert_eq!(
+        request_bytes(endpoint, model, false, stated, 1),
+        request_bytes(endpoint, model, false, stated, 1)
+    );
+    // The nearest take in size prices a request: a larger one taken later
+    // tightens a large request's price.
+    took(endpoint, model, false, 40_000, 2, Some(9_000));
+    assert_eq!(
+        price(40_000, 2),
+        Some((9_000.0 * PRICE_MARGIN).ceil() as u64)
+    );
+    assert_eq!(basis_at(None, endpoint, model, false).takes, 2);
 }
 
 /// The bodies kept are the densest: many sparser requests taken later do

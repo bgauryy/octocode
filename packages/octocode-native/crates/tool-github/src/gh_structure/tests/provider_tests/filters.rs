@@ -362,3 +362,38 @@ async fn a_folder_glob_says_it_lists_folders_and_names_the_glob_for_their_entrie
     );
     assert!(entries.get("warnings").is_none(), "{entries}");
 }
+
+#[tokio::test]
+async fn path_regex_filters_below_the_base_without_pruning_ancestors() {
+    let server = repository().await;
+    let mut scope =
+        json!({"path":"src","pathRegex":"^lib/core","include":["*.ts"],"testCode":"exclude"});
+    let out = list(&server, tree(scope.clone()))
+        .await
+        .expect("listing")
+        .data;
+    assert_eq!(names(&out), ["src/lib/core.ts"], "{out}");
+    scope["maxDepth"] = json!(1);
+    let shallow = list(&server, tree(scope))
+        .await
+        .expect("bounded listing")
+        .data;
+    assert!(names(&shallow).is_empty(), "{shallow}");
+}
+
+#[tokio::test]
+async fn path_regex_alone_reaches_nested_hits_and_survives_the_page_cursor() {
+    let server = repository().await;
+    let expression = "^lib/core.*[.]ts$";
+    let row = tree(json!({"path":"src","pathRegex":expression,"limit":1}));
+    let first = list(&server, row).await.expect("first page").data;
+    let next = first
+        .pointer("/next/nextPage/input/queries/0")
+        .expect("next page");
+    assert_eq!(next["pathRegex"], expression);
+    assert_eq!(next["ref"], SHA);
+    let second = list(&server, next.clone()).await.expect("second page").data;
+    let mut all = names(&first);
+    all.extend(names(&second));
+    assert_eq!(all, ["src/lib/core.spec.ts", "src/lib/core.ts"]);
+}

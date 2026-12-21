@@ -57,7 +57,7 @@ pub fn disclose_client_waits(value: &mut Value, waits: &[octocode_github::Client
         let cause = match wait.kind {
             ClientWaitKind::QuotaPacing => "GitHub's rate-limit quota to reset",
             ClientWaitKind::SecondaryLimit => "a GitHub secondary rate-limit cooldown to end",
-            ClientWaitKind::RetryAfter => "the retry-after GitHub sent",
+            ClientWaitKind::Retry => "a retry of a failed GitHub request",
             ClientWaitKind::Spacing => continue,
         };
         let seconds = u64::try_from(wait.ms).unwrap_or_default().div_ceil(1000);
@@ -167,5 +167,19 @@ mod wait_tests {
         assert!(text.contains("quota"), "{text}");
         assert_eq!(waited(&[spacing]), json!({"files": []}));
         assert_eq!(waited(&[]), json!({"files": []}));
+    }
+
+    /// A retry waits for the client's own backoff as often as for a delay
+    /// GitHub asked for, so its warning credits GitHub with no header.
+    #[test]
+    fn a_retry_wait_claims_no_header_github_may_not_have_sent() {
+        let data = waited(&[ClientWait {
+            kind: ClientWaitKind::Retry,
+            ms: 300,
+        }]);
+        let text = data["warnings"][0].as_str().expect("one warning");
+        assert!(text.starts_with("Waited 1s for "), "{text}");
+        assert!(text.contains("retry"), "{text}");
+        assert!(!text.contains("retry-after"), "{text}");
     }
 }

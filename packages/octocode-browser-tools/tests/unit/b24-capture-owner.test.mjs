@@ -16,6 +16,9 @@
 // when the connection closed on cleanup written after the bound; the network captures listed
 // cleanup as CAPTURE_NOT_AWAITED without CAPTURE_CONNECTION_CLOSED when it met the closure; the
 // closure's reason said "Session already closed" instead of what closed the connection.
+// Every run also meets a paused worker that attaches as auto-attach is turned off (round 8: its
+// release after the bound went unnamed), and the hermetic network recipes run their Fetch fixture
+// too, so its replies (by=fixture) are held and closed on like every other call.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -30,9 +33,12 @@ const BOUND_MS = 150;
 const WINDOW_MS = 40;
 /** network-body-har-fetch-check waits at least this long for bodies in live mode. */
 const BODY_WINDOW_MS = 500;
+/** network-body-har-fetch-check's hermetic fixture (no BODY_URL) runs this fixed window. */
+const FIXTURE_BODY_WINDOW_MS = 1500;
 const LATENCY_MS = 2;
-// Timers fire a little late: a run holds its bound when it ends within half the bound after it.
-const SLACK_MS = BOUND_MS / 2;
+// Timers fire late on a loaded machine: a run holds its bound when it ends within one more bound.
+// Every wait this test exists to catch runs past it by far more (350 ms, 500 ms, the 60 s default).
+const SLACK_MS = BOUND_MS;
 // A call sent this long after the estimated deadline was sent once the bound was spent.
 const AFTER_MS = 10;
 /** What closes the connection in these runs: the closure line must name it. */
@@ -87,14 +93,70 @@ const recipes = [
     dev: true,
     env: { DEV_URL: PAGE, DEV_TIMEOUT_MS: String(BOUND_MS) },
   },
+  // The hermetic fixtures (no page URL): their Fetch replies go through the capture's session
+  // (by=fixture). The other calls of these recipes are swept above; these rounds sweep the replies.
+  {
+    name: 'network-measure-check',
+    fixture: true,
+    windowMs: WINDOW_MS,
+    artifact: 'NETWORK_MEASURE',
+    env: { NET_WAIT_MS: String(WINDOW_MS), NET_TIMEOUT_MS: String(BOUND_MS) },
+    // Its API answer, its 404, and a request it lets through.
+    fetches: [
+      'https://example.test/api/measure',
+      'https://example.test/missing',
+      'https://example.test/other',
+    ],
+  },
+  {
+    name: 'network-body-har-fetch-check',
+    fixture: true,
+    windowMs: FIXTURE_BODY_WINDOW_MS,
+    artifact: 'NETWORK_BODIES',
+    env: { BODY_TIMEOUT_MS: String(BOUND_MS) },
+    // Its API answer, and a request it lets through.
+    fetches: ['https://example.test/api/data', 'https://example.test/other'],
+  },
 ];
 
-/** The two pages each round runs on: loaded in time, or with the bound spent before cleanup. */
+/** The Fetch replies a hermetic fixture sends: each is held and closed on. */
+const FIXTURE_REPLIES = ['Fetch.fulfillRequest', 'Fetch.continueRequest'];
+
+/**
+ * Chrome's answers beyond the fake page's own: the page's source map loads through Chrome (its
+ * frame, a network resource stream, one read) and the shared worker's resource timing is empty, so
+ * the map loads and the worker audit send every call they make.
+ */
+const answers = method =>
+  ({
+    'Page.getFrameTree': { frameTree: { frame: { id: 'main' } } },
+    'Network.loadNetworkResource': {
+      resource: { success: true, stream: 'map-stream' },
+    },
+    'IO.read': {
+      data: JSON.stringify({
+        version: 3,
+        sources: ['app.ts'],
+        names: [],
+        mappings: 'AAAA',
+      }),
+      eof: true,
+    },
+  })[method];
+
+/**
+ * The two pages each round runs on: loaded in time, or with the bound spent before cleanup. A
+ * fixture round runs on the loaded page only: its replies answer requests the loaded page makes.
+ */
 const pages = recipe => [
   { name: 'loaded', options: {} },
-  recipe.dev
-    ? { name: 'bound spent', options: { load: false } }
-    : { name: 'bound spent', hold: 'Page.navigate#0' },
+  ...(recipe.fixture
+    ? []
+    : [
+        recipe.dev
+          ? { name: 'bound spent', options: { load: false } }
+          : { name: 'bound spent', hold: 'Page.navigate#0' },
+      ]),
 ];
 
 /**
@@ -131,8 +193,9 @@ const keyed = calls => {
 /** Runs `recipe` once on the fake page with `options`; nothing it throws escapes. */
 async function runRecipe(t, recipe, options) {
   withEnv(t, recipe.env);
+  // A recipe reads its page URL when loaded: the fixture round loads its own copy, without one.
   const { run } = await import(
-    `../../dist/engine/cdp-checks/${recipe.name}.mjs`
+    `../../dist/engine/cdp-checks/${recipe.name}.mjs${recipe.fixture ? '?fixture' : ''}`
   );
   const exitCode = process.exitCode;
   const started = Date.now();
@@ -142,6 +205,11 @@ async function runRecipe(t, recipe, options) {
     const settings = {
       latencyMs: LATENCY_MS,
       closeReason: CAUSE,
+      sharedWorker: true,
+      exception: true,
+      lateWorker: true,
+      fetches: recipe.fetches ?? [],
+      answers,
       ...options,
     };
     cdp = recipe.dev
@@ -183,7 +251,10 @@ function assertRules(recipe, label, result) {
   );
   if (cdp.closed()) {
     assert.equal(closures.length, 1, `${context}\nnot named exactly once`);
-    assert.ok(closures[0].includes(CAUSE), `${context}\nnot named by its cause`);
+    assert.ok(
+      closures[0].includes(CAUSE),
+      `${context}\nnot named by its cause`
+    );
     // Only the closure line speaks of it: no call that failed for it is reported on its own.
     const mentions = lines.filter(line =>
       /Session (already )?closed|ECONNRESET/.test(line)
@@ -210,7 +281,7 @@ function assertRules(recipe, label, result) {
 for (const recipe of recipes)
   for (const page of pages(recipe))
     test(
-      `B24: ${recipe.name} (${page.name}) keeps its bound and names one closure, whichever call is held or closed on`,
+      `B24: ${recipe.name}${recipe.fixture ? ' fixture' : ''} (${page.name}) keeps its bound and names one closure, whichever call is held or closed on`,
       HANG,
       async t => {
         const baseline = await runRecipe(t, recipe, {
@@ -219,8 +290,17 @@ for (const recipe of recipes)
         });
         assertRules(recipe, 'no fault', baseline);
         const calls = keyed(baseline.cdp.calls).filter(
-          call => call.key !== page.hold
+          call =>
+            call.key !== page.hold &&
+            (!recipe.fixture || FIXTURE_REPLIES.includes(call.method))
         );
+        // A fixture round sweeps each kind of reply its fixture sends.
+        if (recipe.fixture)
+          for (const method of FIXTURE_REPLIES)
+            assert.ok(
+              calls.some(call => call.method === method),
+              `${method} was never sent, so never held or closed on:\n${baseline.lines.join('\n')}`
+            );
         assert.ok(calls.length > 1, baseline.lines.join('\n'));
         for (const call of calls)
           for (const kind of ['hold', 'close']) {

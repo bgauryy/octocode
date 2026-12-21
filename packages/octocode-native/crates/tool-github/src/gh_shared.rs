@@ -10,6 +10,7 @@ pub mod failure;
 pub mod fields;
 pub mod history;
 pub(crate) mod keywords;
+pub(crate) mod merge_commit;
 pub mod paths;
 pub mod query;
 pub mod ranges;

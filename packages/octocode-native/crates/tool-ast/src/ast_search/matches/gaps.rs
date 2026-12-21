@@ -8,10 +8,12 @@ use octocode_runtime_base::policy::path::PathPolicy;
 use octocode_runtime_base::policy::prune;
 use octocode_runtime_base::response::result::ToolError;
 use octocode_tools_shared::ast_rule::{
-    GlobParsers, GrammarChoice, choose_grammar, compile_check, present_grammars, rank_grammars,
+    GlobParsers, GrammarChoice, RuleError, choose_grammar, compile_check, present_grammars,
+    rank_grammars,
 };
 use octocode_tools_shared::empty_walk::{Globs, Walk};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 /// What an empty directory scan can still offer: the other grammars the
 /// scope holds, and the paths its walk skipped, each with its repair.
@@ -113,7 +115,7 @@ fn walk_grammars(
     parsers: &GlobParsers,
     paths: &PathPolicy,
     cancel: &dyn CancellationCheck,
-) -> Result<Vec<(String, std::collections::BTreeSet<String>)>, ToolError> {
+) -> Result<Vec<(String, BTreeSet<String>)>, ToolError> {
     let (include, exclude) = (
         q.include().unwrap_or_default(),
         q.exclude().unwrap_or_default(),
@@ -145,26 +147,33 @@ fn walk_grammars(
 /// Why a query no grammar compiles fails, said in the grammar the scope
 /// holds most files of, so its nearest kinds and fields are the scope's own
 /// (`function_decl` → Rust's `function_item`); `every` (the first grammar's
-/// failure) when the scope holds no grammar.
+/// failure) when the scope holds no grammar. Reuse that same walk to
+/// validate any repair against grammars the directory actually contains.
 pub(super) fn scope_rejection(
     q: MatchQuery<'_>,
     root: &std::path::Path,
     parsers: &GlobParsers,
     (paths, cancel): (&PathPolicy, &dyn CancellationCheck),
-    every: octocode_tools_shared::ast_rule::RuleError,
-) -> Result<octocode_tools_shared::ast_rule::RuleError, ToolError> {
+    every: RuleError,
+) -> Result<(RuleError, BTreeSet<String>), ToolError> {
     let rule = q.rule();
-    Ok(walk_grammars(q, root, parsers, paths, cancel)?
-        .into_iter()
+    let grammars = walk_grammars(q, root, parsers, paths, cancel)?;
+    let error = grammars
+        .iter()
         .find_map(|(label, extensions)| {
-            compile_check(&extensions, None, rule.as_ref())
+            compile_check(extensions, None, rule.as_ref())
                 .err()
-                .map(|error| octocode_tools_shared::ast_rule::RuleError {
+                .map(|error| RuleError {
                     code: error.code,
                     message: format!("{label}: {}", error.message),
                 })
         })
-        .unwrap_or(every))
+        .unwrap_or(every);
+    let present = grammars
+        .into_iter()
+        .flat_map(|(_, family)| family)
+        .collect();
+    Ok((error, present))
 }
 
 /// One repair lead that runs the query once per candidate grammar, as a

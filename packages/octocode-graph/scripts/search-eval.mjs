@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Scores `search` against the labelled question set (octocode-benchmark/questions/graph-search): recall@1, recall@10
+// Scores `search` against the labelled question set: recall@1, recall@10
 // and MRR (reciprocal rank of the first right row among the shown 20), per kind and per graph, with one row per
 // question. Each question runs as `search <query> <flags>` on the graph it names, the way an agent types it.
 //
@@ -26,10 +26,7 @@ const { values } = parseArgs({
     },
     set: {
       type: 'string',
-      default: join(
-        here,
-        '../../octocode-benchmark/questions/graph-search/search-eval.json'
-      ),
+      default: join(here, 'fixtures/search-eval.json'),
     },
     label: { type: 'string', default: 'search' },
     save: { type: 'string' },

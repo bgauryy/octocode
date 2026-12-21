@@ -150,6 +150,9 @@ pub(super) async fn issue(
         row["bodyPreview"] = json!(preview);
     } else if let Some(body_view) = body_view.filter(|_| !comment_hop) {
         warnings.extend(body_window(&mut row, &mut pages, body_view, query));
+        if row.get("body").is_some() {
+            super::source::carry_body_note(&raw, &mut row);
+        }
     }
     let closed = raw.get("state").and_then(Value::as_str) == Some("closed");
     let closed_by = closed_by.map(|references| references.closers(closed));
@@ -161,6 +164,12 @@ pub(super) async fn issue(
         closed_by: closed_by.as_ref(),
         closed,
         first_window,
+        closing_unread: (first_window && closed_by.is_none()).then(|| {
+            format!(
+                "closedBy and stateEvents unread ({}): linked pull requests are not shown.",
+                crate::gh_shared::history::unread_because(context)
+            )
+        }),
     };
     if !want_comments {
         return Ok(ToolData::from(reply.with(None)));
@@ -199,6 +208,9 @@ struct IssueReply<'a> {
     closed_by: Option<&'a ClosingReferences>,
     closed: bool,
     first_window: bool,
+    /// Why a first window states nothing of what closed the issue: without
+    /// it, the missing fields read as "nothing closes this".
+    closing_unread: Option<String>,
 }
 
 impl IssueReply<'_> {
@@ -214,6 +226,7 @@ impl IssueReply<'_> {
             closed_by,
             closed,
             first_window,
+            closing_unread,
         } = self;
         let mut remainder = Remainder::default();
         if let Some(mut page) = page {
@@ -231,10 +244,12 @@ impl IssueReply<'_> {
             if let Some(events) = references.state_events() {
                 row["stateEvents"] = events;
             }
+            warnings.extend(references.linked_note(closed));
         }
         let mut out = json!({"issues":[row]});
         // What the literal dropped is counted; the row is evidence, so it
         // offers no read without the literal.
+        warnings.extend(closing_unread);
         octocode_runtime_base::response::paging::push_warnings(&mut out, warnings);
         promote_issue_continuations(&mut out, query, &remainder);
         if let Some(references) = closed_by {
@@ -315,14 +330,14 @@ fn issue_header(raw: &Value) -> Value {
     })
 }
 
-/// The closing-reference set ends at a bound: no cursor continues it, and the
-/// fix it names is a candidate among the listed references only.
+/// The closing-reference set ends at a bound: no cursor continues it, so a
+/// linked pull request may be missing from the ones named.
 fn mark_bounded_closing(out: &mut Value, listed: usize, total: u64) {
     octocode_runtime_base::response::paging::terminal_limit(
         out,
         octocode_runtime_base::response::paging::PartialReason::ClosingReferenceLimit,
         &[format!(
-            "closedBy lists {listed} of {total} linked pull requests; the first is a candidate, not the complete fix set."
+            "{listed} of {total} pull requests linked to this issue were read: the others are missing here."
         )],
     );
 }

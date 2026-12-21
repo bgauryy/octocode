@@ -50,6 +50,9 @@ impl<V: Clone + Send + Sync + 'static> Remembered<V> {
         compute: impl FnOnce() -> V,
         weight: impl FnOnce(&V) -> usize,
     ) -> V {
+        if octocode_io::memo::is_cache_bypassed() {
+            return compute();
+        }
         let Some(input_bytes) = self.fits_budget(input) else {
             return compute();
         };
@@ -91,6 +94,11 @@ pub(in crate::runtime::engine) fn checked_input(
     related: bool,
     input: &Value,
 ) -> Result<Value, ContractValidationError> {
+    if octocode_io::memo::is_cache_bypassed() {
+        return octocode_runtime_base::response::continuations::checked_input(
+            target, related, input,
+        );
+    }
     static CHECKED: Remembered<Result<Value, ContractValidationError>> = Remembered::new();
     CHECKED.get_or(
         &format!("{}\n{related}", target.as_str()),
@@ -107,7 +115,7 @@ pub(in crate::runtime::engine) fn normalized_input(
     input: Value,
 ) -> (Value, Vec<String>) {
     static NORMALIZED: Remembered<(Value, Vec<String>)> = Remembered::new();
-    if NORMALIZED.fits_budget(&input).is_none() {
+    if octocode_io::memo::is_cache_bypassed() || NORMALIZED.fits_budget(&input).is_none() {
         return contracts::normalized_input(tool, input);
     }
     NORMALIZED.get_or(
@@ -133,6 +141,13 @@ pub(in crate::runtime::engine) fn prepared_rows(
     input: &Value,
     saved: bool,
 ) -> Prepared {
+    if octocode_io::memo::is_cache_bypassed() {
+        return if saved {
+            contracts::prepare_saved_rows(tool, input.clone())
+        } else {
+            contracts::prepare_rows(tool, input.clone())
+        };
+    }
     static PREPARED: Remembered<Prepared> = Remembered::new();
     PREPARED.get_or(
         &format!("{tool}\n{saved}"),

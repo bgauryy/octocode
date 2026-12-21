@@ -7,9 +7,9 @@ use std::process::Command;
 pub(crate) struct PersistentCli<'a> {
     workspace: &'a Workspace,
     sockets: tempfile::TempDir,
-    /// This fixture's own name for the built binary. A warm server is keyed by
-    /// its binary's file, and any build relinks Cargo's: a test that ran that
-    /// one would start a second server when another build ends beside it.
+    /// The file this fixture runs, one no build replaces. A warm server is
+    /// keyed by its binary's file, and any build relinks Cargo's: a test that
+    /// ran that one would start a second server when another build ends beside it.
     executable: PathBuf,
 }
 
@@ -26,13 +26,7 @@ impl<'a> PersistentCli<'a> {
         let sockets = builder
             .tempdir_in("/tmp")
             .expect("private socket directory");
-        let executable = sockets.path().join("octocode-mcp");
-        let built = cli_executable();
-        // A link keeps the linked file whatever replaces Cargo's name for it;
-        // a directory on another device takes a copy.
-        std::fs::hard_link(&built, &executable)
-            .or_else(|_| std::fs::copy(&built, &executable).map(drop))
-            .expect("the fixture's own binary");
+        let executable = unchanging_executable(sockets.path());
         Self {
             workspace,
             sockets,
@@ -105,6 +99,27 @@ impl<'a> PersistentCli<'a> {
             })
             .collect())
     }
+}
+
+/// The fixture's own link to Cargo's file: a link keeps the linked file
+/// whatever replaces Cargo's name for it; a directory on another device takes
+/// a copy.
+#[cfg(not(target_os = "macos"))]
+fn unchanging_executable(dir: &Path) -> PathBuf {
+    let built = cli_executable();
+    let executable = dir.join("octocode-mcp");
+    std::fs::hard_link(&built, &executable)
+        .or_else(|_| std::fs::copy(&built, &executable).map(drop))
+        .expect("the fixture's own binary");
+    executable
+}
+
+/// On macOS [`cli_executable`] is already a file no build replaces. A link
+/// would give it one more name, and macOS's check of a new executable killed
+/// calls (SIGKILL) while another fixture removed its own link to that file.
+#[cfg(target_os = "macos")]
+fn unchanging_executable(_dir: &Path) -> PathBuf {
+    cli_executable()
 }
 
 impl Drop for PersistentCli<'_> {

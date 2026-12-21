@@ -9,7 +9,7 @@ use tree_sitter::Language;
 mod refinement;
 use refinement::{Token, refines};
 
-use super::apply::{KeptLine, WhitespaceOnly, apply_content_view_minification};
+use super::apply::{CompactFallback, KeptLine, apply_content_view_minification};
 use super::grammars::{Lexis, Spacing};
 use super::layout::RegionKind;
 use super::lexis::{Piece, spans};
@@ -18,7 +18,7 @@ use crate::signatures::extractor::{parse_with_deadline, whole_file_deadline};
 /// A verified compact view.
 #[derive(Clone, Copy, Debug)]
 pub struct Verified {
-    pub whitespace_only: Option<WhitespaceOnly>,
+    pub fallback: Option<CompactFallback>,
     pub view_bytes: usize,
 }
 
@@ -49,7 +49,7 @@ pub fn verify(path: &str, source: &str) -> Result<Verified, VerifyError> {
     let view = apply_content_view_minification(source, path);
     citations(source, &view.lines)?;
     let verified = Verified {
-        whitespace_only: view.whitespace_only,
+        fallback: view.fallback,
         view_bytes: view.lines.iter().map(|line| line.text.len()).sum(),
     };
     // A `\r` before a newline is a line ending, which each row of the view
@@ -57,7 +57,7 @@ pub fn verify(path: &str, source: &str) -> Result<Verified, VerifyError> {
     let source = &source.replace("\r\n", "\n");
     let extension = octocode_engine::text::extension_of(path, true, "txt");
     let (true, Ok(lexed)) = (
-        view.whitespace_only.is_none(),
+        view.fallback.is_none(),
         super::syntax::lex(source, &extension, &|| false),
     ) else {
         return Ok(verified);

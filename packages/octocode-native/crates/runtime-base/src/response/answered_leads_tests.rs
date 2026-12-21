@@ -167,3 +167,30 @@ fn dropping_all_related_removes_empty_hints_array() {
     assert!(output["results"][0]["data"].get("related").is_none());
     assert!(output["results"][0]["data"].get("hints").is_none());
 }
+
+#[test]
+fn mixed_lead_keeps_only_unanswered_queries_and_own_retry() {
+    let own = json!({"path": "a.rs"});
+    let answered = json!({"path": "b.rs"});
+    let missing = json!({"path": "c.rs"});
+    let request = json!({"queries": [own, answered]});
+    let mut output = json!({"results": [
+        {"data":{"next":next(),"related":[
+            {"tool":"localFetch","input":{"queries":[answered, missing, own]}},
+            {"tool":"localSearch","input":{"queries":[answered, missing]}}
+        ]}},
+        {"data":{"content":"1:fn b() {}"}}
+    ]});
+    let before = output.clone();
+    drop_answered_leads(ToolId::LocalFetch, &mut output, &request);
+    let data = &output["results"][0]["data"];
+    assert_eq!(
+        data["related"][0]["input"]["queries"],
+        json!([missing, own])
+    );
+    assert_eq!(
+        data["related"][1],
+        before["results"][0]["data"]["related"][1]
+    );
+    assert_eq!(data["next"], next());
+}

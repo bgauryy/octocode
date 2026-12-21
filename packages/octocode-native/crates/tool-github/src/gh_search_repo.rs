@@ -250,7 +250,7 @@ async fn widening(
 
 /// An owner GitHub knows with nothing this token can list.
 fn no_visible_repository(owner: &str) -> String {
-    format!("`{owner}` exists but lists no repositories visible to this token; no filter hid any.")
+    format!("`{owner}` exists but lists no repositories visible to this call; no filter hid any.")
 }
 
 /// What one page read: a search's rows and facts, or an owner listing's.
@@ -688,7 +688,10 @@ async fn exact_repository(
     let mut value = json!({ "repositories": [row] });
     lean_rows(&mut value, "repositories", EXACT_DETAIL, &fields);
     pick_rows(&mut value, "repositories", REPO_ID, &fields);
-    lines::as_lines(&mut value);
+    // A single lookup has no peers to share its owner with. Keep the
+    // canonical owner/repo together even if the request named that owner.
+    let row = &mut value["repositories"][0];
+    *row = lines::repository_line(std::mem::take(row), None);
     // The row is the answer: no lead (the tool description routes to
     // ghStructure), and a renamed repository's warning names it as it is now.
     if let Some(to) = renamed {

@@ -24,13 +24,14 @@ impl Operation<'_, '_> {
         )
         .await?;
         self.scope.cite_withheld(withheld.uris());
-        // Calls through `dyn Trait` or a generic bound reach an impl method
-        // through the trait member it implements: the server lists them as
-        // the member's references, so they are asked there (each marked
-        // `through` once the page is cut).
-        let (dispatched, undispatched) = self.trait_dispatch_references(&found).await?;
+        // Calls of a trait or base member can reach the method that
+        // implements or overrides it: a server that answers for one
+        // declaration lists them as the member's references, so they are
+        // asked there (each marked `through`, or left out, below).
+        let (dispatched, undispatched) = self.member_references(&found).await?;
         found.extend(dispatched);
-        let recovered = recover_aliases(
+        // Importer page 1 lists what other builds than the server's hold.
+        let mut other_builds = recover_other_builds(
             self.client,
             self.sources,
             self.snippet_policy,
@@ -40,11 +41,26 @@ impl Operation<'_, '_> {
                 include_declaration,
                 anchor: self.position(),
                 provider: &found,
+                scope: self.scope,
             },
         )
         .await?;
-        let alias_failures = recovered.failures;
-        let mut recovered = recovered.snippets;
+        found.append(&mut other_builds.snippets);
+        let mut aliases = recover_aliases(
+            self.client,
+            self.sources,
+            self.snippet_policy,
+            self.cancel,
+            AliasSearch {
+                symbol: lsp_search_query::symbol_name(query),
+                include_declaration,
+                anchor: self.position(),
+                provider: &found,
+                scope: self.scope,
+            },
+        )
+        .await?;
+        let mut recovered = std::mem::take(&mut aliases.snippets);
         // Files the answer names, its declaration's included: answered
         // even when the declaration row is left out.
         let mut known_files = known_files(&found, &recovered);
@@ -168,12 +184,7 @@ impl Operation<'_, '_> {
             .collect::<Vec<_>>();
         super::super::roles::assign_roles(&mut found, self.sources, self.cancel, Some(self.client))
             .await?;
-        // A files view lists no site to mark.
-        let dispatch = if lsp_search_query::view(query) == "files" {
-            None
-        } else {
-            self.dispatch().await?
-        };
+        let (targets, overridden) = self.keep_own_uses(&mut found).await?;
         let mut row = salted_locations(
             self.query,
             self.sources,
@@ -183,7 +194,7 @@ impl Operation<'_, '_> {
             importers.as_ref().and_then(Importers::digest),
             self.budget,
             self.security,
-            dispatch.as_ref(),
+            targets.as_ref(),
             self.cancel,
         )
         .await;
@@ -191,6 +202,14 @@ impl Operation<'_, '_> {
             disclose_withheld(&mut row, &withheld, self.sources.policy());
         }
         super::super::through::disclose_undispatched(&mut row, query, &undispatched);
+        if lsp_search_query::page(query).unwrap_or(1) <= 1 {
+            super::super::through::disclose_overridden(
+                &mut row,
+                query,
+                &overridden,
+                self.sources.policy(),
+            );
+        }
         self.check_code_uses().await?;
         if let Some(importers) = &importers {
             importers.annotate(&mut row, query, self.scope);
@@ -203,7 +222,9 @@ impl Operation<'_, '_> {
         );
         // Alias recovery belongs to importer page 1, which lists its rows.
         if !later_window {
-            alias_failures.disclose(&mut row, query, ALIAS_RECOVERY_FAILED, "Alias recovery");
+            aliases.disclose(&mut row, query, self.scope, self.sources.policy());
+            let symbol = lsp_search_query::symbol_name(query);
+            other_builds.disclose(&mut row, symbol, self.scope, self.sources.policy());
         }
         Ok(row)
     }
@@ -393,10 +414,60 @@ fn disclose_withheld(
 }
 
 impl<'a> Operation<'a, '_> {
-    /// The references of the trait members the anchor implements that the
-    /// server's answer (`found`) does not list, its declarations left out;
-    /// and the members whose references the server did not give.
-    async fn trait_dispatch_references(
+    /// What each call or reference of `found` (rows with their roles)
+    /// targets, those of another method than the anchor taken out
+    /// ([`super::super::through`]), and the calls among these of a method
+    /// the anchor overrides. Nothing when the anchor is no concrete method.
+    async fn keep_own_uses(
+        &mut self,
+        found: &mut Vec<Value>,
+    ) -> Result<
+        (
+            Option<super::super::through::Targets>,
+            Vec<super::super::through::Overridden>,
+        ),
+        LspFailure,
+    > {
+        use super::super::through::{Overridden, used_site};
+        let Some(dispatch) = self.dispatch().await? else {
+            return Ok((None, Vec::new()));
+        };
+        let sites = found.iter().filter_map(used_site).collect::<Vec<_>>();
+        let targets = dispatch.resolve(self.sources, &sites).await;
+        self.cancel.check().map_err(LspFailure::cancelled)?;
+        let another = sites
+            .into_iter()
+            .filter_map(|site| {
+                let place = targets.another(&site)?.clone();
+                Some((site, place))
+            })
+            .collect::<Vec<_>>();
+        if !another.is_empty() {
+            found.retain(|row| used_site(row).is_none_or(|site| targets.another(&site).is_none()));
+        }
+        let overridden = Overridden::among(
+            (self.client, self.snippet_policy, self.cancel),
+            self.sources,
+            &self.anchor_site(),
+            &another,
+        )
+        .await?;
+        Ok((Some(targets), overridden))
+    }
+
+    /// The anchor's site, as the server answers name its file.
+    fn anchor_site(&self) -> super::super::through::Site {
+        super::super::through::Site {
+            path: super::super::scope::canonical(self.path),
+            line: self.line,
+            character: self.character,
+        }
+    }
+
+    /// The references of the members the anchor implements or overrides
+    /// that the server's answer (`found`) does not list, its declarations
+    /// left out; and the members whose references the server did not give.
+    async fn member_references(
         &mut self,
         found: &[octocode_lsp::types::LspCodeSnippet],
     ) -> Result<
@@ -406,12 +477,11 @@ impl<'a> Operation<'a, '_> {
         ),
         LspFailure,
     > {
-        use super::super::through::{Site, declares, implemented_members};
-        let anchor = Site {
-            path: super::super::scope::canonical(self.path),
-            line: self.line,
-            character: self.character,
-        };
+        use super::super::through::{Site, answers_for_family, declares, implemented_members};
+        let anchor = self.anchor_site();
+        if answers_for_family(&anchor.path) {
+            return Ok((Vec::new(), Vec::new()));
+        }
         let members = implemented_members(
             (self.client, self.snippet_policy, self.cancel),
             self.sources,
@@ -461,7 +531,7 @@ impl<'a> Operation<'a, '_> {
     ) -> Result<Vec<octocode_lsp::types::LspCodeSnippet>, LspFailure> {
         let Some(source) = self.sources.get(&member.path).await else {
             return Err(LspFailure::invalid_query(
-                "the trait member's file cannot be read",
+                "the member's file cannot be read",
             ));
         };
         let opened = super::super::cancellable(
@@ -472,7 +542,7 @@ impl<'a> Operation<'a, '_> {
         .await?;
         if opened.is_err() {
             return Err(LspFailure::invalid_query(
-                "the server did not open the trait member's file",
+                "the server did not open the member's file",
             ));
         }
         get_locations(

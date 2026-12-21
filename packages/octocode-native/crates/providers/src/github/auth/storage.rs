@@ -4,17 +4,46 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub(crate) fn delete_platform_credential(host: &str) -> Result<(), ProviderError> {
-    let Ok(entry) = platform_entry(host) else {
-        return Ok(());
+    on_own_thread(|thread| {
+        let Ok(entry) = platform_entry(thread, host) else {
+            return Ok(());
+        };
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+            Err(error) => Err(map_store_error(error)),
+        }
+    })
+}
+
+/// Proof of running inside [`on_own_thread`]: [`platform_entry`] asks for it.
+struct OwnThread(());
+
+/// Run one platform store operation on a thread of its own and wait for it.
+/// The Linux store's blocking client drives a tokio runtime, and tokio panics
+/// when that starts on a thread already driving one: a login, refresh or
+/// logout runs inside the CLI's. The wait holds no `.await`: a refresh that
+/// spent its single-use token saves the answer before anything can cancel it.
+fn on_own_thread<T: Send>(
+    operation: impl FnOnce(&OwnThread) -> Result<T, ProviderError> + Send,
+) -> Result<T, ProviderError> {
+    let failed = || {
+        ProviderError::new(
+            ProviderErrorKind::CredentialStoreUnavailable,
+            "secure credential store operation failed",
+        )
     };
-    match entry.delete_credential() {
-        Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
-        Err(error) => Err(map_store_error(error)),
-    }
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("credential-store".into())
+            .spawn_scoped(scope, || operation(&OwnThread(())))
+            .map_err(|_| failed())?
+            .join()
+            .unwrap_or_else(|_| Err(failed()))
+    })
 }
 
 /// The `octocode` keychain entry for `host` in the platform credential store.
-fn platform_entry(host: &str) -> Result<keyring_core::Entry, ProviderError> {
+fn platform_entry(_: &OwnThread, host: &str) -> Result<keyring_core::Entry, ProviderError> {
     use keyring_core::api::CredentialStoreApi;
     #[cfg(target_os = "macos")]
     let store = apple_native_keyring_store::keychain::Store::new();
@@ -86,11 +115,13 @@ fn parse_stored_blob(blob: &str) -> Option<StoredCredentials> {
 }
 
 fn load_platform_password(host: &str) -> Result<Option<String>, ProviderError> {
-    match platform_entry(&normalize_host(host))?.get_password() {
-        Ok(secret) if !secret.trim().is_empty() => Ok(Some(secret)),
-        Ok(_) | Err(keyring_core::Error::NoEntry) => Ok(None),
-        Err(error) => Err(map_store_error(error)),
-    }
+    on_own_thread(
+        |thread| match platform_entry(thread, &normalize_host(host))?.get_password() {
+            Ok(secret) if !secret.trim().is_empty() => Ok(Some(secret)),
+            Ok(_) | Err(keyring_core::Error::NoEntry) => Ok(None),
+            Err(error) => Err(map_store_error(error)),
+        },
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,9 +179,11 @@ pub(crate) fn store_platform_credential(
 }
 
 fn set_platform_password(host: &str, payload: &str) -> Result<(), ProviderError> {
-    platform_entry(host)?
-        .set_password(payload)
-        .map_err(map_store_error)?;
+    on_own_thread(|thread| {
+        platform_entry(thread, host)?
+            .set_password(payload)
+            .map_err(map_store_error)
+    })?;
     missing().remove(&normalize_host(host));
     Ok(())
 }

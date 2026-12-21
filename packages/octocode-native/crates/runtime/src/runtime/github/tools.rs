@@ -1,6 +1,6 @@
 //! Per-tool execution: each GitHub tool's typed query run through the shared provider into its row.
 use super::GitHubServices;
-use super::rows::{history_error, provider_error, tool_row};
+use super::rows::{Answered, history_error};
 use octocode_contract_types::{
     ErrorCode, GhCloneRepoQuery, GhGetFileContentQuery, GhSearchCodeQuery, GhSearchRepoQuery,
     GhStructureQuery,
@@ -27,10 +27,11 @@ impl GitHubServices {
         tool: GitHubTool,
         query: &Value,
         request: Result<&RequestContext, &ProviderError>,
-        context: &ExecutionContext,
+        execution: &super::QueryExecution<'_>,
         security: &ContentSecurity,
         paths: &PathPolicy,
-    ) -> Result<DomainResult, ExecutionError> {
+    ) -> Result<Answered, ExecutionError> {
+        let context = execution.context;
         context.check()?;
         // Generated query types carry the meta fields, so every tool parses
         // the validated row as-is.
@@ -38,7 +39,7 @@ impl GitHubServices {
             ($type:ty) => {
                 match crate::runtime::dispatch::parse_query::<$type>(query) {
                     Ok(query) => query,
-                    Err(row) => return Ok(*row),
+                    Err(row) => return Ok((*row).into()),
                 }
             };
         }
@@ -46,13 +47,13 @@ impl GitHubServices {
         // row that waited, whichever tool ran it.
         let held = request.ok();
         let request = request.map_err(Clone::clone);
-        let row = match tool {
+        let mut answered = match tool {
             GitHubTool::GhSearchRepo => {
                 let query = typed!(GhSearchRepoQuery);
                 // A page fills the row's share of the response page and
                 // continues by row offset.
                 let window = Some(context.row_page_chars(self.auto_page_chars));
-                tool_row(gh_search_repo::run(&self.provider, &query, request, window).await)
+                Answered::from(gh_search_repo::run(&self.provider, &query, request, window).await)
             }
             GitHubTool::GhSearchCode => {
                 let query = typed!(GhSearchCodeQuery);
@@ -60,7 +61,7 @@ impl GitHubServices {
                 // A page reads the files of the rows its share of the
                 // response page holds.
                 let window = Some(context.row_page_chars(self.auto_page_chars));
-                tool_row(
+                Answered::from(
                     gh_search_code::run(
                         &self.provider,
                         &query,
@@ -75,7 +76,7 @@ impl GitHubServices {
             GitHubTool::GhStructure => {
                 let query = typed!(GhStructureQuery);
                 if !self.persistent && materializes(&query) {
-                    return Ok(materialize_refused());
+                    return Ok(materialize_refused().into());
                 }
                 // A materialize reads blobs through git when it can.
                 let blobs = match (&request, materializes(&query)) {
@@ -87,7 +88,7 @@ impl GitHubServices {
                 // A page fills the row's share of the response page and
                 // continues by row offset.
                 let window = Some(context.row_page_chars(self.auto_page_chars));
-                tool_row(
+                Answered::from(
                     gh_structure::run(
                         &self.provider,
                         &query,
@@ -103,7 +104,7 @@ impl GitHubServices {
                 if let Some(path) = query["path"].as_str()
                     && paths.withholds_repository_file(path)
                 {
-                    return Ok(withheld_file(path));
+                    return Ok(withheld_file(path).into());
                 }
                 let fallback = crate::runtime::dispatch::regex_fallback(query);
                 let query = typed!(GhGetFileContentQuery);
@@ -125,9 +126,9 @@ impl GitHubServices {
                 )
                 .await
                 {
-                    Ok(Ok(read)) => tool_row(Ok(read)),
-                    Ok(Err(target)) => return Ok(withheld_file(&target)),
-                    Err(failure) => tool_row(Err(failure)),
+                    Ok(Ok(read)) => Answered::from(Ok(read)),
+                    Ok(Err(target)) => return Ok(withheld_file(&target).into()),
+                    Err(failure) => Answered::from(Err(failure)),
                 }
             }
             GitHubTool::GhCloneRepo => {
@@ -138,7 +139,9 @@ impl GitHubServices {
                 Ok(request) => {
                     let mut item = match gh_get_history_item::HistoryItemRequest::from_row(query) {
                         Ok(item) => item,
-                        Err(error) => return Ok(crate::runtime::dispatch::invalid_query(&error)),
+                        Err(error) => {
+                            return Ok(crate::runtime::dispatch::invalid_query(&error).into());
+                        }
                     };
                     // Patch windows fill this row's share of the response page.
                     item.auto_page_chars = Some(context.row_page_chars(self.auto_page_chars));
@@ -149,30 +152,29 @@ impl GitHubServices {
                         .await
                     {
                         // The row states its own `status` (an empty page).
-                        Ok(output) => crate::runtime::dispatch::value_result(output.data),
-                        Err(failure) => tool_row(Err(failure)),
+                        Ok(output) => crate::runtime::dispatch::value_result(output.data).into(),
+                        Err(failure) => Answered::from(Err(failure)),
                     }
                 }
-                Err(error) => history_error(error, false),
+                Err(error) => history_error(error, false).into(),
             },
             GitHubTool::GhSearchHistory => match request {
                 Ok(request) => {
                     self.execute_search_history_resolved(query, request, context, security, paths)
                         .await?
                 }
-                Err(error) => history_error(error, true),
+                Err(error) => history_error(error, true).into(),
             },
         };
         context.check()?;
-        let mut row = row;
-        drop_withheld_reads(&mut row.data, paths);
+        drop_withheld_reads(&mut answered.row.data, paths);
         if let Some(held) = held {
             octocode_tool_github::gh_shared::disclose_client_waits(
-                &mut row.data,
+                &mut answered.row.data,
                 &held.client_waits(),
             );
         }
-        Ok(row)
+        Ok(answered)
     }
 
     /// The git side of one row: this row's credential, limiter, deadline and
@@ -205,10 +207,10 @@ impl GitHubServices {
         request: Result<&RequestContext, ProviderError>,
         context: &ExecutionContext,
         paths: &PathPolicy,
-    ) -> DomainResult {
+    ) -> Answered {
         let request = match request {
             Ok(request) => request,
-            Err(error) => return provider_error(error),
+            Err(error) => return error.into(),
         };
         let setup = self.clone_setup_for(request, context, paths);
         match gh_clone_repo::run(&self.provider, query, Ok(request), &setup).await {
@@ -223,10 +225,10 @@ impl GitHubServices {
                         )],
                     );
                 }
-                DomainResult::payload(payload, None)
+                DomainResult::payload(payload, None).into()
             }
-            Err(CloneFailure::Provider(error)) => provider_error(error),
-            Err(CloneFailure::Clone(error)) => git_failure(error),
+            Err(CloneFailure::Provider(error)) => error.into(),
+            Err(CloneFailure::Clone(error)) => git_failure(error).into(),
         }
     }
 
@@ -237,21 +239,21 @@ impl GitHubServices {
         context: &ExecutionContext,
         security: &ContentSecurity,
         paths: &PathPolicy,
-    ) -> Result<DomainResult, ExecutionError> {
+    ) -> Result<Answered, ExecutionError> {
         context.check()?;
         let query = match crate::runtime::dispatch::parse_query(query) {
             Ok(query) => query,
-            Err(row) => return Ok(*row),
+            Err(row) => return Ok((*row).into()),
         };
         // A diff search walks a history clone: ghCloneRepo's store, pinned
         // and fetched with this row's git, as a clone's is.
         if let octocode_contract_types::GhSearchHistoryQuery::Diff(row) = &query {
             if !self.persistent {
-                return Ok(clone_storage_refused());
+                return Ok(clone_storage_refused().into());
             }
             let search = match gh_search_history::diff::Search::of(&query) {
                 Ok(search) => search,
-                Err(failure) => return Ok(tool_row(Err(failure))),
+                Err(failure) => return Ok(Answered::from(Err(failure))),
             };
             let setup = self.clone_setup_for(request_context, context, paths);
             let history = gh_clone_repo::history::history_store(
@@ -271,19 +273,19 @@ impl GitHubServices {
             };
             context.check()?;
             return Ok(match result {
-                Ok(data) => crate::runtime::dispatch::value_result(data),
+                Ok(data) => crate::runtime::dispatch::value_result(data).into(),
                 Err(gh_search_history::diff::DiffFailure::Provider(failure)) => {
-                    tool_row(Err(failure))
+                    Answered::from(Err(failure))
                 }
-                Err(gh_search_history::diff::DiffFailure::Git(error)) => git_failure(error),
+                Err(gh_search_history::diff::DiffFailure::Git(error)) => git_failure(error).into(),
             });
         }
         let result =
             gh_search_history::execute(&self.provider, query, request_context, security).await;
         context.check()?;
         Ok(match result {
-            Ok(data) => crate::runtime::dispatch::value_result(data),
-            Err(failure) => tool_row(Err(failure)),
+            Ok(data) => crate::runtime::dispatch::value_result(data).into(),
+            Err(failure) => Answered::from(Err(failure)),
         })
     }
 }

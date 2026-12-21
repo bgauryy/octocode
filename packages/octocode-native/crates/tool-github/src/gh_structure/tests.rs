@@ -705,3 +705,26 @@ fn an_unsized_singleton_cannot_take_fields_from_its_parent() {
     let rows = build_structure(&[entry], &LinkTargets::new(), &FolderCounts::new());
     assert_eq!(rows, vec![json!("docs (draft)/foo) (size unknown)")]);
 }
+
+#[test]
+fn omitted_submodules_obey_the_same_relative_path_and_test_filters() {
+    let mut query: GhStructureQueryTree = serde_json::from_str(
+        r#"{"operation":"tree","owner":"a","repo":"b","path":"pkg","pathRegex":"^lib/","testCode":"exclude"}"#,
+    ).expect("query");
+    let mut traversal = Traversal::default();
+    traversal.omitted.insert(
+        "submodule".into(),
+        ["pkg/lib/api", "pkg/lib/tests/util", "pkg/other/api"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+    );
+    Scope::of(&query).expect("scope").select(&mut traversal);
+    assert_eq!(
+        traversal.omitted["submodule"].iter().collect::<Vec<_>>(),
+        ["pkg/lib/api"]
+    );
+    query.path_regex = Some("(".parse().expect("pattern"));
+    let error = Scope::of(&query).err().expect("invalid regex");
+    assert!(error.to_string().contains("pathRegex"), "{error}");
+}

@@ -230,3 +230,40 @@ async fn a_rejected_key_is_refused_without_refusing_another_key_of_the_endpoint(
     // Key B is another credential: it reaches the provider and is answered.
     ask(b).await.expect("another key is not refused");
 }
+
+/// A companion rides with a packed request, but it is not a required cell.
+/// An unchanged payload with a different required set must not reuse that view.
+#[tokio::test]
+async fn packed_reuse_preserves_required_cells_and_companion_boundaries() {
+    let server = server(2).await;
+    let evaluator = evaluator(&server);
+    let (budget, gate) = (evaluation_budget(&evaluator), evaluator.gate());
+    let state = json!({"text":"source"});
+    let questions = [question(), json!({"type":"noul","instructions":"Second?"})];
+    for companions in [1, 0] {
+        let ask = EvaluationInput {
+            companions,
+            ..input(&state, &questions)
+        };
+        let run = async || {
+            evaluator
+                .evaluate_group_once(&Evaluations::default(), ask, None, &budget, &gate)
+                .await
+                .0
+        };
+        let original = run().await;
+        let repeated = run().await;
+        assert_eq!(original.answers.len(), ask.asked().len());
+        assert_eq!(repeated.answers.len(), original.answers.len());
+        assert_eq!(repeated.models, original.models);
+        let fresh = original.complete.unwrap();
+        let hit = repeated.complete.unwrap();
+        assert_eq!(fresh.provider_calls, 1);
+        assert_eq!(hit.provider_calls, 0);
+        assert_eq!(hit.answers, fresh.answers);
+        assert_eq!(hit.answers.len(), questions.len());
+        for (cell, answer) in repeated.answers.iter().zip(&fresh.answers) {
+            assert_eq!(cell.as_ref().unwrap(), answer);
+        }
+    }
+}

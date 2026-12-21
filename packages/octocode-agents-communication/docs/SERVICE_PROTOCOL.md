@@ -68,7 +68,8 @@ An attachment binds a session to one explicit delivery mechanism, with one deliv
 | Codex app-server | Owning server, loaded idle/active thread | Passive `function_call_output` via `thread/inject_items`; action `turn/start.toolOutput` | Action joins an active turn or starts one at idle | Validated RPC |
 | Claude inbox | Reachable session socket, native session ID | Native peer frame (`from`, `priority:next`), consumed between tools | Passive waits in DB; action permits native policy | Socket write plus a predicted `inbound` outcome, not policy acceptance |
 | Grok leader | Same-user Unix socket, IPC/ACP v1, resident session | `session/prompt` with new context | Passive held until action | ACP request completion |
-| OpenCode server | Idle session in this workspace, literal-loopback HTTP | `/message` with `noReply:true` | Action uses `/prompt_async` | Passive: message/session IDs; action: HTTP 204 |
+| OpenCode 2 | Idle session in this workspace, literal-loopback HTTP | `/api/session/:id/prompt` with `resume:false` | Same route with `resume:true` | Queued user message ID, session ID and exact text |
+| OpenCode original API | Idle session in this workspace, literal-loopback HTTP | `/message` with `noReply:true` | Action uses `/prompt_async` | Passive: message/session IDs; action: HTTP 204 |
 | Pi extension | Loaded `pi-inbox.js`, active Pi session | `pi.sendMessage` with the canonical context | New action batch at idle; passive never wakes | Matching durable session-file receipt |
 | Raw host hook | Context event that consumes stdout | Host event injects text/JSON | Host schedules | Offered stdout or confirmed queue |
 | Manual CLI/SQL | Agent can run local tools | Agent reads hook/inbox | Agent already running | Explicit DB acknowledgement |

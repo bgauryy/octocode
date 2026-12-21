@@ -223,11 +223,18 @@ async fn gh_full_content_pages_stay_under_the_configured_window_and_cover_the_fi
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let text = source_with_comments_and_blank_lines();
     let total = text.lines().count();
-    for window in [support::FIXTURE_LIMITS.auto_page_chars, 40_000] {
+    let row = json!({"owner":"a","repo":"b","path":"src/big.rs","ref":sha,"view":"content"});
+    let shared = json!({"owner":"a","repo":"b","ref":sha,
+        "queries":[{"path":"src/big.rs","view":"content"}]});
+    for (window, start) in [
+        (
+            support::FIXTURE_LIMITS.auto_page_chars,
+            support::envelope(row),
+        ),
+        (support::FIXTURE_LIMITS.auto_page_chars, shared.clone()),
+        (40_000, shared),
+    ] {
         let (_server, _workspace, runtime) = big_file_runtime(&text, sha, window).await;
-        let start = support::envelope(
-            json!({"owner":"a","repo":"b","path":"src/big.rs","ref":sha,"view":"content"}),
-        );
         let walk = support::walk(&runtime, "ghGetFileContent", start, |output| {
             // Per-call provider metadata rides outside the page measure.
             let chars =

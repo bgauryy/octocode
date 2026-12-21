@@ -72,7 +72,12 @@ pub(super) fn match_spans(
 /// is served only when this holds: a match it would drop, respace or create
 /// is not the source's evidence. A scan cut short by its budget compares
 /// nothing and answers `false`.
-pub(crate) fn same_matches(q: &LocalFetchQuery, source: &str, served: &str) -> bool {
+pub(crate) fn same_matches(
+    q: &LocalFetchQuery,
+    source: &str,
+    served: &str,
+    count: Option<usize>,
+) -> bool {
     // Spans are in source order. Count intervening newlines once and borrow
     // each hit, releasing the first scan's span budget before the second.
     fn per_line<'a>(
@@ -97,6 +102,11 @@ pub(crate) fn same_matches(q: &LocalFetchQuery, source: &str, served: &str) -> b
     let Some(expected) = per_line(q, &patterns, source) else {
         return false;
     };
+    // A rescan of selected lines can lose an anchor at a file boundary.
+    // Two empty rescans cannot certify that the original hits survived.
+    if count != Some(expected.len()) {
+        return false;
+    }
     per_line(q, &patterns, served).is_some_and(|actual| expected == actual)
 }
 

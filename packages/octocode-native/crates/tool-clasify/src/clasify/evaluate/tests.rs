@@ -385,6 +385,7 @@ fn a_capped_resource_states_only_the_retries_the_row_leaves() {
         units: 1,
         tokens: 10,
         window: Some(1_000),
+        basis: None,
     };
     let row_plan = super::super::admission::Plan {
         first: 3,

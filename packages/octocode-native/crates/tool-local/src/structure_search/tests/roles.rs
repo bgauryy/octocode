@@ -25,6 +25,7 @@ fn sample(field: &str) -> Value {
         "includeIgnored" => json!(true),
         "maxDepth" => json!(1),
         "minDepth" => json!(2),
+        "pathRegex" => json!("^sub/"),
         "nameRegex" => json!("^b"),
         "permissions" => json!("600"),
         "bytes" => json_fixture(r#"{"min": 1024}"#),

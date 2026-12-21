@@ -18,7 +18,7 @@ fn decoded(command: &str) -> Value {
 fn refused(command: &str) -> String {
     match decode(command) {
         Ok(row) => panic!("{command} decoded to {}", Value::Object(row)),
-        Err(error) => error,
+        Err(error) => error.to_string(),
     }
 }
 
@@ -436,7 +436,7 @@ fn refuses_rows_no_command_states() {
         (row!({"path": "src"}), "matchString"),
     ] {
         let error = encode(&row).expect_err(field);
-        assert!(error.contains(field), "{field}: {error}");
+        assert!(error.to_string().contains(field), "{field}: {error}");
     }
 }
 
@@ -542,4 +542,49 @@ fn a_multiline_count_of_a_pattern_that_can_match_a_line_break_counts_matches() {
     ] {
         assert_eq!(view(command), view("rg -c pub src"), "{command}");
     }
+}
+
+/// A refusal names the flag it refuses once, at its start.
+#[test]
+fn a_refused_flag_is_named_once() {
+    for flag in ["-T", "--type-not", "-L", "--follow", "-z", "-a", "-r", "-m"] {
+        let refusal = refused(&format!("rg {flag} 1 foo src"));
+        let why = refusal
+            .strip_prefix(flag)
+            .unwrap_or_else(|| panic!("{flag}: {refusal}"));
+        assert!(
+            !why.split([' ', ':', ',', '(', ')'])
+                .any(|word| word == flag),
+            "{refusal}"
+        );
+    }
+}
+
+/// A command that follows symlinks is refused with the command that runs:
+/// the same search of the files its scope holds.
+#[test]
+fn a_command_that_follows_links_is_mended_to_the_search_of_its_scope() {
+    for command in ["rg -L foo src", "rg --follow foo src", "rg -nL -w foo src"] {
+        refused(command);
+        let mended = mended(command).expect(command);
+        let without = command
+            .replace("-nL", "-n")
+            .replace("-L ", "")
+            .replace("--follow ", "");
+        assert_eq!(decoded(&mended), decoded(&without), "{mended}");
+    }
+    assert_eq!(mended("rg -z foo src"), None);
+}
+
+/// An empty pattern has no hit to count or show, so the refusal says so in
+/// the command's own words and names one that reads.
+#[test]
+fn an_empty_pattern_is_refused_where_a_hit_is_counted_or_shown() {
+    for command in ["rg --count-matches '' src", "rg -o '' src", "rg -w '' src"] {
+        let refusal = refused(command);
+        assert!(refusal.contains("empty pattern"), "{refusal}");
+        assert!(!refusal.contains("matchString"), "{refusal}");
+        assert!(refusal.contains("-c ''"), "{refusal}");
+    }
+    assert_eq!(decoded("rg -c '' src")["view"], "countLines");
 }

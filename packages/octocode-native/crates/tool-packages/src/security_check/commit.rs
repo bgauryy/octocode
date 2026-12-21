@@ -206,10 +206,14 @@ pub(super) fn clause(owner: &str, repo: &str, read: &Read) -> String {
     let target = typed(&format!("{owner}/{repo}"));
     match &read.commit {
         Some(CommitLookup::Missing) => format!(" GitHub has no such commit in {target}."),
-        Some(CommitLookup::Failed(_)) | None => match &read.repository {
-            RepoRead::Missing => {
+        Some(CommitLookup::Failed(_)) | None => match (&read.repository, &read.commit) {
+            (RepoRead::Missing, _) => {
                 format!(" GitHub has no repository {target}, so the commit was not read there.")
             }
+            (_, Some(CommitLookup::Failed(failure))) | (RepoRead::Failed(failure), _) => format!(
+                " {} for {target}: the commit was not read there.",
+                failure.fact()
+            ),
             _ => format!(" GitHub did not answer for {target}: the commit was not read there."),
         },
         Some(CommitLookup::Found(facts)) => {

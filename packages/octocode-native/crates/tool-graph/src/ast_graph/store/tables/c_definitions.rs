@@ -35,6 +35,7 @@ impl<'a> Projector<'a> {
         let included = includes.iter().map(|(_, to)| *to).collect::<HashSet<_>>();
         let mut prototypes = HashMap::<Identity, Vec<u32>>::default();
         let mut definitions = HashMap::<Identity, Vec<(u32, bool)>>::default();
+        let mut arities = HashMap::<u32, octocode_engine::graph::GraphArity>::default();
         let mut hidden = HashSet::default();
         for (file, facts) in &built.facts {
             if link_family(self.lang(file)) != "system" {
@@ -57,6 +58,9 @@ impl<'a> Projector<'a> {
                 let Some(identity) = self.identity(id, decl) else {
                     continue;
                 };
+                if let Some(arity) = decl.arity {
+                    arities.insert(id, arity);
+                }
                 if decl.prototype {
                     prototypes.entry(identity).or_default().push(id);
                     continue;
@@ -88,6 +92,13 @@ impl<'a> Projector<'a> {
                 if visible.len() > 1 {
                     let header = self.file_path(prototype);
                     visible.retain(|id| includes.contains(&(self.file_path(*id), header)));
+                }
+                // Overloads share one name: the prototype stands for the
+                // definition with the same parameter list.
+                if visible.len() > 1
+                    && let Some(declared) = arities.get(&prototype)
+                {
+                    visible.retain(|id| arities.get(id) == Some(declared));
                 }
                 let [definition] = visible[..] else {
                     continue;

@@ -25,7 +25,7 @@
 use super::linker::{Linked, Linker, Site};
 use super::*;
 
-mod imports;
+pub(in crate::ast_graph) mod imports;
 mod linearize;
 mod scope;
 use linearize::Lookup;

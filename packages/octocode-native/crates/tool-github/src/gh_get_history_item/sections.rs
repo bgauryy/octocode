@@ -36,10 +36,9 @@ impl std::fmt::Display for Section {
 }
 use serde_json::Value;
 
-/// The sections one read returns: the generated `sections`, with the one
-/// default resolved (a `matchString` with no section named reads what it
-/// searches: an issue's comments, else the patches). Continuations set it back on the wire in the
-/// published order ([`Sections::wire`]).
+/// The sections one read returns. Without explicit sections, a text search
+/// reads issue comments or patches and a file filter reads the inventory.
+/// Continuations use the published order ([`Sections::wire`]).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Sections(u16);
 
@@ -78,6 +77,16 @@ impl Sections {
                 .into_iter()
                 .filter(|s| names.iter().any(|name| name == s.name())),
         );
+        if named.is_empty() && gh_get_history_item_query::review_path(query).is_some() {
+            let inline = named.with(Section::ReviewComments);
+            return if !gh_get_history_item_query::has_file_filter(query) {
+                inline
+            } else if gh_get_history_item_query::match_strings(query).is_some() {
+                inline.with(Section::Patches)
+            } else {
+                inline.with(Section::Files)
+            };
+        }
         if named.is_summary() && gh_get_history_item_query::match_strings(query).is_some() {
             named.with(
                 if gh_get_history_item_query::operation(query) == ItemOperation::Issue {
@@ -86,6 +95,8 @@ impl Sections {
                     Section::Patches
                 },
             )
+        } else if named.is_empty() && gh_get_history_item_query::has_file_filter(query) {
+            Self::of([Section::Files])
         } else {
             named
         }
@@ -137,10 +148,11 @@ impl Sections {
     }
 }
 
-/// The file filters (`include`, `fileStatus`) narrow changed
+/// The file filters (`include`, `pathRegex`, `fileStatus`) narrow changed
 /// files: a continuation whose named sections hold none (comments,
 /// reviews, a commit list) drops them, as the contract rejects them there,
-/// except a comparison's `include`, which also scopes its commits.
+/// except a comparison's path filters, which also scope its commits.
+/// Similarly, a reviewPath only stays on an inline review continuation.
 pub(crate) fn drop_idle_file_filters(query: &mut Value) {
     let Some(fields) = query.as_object_mut() else {
         return;
@@ -154,13 +166,18 @@ pub(crate) fn drop_idle_file_filters(query: &mut Value) {
         })
     };
     let lists_files = sections.is_none() || names(&["files", "hunks", "patches", "commitFiles"]);
+    let lists_inline = sections.is_none() || names(&["reviewComments"]);
+    let scopes_commits =
+        fields.get("operation").and_then(Value::as_str) == Some("compare") && names(&["commits"]);
+    if !lists_inline {
+        fields.remove("reviewPath");
+    }
     if lists_files {
         return;
     }
-    let scopes_commits =
-        fields.get("operation").and_then(Value::as_str) == Some("compare") && names(&["commits"]);
     fields.remove("fileStatus");
     if !scopes_commits {
         fields.remove("include");
+        fields.remove("pathRegex");
     }
 }

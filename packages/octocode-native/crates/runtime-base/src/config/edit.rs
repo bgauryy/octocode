@@ -169,7 +169,7 @@ pub fn validate_env_edit(key: &str, value: Option<&str>, workspace: bool) -> io:
             "Values must be a single line without NUL characters.",
         ));
     }
-    super::manage::validate_env_value(key, value).map_err(|e| invalid(&e))
+    super::manage::validate_env_value(key, value).map_err(|e| invalid(&e.to_string()))
 }
 /// Set (`Some`) or remove (`None`) one key in a `.env` file; returns whether
 /// bytes changed. `revision` defaults to the file's current content.

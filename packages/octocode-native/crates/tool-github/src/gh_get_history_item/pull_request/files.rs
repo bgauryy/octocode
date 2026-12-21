@@ -15,10 +15,8 @@ use serde_json::{Map, Value};
 /// What the changed-file section of a read found.
 #[derive(Default)]
 pub(in crate::gh_get_history_item) struct FileOutcome {
-    pub(super) review: Vec<String>,
     pub(in crate::gh_get_history_item) unsearched: Vec<String>,
-    /// The first unsearched path and the commit holding its text (the
-    /// base for a removed file, else the head).
+    /// Each searchable path at the revision holding its text.
     pub(in crate::gh_get_history_item) leads_unsearched: Vec<(String, Option<String>)>,
     /// `(dropped, listed)` changed files of the `matchString` filter.
     pub(in crate::gh_get_history_item) match_dropped: Option<(usize, usize)>,
@@ -100,13 +98,16 @@ pub(super) fn shape_files_section(
         );
     }
     FileOutcome {
-        review: shaped.review,
         unsearched: shaped.unsearched,
         leads_unsearched: shaped
             .leads_unsearched
             .into_iter()
-            .map(|(path, removed)| {
-                let side = if removed { "/base/sha" } else { "/head/sha" };
+            .map(|(path, side)| {
+                use super::super::filter::Side;
+                let side = match side {
+                    Side::New => "/head/sha",
+                    Side::Old => "/base/sha",
+                };
                 let sha = str_at(raw, side).filter(|sha| !sha.is_empty());
                 (path, sha.map(str::to_owned))
             })

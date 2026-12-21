@@ -175,3 +175,102 @@ fn conditional_access_on_this_binds_the_member() {
     assert_eq!(callees(root, "src/Box.cs#Box.Maybe"), [to(helper, "local")]);
     assert_eq!(callees(root, "src/Box.cs#Box.Sure"), [to(helper, "local")]);
 }
+
+/// Overloads filter by structural arity: a default makes a parameter
+/// optional, `params` is variadic, and an extension method's `this` receiver
+/// is a first argument when called statically (the receiver form is covered by
+/// the syntax crate's arity tests).
+#[test]
+fn csharp_overloads_filter_structural_arity() {
+    let temp = fixture(&[
+        (
+            "Ops.cs",
+            r#"
+public static class Ops
+{
+    public static int F(int a) { return a; }
+    public static int F(int a, int b) { return a + b; }
+    public static int G(int a, int b = 2, int c = 3) { return a; }
+    public static int H(int a, params string[] rest) { return a; }
+    public static int Ext(this string s, int n) { return n; }
+}
+"#,
+        ),
+        (
+            "Use.cs",
+            r#"
+public class Use
+{
+    int one() { return Ops.F(1); }
+    int two() { return Ops.F(1, 2); }
+    int none() { return Ops.F(); }
+    int defaults_low() { return Ops.G(1); }
+    int defaults_high() { return Ops.G(1, 2, 3); }
+    int too_many() { return Ops.G(1, 2, 3, 4); }
+    int params_none() { return Ops.H(1); }
+    int params_many() { return Ops.H(1, "a", "b", "c"); }
+    int ext_static(string s) { return Ops.Ext(s, 1); }
+    int ext_wrong() { return Ops.Ext(1, 2, 3); }
+}
+"#,
+        ),
+    ]);
+    let root = ingested(&temp);
+    let ids = |caller: &str| {
+        callees(root, caller)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>()
+    };
+    let use_ = |name: &str| format!("Use.cs#Use.{name}");
+    assert_eq!(ids(&use_("one")), ["Ops.cs#Ops.F@1"]);
+    assert_eq!(ids(&use_("two")), ["Ops.cs#Ops.F@2"]);
+    assert!(ids(&use_("none")).is_empty());
+    assert_eq!(ids(&use_("defaults_low")), ["Ops.cs#Ops.G"]);
+    assert_eq!(ids(&use_("defaults_high")), ["Ops.cs#Ops.G"]);
+    assert!(ids(&use_("too_many")).is_empty());
+    assert_eq!(ids(&use_("params_none")), ["Ops.cs#Ops.H"]);
+    assert_eq!(ids(&use_("params_many")), ["Ops.cs#Ops.H"]);
+    assert_eq!(ids(&use_("ext_static")), ["Ops.cs#Ops.Ext"]);
+    assert!(ids(&use_("ext_wrong")).is_empty());
+}
+
+#[test]
+fn a_call_no_overload_accepts_is_unresolved_as_an_arity_mismatch() {
+    let temp = fixture(&[(
+        "Ops.cs",
+        "public static class Ops\n{\n    public static int F(int a) { return a; }\n    public static int F(int a, int b) { return a + b; }\n    static int Use() { return F(1, 2, 3); }\n}\n",
+    )]);
+    let root = temp.0.as_path();
+    let out = ingest(root, root);
+    assert_eq!(out.value.get("error"), None, "{}", out.value);
+    assert_eq!(
+        out.value["calls"]["unresolvedByReason"]["arity-mismatch"], 1,
+        "{}",
+        out.value
+    );
+}
+
+/// `Type.GetType("A.B")` and `Activator.CreateInstance("asm", "A.B")` name a
+/// type by a fully qualified literal; a name no in-repo type has stays
+/// unresolved.
+#[test]
+fn reflective_type_literals_link_the_named_class() {
+    let temp = csharp(&[
+        ("B.cs", "namespace Acme { public class B {} }\n"),
+        (
+            "Use.cs",
+            "namespace Acme.Host {\n  class Use {\n    void Load() {\n      System.Type.GetType(\"Acme.B\");\n      Activator.CreateInstance(\"asm\", \"Acme.B\");\n      Type.GetType(\"Nowhere.Missing\");\n      Type.GetType(\"Nowhere.B\");\n    }\n  }\n}\n",
+        ),
+    ]);
+    let root = ingested(&temp);
+    let edges = call_edges(root, "Use.cs#Acme.Host.Use.Load");
+    let reflected = edges
+        .iter()
+        .filter(|(_, via, _)| via.starts_with("reflects:"))
+        .map(|(id, _, _)| id.as_str())
+        .collect::<Vec<_>>();
+    // Both literal sites reach the one class: one edge.
+    assert_eq!(reflected, ["B.cs#Acme.B"], "{edges:?}");
+    assert_eq!(edges.len(), 1, "{edges:?}");
+}

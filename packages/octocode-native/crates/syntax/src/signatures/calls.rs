@@ -22,6 +22,9 @@ pub(crate) enum CallAdapter {
     CSharp,
     #[cfg(feature = "tree-sitter-scala")]
     Scala,
+    /// A branch-and-link, call or jump to a label.
+    #[cfg(feature = "tree-sitter-asm")]
+    Asm,
 }
 
 pub(super) struct SyntaxCall<'tree> {
@@ -38,6 +41,8 @@ impl CallAdapter {
         content: &str,
     ) -> Option<SyntaxCall<'tree>> {
         match (self, kind_of(node)) {
+            #[cfg(feature = "tree-sitter-asm")]
+            (Self::Asm, "instruction") => asm_branch(node, content),
             (Self::Java, "object_creation_expression") => {
                 let mut call = named_construction(node, content);
                 let mut cursor = node.walk();
@@ -320,4 +325,41 @@ fn type_name<'tree>(node: Node<'tree>, content: &str, depth: u8) -> Option<(Stri
         }
         _ => None,
     }
+}
+
+/// Mnemonics that transfer control to the label they name: ARM/RISC-V
+/// `bl`/`b`/`jal`/`j`, x86 `call`/`callq`/`jmp`/`jmpq`.
+#[cfg(feature = "tree-sitter-asm")]
+const ASM_BRANCHES: &[&str] = &["bl", "b", "call", "callq", "jmp", "jmpq", "jal", "j"];
+
+/// `bl greet`, `call greet@PLT`: a call to the label written as the one
+/// operand. A register, an immediate or an indirect operand names no label.
+#[cfg(feature = "tree-sitter-asm")]
+fn asm_branch<'tree>(node: Node<'tree>, content: &str) -> Option<SyntaxCall<'tree>> {
+    let mnemonic = node.child_by_field_name("kind")?;
+    let mnemonic = content.get(mnemonic.byte_range())?.to_ascii_lowercase();
+    if !ASM_BRANCHES.contains(&mnemonic.as_str()) {
+        return None;
+    }
+    let mut cursor = node.walk();
+    let mut operands = node
+        .named_children(&mut cursor)
+        .filter(|child| kind_of(child) == "ident");
+    let operand = operands.next().filter(|_| operands.next().is_none())?;
+    let text = content.get(operand.byte_range())?.trim();
+    let name = text
+        .strip_suffix("@PLT")
+        .or_else(|| text.strip_suffix("@plt"))
+        .unwrap_or(text);
+    let is_label = !name.is_empty()
+        && !name.starts_with(['*', '$', '%', '#', '(', '-'])
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '$'));
+    is_label.then(|| SyntaxCall {
+        callee: name.to_owned(),
+        name_token: Some(operand),
+        kind: "calls",
+        binding: GraphCallBinding::SyntaxLookup,
+    })
 }

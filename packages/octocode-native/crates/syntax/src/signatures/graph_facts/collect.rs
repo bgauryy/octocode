@@ -115,6 +115,8 @@ pub(super) fn collect_node_facts(
         collect_python_imports(node, ancestors, content, line_index, acc);
     } else if acc.ext == "py" && kind == "assignment" {
         acc.typing.observe_assignment(node, ancestors, content);
+    } else if kind == "meta" && super::asm::is_asm(&acc.ext) {
+        super::asm::collect_include(node, content, line_index, acc);
     } else if kind == "preproc_include" {
         collect_c_include(node, content, line_index, acc);
     } else if kind == "namespace_alias_definition" {
@@ -194,6 +196,16 @@ fn collect_call(
     else {
         return;
     };
+    let reflected = super::reflection::loaded_type(node, &observation.callee, &acc.ext, content);
+    // Assembly has no function bodies: a branch belongs to the label above.
+    let label = caller_decl
+        .is_none()
+        .then(|| super::asm::preceding_label(acc))
+        .flatten();
+    let (caller_decl, caller_name) = match &label {
+        Some((id, name)) => (Some(id.as_str()), Some(name.as_str())),
+        None => (caller_decl, caller_name),
+    };
     push_call(
         observation,
         node,
@@ -203,6 +215,22 @@ fn collect_call(
         acc,
         (caller_decl, caller_name),
     );
+    if let Some(type_name) = reflected {
+        push_call(
+            crate::signatures::calls::SyntaxCall {
+                callee: type_name,
+                name_token: None,
+                kind: super::reflection::REFLECTS,
+                binding: octocode_engine::graph::GraphCallBinding::ConstructedType,
+            },
+            node,
+            ancestors,
+            content,
+            line_index,
+            acc,
+            (caller_decl, caller_name),
+        );
+    }
 }
 
 /// The `calls` fact and edge of a Scala name that calls a `def` with no
@@ -320,7 +348,7 @@ fn push_call(
     let from = caller_decl.map_or_else(|| format!("file:{}", acc.file_path), str::to_owned);
     let id = format!("call:{}:{}:{}", caller, callee, acc.calls.len());
     acc.calls.push(GraphFactCall {
-        argument_count: super::java_arity::invocation(node, &acc.ext),
+        argument_count: super::arity::invocation(node, &acc.ext),
         id,
         caller,
         caller_id: caller_decl.map(str::to_owned),

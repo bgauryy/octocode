@@ -140,6 +140,8 @@ pub(in crate::gh_structure) struct MaterializeSkips {
     /// Credential-named files, withheld by policy: the local tools would not
     /// read them either.
     pub(in crate::gh_structure) withheld: Vec<String>,
+    /// Links not written, judged anew by each call that ends the walk.
+    pub(in crate::gh_structure) links: Vec<links::SkippedLink>,
 }
 
 impl MaterializeSkips {
@@ -196,12 +198,18 @@ impl MaterializeSkips {
     }
 
     pub(in crate::gh_structure) fn is_empty(&self) -> bool {
-        self.binary.is_empty() && self.withheld.is_empty() && !self.leaves_a_gap()
+        self.binary.is_empty()
+            && self.withheld.is_empty()
+            && self.links.is_empty()
+            && !self.leaves_a_gap()
     }
 
-    /// Whether a skipped file holds text the checkout now lacks.
+    /// Whether a skipped file holds, or a skipped link leads to, text the
+    /// checkout now lacks.
     pub(in crate::gh_structure) fn leaves_a_gap(&self) -> bool {
-        !self.oversized.is_empty() || !self.unreadable.is_empty()
+        !self.oversized.is_empty()
+            || !self.unreadable.is_empty()
+            || self.links.iter().any(|link| link.gap)
     }
 
     pub(in crate::gh_structure) fn paths(&self) -> Vec<&str> {
@@ -239,6 +247,16 @@ impl MaterializeSkips {
                 "Skipped {} unreadable file(s) (location.skipped): {}.",
                 self.unreadable.len(),
                 errors.join("; ")
+            ));
+        }
+        let outside = self
+            .links
+            .iter()
+            .filter(|link| link.gap && link.target.is_some())
+            .count();
+        if outside > 0 {
+            warnings.push(format!(
+                "Skipped {outside} link(s) whose target this selection leaves out (location.skipped): select the target too, or read the link's own path with ghGetFileContent."
             ));
         }
         warnings

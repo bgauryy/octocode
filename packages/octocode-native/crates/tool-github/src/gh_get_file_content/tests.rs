@@ -13,6 +13,7 @@ use wiremock::{
     matchers::{method, path, query_param},
 };
 
+mod blocks;
 mod continuations;
 mod lfs;
 mod long_reads;

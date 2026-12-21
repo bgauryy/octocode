@@ -186,7 +186,7 @@ fn a_minified_read_of_only_comments_leads_to_the_read_as_is() {
     let paths = Paths(t.0.clone());
     let p = t.0.join("lib.rs");
     let source = format!(
-        "//! doc one\n//! doc two\n/* block\n   comment */\n{}",
+        "// incidental one\n// incidental two\n/* block\n   comment */\n{}",
         "pub fn f() {}\n".repeat(30)
     );
     fs::write(&p, &source).expect("fixture");
@@ -222,9 +222,29 @@ fn a_minified_read_of_only_comments_leads_to_the_read_as_is() {
     assert!(
         raw.content
             .as_deref()
-            .is_some_and(|text| text.contains("doc one")),
+            .is_some_and(|text| text.contains("incidental one")),
         "{raw:?}"
     );
     let wire = serde_json::to_value(&page).expect("wire");
     assert!(wire.get("startLine").is_none(), "{wire}");
+}
+
+#[test]
+fn compact_ranges_keep_rust_docs_with_their_source_numbers() {
+    let t = Fixture::new();
+    let p = t.0.join("lib.rs");
+    fs::write(&p, "//! Module docs\n// ordinary remark\n/// # Safety\n/// The pointer must be valid.\npub unsafe fn run() {}\n").expect("fixture");
+    let row = fetch(
+        &qj(
+            &p,
+            json_fixture(r#"{"view":"compact","ranges":[{"startLine":1,"endLine":4}]}"#),
+        ),
+        &Paths(t.0.clone()),
+    );
+    assert_eq!(row.status, ReadStatus::Success, "{row:?}");
+    assert_eq!(row.view, Some(octocode_contract_types::ReadView::Compact));
+    let expected = octocode_runtime_base::response::numbered::fixture_rows(
+        "1\t//! Module docs\n3\t/// # Safety\n4\t/// The pointer must be valid.\n",
+    );
+    assert_eq!(row.content.as_deref(), Some(expected.as_str()));
 }

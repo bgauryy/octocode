@@ -13,22 +13,40 @@ pub struct GraphRange {
     pub end: GraphPosition,
 }
 
-/// A complete Java parameter list: fixed count, or the minimum before a
-/// trailing varargs parameter. This excludes the explicit receiver parameter.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+/// A complete parameter list read from syntax: `required` leading
+/// parameters, then `optional` ones with a default, then an optional trailing
+/// variadic parameter (Java `...`, C# `params`, C/C++ `...`). `receiver`
+/// marks a first parameter the call may supply as its receiver (a C#
+/// extension method's `this`), so `x.M(a)` and `M(x, a)` both fit. Java's
+/// explicit receiver parameter is not counted.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
 pub struct GraphArity {
-    pub required: u32,
+    pub required: u16,
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub optional: u16,
     pub variadic: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub receiver: bool,
 }
 
 impl GraphArity {
+    #[must_use]
     pub fn accepts(self, arguments: u32) -> bool {
-        if self.variadic {
-            arguments >= self.required
-        } else {
-            arguments == self.required
-        }
+        self.fits(arguments) || (self.receiver && self.fits(arguments.saturating_add(1)))
     }
+
+    fn fits(self, arguments: u32) -> bool {
+        let required = u32::from(self.required);
+        arguments >= required && (self.variadic || arguments - required <= u32::from(self.optional))
+    }
+}
+
+// Two `u16` counts keep `Option<GraphArity>` at eight bytes, inside the
+// per-declaration size budget the graph store asserts.
+const _: () = assert!(std::mem::size_of::<Option<GraphArity>>() <= 8);
+
+const fn is_zero_u16(count: &u16) -> bool {
+    *count == 0
 }
 
 /// A modifier a declaration's header writes that changes what a use of its
@@ -420,8 +438,10 @@ pub struct GraphFactCommonJs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub specifier: Option<String>,
     pub line: u32,
-    /// `commonjs-require`, or `dynamic-import` for an `import(..)` whose path
-    /// is no string literal (a literal one is a [`GraphFactCall`]).
+    /// `commonjs-require` for a load that runs with the module, or
+    /// `dynamic-import` for a lazy one: a `require` inside a function body, or
+    /// an `import(..)` whose path is no string literal (a literal one is a
+    /// [`GraphFactCall`]).
     pub kind: String,
     pub binding: String,
     #[serde(skip_serializing_if = "Option::is_none")]

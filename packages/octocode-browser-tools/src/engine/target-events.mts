@@ -150,11 +150,15 @@ export type ConnectionClosed = { at: number; reason: string };
 /**
  * A capture's bound (`deadline`, epoch ms; none: no bound) and, once a wait or an unanswered call
  * reached it, what used it up; `closed` once a call failed because the connection closed. One
- * object is shared by everything that waits within the capture.
+ * object is shared by everything that waits within the capture. `waiting` names the wait in
+ * progress (the window, a wait for bodies or source maps; with none, what spent the run's bound
+ * before the capture began): the deadline passing during it is spent by it, even for a row made
+ * before that wait noticed (see `spender`).
  */
 export type Bound = {
   deadline?: number;
   spentBy?: string;
+  waiting?: string;
   closed?: ConnectionClosed;
 };
 /**
@@ -171,15 +175,47 @@ export function noteClosed(bound: Bound, error: unknown) {
 export const passed = (bound: Bound) =>
   bound.deadline !== undefined && Date.now() >= bound.deadline;
 /**
+ * What spent `bound`, once its deadline passed: the first wait or call that named itself, else the
+ * wait in progress (`waiting`), which is then recorded as the spender. Undefined while the deadline
+ * has not passed, or when nothing named is known.
+ */
+export function spender(bound: Bound) {
+  if (
+    bound.spentBy === undefined &&
+    bound.waiting !== undefined &&
+    passed(bound)
+  )
+    bound.spentBy = bound.waiting;
+  return bound.spentBy;
+}
+/**
+ * Runs `work` as the wait in progress on `bound` (`label`): a row made once the deadline passed,
+ * before `work` ends, names `label` as what spent the bound. The label is dropped when `work` ends.
+ */
+export async function spending<T>(
+  bound: Bound,
+  label: string,
+  work: () => Promise<T>
+): Promise<T> {
+  const previous = bound.waiting;
+  bound.waiting = label;
+  try {
+    return await work();
+  } finally {
+    if (bound.waiting === label) bound.waiting = previous;
+  }
+}
+/**
  * Waits for `work` no later than the bound (see `within`); when the bound ends the wait first,
- * `label` names what spent it (the first such wait keeps the name).
+ * `label` names what spent it (the first such wait keeps the name), as it does for a row made
+ * while it waited past the deadline.
  */
 export async function boundWait(
   bound: Bound,
   label: string,
   work: Promise<unknown>
 ) {
-  const done = await within(bound.deadline, work);
+  const done = await spending(bound, label, () => within(bound.deadline, work));
   if (!done) bound.spentBy ??= label;
   return done;
 }
@@ -200,7 +236,7 @@ export function unansweredCall(
     ...call,
     by,
     waitedMs,
-    reason: `no answer in the ${waitedMs} ms ${spends ? 'left of the bound' : 'it waited'}: ${consequence}`,
+    reason: `no answer in the ${waitedMs} ms ${spends ? "left of the capture's bound" : 'it waited'}: ${consequence}`,
   };
 }
 /** The row for a call the capture gave no time: the bound was spent before it. */
@@ -210,13 +246,13 @@ export function boundSpentCall(
   by: string,
   consequence: string
 ): UnansweredCall {
-  const spentBy = bound.spentBy ?? 'the steps before it';
+  const spentBy = spender(bound) ?? 'the steps before it';
   return {
     ...call,
     by,
     waitedMs: 0,
     spentBy,
-    reason: `${call.phase === 'setup' ? 'not sent' : 'sent without waiting for its answer'}: the bound was spent before ${call.method} by ${spentBy}, so Chrome was given no time to answer; ${consequence}`,
+    reason: `${call.phase === 'setup' ? 'not sent' : 'sent without waiting for its answer'}: the capture's bound was spent before ${call.method} by ${spentBy}, so Chrome was given no time to answer; ${consequence}`,
   };
 }
 /**
@@ -229,14 +265,14 @@ export function notSentCall(
   by: string,
   error: string
 ): UnansweredCall {
-  const spentBy = bound.spentBy ?? 'the steps before it';
+  const spentBy = spender(bound) ?? 'the steps before it';
   return {
     ...call,
     by,
     waitedMs: 0,
     spentBy,
     notSent: error,
-    reason: `not sent: the bound was spent before ${call.method} by ${spentBy}, and the connection did not write it (${error}), so Chrome never received it; what it turns off (auto-attach, discovery or a domain on a related target) may stay on for this connection`,
+    reason: `not sent: the capture's bound was spent before ${call.method} by ${spentBy}, and the connection did not write it (${error}), so Chrome never received it; what it turns off (auto-attach, discovery or a domain on a related target) may stay on for this connection`,
   };
 }
 const CONSEQUENCE = {
@@ -245,6 +281,11 @@ const CONSEQUENCE = {
   stop: "this capture's cleanup is not confirmed",
 } as const;
 const BY = 'relatedTargets';
+/** Why a paused child is still released once the bound is spent. */
+const LATE_RELEASE =
+  "a related target attached paused once the capture's bound was spent, and is still released so it does not stay paused; its requests are not in this capture";
+/** Why a related target's attach or check is missing: the capture names the closure once. */
+const CLOSED_BEFORE = 'the connection closed first (see connectionClosed)';
 /** A related source whose requests a capture could not all observe: its window is not proven settled. */
 export type UnobservedSource = {
   targetId: string;
@@ -409,6 +450,17 @@ class TargetEventController {
     for (const lease of this.leases) lease.bound.closed ??= this.closed;
     for (const lease of this.released) lease.bound.closed ??= this.closed;
     return true;
+  }
+
+  /**
+   * True once every capture this controller serves has spent its bound: a setup call sent now
+   * (attaching a related target, enabling its domains) would have no time for its answer.
+   */
+  spent() {
+    return (
+      this.leases.size > 0 &&
+      [...this.leases].every(lease => passed(lease.bound))
+    );
   }
 
   /** A capture released from this controller learns of a closure seen after it was released. */
@@ -658,7 +710,8 @@ class TargetEventController {
   relate(worker: SharedWorker) {
     if (worker.related) return;
     worker.related = true;
-    if (this.phase !== 'running') return;
+    // After the bound it is not attached: its row says the capture ended before it attached.
+    if (this.phase !== 'running' || this.spent() || this.closed) return;
     worker.settingUp = true;
     void this.track(
       (async () => {
@@ -672,6 +725,11 @@ class TargetEventController {
           const child = this.children.get(sessionId);
           if (child?.work) await child.work;
         } catch (error) {
+          // A closure is named once, by the capture: the worker's row only points to it.
+          if (this.noteClosed(error)) {
+            worker.attachError = CLOSED_BEFORE;
+            return;
+          }
           worker.attachError = errorMessage(error);
           this.fail(
             new Error(
@@ -702,6 +760,12 @@ class TargetEventController {
         if (!worker?.related || !child || !child.enabled.has('Network')) return;
         try {
           if (child.detached) throw new Error('its session ended');
+          if (this.closed) throw new Error(CLOSED_BEFORE);
+          // No time is left for its answer: the read is not sent, and the row says why.
+          if (passed(lease.bound))
+            throw new Error(
+              `not read: the capture's bound was spent before its resource timing was read, by ${spender(lease.bound) ?? 'the steps before it'}`
+            );
           let reply: CdpEvaluateResult | undefined;
           const answered = await boundWait(
             lease.bound,
@@ -737,9 +801,7 @@ class TargetEventController {
           });
         } catch (error) {
           lease.audits.set(targetId, {
-            error: this.noteClosed(error)
-              ? 'the connection closed before it was checked'
-              : errorMessage(error),
+            error: this.noteClosed(error) ? CLOSED_BEFORE : errorMessage(error),
           });
         }
       })
@@ -824,7 +886,11 @@ class TargetEventController {
               child.enabled.add(domain);
             },
             error => {
-              child.unavailable.set(domain, errorMessage(error));
+              // A closure is named once, by the capture: the child's row only points to it.
+              child.unavailable.set(
+                domain,
+                this.noteClosed(error) ? CLOSED_BEFORE : errorMessage(error)
+              );
               this.fail(error, child, domain);
             }
           )
@@ -849,12 +915,47 @@ class TargetEventController {
     }
   }
 
+  /**
+   * Sends `call`, which releases a paused child: it is sent even once a capture's bound is spent
+   * (a target that attached paused then must not stay paused), and each such capture names it as
+   * cleanup sent without waiting for its answer. A call that met the closure is not named: the
+   * closure is, once.
+   */
+  unpause(call: Call, params: object, sessionId?: string) {
+    const late = [...this.leases, ...this.released].filter(lease =>
+      passed(lease.bound)
+    );
+    for (const lease of late)
+      lease.unanswered.set(
+        call,
+        boundSpentCall(
+          lease.bound,
+          {
+            phase: 'stop',
+            method: call.method,
+            ...(call.sessionId ? { sessionId: call.sessionId } : {}),
+          },
+          BY,
+          LATE_RELEASE
+        )
+      );
+    const sent = this.cdp.send(call.method, params, sessionId);
+    sent.catch(error => {
+      if (closedAt(error) !== undefined)
+        for (const lease of late) lease.unanswered.delete(call);
+    });
+    return sent;
+  }
+
   /** Release the child's debugger pause; a pause that cannot be released is detached instead. */
   async resume(child: Child) {
     child.resumeAttempted = true;
     try {
-      await this.cdp.send(
-        'Runtime.runIfWaitingForDebugger',
+      await this.unpause(
+        {
+          method: 'Runtime.runIfWaitingForDebugger',
+          sessionId: child.sessionId,
+        },
         {},
         child.sessionId
       );
@@ -864,8 +965,8 @@ class TargetEventController {
       // A capture must not retain a debugger pause it could not release.
       // Detach on the parent that owns this flattened child session.
       try {
-        await this.cdp.send(
-          'Target.detachFromTarget',
+        await this.unpause(
+          { method: 'Target.detachFromTarget', sessionId: child.sessionId },
           { sessionId: child.sessionId },
           child.parentSessionId ?? undefined
         );
@@ -891,7 +992,8 @@ class TargetEventController {
       try {
         do {
           child.dirty = false;
-          if (this.phase !== 'running' || child.detached) break;
+          // Once every capture's bound is spent no setup is sent; a paused child is still resumed.
+          if (this.phase !== 'running' || child.detached || this.spent()) break;
           // A paused child is prepared before its events flow; a running one is observed first.
           if (!child.waiting) this.enable(child, answers);
           this.prepare(child, answers);
@@ -1002,19 +1104,27 @@ class TargetEventController {
     // unanswered then is named, and the capture goes on with what it has. Once the bound is
     // spent, no further setup call is sent: it would have no time for its answer.
     // A wait that reaches the bound names the call it was waiting for as what spent it.
-    if (!(await within(bound.deadline, this.starting ?? Promise.resolve()))) {
+    const setupWait = 'related-target setup';
+    if (
+      !(await spending(bound, setupWait, () =>
+        within(bound.deadline, this.starting ?? Promise.resolve())
+      ))
+    ) {
       this.missed(lease, 'setup');
-      bound.spentBy ??= 'related-target setup';
+      bound.spentBy ??= setupWait;
     }
     const network = lease.domains.has('Network');
     if (network) {
+      const discoveryWait = 'shared-worker discovery';
       if (
         !passed(bound) &&
         !this.closed &&
-        !(await within(bound.deadline, this.discover()))
+        !(await spending(bound, discoveryWait, () =>
+          within(bound.deadline, this.discover())
+        ))
       ) {
         this.missed(lease, 'setup');
-        bound.spentBy ??= 'shared-worker discovery';
+        bound.spentBy ??= discoveryWait;
       }
       // Workers still running when this capture begins: listed once, as running before it.
       for (const worker of this.sharedWorkers.values())

@@ -273,3 +273,44 @@ fn a_match_read_states_the_masked_spans_whatever_it_matched() {
         None
     );
 }
+
+/// What the decode changed in a source is a fact of the source, the same on
+/// every page: its first page says it.
+#[test]
+fn the_pages_after_the_first_do_not_repeat_what_the_decode_changed() {
+    let fixture = Fixture::new();
+    let text = "a line of text\n".repeat(60);
+    let utf16 = std::iter::once(0xfeff)
+        .chain(text.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    std::fs::write(fixture.0.join("utf16.txt"), utf16).expect("utf-16");
+    let paths = Paths(fixture.0.clone());
+    for path in [
+        fixture.write("bom.txt", format!("\u{feff}{text}")),
+        fixture.0.join("utf16.txt"),
+    ] {
+        let mut query = q(&path);
+        query = local_fetch_query::updated(&query, serde_json::json!({"limit": 20}))
+            .expect("a page size");
+        let mut pages = Vec::new();
+        loop {
+            let page = real(&query, &paths);
+            let next = page
+                .next
+                .as_ref()
+                .and_then(|next| next.continue_window.as_ref())
+                .map(|call| call.query.clone());
+            pages.push(page);
+            match next {
+                Some(next) => query = next,
+                None => break,
+            }
+        }
+        assert!(pages.len() > 2, "{} pages", pages.len());
+        assert_eq!(pages[0].warnings.len(), 1, "{:?}", pages[0].warnings);
+        for page in &pages[1..] {
+            assert!(page.warnings.is_empty(), "{:?}", page.warnings);
+        }
+    }
+}

@@ -128,6 +128,19 @@ impl FileScan<'_> {
         path_string: String,
         ext: &str,
     ) -> Result<FileTally> {
+        // An unsupported extension is decided before any read.
+        let Some(entry) = languages::find_entry(ext) else {
+            let diagnostic = unsupported_language(&path_string);
+            return Ok((
+                Tally::Unsupported,
+                skipped_file(
+                    path_string,
+                    "unsupported",
+                    "unsupportedExtension",
+                    diagnostic,
+                ),
+            ));
+        };
         // One read serves both the anchor check and the parse.
         let prefiltered = self
             .anchors
@@ -150,21 +163,13 @@ impl FileScan<'_> {
             return Ok((Tally::PreFilter, file));
         }
 
-        let Some(entry) = languages::find_entry(ext) else {
-            return Ok((
-                Tally::Unsupported,
-                skipped_file(
-                    path_string.clone(),
-                    "unsupported",
-                    "unsupportedExtension",
-                    unsupported_language(&path_string),
-                ),
-            ));
-        };
-
+        let mut raw_digest = None;
         let bytes = match prefiltered {
             None | Some(Anchored::Miss(_)) => read_source(file_path, self.max_file_bytes),
-            Some(Anchored::Hit(bytes)) => Ok(bytes),
+            Some(Anchored::Hit(bytes, digest)) => {
+                raw_digest = digest;
+                Ok(bytes)
+            }
             Some(Anchored::Large(len)) => Err(SourceSkip::Large(len)),
             Some(Anchored::Unread(skip)) => Err(skip),
         };
@@ -228,7 +233,10 @@ impl FileScan<'_> {
         if let Some(error) = source_error {
             return Err(error.into());
         }
-        file.source_sha256 = Some(octocode_engine::digest::sha256(&bytes));
+        file.source_sha256 = Some(match raw_digest {
+            Some(digest) => octocode_engine::search::trigram_index::hex_lower(&digest),
+            None => octocode_engine::digest::sha256(&bytes),
+        });
         Ok((tally, file))
     }
 

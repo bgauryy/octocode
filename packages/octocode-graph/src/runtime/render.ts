@@ -54,7 +54,13 @@ function unansweredNote(cs: CallStats) {
   const partial = cs.partialWithMatches
     ? `, ${cs.partialWithMatches} with confirmed matches`
     : '';
-  return `${withheld}; ${list.length} probes incomplete (${why})${partial}${hint}`;
+  const stopped = (cs.stopped ?? [])
+    .map(
+      x =>
+        `; ${x.language} probing stopped after its first batch (${x.reason}), ${x.skipped} probes skipped: ${x.action}`
+    )
+    .join('');
+  return `${withheld}; ${list.length} probes incomplete (${why})${partial}${hint}${stopped}`;
 }
 
 const communityLine = (c: Community & { pagerank: number; lead: string }) =>
@@ -144,7 +150,7 @@ function factLines(D: MeasuredGraph, n: number) {
       .join('; ')}`,
     `FILES checked on disk: ${v ? `${v.ok}/${v.checked} match (${v.stale} stale, ${v.missing} missing, ${v.lines} with lines outside the file${v.unverified ? `, ${v.unverified} freshness unverified` : ''})` : 'not checked'}`,
     ...linkLines(D),
-    `CALLS ${cs?.lsp === 'ok' || cs?.lsp === 'partial' ? `cross-checked by LSP: ${cs.both} both, ${cs.graphOnly} graph only, ${cs.lspOnly} LSP only${unansweredNote(cs)}` : `graph only (${cs?.lsp ?? 'off'})`}`,
+    `CALLS ${cs?.lsp === 'ok' || cs?.lsp === 'partial' ? `cross-checked by LSP: ${cs.both} both, ${cs.graphOnly} graph only, ${cs.lspOnly} LSP only${unansweredNote(cs)}` : `graph only (${cs?.lsp ?? 'off'})${cs?.lsp === 'unanswered' ? unansweredNote(cs) : ''}`}`,
   ];
 }
 

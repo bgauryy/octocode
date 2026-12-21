@@ -1,24 +1,15 @@
 // Synthetic upstream pagination. These cases never extend the public recordings.
 // Each surface starts cold and uses its own cursors and its own provider cache.
-import { execFile } from 'node:child_process';
+import { fixtureBinary } from './workers.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isDeepStrictEqual, promisify } from 'node:util';
+import { isDeepStrictEqual } from 'node:util';
 import { startRegistryProxy } from '../providers/mock-registry-proxy.mjs';
-import {
-  Run,
-  data,
-  differences,
-  environment,
-  mcpSession,
-  normalized,
-} from './harness.mjs';
+import { continuation, data, environment, mcpSession } from './harness.mjs';
 
-const execute = promisify(execFile);
 const OWNER = 'octocode-fixture';
 const NAMES = ['proof-a', 'proof-b', 'proof-c', 'proof-d', 'proof-e'];
 const SIZE = 2;
-const OFFSETS = [0, 2, 4];
 
 const owner = {
   tool: 'ghSearchRepo',
@@ -38,6 +29,7 @@ const owner = {
       Number(q.get('per_page')) === SIZE
     )
       return (Number(q.get('page')) - 1) * SIZE;
+    return undefined;
   },
   requests: offset => [offset],
   answer(url, offset, names) {
@@ -84,6 +76,7 @@ const npm = {
       Number(q.get('size')) === SIZE
     )
       return Number(q.get('from') ?? 0);
+    return undefined;
   },
   // npm checks the boundary of each later window with an overlapping
   // two-row probe. Those rows must never be emitted twice.
@@ -135,36 +128,31 @@ async function exercise(run, fixture, root, proxy, requests) {
   const { tool, query } = fixture;
   const cli = cold(root, 'cli', proxy);
   const options = cold(root, 'mcp', proxy);
-  const mcp = await mcpSession(run.bin, {
+  const { bin, drain } = fixtureBinary(run.bin, root);
+  const mcp = await mcpSession(bin, {
     ...options,
     timeoutMs: options.timeout,
   });
-  const isolated = new Run({ bin: run.bin, ...options, mcp, tools: run.tools });
-  isolated.current = run.current;
-  isolated.sent = run.sent;
+  const isolated = run.inSession(mcp, { ...options, bin });
   const listed = [];
-  const cursors = { mcp: new Set(), cli: new Set() };
+  const resume = continuation(tool);
+  const resumeCli = continuation(tool);
   let input = { queries: [query] };
-  let cliInput = input;
   try {
     // The proxy runs on this event loop, so invoke the CLI asynchronously.
-    for (const offset of OFFSETS) {
+    for (let offset = 0; offset < NAMES.length; offset += SIZE) {
       const label = `synthetic provider offset ${offset}`;
       const start = requests.length;
-      const reply = await isolated.call(tool, input, { label, cli: false });
-      const middle = requests.length;
-      const at = performance.now();
-      const { stdout } = await execute(
-        run.bin,
-        [tool, JSON.stringify(cliInput), '--json'],
-        cli
-      );
-      const other = JSON.parse(stdout);
+      let middle;
+      const reply = await isolated.call(tool, input, {
+        label,
+        invokeCli: async (name, request) => {
+          middle = requests.length;
+          return isolated.asyncCli(name, request, cli);
+        },
+        onCli: (ran, request) => resumeCli(ran.reply, request),
+      });
       const entry = run.current.calls.at(-1);
-      entry.cliMs = Math.round(performance.now() - at);
-      const diff = differences(normalized(reply), normalized(other));
-      entry.parity = diff.length ? diff : true;
-      run.check(`${label}: CLI and MCP agree`, !diff.length, diff);
       entry.syntheticOffsets = {
         mcp: requests.slice(start, middle),
         cli: requests.slice(middle),
@@ -191,28 +179,15 @@ async function exercise(run, fixture, root, proxy, requests) {
         reply
       );
       listed.push(...(names ?? []));
-      for (const [surface, page] of [
-        ['mcp', reply],
-        ['cli', other],
-      ]) {
-        const cursor = page.next?.input?.cursor;
-        const valid =
-          offset + SIZE < NAMES.length
-            ? page.next?.tool === tool &&
-              typeof cursor === 'string' &&
-              cursor.length > 0 &&
-              !cursors[surface].has(cursor)
-            : !page.next;
-        run.check(
-          `${label}: ${surface} advances once or ends at the bound`,
-          valid,
-          page.next
-        );
-        if (!valid) return;
-        if (cursor) cursors[surface].add(cursor);
-      }
-      input = reply.next?.input;
-      cliInput = other.next?.input;
+      input = resume(reply, input);
+      if (
+        !run.check(
+          `${label}: provider advances or ends at the bound`,
+          Boolean(input) === offset + SIZE < NAMES.length,
+          reply.next
+        )
+      )
+        return;
     }
     run.check(
       'finite provider exhausted with each identity exactly once',
@@ -222,7 +197,7 @@ async function exercise(run, fixture, root, proxy, requests) {
   } finally {
     const closed = await mcp.close();
     run.check('isolated MCP exited', closed);
-    await execute(run.bin, ['cache', 'clear', '--json'], cli);
+    await drain();
   }
 }
 

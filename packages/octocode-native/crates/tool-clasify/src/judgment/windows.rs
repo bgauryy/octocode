@@ -26,6 +26,16 @@
 //! requests that the provider billed 4.0k tokens each against its
 //! 32k-a-question window.
 //!
+//! Before this endpoint took a request of the model in a window, a plan is
+//! sized at a stated prior ([`PRIOR_TOKENS_PER_BYTE`] past
+//! [`PRIOR_PROMPT_TOKENS`]) that the first taken request replaces, and the
+//! reply says which basis sized it ([`Basis`]): sized at one token a byte, a
+//! cold plan of that file was 14 requests where the warm one was 3 (round 7
+//! retest, 2026-12-16). Once requests were taken, a price scales the nearest
+//! of them to the request's bytes (at [`PRICE_MARGIN`] times their cost a
+//! byte) and questions ([`request_tokens_at_most_at`]), never past one token
+//! a byte beside the prompt's bound.
+//!
 //! [`Directory::JudgmentWindows`]: octocode_runtime_base::cache::Directory::JudgmentWindows
 use octocode_engine::stamp::{Link, settle_clock};
 use octocode_runtime_base::cache::{CacheClass, CacheKey, CompressedCodec, Directory, Store};
@@ -90,6 +100,54 @@ struct Taken {
 /// densest text seen sizes the requests.
 const MAX_BODIES: usize = 16;
 
+/// The input tokens a body byte is planned at before a request of the
+/// model was taken here: 2.5 bytes a token. The densest bodies the provider
+/// took on 2026-12-16 (Python, JavaScript, Markdown, JSON-escaped) cost at
+/// most 0.28 tokens a byte, their prompt included; the prior keeps a
+/// margin over them, and the first taken request replaces it. A denser text
+/// planned at it is refused by the window and split, within the row's
+/// ceiling (a request past one token a byte of the window is counted as
+/// refusable whatever it was planned at).
+pub const PRIOR_TOKENS_PER_BYTE: f64 = 0.4;
+
+/// The tokens the provider's own prompt is planned at per request before a
+/// taken request bounds it: a one-question request with no evidence
+/// reported 304 input tokens in all on 2026-12-16. The questions' own words
+/// are body bytes, planned at [`PRIOR_TOKENS_PER_BYTE`]; no request taken
+/// that day reported tokens past its body's bytes at any question count
+/// (up to 336), so no prompt cost per question is planned.
+pub const PRIOR_PROMPT_TOKENS: u64 = 512;
+
+/// How much denser than a request taken here a priced request's text may
+/// be ([`request_tokens_at_most_at`]): a price counts each body byte at this
+/// many times what the nearest taken request's bytes cost. On 2026-12-16
+/// the 16 bodies kept cost 0.24 to 0.28 tokens a byte, prompts included,
+/// so a text half again as dense as one seen is still within its price;
+/// never past one token a byte, which bounds any text.
+pub const PRICE_MARGIN: f64 = 1.5;
+
+/// What sized and priced a plan in one window ([`basis_at`]), for the reply
+/// to state, so two identical calls on different stores can be told apart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Basis {
+    /// The taken requests whose reported tokens taught a body byte's cost;
+    /// 0: none yet, the prior sized the plan.
+    pub takes: usize,
+    /// The input tokens a body byte was planned at: learned, else
+    /// [`PRIOR_TOKENS_PER_BYTE`].
+    pub tokens_per_byte: f64,
+    /// Whether a taken request bounds the provider's own prompt; else each
+    /// request is priced at its whole window.
+    pub prompt_bounded: bool,
+}
+
+impl Basis {
+    /// Whether the plan was sized at what taken requests taught.
+    pub fn learned(&self) -> bool {
+        self.takes > 0
+    }
+}
+
 impl Bounds {
     fn weight(&self) -> usize {
         std::mem::size_of::<Self>()
@@ -134,6 +192,21 @@ impl Bounds {
             .iter()
             .filter_map(|taken| self.density(taken))
             .max_by(f64::total_cmp)
+    }
+
+    /// The requests kept that teach a body byte's cost.
+    fn takes(&self) -> usize {
+        self.bodies
+            .iter()
+            .filter(|taken| self.density(taken).is_some())
+            .count()
+    }
+
+    /// The prompt's floor a plan sizes `questions` questions at before a
+    /// body's cost was learned: the prior ([`PRIOR_PROMPT_TOKENS`]), or the
+    /// learned floor ([`Self::prompt_floor`]) when that is more.
+    fn planned_floor(&self, questions: usize) -> u64 {
+        PRIOR_PROMPT_TOKENS.max(self.prompt_floor(questions))
     }
 
     /// Keep `taken` among the bodies, dropping the one that teaches least
@@ -353,10 +426,10 @@ pub(crate) fn took_at(
 /// `questions` questions: how many body bytes it holds beside the
 /// provider's own prompt at the densest body seen here
 /// ([`Bounds::body_density`], past [`Bounds::prompt_floor`]; with none seen,
-/// one token per byte, since a token covers at least one byte of the text
-/// sent), never past the smallest refusal, and at least the largest take
-/// below it. `learned`: whether a reported token count, not the one-byte
-/// bound, sized it.
+/// at the stated prior, [`PRIOR_TOKENS_PER_BYTE`] past
+/// [`Bounds::planned_floor`]), never past the smallest refusal, and at least
+/// the largest take below it. `learned`: whether a reported token count,
+/// not the prior, sized it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RequestFit {
     pub bytes: usize,
@@ -383,19 +456,19 @@ pub(crate) fn request_bytes_at(
     questions: usize,
 ) -> RequestFit {
     read_bounds(store, endpoint, model, long, |bounds| {
-        let stated = usize::try_from(stated_tokens).unwrap_or(usize::MAX);
         let density = bounds.body_density();
+        let floor = match density {
+            Some(_) => bounds.prompt_floor(questions),
+            None => bounds.planned_floor(questions),
+        };
+        let body = stated_tokens.saturating_sub(floor);
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
             clippy::cast_precision_loss,
             reason = "a positive byte count well inside usize, rounded down"
         )]
-        let by_tokens = density.map_or(stated, |density| {
-            let body = stated_tokens.saturating_sub(bounds.prompt_floor(questions));
-            (body as f64 / density).floor() as usize
-        });
-        let mut bytes = by_tokens;
+        let mut bytes = (body as f64 / density.unwrap_or(PRIOR_TOKENS_PER_BYTE)).floor() as usize;
         if let Some(refused) = bounds.refused.filter(|refused| *refused > bounds.taken) {
             bytes = bytes.min(refused.saturating_sub(1));
         }
@@ -451,6 +524,55 @@ pub(crate) fn prompt_tokens_at_most_at(
                 }
             })
             .min()
+    })
+}
+
+/// The most input tokens a request of `bytes` asking `questions` questions
+/// costs in this window, as the requests taken here price it; `None` before
+/// one was taken. A taken request of `B` bytes asking `q` questions reported
+/// `T` tokens: its prompt (at most `T`, growing at most in proportion to the
+/// questions asked, [`prompt_tokens_at_most_at`]) and its body. A request of
+/// `bytes` asking `questions` then costs at most `T` times the largest of 1,
+/// `questions / q` and [`PRICE_MARGIN`] times `bytes / B`: its prompt at
+/// most that many times `T`'s, its body at most that many times `T`'s body
+/// for a text up to [`PRICE_MARGIN`] times as dense. The least such bound
+/// over the requests kept, so the nearest in size prices it; a denser text
+/// bills more.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "a positive token count well inside u64, rounded up"
+)]
+pub(crate) fn request_tokens_at_most_at(
+    store: Option<&Path>,
+    endpoint: &str,
+    model: &str,
+    long: bool,
+    bytes: usize,
+    questions: usize,
+) -> Option<u64> {
+    read_bounds(store, endpoint, model, long, |bounds| {
+        bounds
+            .bodies
+            .iter()
+            .filter(|taken| taken.questions > 0 && taken.bytes > 0)
+            .map(|taken| {
+                let scale = (questions as f64 / taken.questions as f64)
+                    .max(PRICE_MARGIN * bytes as f64 / taken.bytes as f64)
+                    .max(1.0);
+                (taken.tokens as f64 * scale).ceil() as u64
+            })
+            .min()
+    })
+}
+
+/// What sizes and prices a plan in this window now ([`Basis`]).
+pub(crate) fn basis_at(store: Option<&Path>, endpoint: &str, model: &str, long: bool) -> Basis {
+    read_bounds(store, endpoint, model, long, |bounds| Basis {
+        takes: bounds.takes(),
+        tokens_per_byte: bounds.body_density().unwrap_or(PRIOR_TOKENS_PER_BYTE),
+        prompt_bounded: !bounds.least_tokens.is_empty(),
     })
 }
 

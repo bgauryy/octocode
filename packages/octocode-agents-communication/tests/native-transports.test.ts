@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import type { Socket } from 'node:net';
 import { join } from 'node:path';
+import { tempWorkspace } from './helpers.ts';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
 import { posix } from './helpers.ts';
@@ -169,12 +170,13 @@ test('codex refuses a turn without an acceptance receipt, a wrong workspace and 
 
 test('codex over a Unix socket and a closing peer', { skip: !posix }, async t => {
   const ws = workspace(t);
-  const path = join(ws, 'codex.sock');
+  const sockets = tempWorkspace(t, 'ipc-');
+  const path = join(sockets, 'codex.sock');
   await codexServer(t, codexScript(ws), path);
   const delivery = await transport.NativeDelivery.open('codex', `unix://${path}`, 'thr_1', ws);
   t.after(() => delivery.close());
   assert.deepEqual(await delivery.offer('over unix', 'token-3', true), { kind: 'jsonrpc', turnRequested: true });
-  const closer = join(ws, 'closer.sock');
+  const closer = join(sockets, 'closer.sock');
   await serve(t, socket => socket.destroy(), closer);
   await rejects(transport.NativeDelivery.open('codex', `unix://${closer}`, 'thr_1', ws), /./);
 });
@@ -218,7 +220,7 @@ test('grok reads a leader reply past the old 256 KiB buffer mark and one of exac
     const pad = 'x'.repeat(total - (outer('').length - 4));
     const reply = outer(pad);
     assert.equal(reply.length - 4, total);
-    const path = join(ws, `grok-${total}.sock`);
+    const path = join(tempWorkspace(t, 'ipc-'), `grok-${total}.sock`);
     await serve(t, socket => {
       let buffer = Buffer.alloc(0);
       socket.on('data', chunk => {
@@ -243,7 +245,7 @@ test('grok reads a leader reply past the old 256 KiB buffer mark and one of exac
 
 test('claude: one user line on the messaging socket, closed after the write', { skip: !posix }, async t => {
   const ws = workspace(t);
-  const path = join(ws, 'claude.sock');
+  const path = join(tempWorkspace(t, 'ipc-'), 'claude.sock');
   const received = new Promise<string>(resolve => serve(t, socket => { let text = ''; socket.on('data', chunk => (text += chunk)); socket.on('end', () => resolve(text)); }, path));
   const delivery = await transport.NativeDelivery.open('claude', path, 'claude-session', ws);
   assert.equal(await delivery.prepare(), true);
@@ -286,7 +288,7 @@ function grokServer(t: TestContext, path: string, ws: string, { stop = 'end_turn
 
 test('grok: registration, ACP session check, prompt and turn-completion receipt with usage', { skip: !posix }, async t => {
   const ws = workspace(t);
-  const path = join(ws, 'grok.sock');
+  const path = join(tempWorkspace(t, 'ipc-'), 'grok.sock');
   const seen = await grokServer(t, path, ws);
   const delivery = await transport.NativeDelivery.open('grok', path, SESSION, ws);
   t.after(() => delivery.close());
@@ -303,11 +305,12 @@ test('grok: registration, ACP session check, prompt and turn-completion receipt 
 
 test('grok: a non-UUID session, a foreign workspace and a symlinked socket are refused', { skip: !posix }, async t => {
   const ws = workspace(t);
-  const path = join(ws, 'grok.sock');
+  const sockets = tempWorkspace(t, 'ipc-');
+  const path = join(sockets, 'grok.sock');
   await grokServer(t, path, ws, { cwd: workspace(t) });
   await rejects(transport.NativeDelivery.open('grok', path, 'not-a-uuid', ws), /badly formed hexadecimal UUID string/);
   await rejects(transport.NativeDelivery.open('grok', path, SESSION, ws), /does not match identity\/workspace; no message staged/, 'ValidationError');
-  const symlinkTarget = join(ws, 'link.sock');
+  const symlinkTarget = join(sockets, 'link.sock');
   const { symlinkSync } = await import('node:fs');
   symlinkSync(path, symlinkTarget);
   assert.throws(() => nativeIo.validate('grok', symlinkTarget), /socket owned by this OS user, not a symlink/);

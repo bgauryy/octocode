@@ -93,6 +93,11 @@ pub(in crate::cli) fn tool(
 ) -> Result<String, SchemaError> {
     let value = tool_view(machine, name, view, select)?;
     match view.unwrap_or("query") {
+        "full" => ["query", "variants", "output"]
+            .into_iter()
+            .map(|part| tool(machine, name, Some(part), None))
+            .collect::<Result<Vec<_>, _>>()
+            .map(|parts| parts.join("\n\n")),
         "output" => Ok(output(&value)),
         "variants" => Ok(variants(&value)),
         _ => {

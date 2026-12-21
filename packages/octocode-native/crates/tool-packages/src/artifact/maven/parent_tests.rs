@@ -57,6 +57,10 @@ async fn resolve_on(
     page.artifacts.into_iter().next().expect("one artifact")
 }
 
+/// log4j-core's own pom at the commit a release tag names.
+const CORE_AT_TAG: &str = "<project><parent><artifactId>log4j</artifactId>\
+    <version>2.14.1</version></parent><artifactId>log4j-core</artifactId></project>";
+
 /// log4j-core 2.14.1 declares no `<scm>`: its parent `log4j` does, at an
 /// Apache gitbox address (mirrored to `apache/logging-log4j2`). Its declared
 /// tag is the release candidate's (`log4j-2.14.1-rc1`), which names no
@@ -78,7 +82,8 @@ async fn a_module_pom_without_scm_takes_the_source_of_its_parent() {
     let tags = KnownTags::new(vec![
         "apache/logging-log4j2@log4j-2.14.1-rc1",
         "apache/logging-log4j2@rel/2.14.1",
-    ]);
+    ])
+    .with_file("commit-of-rel/2.14.1", "log4j-core/pom.xml", CORE_AT_TAG);
     let item = resolve(&http, Some(&tags)).await;
     assert_eq!(
         item.repository.as_deref(),
@@ -600,7 +605,11 @@ async fn a_declared_tag_of_another_version_or_head_is_not_a_candidate() {
         .bytes(METADATA, METADATA_XML)
         .bytes(CORE_POM, module(LOG4J_PARENT))
         .bytes(PARENT_POM, parent);
-    let tags = KnownTags::new(vec!["apache/logging-log4j2@v2.14.1"]);
+    let tags = KnownTags::new(vec!["apache/logging-log4j2@v2.14.1"]).with_file(
+        "commit-of-v2.14.1",
+        "log4j-core/pom.xml",
+        CORE_AT_TAG,
+    );
     let item = resolve(&http, Some(&tags)).await;
     assert_eq!(item.source_ref.as_deref(), Some("commit-of-v2.14.1"));
     assert_eq!(item.release_tag.as_deref(), Some("v2.14.1"));

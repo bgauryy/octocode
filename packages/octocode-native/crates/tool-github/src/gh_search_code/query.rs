@@ -79,7 +79,7 @@ pub(super) fn wanted(query: &GhSearchCodeQuery) -> Vec<&str> {
 /// (live 2026-12-04: `a OR b` answered as `a AND b`), so each is its own
 /// search beside every keyword ([`scopes`]).
 pub(super) fn alternatives(query: &GhSearchCodeQuery) -> Vec<&str> {
-    let mut unique = Vec::new();
+    let mut unique: Vec<&str> = Vec::new();
     for term in query
         .match_string
         .iter()
@@ -87,7 +87,9 @@ pub(super) fn alternatives(query: &GhSearchCodeQuery) -> Vec<&str> {
         .map(|term| term.as_str())
         .filter(|term| !term.trim().is_empty())
     {
-        if !unique.contains(&term) {
+        // Both the GitHub index and the hit-line matcher ignore ASCII
+        // case. Keep the first spelling for requests and follow-up reads.
+        if !unique.iter().any(|seen| seen.eq_ignore_ascii_case(term)) {
             unique.push(term);
         }
     }
@@ -123,8 +125,12 @@ pub(super) fn scopes(query: &GhSearchCodeQuery, ask: Ask) -> Vec<(Option<&str>, 
     let alternatives = alternatives(query);
     // A AND (A OR B) is A. Retain the alternatives in the line
     // matcher so a hit still shows B beside the required evidence.
-    let implied =
-        !alternatives.is_empty() && wanted(query).iter().any(|term| alternatives.contains(term));
+    let implied = !alternatives.is_empty()
+        && wanted(query).iter().any(|term| {
+            alternatives
+                .iter()
+                .any(|alt| alt.eq_ignore_ascii_case(term))
+        });
     let by_alternative: Vec<Option<&str>> = if alternatives.is_empty() || implied {
         vec![None]
     } else {

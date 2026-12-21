@@ -1,11 +1,13 @@
 ---
 name: octocode-agentic
-description: "Load this skill before answering why an assistant repeats a tool call, rereads files, loses context or ignores a stop instruction. Audit any agent harness or runtime, including multi-agent traces, duplicate actions, approval, cache, completion and efficiency claims."
+description: "Set up or audit local agent communication, MCP bindings, CLI delivery and host hooks. Diagnose repeated tool calls, rereads, lost context or ignored stops. Audit agent harnesses, multi-agent traces, duplicate actions, approval, cache, completion and efficiency claims."
 metadata:
   excluded-hosts: "octocode-code"
 ---
 
 # Octocode Agentic
+
+For local agent communication, [choose a route](references/coordination.md#choose-the-interface), [configure the host](references/coordination-setup.md) only when requested and [verify delivery](references/coordination-verify.md). A working binding needs no installation.
 
 For every agent audit, even a short numerical comparison within an audit, read [references/audit.md](references/audit.md) first, including single findings and trace reviews. Use the supplied evidence directly. Skip workspace discovery for scenarios. Answer the requested fields first. Otherwise give the verdict, evidence and deciding check. For a word limit aim for half and count the whole answer.
 

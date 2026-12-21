@@ -100,7 +100,7 @@ async fn one_requested_connection_and_its_header_use_one_graphql_request() {
             "number",
             "title",
             "state",
-            "author { login }",
+            "author { login __typename }",
             "baseRefOid",
             "headRefOid",
             "mergedAt",
@@ -136,4 +136,54 @@ async fn one_requested_connection_and_its_header_use_one_graphql_request() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn mixed_review_path_checks_the_inline_total_before_claiming_no_match() {
+    let server = MockServer::builder().start().await;
+    mount_graphql(
+        &server,
+        graphql_pr(json!({"changedFiles":1, "files":{
+            "pageInfo":{"hasNextPage":false},
+            "nodes":[{"path":"src/a.rs","additions":1,"deletions":0,"changeType":"ADDED"}]
+        }})),
+    )
+    .await;
+    mount_json(
+        &server,
+        "/api/v3/repos/a/b/pulls/7",
+        200,
+        json!({"number":7,"title":"Fix parser","state":"open","user":{"login":"bob"},
+            "head":{"sha":HEAD},"base":{"sha":BASE},"changed_files":1,"review_comments":2}),
+    )
+    .await;
+    mount_json(
+        &server,
+        "/api/v3/repos/a/b/pulls/7/files",
+        200,
+        json!([changed("src/a.rs")]),
+    )
+    .await;
+    // The provider stops a comment early. The missing comment might match.
+    mount_json(
+        &server,
+        "/api/v3/repos/a/b/pulls/7/comments",
+        200,
+        json!([{"id":1,"path":"src/b.rs","body":"Other file","user":{"login":"amy"}}]),
+    )
+    .await;
+    let out = read(
+        &server,
+        json!({"operation":"pullRequest","owner":"a","repo":"b","number":7,
+               "sections":["files","reviewComments"],"reviewPath":"src/a.rs"}),
+    )
+    .await;
+    let pr = &out.data["pullRequests"][0];
+    assert_eq!(pr["reviewComments"], json!([]));
+    assert_eq!(out.data["isPartial"], true, "{}", out.data);
+    assert_eq!(pr["reviewCommentsCount"], 2);
+    assert_eq!(
+        pr["sectionPagination"]["reviewComments"]["countScope"],
+        "partial"
+    );
 }

@@ -840,6 +840,25 @@ enum WireFailed {
 }
 
 fn decode_cli_reply(line: &str) -> Result<Reply, Failed> {
+    let trimmed = line.trim_end_matches(['\r', '\n']);
+    if let Some(rest) = trimmed.strip_prefix("{\"exit\":")
+        && let Some((exit_str, rest)) =
+            rest.split_once(",\"json\":true,\"notices\":[],\"rawBody\":")
+        && let Ok(exit) = exit_str.parse::<u8>()
+        && let Some(raw_body) = rest.strip_suffix('}')
+    {
+        return Ok(Reply {
+            printed: Printed {
+                exit,
+                body: raw_body.to_owned(),
+                json: true,
+                error_text: None,
+                notes: None,
+                continued: None,
+            },
+            notices: Vec::new(),
+        });
+    }
     let fallback = |reason: &str| Failed::Fallback(reason.to_owned());
     let reply =
         serde_json::from_str::<Value>(line).map_err(|_| fallback("the reply was not JSON"))?;

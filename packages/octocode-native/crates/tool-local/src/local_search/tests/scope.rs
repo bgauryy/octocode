@@ -680,3 +680,45 @@ fn a_secret_named_skipped_directory_is_served_redacted() {
     assert_eq!(lead["path"], serde_json::json!(root), "{body}");
     assert_eq!(lead["includeIgnored"], true, "{body}");
 }
+
+/// `include` and `exclude` hold a one-file `path` as they hold a walk: a glob
+/// that leaves the file out searches nothing and says the globs did it.
+#[test]
+fn globs_apply_to_a_one_file_path() {
+    let root = tempfile::tempdir().expect("fixture");
+    std::fs::write(root.path().join("a.rs"), "needle\n").expect("fixture");
+    let (policy, _) = policy_for(root.path());
+    let security =
+        ContentSecurity::with_limits(octocode_runtime_base::security::SourceLimits::REAL);
+    let file = root.path().join("a.rs").to_string_lossy().into_owned();
+    let run = |globs: serde_json::Value| {
+        let mut fields = json_fixture(r#"{"matchString": ["needle"], "view": "files"}"#);
+        fields["path"] = serde_json::Value::String(file.clone());
+        fields
+            .as_object_mut()
+            .expect("object")
+            .extend(globs.as_object().expect("object").clone());
+        let request = ls_query(fields, None);
+        search_in(&request, &policy, &security, None)
+            .expect("search")
+            .to_row()
+            .expect("serialize")
+    };
+    for kept in [
+        serde_json::json!({}),
+        serde_json::json!({"include": ["*.rs"]}),
+        serde_json::json!({"exclude": ["*.md"]}),
+    ] {
+        let body = run(kept.clone());
+        assert_eq!(paths(&body).len(), 1, "{kept}: {body}");
+    }
+    for dropped in [
+        serde_json::json!({"include": ["*.md"]}),
+        serde_json::json!({"exclude": ["*.rs"]}),
+    ] {
+        let body = run(dropped.clone());
+        assert!(paths(&body).is_empty(), "{dropped}: {body}");
+        assert!(!body.to_string().contains("no effect"), "{body}");
+        assert!(body.to_string().contains("glob"), "{body}");
+    }
+}

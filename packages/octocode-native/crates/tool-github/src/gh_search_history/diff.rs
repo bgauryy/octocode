@@ -22,7 +22,8 @@ use crate::gh_git::step::{run as git_step, scoped, step_timeout};
 use crate::gh_git::{GitContext, GitError, GitSetup, PinnedHistory};
 use crate::gh_shared::GhFailure;
 use octocode_contract_types::{
-    ErrorCode, GhSearchHistoryQuery, GhSearchHistoryQueryDiff, LocalFetchQuery,
+    CaseMode, ErrorCode, GhSearchHistoryQuery, GhSearchHistoryQueryDiff, LocalFetchQuery,
+    RegexEngine,
 };
 use octocode_github::{ProviderError, ProviderErrorKind};
 use octocode_runtime_base::id::ToolId;
@@ -253,14 +254,12 @@ impl Counter {
         };
         let mut queries = Vec::new();
         let mut seen = std::collections::HashSet::new();
+        let engine = diff_engine(q);
         for (index, term) in q.match_string.iter().enumerate() {
             if !seen.insert(term.as_str()) {
                 continue;
             }
-            if matches!(
-                q.regex_engine,
-                None | Some(octocode_contract_types::RegexEngine::Literal)
-            ) {
+            if engine == RegexEngine::Literal {
                 // Compile once per query. A nonempty ASCII match cannot
                 // straddle or match a replacement inserted by UTF-8 repair.
                 let needle = term.as_str();
@@ -272,15 +271,12 @@ impl Counter {
                 queries.push((index, matcher));
                 continue;
             }
-            let query: LocalFetchQuery = serde_json::from_value(json!({
-                "path": "history.diff",
-                "matchString": [term],
-                "caseMode": "sensitive",
-                "regexEngine": q.regex_engine,
-            }))
-            .map_err(|error| invalid(error.to_string()))?;
-            octocode_tools_shared::source_view::match_spans(&query, "")
-                .map_err(|error| invalid(format!("Invalid `matchString`: {}", error.detail)))?;
+            let (query, failure) =
+                crate::gh_shared::history::text_query([term], CaseMode::Sensitive, engine)
+                    .map_err(|error| invalid(error.to_string()))?;
+            if let Some(message) = failure {
+                return Err(invalid(message));
+            }
             queries.push((index, Term::Regex(Box::new(query))));
         }
         Ok(Self { queries })
@@ -472,6 +468,11 @@ type Counts = HashMap<String, Count>;
 static COUNTED: octocode_io::memo::Memo<[u8; 32], Counts, usize> =
     octocode_io::memo::Memo::new(&octocode_engine::memory::MEMORY).reusable();
 
+/// Counting and cache identity must agree even when the default is explicit.
+fn diff_engine(query: &GhSearchHistoryQueryDiff) -> RegexEngine {
+    query.regex_engine.unwrap_or(RegexEngine::Literal)
+}
+
 fn count_scope(
     setup: &GitSetup,
     history: &PinnedHistory,
@@ -491,7 +492,7 @@ fn count_scope(
         &history.repo,
         &history.commit,
         &query.match_string,
-        &query.regex_engine,
+        diff_engine(query),
     ))
 }
 
@@ -905,6 +906,31 @@ impl Walk {
             );
         } else if shown == 0 {
             data["status"] = json!("empty");
+            if self.offset == 0 {
+                if let Some(path) = &q.path {
+                    octocode_runtime_base::response::result::add_hints(
+                        &mut data,
+                        [format!(
+                            "No commit touches `{}` on the searched ref.",
+                            path.as_str()
+                        )],
+                    );
+                    if let Some(check) =
+                        crate::gh_shared::path_check(&serde_json::to_value(q).unwrap_or_default())
+                    {
+                        data["calls"]["viewTree"] = check;
+                    }
+                }
+            } else if q.match_string.iter().any(|term| {
+                term.as_str()
+                    .chars()
+                    .any(|c| c.to_lowercase().ne(c.to_uppercase()))
+            }) {
+                octocode_runtime_base::response::result::add_hints(
+                    &mut data,
+                    ["Diff searches are case-sensitive. Check spelling and case."],
+                );
+            }
         }
         data
     }

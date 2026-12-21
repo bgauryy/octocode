@@ -2,7 +2,7 @@ use octocode_io::cancellation::Cancellation;
 use octocode_runtime_base::execution::{ExecutionContext, ExecutionError};
 use octocode_runtime_base::id::{ToolFamily, ToolId};
 use octocode_runtime_base::response::outcome::DomainResult;
-use octocode_runtime_base::response::{pages, read_share};
+use octocode_runtime_base::response::read_share;
 use octocode_runtime_base::security::CheckedQuery;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -125,31 +125,6 @@ pub(super) struct RowsPage {
     /// ([`octocode_runtime_base::response::pages::drop_echoes`]), so rows
     /// that fill the page together share that room too.
     pub(super) echoes_dropped: bool,
-    /// The page an automatic reply bounded by its own requests fills whole
-    /// instead of paging ([`octocode_runtime_base::response::page_model::bounded_page`]),
-    /// less the same beside the rows; `None` when the caller sized the page
-    /// or the call continues saved work.
-    pub(super) bounded: Option<usize>,
-}
-
-/// The rows one call read, and the page they fill.
-pub(super) struct ReadRows {
-    pub(super) rows: Vec<DomainResult>,
-    pub(super) fills: Fills,
-}
-
-/// The page a call's rows were read for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Fills {
-    /// One page: the caller's or the automatic one.
-    OnePage,
-    /// Every row is bounded by its own request and holds what it has left
-    /// ([`pages::bounded`], none reads on): the reply is whole on the
-    /// bounded page when it fits it.
-    Bounded,
-    /// The rows were read again to fill the bounded page, and every one
-    /// finished: the reply is whole on that page.
-    BoundedPage,
 }
 
 pub(super) fn execute_ordinary_queries(
@@ -158,12 +133,9 @@ pub(super) fn execute_ordinary_queries(
     plan: RowsPage,
     dispatcher: &crate::runtime::domain_dispatch::DomainDispatcher,
     context: &ExecutionContext,
-) -> Result<ReadRows, ExecutionError> {
+) -> Result<Vec<DomainResult>, ExecutionError> {
     if queries.is_empty() {
-        return Ok(ReadRows {
-            rows: Vec::new(),
-            fills: Fills::OnePage,
-        });
+        return Ok(Vec::new());
     }
     let page = plan.page.filter(|page| *page > 0);
     // Each row's share of the response page its output must fit.
@@ -190,7 +162,7 @@ pub(super) fn execute_ordinary_queries(
     // the warm-up only where it reads what it warms.
     let warm = dispatcher.plan_warm(tool, queries);
     std::thread::scope(|scope| {
-        if let Some(warm) = &warm {
+        if let Some(warm) = warm.as_ref() {
             let stop = Arc::clone(&batch_cancel.stopped);
             scope.spawn(octocode_io::notice::carried(move || {
                 octocode_engine::deep_stack::while_stoppable(&stop, || {
@@ -238,57 +210,13 @@ pub(super) fn execute_ordinary_queries(
                         |query| execute(query, open_context),
                     )
                 };
-                fill_page(rows, queries, (room(page), share), read_again).and_then(|mut rows| {
-                    // Rows still reading that their requests bound read on
-                    // into the bounded page when every one finishes there.
-                    let fills = match plan.bounded {
-                        Some(bounded)
-                            if rows.iter().any(|row| read_share::reads_on(&row.data))
-                                && rows
-                                    .iter()
-                                    .filter(|row| read_share::reads_on(&row.data))
-                                    .all(|row| pages::bounded(&row.data)) =>
-                        {
-                            if fill_bounded(
-                                &mut rows,
-                                queries,
-                                (room(bounded), share),
-                                &read_again,
-                            )? {
-                                Fills::BoundedPage
-                            } else {
-                                Fills::OnePage
-                            }
-                        }
-                        _ => Fills::OnePage,
-                    };
-                    Ok(ReadRows { rows, fills })
-                })
+                fill_page(rows, queries, (room(page), share), read_again)
             }
-            _ => Ok(ReadRows {
-                fills: bounded_rows(plan.bounded, &rows),
-                rows,
-            }),
+            _ => Ok(rows),
         };
         batch_cancel.cancel();
         filled
     })
-}
-
-/// [`Fills::Bounded`] when the automatic reply has a `bounded` page and
-/// every row is bounded by its own request and holds what it has left
-/// ([`pages::bounded`]; it reads on through no page walk of its own), or
-/// holds nothing more (an error or an empty row).
-fn bounded_rows(bounded: Option<usize>, rows: &[DomainResult]) -> Fills {
-    let holds = |row: &DomainResult| {
-        matches!(row.status, Some("error" | "empty"))
-            || (!read_share::reads_on(&row.data) && pages::bounded(&row.data))
-    };
-    if bounded.is_some() && rows.iter().all(holds) {
-        Fills::Bounded
-    } else {
-        Fills::OnePage
-    }
 }
 
 /// Fills the `room` the rows of one call share like water, from `rows` read
@@ -300,50 +228,9 @@ fn bounded_rows(bounded: Option<usize>, rows: &[DomainResult]) -> Fills {
 fn fill_page<R>(
     mut rows: Vec<DomainResult>,
     queries: &[CheckedQuery],
-    (room, share): (usize, usize),
+    (room, mut share): (usize, usize),
     read: R,
 ) -> Result<Vec<DomainResult>, ExecutionError>
-where
-    R: Fn(&[&CheckedQuery], usize) -> Result<Vec<DomainResult>, ExecutionError>,
-{
-    fill(&mut rows, queries, (room, share), &read, None)?;
-    Ok(rows)
-}
-
-/// `rows`, as filled for one page, filled again over the wider bounded
-/// `room` ([`fill_page`]): kept when every row finishes there, else the rows
-/// as filled for one page stand (a row cut wider than its page would split
-/// across pages). Whether they were kept.
-fn fill_bounded<R>(
-    rows: &mut [DomainResult],
-    queries: &[CheckedQuery],
-    (room, share): (usize, usize),
-    read: &R,
-) -> Result<bool, ExecutionError>
-where
-    R: Fn(&[&CheckedQuery], usize) -> Result<Vec<DomainResult>, ExecutionError>,
-{
-    let mut replaced = Vec::new();
-    fill(rows, queries, (room, share), read, Some(&mut replaced))?;
-    if rows.iter().any(|row| read_share::reads_on(&row.data)) {
-        // Each row's first replacement, restored last, is its one-page read.
-        for (at, row) in replaced.into_iter().rev() {
-            rows[at] = row;
-        }
-        return Ok(false);
-    }
-    Ok(true)
-}
-
-/// The water fill of [`fill_page`] in place; each row a read replaces goes
-/// to `replaced`, in order, when given.
-fn fill<R>(
-    rows: &mut [DomainResult],
-    queries: &[CheckedQuery],
-    (room, mut share): (usize, usize),
-    read: &R,
-    mut replaced: Option<&mut Vec<(usize, DomainResult)>>,
-) -> Result<(), ExecutionError>
 where
     R: Fn(&[&CheckedQuery], usize) -> Result<Vec<DomainResult>, ExecutionError>,
 {
@@ -356,7 +243,7 @@ where
             })
             .collect::<Vec<_>>();
         let Some(wider) = read_share::widened(room, share, &filled) else {
-            return Ok(());
+            return Ok(rows);
         };
         let open = filled
             .iter()
@@ -370,13 +257,10 @@ where
         let mut finished = false;
         for (at, row) in open.into_iter().zip(again) {
             finished |= !read_share::reads_on(&row.data);
-            let read_before = std::mem::replace(&mut rows[at], row);
-            if let Some(replaced) = replaced.as_deref_mut() {
-                replaced.push((at, read_before));
-            }
+            rows[at] = row;
         }
         if !finished {
-            return Ok(());
+            return Ok(rows);
         }
         share = wider;
     }

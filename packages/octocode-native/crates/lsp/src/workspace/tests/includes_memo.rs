@@ -160,6 +160,22 @@ fn any_change_to_the_package_is_seen_by_the_next_answer() {
         counted(&lib).0.outside.is_empty(),
         "with a repository .gitignore applies"
     );
+    fs::write(root.join(".gitignore"), "\n").expect("clear root ignore");
+
+    // A self-ignored nested `.gitignore` (`*`) edited in-place still invalidates `SCANS`.
+    fs::write(package.join("src/deep/.gitignore"), "*\n").expect("self-ignoring nested gitignore");
+    settled();
+    assert!(
+        counted(&lib).0.outside.is_empty(),
+        "nested wildcard gitignore hides src/deep/mod.rs"
+    );
+    fs::write(package.join("src/deep/.gitignore"), "!mod.rs\n")
+        .expect("edit nested gitignore in-place");
+    assert_eq!(
+        counted(&lib).0.outside,
+        vec![outside],
+        "in-place edit of self-ignored nested .gitignore invalidates kept scan"
+    );
 }
 
 /// A build script decides whether generated includes count, and is read from

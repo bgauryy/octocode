@@ -2,7 +2,7 @@
 //! each failed job's log read on its own, walked tail-first to the start,
 //! once.
 use super::super::{HistoryItemRequest, execute};
-use super::window_start;
+use super::{log, window_start};
 use crate::gh_shared::test_support::{fixture_context, one_shot_provider};
 use crate::gh_shared::workflow_run::summary;
 use octocode_runtime_base::security::scan::{ContentScan, Passthrough};
@@ -251,24 +251,142 @@ fn a_run_summary_states_what_differs_from_the_default() {
     assert_eq!(retried["attempt"], 2);
 }
 
+async fn mount_job(server: &MockServer, job: u64, status: u16, answer: Value) {
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v3/repos/o/r/actions/jobs/{job}")))
+        .respond_with(ResponseTemplate::new(status).set_body_json(answer))
+        .mount(server)
+        .await;
+}
+
+/// GitHub names a job's run with the job, so a log is stated under the run
+/// that ran it: the caller's run id is confirmed, or corrected and said so,
+/// and only a job that could not be read leaves it unverified.
 #[tokio::test]
-async fn a_job_log_qualifies_the_supplied_run_id_without_fetching_the_run() {
+async fn a_job_log_is_stated_under_the_run_of_its_job() {
+    let owned = json!({"id": 12, "run_id": 5});
+    for (asked, status, answer, stated, says) in [
+        (5, 200, owned.clone(), 5, None),
+        (99, 200, owned, 5, Some("99")),
+        (99, 500, json!({"message": "boom"}), 99, Some("unverified")),
+    ] {
+        let server = MockServer::start().await;
+        mount_run(&server, &log_of(5)).await;
+        mount_job(&server, 12, status, answer).await;
+        let mut job = run_row();
+        job["runId"] = json!(asked);
+        job["jobId"] = json!(12);
+        let data = read(&server, job, None, &Passthrough).await;
+        assert_eq!(data["log"], shown_of(5));
+        assert_eq!(data["runId"], stated, "{asked} {status}: {data}");
+        let warnings = data["warnings"].to_string();
+        match says {
+            Some(says) => assert!(warnings.contains(says), "{asked} {status}: {warnings}"),
+            None => assert!(!warnings.contains("runId"), "{warnings}"),
+        }
+    }
+}
+
+/// GitHub deletes a job's log after its retention period and then answers
+/// 410: the ids are right, so the failure says the log expired, is not one
+/// the caller can correct, and asks for no check of them.
+#[tokio::test]
+async fn an_expired_log_is_not_a_wrong_job_id() {
+    use octocode_runtime_base::id::{error_class, error_codes::ErrorClass};
     let server = MockServer::start().await;
-    mount_run(&server, &log_of(5)).await;
-    // The fixture lists job 12 under run 5. This request pairs it with run 99.
-    let mut job = run_row();
-    job["runId"] = json!(99);
-    job["jobId"] = json!(12);
-    let data = read(&server, job, None, &Passthrough).await;
-    assert_eq!(data["log"], shown_of(5));
-    assert_eq!(data["runId"], 99);
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/o/r/actions/jobs/13/logs"))
+        .respond_with(ResponseTemplate::new(410).set_body_json(json!({"message": "Server Error"})))
+        .mount(&server)
+        .await;
+    mount_job(&server, 13, 200, json!({"id": 13, "run_id": 5})).await;
+    let mut row = run_row();
+    row["jobId"] = json!(13);
+    let failure = super::super::run(
+        &one_shot_provider(&server),
+        &HistoryItemRequest::from_row(&row).expect("valid row"),
+        &row,
+        &fixture_context(Duration::from_secs(10), 4 << 20),
+        &Passthrough,
+    )
+    .await
+    .expect_err("expired");
     assert!(
-        data["warnings"].to_string().contains("runId unverified"),
-        "{data}"
+        failure.message.contains("13") && failure.message.contains("expired"),
+        "{}",
+        failure.message
     );
-    let requests = server.received_requests().await.expect("recorded");
-    assert_eq!(requests.len(), 1);
-    assert!(requests[0].url.path().ends_with("/jobs/12/logs"));
+    assert!(
+        !failure.message.contains("Server Error"),
+        "{}",
+        failure.message
+    );
+    assert_eq!(
+        error_class(&failure.error.code().to_string()),
+        ErrorClass::Unservable
+    );
+}
+
+/// The longest GitHub keeps a log depends on who can read the repository and
+/// where it runs; a log is past it a day after the limit, never before, and
+/// a job whose end is not stated is never called expired.
+#[test]
+fn a_log_expires_only_past_the_longest_retention() {
+    const DAY: i64 = 86_400;
+    let ended = "2026-01-01T00:00:00Z";
+    let start = octocode_runtime_base::civil_date::parse_rfc3339(ended)
+        .expect("date")
+        .0;
+    let expired = |private: Option<bool>, cloud: bool, days: i64| {
+        let run = json!({"repository": {"private": private}});
+        log::Retention::of(&run, cloud, start + days * DAY).expired(&json!({"completed_at": ended}))
+    };
+    let longest = |private, cloud| (0..1_000).find(|days| expired(private, cloud, *days));
+    assert_eq!(longest(Some(false), true), Some(92));
+    for (private, cloud) in [(Some(true), true), (None, true), (Some(false), false)] {
+        assert_eq!(longest(private, cloud), Some(402), "{private:?} {cloud}");
+    }
+    let run = json!({"repository": {"private": false}});
+    assert!(!log::Retention::of(&run, true, i64::MAX).expired(&json!({"completed_at": null})));
+}
+
+/// A run whose failed job ended longer ago than GitHub keeps a log offers no
+/// read of it and says why; a log that may still be there is offered.
+#[tokio::test]
+async fn a_log_past_its_retention_is_not_offered() {
+    let (old, new) = ("2001-01-01T00:00:00Z", "2999-01-01T00:00:00Z");
+    for (completed, offered) in [(old, false), (new, true)] {
+        let server = MockServer::start().await;
+        for (route, answer) in [
+            (
+                "runs/5",
+                json!({"id": 5, "status": "completed", "conclusion": "failure",
+                    "repository": {"private": false}}),
+            ),
+            (
+                "runs/5/jobs",
+                json!({"total_count": 1, "jobs": [{"id": 12, "name": "test",
+                    "status": "completed", "conclusion": "failure", "completed_at": completed}]}),
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v3/repos/o/r/actions/{route}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+                .mount(&server)
+                .await;
+        }
+        let data = read(&server, run_row(), None, &Passthrough).await;
+        assert_eq!(
+            data["jobs"][0]["next"]["log"].is_object(),
+            offered,
+            "{data}"
+        );
+        assert_eq!(
+            data["warnings"].to_string().contains("expired"),
+            !offered,
+            "{data}"
+        );
+    }
 }
 
 #[tokio::test]

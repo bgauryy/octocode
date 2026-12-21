@@ -146,7 +146,7 @@ fn selects_against(shape: &Value, defs: &Value, value: &Value) -> bool {
 /// A value `schema` accepts, or `None` when the schema gives no basis for
 /// one (a text pattern, an unknown format). A declared `default`, `const`
 /// or the first `enum` member stands for the value; an object holds each
-/// property it declares; text is the placeholder of `name`
+/// required property (see [`sample_object`]); text is the placeholder of `name`
 /// ([`placeholder`]) and a date is the epoch.
 pub(crate) fn sample(schema: &Value, defs: &Value, name: &str) -> Option<Value> {
     sample_within(schema, defs, name, 0)
@@ -220,6 +220,8 @@ fn sample_text(shape: &Value, name: &str) -> Option<Value> {
         "1970-01-01T00:00:00Z",
         "1970-01-01",
         "-P1D",
+        // An octal file mode (`permissions`).
+        "755",
     ]
     .into_iter()
     .find(|text| {
@@ -257,6 +259,19 @@ fn sample_object(shape: &Value, defs: &Value, name: &str, depth: usize) -> Optio
         if required.contains(&property) {
             fields.insert(property.to_owned(), sample_of(property)?);
         }
+    }
+    // Close a required numeric start at that same point. Leaving the end
+    // out of a synthesized line range would ask for the rest of the file.
+    let order = &shape["x-order"];
+    if order["kind"] == "number"
+        && order["exclusive"] != true
+        && let Some(lower) = order["lower"].as_str()
+        && let Some(upper) = order["upper"].as_str()
+        && !fields.contains_key(upper)
+        && let Some(start) = fields.get(lower)
+        && let Some(pair) = super::repair::ordered_pair(shape, &serde_json::json!([start, start]))
+    {
+        return Some(pair);
     }
     if fields.is_empty() && shape.get("minProperties").is_some() {
         let declared = property_order(shape, defs)
@@ -361,11 +376,12 @@ pub(super) fn literals(tool_name: &str, path: &[String]) -> Vec<Value> {
 }
 
 /// The row's `own` value of the field its `faults` lie in (each a path from
-/// the field, as the row holds it), with each fault shown in a shape the
-/// query schema accepts: a wrong value is replaced by a sample of its
-/// schema ([`sample`]), a key the schema does not declare is removed, a
-/// required key the value lacks is set. One candidate per form of the schema
-/// that declares a fault, the plainest first.
+/// the field, as the row holds it), with each fault shown as the query schema
+/// accepts it: a wrong value in the one reading its schema gives it, and
+/// removed where it gives none (a made-up value in its place would read as the
+/// caller's), a key the schema does not declare removed, a required key the
+/// value lacks set to a [`sample`]. One candidate per form of the schema that
+/// declares a fault, the plainest first.
 pub(super) fn sampled(
     tool_name: &str,
     row: &serde_json::Map<String, Value>,
@@ -430,22 +446,26 @@ fn shown_faults(
                 .rev()
                 .find(|segment| segment.parse::<usize>().is_err())
                 .map_or("", String::as_str);
-            let sent = own.pointer(&crate::json_pointer::of(&fault[1..]));
+            let sent = own
+                .pointer(&crate::json_pointer::of(&fault[1..]))
+                .filter(|sent| !sent.is_null());
             schemas_of_own(schema, defs, fault, own, row_holder)
                 .into_iter()
                 .flat_map(|own_schema| {
                     let (root, schema) = (schema, own_schema);
                     // The value sent, in the type its field takes (the fix
-                    // its error names: `"5"`, not `5`), before a sample.
-                    let primary = sent
-                        .and_then(|sent| {
-                            super::repair::first_fitting_item(root, schema, sent)
-                                .or_else(|| super::repair::repaired_value(schema, defs, sent))
-                                .or_else(|| number_within_range(schema, defs, sent))
-                                .or_else(|| text_within_pattern(schema, defs, sent))
-                                .or_else(|| nearest_member(schema, defs, sent))
-                        })
-                        .or_else(|| sample(schema, defs, name));
+                    // its error names: `"5"`, not `5`): nothing else stands
+                    // in for it. Only a value never sent is a sample.
+                    if let Some(sent) = sent {
+                        return super::repair::first_fitting_item(root, schema, sent)
+                            .or_else(|| super::repair::repaired_value(schema, defs, sent))
+                            .or_else(|| number_within_range(schema, defs, sent))
+                            .or_else(|| text_within_pattern(schema, defs, sent))
+                            .or_else(|| meant_member(schema, defs, sent))
+                            .into_iter()
+                            .chain(None);
+                    }
+                    let primary = sample(schema, defs, name);
                     let non_empty_fallback = primary
                         .as_ref()
                         .filter(|val| val.as_object().is_some_and(serde_json::Map::is_empty))
@@ -468,12 +488,12 @@ fn shown_faults(
             shown.push(&fault[1..]);
         }
         drop_repeated_entries(&mut value, &shown);
-        for fault in faults {
-            if schemas_of_own(schema, defs, fault, own, row_holder).is_empty() {
-                fill_emptied_parent(schema, defs, &mut value, fault);
-            }
+        // The last entry first: one that leaves its list moves those behind it.
+        for fault in faults.iter().rev() {
+            drop_emptied(&mut value, own, &fault[1..fault.len().max(2) - 1]);
         }
-        if !candidates.contains(&value) {
+        let emptied = is_empty_holder(&value) && !is_empty_holder(own);
+        if !emptied && !candidates.contains(&value) {
             candidates.push(value);
         }
     }
@@ -523,27 +543,16 @@ fn drop_repeated_entries(value: &mut Value, shown: &[&[String]]) {
     }
 }
 
-/// The member of the enum `schema` declares that the refusal of `sent` names
-/// ([`super::literals::meant`]), else the one it is nearest to by edit
-/// distance, in any case (the first of equals): the valid value a refused
-/// text most likely meant, so a field at fault keeps a valid value
-/// in the example rather than none (`merged` for `open`/`closed` shows
-/// `closed`). `None` for a schema without text members or a value that is
-/// not text.
-fn nearest_member(schema: &Value, defs: &Value, sent: &Value) -> Option<Value> {
-    let sent = sent.as_str()?;
+/// The one member of the enum `schema` declares that `sent` means
+/// ([`super::literals::meant`]); `None` for a word that means none or several.
+fn meant_member(schema: &Value, defs: &Value, sent: &Value) -> Option<Value> {
     let shape = resolve_ref(schema, defs);
     let members = shape["enum"].as_array()?;
-    let named = super::literals::meant(sent, members, shape.get("x-replacedValues"));
-    if let Some(named) = named.into_iter().next() {
-        return Some(Value::String(named));
-    }
-    let sent = sent.to_lowercase();
-    members
-        .iter()
-        .filter_map(Value::as_str)
-        .min_by_key(|member| super::levenshtein(&member.to_lowercase(), &sent))
-        .map(|member| Value::String(member.to_owned()))
+    let named = super::literals::meant(sent.as_str()?, members, shape.get("x-replacedValues"));
+    let [only] = named.as_slice() else {
+        return None;
+    };
+    Some(Value::String(only.clone()))
 }
 
 /// The bound of the number `schema` declares that `sent` lies past: the
@@ -569,7 +578,8 @@ fn number_within_range(schema: &Value, defs: &Value, sent: &Value) -> Option<Val
 /// hold no `.`), when that text satisfies the pattern whole and differs
 /// from `sent`: the fix the constraint itself states, from the caller's own
 /// value. A refused character inside the text is never removed: "Jun Yang"
-/// is no login "JunYang", so it has no such fix.
+/// is no login "JunYang", so it has no such fix; nor has a text whose ends
+/// compare (`>=0.7` is no version `0.7`).
 fn text_within_pattern(schema: &Value, defs: &Value, sent: &Value) -> Option<Value> {
     let shape = resolve_ref(schema, defs);
     let pattern = shape["pattern"].as_str()?;
@@ -577,6 +587,9 @@ fn text_within_pattern(schema: &Value, defs: &Value, sent: &Value) -> Option<Val
     let refused =
         |character: char| !super::schema::pattern_matches(pattern, &character.to_string());
     let kept = sent.trim_matches(refused);
+    if sent.contains(['<', '>', '=', '~', '^', '!']) {
+        return None;
+    }
     (kept != sent && !kept.is_empty() && super::schema::pattern_matches(pattern, kept))
         .then(|| Value::String(kept.to_owned()))
 }
@@ -674,27 +687,46 @@ fn settle_named_siblings<'a>(
     (settled, left)
 }
 
-/// A key the schema does not declare, removed from an object that then
-/// holds nothing, leaves the object a sample of its schema (a time range
-/// shows its first bound), so the field stays in the example.
-fn fill_emptied_parent(schema: &Value, defs: &Value, value: &mut Value, fault: &[String]) {
-    let Some((_, parent)) = fault.split_last() else {
+/// Whether `value` is a list or an object that holds nothing.
+pub(super) fn is_empty_holder(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.is_empty(),
+        Value::Object(fields) => fields.is_empty(),
+        _ => false,
+    }
+}
+
+/// Takes the entries nothing stands for out of the list at `path` of `value`,
+/// and what that or a removed key leaves empty there out of its holder, up to
+/// `value` itself: a filter emptied of what it asked is no filter. A holder
+/// `own`, the value sent, already had empty stays.
+fn drop_emptied(value: &mut Value, own: &Value, path: &[String]) {
+    let at = crate::json_pointer::of(path);
+    let Some(held) = value.pointer_mut(&at) else {
         return;
     };
-    let path = crate::json_pointer::of(&parent[1.min(parent.len())..]);
-    let Some(held) = value.pointer_mut(&path) else {
+    if let Some(items) = held.as_array_mut() {
+        items.retain(|item| !item.is_null());
+    }
+    let sent_empty = own.pointer(&at).is_some_and(is_empty_holder);
+    let Some((leaf, holder)) = path.split_last() else {
         return;
     };
-    if parent.is_empty() || !held.as_object().is_some_and(serde_json::Map::is_empty) {
+    if !is_empty_holder(held) || sent_empty {
         return;
     }
-    let name = parent.last().map_or("", String::as_str);
-    if let Some(filled) = schemas_at(schema, defs, parent)
-        .into_iter()
-        .find_map(|shape| sample(shape, defs, name))
-    {
-        *held = filled;
+    match value.pointer_mut(&crate::json_pointer::of(holder)) {
+        Some(Value::Object(fields)) => {
+            fields.shift_remove(leaf);
+        }
+        Some(Value::Array(items)) => {
+            if let Some(item) = leaf.parse::<usize>().ok().and_then(|at| items.get_mut(at)) {
+                *item = Value::Null;
+            }
+        }
+        _ => {}
     }
+    drop_emptied(value, own, holder);
 }
 
 /// Sets `sample` at `path` under `value`, or removes what is there when
@@ -734,11 +766,14 @@ fn show_fault(value: &mut Value, path: &[String], sample: Option<&Value>) -> boo
             fields.shift_remove(leaf);
             true
         }
-        (Value::Array(items), Some(sample)) => leaf
+        // An entry nothing stands for leaves its list after every fault is
+        // shown: the entries behind it keep their indexes until then
+        // (`drop_emptied`).
+        (Value::Array(items), sample) => leaf
             .parse::<usize>()
             .ok()
             .and_then(|index| items.get_mut(index))
-            .map(|item| *item = sample.clone())
+            .map(|item| *item = sample.cloned().unwrap_or_default())
             .is_some(),
         _ => false,
     }

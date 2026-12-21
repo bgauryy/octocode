@@ -1,3 +1,4 @@
+mod auto_view;
 use super::*;
 use crate::source_view::types::HITS_RANGES_PER_READ;
 use octocode_contract_types::{ErrorCode, LocalFetchQuery};
@@ -218,21 +219,23 @@ fn a_crlf_source_marks_its_line_pages_and_states_the_ending_once() {
     assert!(!plain.crlf && note(&plain) == 0, "{:?}", plain.warnings);
 }
 
-/// A paged match read whose `[hits]` index names declarations leads to one
+/// When the optional calls fit, a paged `[hits]` index leads to one
 /// `ranges` read of exactly those spans (`next.readSpans`), and that read
 /// returns each span's lines and no other.
 #[test]
 fn a_hits_index_leads_to_a_ranges_read_of_its_declarations() {
     let function = |name: &str| {
         format!(
-            "function {name}() {{\n  let a = 1;\n  let b = 2;\n  let c = 3;\n  return needle;\n  let d = 4;\n  let e = 5;\n}}\n"
+            "function {name}() {{\n  let a = 1;\n  let b = 2;\n  let c = 3;\n  return needle; // {}\n  let d = 4;\n  let e = 5;\n}}\n",
+            "source evidence ".repeat(12)
         )
     };
     let source: String = (0..12)
         .map(|i| format!("{}{}", filler(5), function(&format!("fn_{i}"))))
         .collect();
     let q = query(json!({"matchString": ["needle"], "contextLines": {"before": 3, "after": 3}}));
-    let result = fetch_window(&source, &q, 1_000);
+    let result = fetch_window(&source, &q, 3_000);
+    assert!(fits_share(&result, Some(3_000)));
     let index = result.outline.as_deref().expect("hits index");
     assert!(index.starts_with(HITS_MARKER), "{index}");
     assert!(
@@ -257,6 +260,77 @@ fn a_hits_index_leads_to_a_ranges_read_of_its_declarations() {
     assert!(!body.contains("filler_1 "), "{body}");
 }
 
+/// A dense index can fit while the same spans repeated as executable
+/// ranges would crowd the actual matches off the first page.
+#[test]
+fn match_string_keeps_its_index_and_pages_the_source_within_the_default_window() {
+    let window = octocode_runtime_base::id::DEFAULT_RESPONSE_CHARS;
+    let source: String = (0..HITS_RANGES_PER_READ)
+        .map(|i| {
+            format!(
+                "function fn{i}() {{\n  return needle; // {}\n}}\n\n",
+                "source evidence ".repeat(12)
+            )
+        })
+        .collect();
+    let q = query(json!({"matchString": ["needle"]}));
+    let first = fetch_window(&source, &q, window);
+    let index = first.outline.as_deref().expect("hit index");
+    assert_eq!(index.lines().skip(1).count(), HITS_RANGES_PER_READ);
+    assert!(fits_share(&first, Some(window)));
+    assert!(
+        first
+            .next
+            .as_ref()
+            .expect("source cursor")
+            .read_spans
+            .is_empty()
+    );
+    // When the index takes its full allowance, the row still pays for
+    // the cursor, line numbers and metadata alongside the hit lines.
+    let tight = 2 * octocode_engine::json_size::string_body_units(index);
+    let at_limit = fetch_window(&source, &q, tight);
+    assert_eq!(at_limit.outline, first.outline);
+    assert!(fits_share(&at_limit, Some(tight)));
+    let (joined, pages) = walk(&source, q, window);
+    assert!(pages > 1);
+    assert_eq!(
+        joined.matches("return needle;").count(),
+        HITS_RANGES_PER_READ
+    );
+}
+
+/// The hit index names every declaration. A related read should request
+/// each line just once, even across nested declarations and chunk boundaries.
+#[test]
+fn match_string_groups_overlapping_spans_before_chunking() {
+    let end = HITS_RANGES_PER_READ * 2 + 2;
+    let mut runs = vec![(Some((1, end, "outer")), vec![1])];
+    runs.extend(
+        (1..end)
+            .step_by(2)
+            .map(|n| (Some((n, n + 1, "inner")), vec![n])),
+    );
+    runs.push((Some((end + 1, end + 2, "adjacent")), vec![end + 1]));
+    runs.push((Some((end + 5, end + 8, "separate")), vec![end + 5]));
+    let q = query(json!({"matchString":["needle"]}));
+    let reads = read_spans::read_spans(&q, &runs);
+    assert_eq!(reads.len(), 1);
+    assert_eq!(
+        local_fetch_query::line_ranges(&reads[0]),
+        [
+            LineRange {
+                start: 1,
+                end: end + 2
+            },
+            LineRange {
+                start: end + 5,
+                end: end + 8
+            }
+        ]
+    );
+}
+
 /// An index of more spans than one `ranges` read holds leads to numbered
 /// reads (`readSpans`, `readSpans2`, …) that together cover each span once.
 #[test]
@@ -265,12 +339,13 @@ fn hits_leads_chunk_the_spans_and_cover_each_once() {
     let source: String = (0..count)
         .map(|i| {
             format!(
-                "function fn_{i}() {{\n  let a = 1;\n  let b = 2;\n  let c = 3;\n  return needle;\n  let d = 4;\n  let e = 5;\n}}\n"
+                "function fn_{i}() {{\n  let a = 1;\n  let b = 2;\n  let c = 3;\n  return needle; // {}\n  let d = 4;\n  let e = 5;\n}}\n\n", "source evidence ".repeat(12)
             )
         })
         .collect();
     let q = query(json!({"matchString": ["needle"], "contextLines": {"before": 3, "after": 3}}));
-    let result = fetch_window(&source, &q, 24_000);
+    let result = fetch_window(&source, &q, 48_000);
+    assert!(fits_share(&result, Some(48_000)));
     let index = result.outline.as_deref().expect("hits index");
     let rows = index
         .lines()

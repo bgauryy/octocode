@@ -605,3 +605,27 @@ fn symbol_rows_state_their_written_signature() {
     let node = ask(root, "node", Some("src/run.ts#runQuery"));
     assert_eq!(node["node"]["returns"], "QueryResult", "{node}");
 }
+
+/// A relation row names a node and how it is reached; what the node declares
+/// is for the operations that describe it (`node`, `symbols`, `find`).
+#[test]
+fn relation_rows_do_not_repeat_the_signature() {
+    let temp = fixture(&[(
+        "src/run.ts",
+        "export function low(graph: Graph): number { return 1; }\nexport function mid(graph: Graph): number { return low(graph); }\nexport function top(graph: Graph): number { return mid(graph); }\n",
+    )]);
+    let root = ingested(&temp);
+    for operation in ["callers", "callees", "impact"] {
+        let answer = ask(root, operation, Some("src/run.ts#mid"));
+        let rows = stated_rows(&answer);
+        assert!(!rows.is_empty(), "{operation}: {answer}");
+        for row in rows.iter().chain([&answer["target"]]) {
+            assert!(
+                row.get("params").is_none() && row.get("returns").is_none(),
+                "{operation}: {row}"
+            );
+        }
+    }
+    let found = ask(root, "find", Some("mid"));
+    assert_eq!(stated_rows(&found)[0]["returns"], "number", "{found}");
+}

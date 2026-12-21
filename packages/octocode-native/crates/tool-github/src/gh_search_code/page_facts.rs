@@ -33,7 +33,7 @@ pub(super) fn disclose_coverage(output: &mut ToolData, endpoint: &octocode_githu
 }
 
 /// The reason an empty index answer states ([`index_returned_nothing`]).
-pub(crate) const INDEX_RETURNED_NOTHING: &str = "GitHub's code index returned no file; absence unproven: the index can lack a repository, a fork, a file over its size limit or a recent change";
+pub(crate) const INDEX_RETURNED_NOTHING: &str = "GitHub's index returned no files. Absence unproven. Repositories, forks, large files or recent changes may be missing. List the scope and batch reads at one commit per repo.";
 
 /// The coverage of a search GitHub's index answered with no file: partial,
 /// whatever form of the search was asked, since the index proves no absence
@@ -271,7 +271,7 @@ pub(super) fn pagination(
 /// (`reportedFiles`, its own estimate: v19 stated it, v20 had no count
 /// before the last page); the files testCode left out
 /// (`testCodeExcluded`, as the local searches state it); and a warning
-/// counting what `include` and `exclude` left out. Filters are no gap: the
+/// counting what the remaining path filters left out. Filters are no gap: the
 /// page is not partial for them.
 pub(super) fn disclose_filters(value: &mut serde_json::Value, data: &SearchPage, current: usize) {
     if current == 1 && !data.listed.continues_page() && data.pages > 1 && data.read.is_none() {
@@ -281,11 +281,15 @@ pub(super) fn disclose_filters(value: &mut serde_json::Value, data: &SearchPage,
     if left.test_code > 0 {
         value["testCodeExcluded"] = json!({ "files": left.test_code });
     }
-    let globs = [("include", left.include), ("exclude", left.exclude)]
-        .into_iter()
-        .filter(|&(_, count)| count > 0)
-        .collect::<Vec<_>>();
-    if let Some((&(first, count), rest)) = globs.split_first() {
+    let filters = [
+        ("include", left.include),
+        ("exclude", left.exclude),
+        ("pathRegex", left.path_regex),
+    ]
+    .into_iter()
+    .filter(|&(_, count)| count > 0)
+    .collect::<Vec<_>>();
+    if let Some((&(first, count), rest)) = filters.split_first() {
         let rest = rest
             .iter()
             .map(|(name, count)| format!(", {name} {count}"))

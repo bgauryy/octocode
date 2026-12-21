@@ -22,6 +22,12 @@ The binary serves `schema` and each tool's `--help` from discovery content that
 `@octocodeai/config` projects from core at build time. The `octocode-mcp` npm package
 delegates to it.
 
+MCP clients receive a short startup guide with the enabled tool names and
+any applicable authorization rules. Some hosts repeat this text for every
+tool. Read `octocode://research/instructions` through `resources/read` for
+the full workflow, reply formats, pagination and error recovery. The guide
+reflects the session's available tools and storage settings.
+
 ## Install
 
 ### npm (recommended)

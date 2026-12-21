@@ -2,7 +2,7 @@
 //! security-checked once, invalid rows isolated as indexed error rows with
 //! their repair lead, and the input errors a rejected call answers with.
 
-use super::{RuntimeError, ToolRuntime};
+use super::{HostLifetime, RuntimeError, ToolRuntime};
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::contracts;
 use octocode_runtime_base::execution::availability::Availability;
@@ -148,7 +148,7 @@ impl ToolRuntime {
         let PreparedRows {
             valid: prepared,
             mut invalid,
-        } = prepare_queries(tool, input, saved)?;
+        } = prepare_queries(tool, input, saved, self.lifetime != HostLifetime::OneCall)?;
 
         let mcp_availability = (mcp
             && (id.is_clasify() || id == ToolId::GhStructure || id == ToolId::GhSearchHistory))
@@ -279,8 +279,20 @@ struct PreparedRows {
 /// Contract-validated rows by input index, and the invalid ones. Row
 /// isolation: when only some rows of a batch are invalid, the valid rows
 /// still run and the rest become indexed error rows.
-fn prepare_queries(tool: &str, input: &Value, saved: bool) -> Result<PreparedRows, RuntimeError> {
-    let rows = checked::prepared_rows(tool, input, saved).map_err(|mut error| {
+fn prepare_queries(
+    tool: &str,
+    input: &Value,
+    saved: bool,
+    remember: bool,
+) -> Result<PreparedRows, RuntimeError> {
+    let rows = if remember {
+        checked::prepared_rows(tool, input, saved)
+    } else if saved {
+        contracts::prepare_saved_rows(tool, input.clone())
+    } else {
+        contracts::prepare_rows(tool, input.clone())
+    }
+    .map_err(|mut error| {
         widen_sources(tool, input, &mut error.issues);
         invalid_input_error(tool, error, input)
     })?;

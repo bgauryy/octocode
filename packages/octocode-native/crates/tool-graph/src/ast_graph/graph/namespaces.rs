@@ -11,11 +11,24 @@
 //! package. A name the file declares itself, or (C#) one its own namespace
 //! declares, binds there; a name two imported namespaces declare is
 //! ambiguous: neither adds an edge.
+//!
+//! A Scala import also names a file outright: `import a.b.C`, each named
+//! selector of `import a.b.{C, D => E, F as G}` and a wildcard of an object
+//! (`import a.b.obj._`) depend on the one file declaring that top-level type
+//! in package `a.b`, as a Java `import` does (`scala-import`). A package path
+//! matches a directory by suffix, or, when the scan root lies inside the
+//! package path (a scan of `.../scala/cats` holds `cats.data` as `data`), as
+//! the root's own tail.
 use super::*;
 use crate::ast_graph::hashing::{FastMap as HashMap, FastSet as HashSet};
+use crate::ast_graph::paths::{below_root, root_names};
+use crate::ast_graph::store::tables::resolve::scala::imports::imported;
 
 /// The edge kind of a type a namespace import brings into scope.
 pub(super) const NAMESPACE_USE: &str = "namespace-use";
+
+/// The edge kind of a Scala import that names the file declaring its type.
+pub(super) const SCALA_IMPORT: &str = "scala-import";
 
 /// The grammars whose namespace imports this pass links.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,13 +62,25 @@ const TYPE_KINDS: &[&str] = &[
 struct Declared<'b> {
     /// C#: `(namespace, type name)` → declaring files.
     csharp: HashMap<(String, &'b str), Vec<&'b str>>,
-    /// Scala: type name → `(directory, file)` of each top-level declaration.
-    scala: HashMap<&'b str, Vec<(&'b str, &'b str)>>,
+    /// Scala: type name → each top-level declaration.
+    scala: HashMap<&'b str, Vec<ScalaDecl<'b>>>,
+    /// The scan root's named components, for a root inside a package path.
+    root_names: Vec<String>,
+}
+
+/// A top-level Scala declaration: its directory, file and kind.
+struct ScalaDecl<'b> {
+    dir: &'b str,
+    file: &'b str,
+    kind: &'b str,
 }
 
 impl<'b> Declared<'b> {
     fn of(b: &'b BuiltGraph) -> Self {
-        let mut declared = Self::default();
+        let mut declared = Self {
+            root_names: root_names(&b.root),
+            ..Self::default()
+        };
         for (file, facts) in &b.facts {
             let Some(grammar) = grammar(file, facts) else {
                 continue;
@@ -97,7 +122,11 @@ impl<'b> Declared<'b> {
                         .scala
                         .entry(decl.name.as_str())
                         .or_default()
-                        .push((dirname(file), file)),
+                        .push(ScalaDecl {
+                            dir: dirname(file),
+                            file,
+                            kind: decl.kind.as_str(),
+                        }),
                     Grammar::Scala => {}
                 }
             }
@@ -113,18 +142,57 @@ impl<'b> Declared<'b> {
                 .get(&(path.to_owned(), name))
                 .cloned()
                 .unwrap_or_default(),
-            Grammar::Scala => {
-                let package = path.replace('.', "/");
-                let suffix = format!("/{package}");
-                self.scala
-                    .get(name)
-                    .into_iter()
-                    .flatten()
-                    .filter(|(dir, _)| *dir == package || dir.ends_with(&suffix))
-                    .map(|(_, file)| *file)
-                    .collect()
-            }
+            Grammar::Scala => self
+                .scala_files(path, name)
+                .into_iter()
+                .map(|decl| decl.file)
+                .collect(),
         }
+    }
+
+    /// The top-level Scala declarations of `name` in package `path` (dotted).
+    fn scala_files(&self, path: &str, name: &str) -> Vec<&ScalaDecl<'b>> {
+        let package = path.replace('.', "/");
+        let suffix = format!("/{package}");
+        // A scan root inside the package path holds it as the root's tail.
+        let inside = below_root(&self.root_names, &package).map(|inner| {
+            if inner.is_empty() {
+                ".".to_owned()
+            } else {
+                inner
+            }
+        });
+        self.scala
+            .get(name)
+            .into_iter()
+            .flatten()
+            .filter(|decl| {
+                decl.dir == package
+                    || decl.dir.ends_with(&suffix)
+                    || inside.as_deref() == Some(decl.dir)
+            })
+            .collect()
+    }
+
+    /// The one file a Scala import names: package segments, then the first
+    /// capitalised segment (else the last) as its top-level type;
+    /// `objects_only` for a wildcard whose path ends in a lower-case name.
+    fn scala_named_file(&self, segments: &[&str], wildcard: bool) -> Option<&'b str> {
+        let upper = |segment: &&str| segment.starts_with(char::is_uppercase);
+        let (at, objects_only) = match segments.iter().position(upper) {
+            Some(at) => (at, false),
+            None => (segments.len().checked_sub(1)?, wildcard),
+        };
+        let package = segments[..at].join(".");
+        let mut files = self
+            .scala_files(&package, segments[at])
+            .into_iter()
+            .filter(|decl| !objects_only || matches!(decl.kind, "object" | "module"))
+            .map(|decl| decl.file);
+        let (first, None) = (files.next()?, files.next()) else {
+            return None;
+        };
+        (!package.is_empty()).then_some(first)
     }
 }
 
@@ -197,11 +265,26 @@ fn used_names(facts: &FileFacts) -> BTreeMap<&str, u32> {
 /// namespace imports bring in and it uses.
 pub(super) fn link_namespace_uses(b: &mut BuiltGraph) {
     let declared = Declared::of(b);
-    let mut gained = Vec::<(String, String, u32)>::new();
+    let mut gained = Vec::<(String, String, u32, &str)>::new();
     for (file, facts) in &b.facts {
         let Some(grammar) = grammar(file, facts) else {
             continue;
         };
+        if grammar == Grammar::Scala {
+            for import in &facts.imports {
+                for named in imported(&[import.specifier.as_str()]) {
+                    let mut segments = named.path.clone();
+                    if !named.wildcard() {
+                        segments.push(named.name);
+                    }
+                    if let Some(target) = declared.scala_named_file(&segments, named.wildcard())
+                        && target != file
+                    {
+                        gained.push((file.clone(), target.to_owned(), import.line, SCALA_IMPORT));
+                    }
+                }
+            }
+        }
         let imports = facts
             .imports
             .iter()
@@ -245,11 +328,11 @@ pub(super) fn link_namespace_uses(b: &mut BuiltGraph) {
                 files
                     .into_iter()
                     .filter(|target| target != file)
-                    .map(|target| (file.clone(), target.to_owned(), line)),
+                    .map(|target| (file.clone(), target.to_owned(), line, NAMESPACE_USE)),
             );
         }
     }
-    for (file, target, line) in gained {
+    for (file, target, line, kind) in gained {
         let Some(mut node) = b.nodes.remove(&file) else {
             continue;
         };
@@ -257,16 +340,14 @@ pub(super) fn link_namespace_uses(b: &mut BuiltGraph) {
             .facts
             .get(&file)
             .is_some_and(|facts| facts.test_scoped(line));
-        add_edge(b, &mut node, &target, NAMESPACE_USE, line, &|_| test);
+        add_edge(b, &mut node, &target, kind, line, &|_| test);
         if node
             .edges
             .get(&target)
-            .is_some_and(|kinds| kinds.contains_key(NAMESPACE_USE))
+            .is_some_and(|kinds| kinds.contains_key(kind))
             && let Some(facts) = b.facts.get_mut(&file)
         {
-            facts
-                .file_edges
-                .push((target, NAMESPACE_USE.to_owned(), line));
+            facts.file_edges.push((target, kind.to_owned(), line));
         }
         b.nodes.insert(file, node);
     }

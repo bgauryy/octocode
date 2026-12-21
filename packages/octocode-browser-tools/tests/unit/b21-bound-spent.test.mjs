@@ -84,7 +84,7 @@ function assertHonestRows(rows, lines, silent) {
       code,
       row.spentBy === undefined
         ? 'CAPTURE_UNANSWERED'
-        : phase === 'setup'
+        : phase === 'setup' || row.notSent !== undefined
           ? 'CAPTURE_NOT_SENT'
           : 'CAPTURE_NOT_AWAITED',
       line

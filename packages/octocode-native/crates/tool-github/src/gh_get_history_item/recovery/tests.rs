@@ -374,3 +374,81 @@ fn an_issue_lead_never_turns_a_patch_search_into_a_comment_search() {
         );
     }
 }
+
+/// Two refs that exist but share no commit: the failure says so in GitHub's
+/// words, is one no retry serves, blames neither ref, and leads to what each
+/// side holds instead of to the refs listing.
+#[tokio::test]
+async fn unrelated_histories_are_stated_and_lead_to_each_side() {
+    use crate::gh_shared::test_support::{default_context, one_shot_provider};
+    use octocode_runtime_base::id::{error_class, error_codes::ErrorClass};
+    use octocode_runtime_base::security::scan::Passthrough;
+    use wiremock::matchers::{method, path, path_regex};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "default_branch": "main", "full_name": "a/b", "private": false, "archived": false
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex("^/api/v3/repos/a/b/commits/"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("a".repeat(40)))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex("^/api/v3/repos/a/b/compare/"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+            "message": "No common ancestor between main and orphan."
+        })))
+        .mount(&server)
+        .await;
+    let row = json!({"operation": "compare", "owner": "a", "repo": "b",
+        "baseRef": "main", "headRef": "orphan"});
+    let failure = super::super::run(
+        &one_shot_provider(&server),
+        &super::super::HistoryItemRequest::from_row(&row).expect("valid row"),
+        &row,
+        &default_context(),
+        &Passthrough,
+    )
+    .await
+    .expect_err("no comparison");
+    assert!(
+        failure
+            .message
+            .contains("No common ancestor between main and orphan"),
+        "{}",
+        failure.message
+    );
+    assert!(
+        !failure.message.contains("not found"),
+        "{}",
+        failure.message
+    );
+    assert_eq!(
+        error_class(&failure.error.code().to_string()),
+        ErrorClass::Unservable
+    );
+    let calls = failure.calls.as_deref().expect("leads");
+    let calls = calls.as_object().expect("calls");
+    // Each side's own commits, as runnable rows; no refs listing, no retry.
+    let refs = calls
+        .values()
+        .map(|call| {
+            let row = &call["input"]["queries"][0];
+            assert_eq!(call["tool"], "ghSearchHistory", "{calls:?}");
+            assert_eq!(row["operation"], "commit", "{calls:?}");
+            octocode_runtime_base::contracts::validate(
+                "ghSearchHistory",
+                json!({"queries": [row]}),
+            )
+            .expect("the lead runs as offered");
+            row["ref"].clone()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(refs, [json!("orphan"), json!("main")], "{calls:?}");
+}

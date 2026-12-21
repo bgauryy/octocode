@@ -121,9 +121,12 @@ pub(super) fn config_access_from_stamps(
     .collect()
 }
 
-/// [`process_identity`] of this process.
+/// [`process_identity`] of this process, memoized for the lifetime of the process.
 pub(super) fn own_process_identity() -> String {
-    process_identity(&served_env(octocode_io::env::vars_lossy()))
+    static OWN_IDENTITY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OWN_IDENTITY
+        .get_or_init(|| process_identity(&served_env(octocode_io::env::vars_lossy())))
+        .clone()
 }
 
 /// A digest of a whole environment: the runtimes a server keeps are told

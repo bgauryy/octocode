@@ -1,6 +1,6 @@
 /** The managed vendor workers (Codex, Pi, Claude): launch arguments, handshake, event protocol and delivery. */
 import type { ChildProcess } from 'node:child_process';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import * as catalog from './catalog.js';
 import type { HeartbeatInput } from './catalog-types.generated.js';
 import type { DeliveryRuntime, DeliveryStore } from './delivery-types.js';
@@ -298,7 +298,10 @@ class ClaudeWorker extends VendorWorker {
 
   constructor(setup: WorkerSetup) {
     super(setup);
-    this.socket = join(this.cwd, 'inbox.sock');
+    // A short TMPDIR symlink can keep the socket address within the Unix byte limit.
+    // The process itself still runs in the canonical directory.
+    const temporary = resolve(this.directory);
+    this.socket = join(Buffer.byteLength(temporary) < Buffer.byteLength(this.cwd) ? temporary : this.cwd, 'inbox.sock');
     if (typeof process.geteuid !== 'function') throw new ValidationError('Managed Claude peer delivery requires local Unix sockets; use a host-wired communication binding on this platform');
     validate('claude', this.socket);
   }

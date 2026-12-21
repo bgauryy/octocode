@@ -107,9 +107,13 @@ async fn an_unbudgeted_history_item_judges_what_its_request_covers_and_walks_on(
         data.get("errorCode").is_none(),
         "judged, not refused: {out}"
     );
-    // The one request it names, after the one that learned the prompt.
-    assert_eq!(data["usage"]["calls"], 2, "{out}");
-    assert_eq!(sent(&server).await.len(), 2, "{out}");
+    // What the one request it names could spend (its window of input
+    // tokens, at the price the learned prompt allows), after the request
+    // that learned the prompt: the requests planned are the ones sent.
+    let calls = data["usage"]["calls"].as_u64().expect("calls");
+    assert!(calls >= 2, "{out}");
+    assert_eq!(data["usage"]["requestsPlanned"], calls, "{out}");
+    assert_eq!(sent(&server).await.len() as u64, calls, "{out}");
     let first = judged_files(data);
     assert!(
         !first.is_empty() && first.len() < FILES,
@@ -138,7 +142,11 @@ async fn an_unbudgeted_history_item_judges_what_its_request_covers_and_walks_on(
         .into_value();
         let data = &page["results"][0]["data"];
         assert!(data.get("errorCode").is_none(), "{page}");
-        assert_eq!(data["usage"]["calls"], 1, "one request a page: {page}");
+        // What one named request could spend, as planned.
+        assert_eq!(
+            data["usage"]["calls"], data["usage"]["requestsPlanned"],
+            "{page}"
+        );
         judged.extend(judged_files(data));
         next = page["next"].clone();
     }
@@ -341,7 +349,8 @@ async fn a_confirmed_walk_sends_no_more_than_its_refusal_quoted() {
     );
     let mut spent = calls;
     let (mut keys, mut note) = (Vec::new(), String::new());
-    let (mut replies, mut stalled) = (1, 0);
+    let (mut replies, mut confirmations) = (1, 0);
+    let mut approval = None;
     loop {
         replies += 1;
         assert!(replies <= 4 * hunks, "the walk ends");
@@ -350,34 +359,45 @@ async fn a_confirmed_walk_sends_no_more_than_its_refusal_quoted() {
         if data["warnings"].to_string().contains("maxRequests") {
             note = data["warnings"].to_string();
         }
-        let Some(next) = out.get("next").filter(|next| next.is_object()).cloned() else {
-            break;
-        };
+        if let Some(confirm) = data.pointer("/next/confirm") {
+            approval = Some(confirm.clone());
+        }
         let before = sent(&server).await.len();
+        assert_eq!(before as u64, spent, "no automatic charges: {out}");
         let part = &out["results"][0]["rowPart"];
         if part["part"].as_u64() < part["of"].as_u64() {
             // An earlier part's next shows the rest of the same page, free.
-            out = follow(&runtime, &next).await;
+            out = follow(&runtime, &out["next"]).await;
             assert_eq!(sent(&server).await.len(), before, "{out}");
             continue;
         }
-        let stalls = note.contains("sends nothing");
-        let warned_refusal = stalls || note.contains("refused with its price");
+        let (next, raised) = if let Some(confirm) = approval.take() {
+            assert!(out.get("next").is_none(), "no automatic paid next: {out}");
+            assert!(note.contains("next.confirm"), "{note}");
+            let more = note
+                .split_once("at most ")
+                .and_then(|(_, text)| text.split_whitespace().next()?.parse::<u64>().ok())
+                .expect("a quoted increase");
+            confirmations += 1;
+            (confirm, Some(more))
+        } else if let Some(next) = out.get("next").filter(|next| next.is_object()) {
+            (next.clone(), None)
+        } else {
+            break;
+        };
         out = follow(&runtime, &next).await;
         let data = &out["results"][0]["data"];
         let sent_now = (sent(&server).await.len() - before) as u64;
-        if stalls {
-            stalled += 1;
-            // As warned: nothing sent, the page priced, a confirm offered.
-            assert_eq!(
-                data["errorCode"], "classificationOverBudget",
-                "{note}\n{out}"
-            );
-            assert_eq!(sent_now, 0, "{out}");
+        if let Some(more) = raised {
+            assert!(sent_now <= more, "confirmed price exceeded: {note} {out}");
         }
         spent += sent_now;
         if data["errorCode"] == "classificationOverBudget" {
-            assert!(warned_refusal, "the warning named the refusal: {note}");
+            assert_eq!(sent_now, 0, "a refusal sends nothing: {out}");
+            assert!(
+                raised.is_some() || note.contains("refused with its price"),
+                "the warning named the refusal: {note}"
+            );
             let quoted = data["usage"]["requestsPlanned"].as_u64().expect("planned");
             let confirm = data["next"]["confirm"].clone();
             out = follow(&runtime, &confirm).await;
@@ -393,8 +413,8 @@ async fn a_confirmed_walk_sends_no_more_than_its_refusal_quoted() {
         note.clear();
     }
     assert!(
-        stalled > 0,
-        "a walk's next past maxRequests was warned and refused"
+        confirmations > 0,
+        "a walk past maxRequests needs a separately priced confirmation"
     );
     assert_eq!(sent(&server).await.len() as u64, spent);
     keys.sort();

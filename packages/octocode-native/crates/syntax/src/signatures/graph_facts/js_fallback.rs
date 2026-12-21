@@ -294,17 +294,32 @@ pub(super) fn apply_local_exports(acc: &mut GraphAccumulator) {
     }
 }
 
+/// Whether Oxc was already attempted before falling back to Tree-sitter.
+pub(crate) enum OxcFallbackReason {
+    /// Oxc was not attempted by the caller (e.g. direct tree-sitter call): query
+    /// `js_oxc::parse_failure` if a JS/TS fallback diagnostic is needed.
+    Unknown,
+    /// Oxc was already attempted and returned this failure diagnostic (or `None`).
+    Known(Option<crate::signatures::js_oxc::OxcFailure>),
+}
+
 /// The diagnostic of a file oxc did not read: why, when oxc says, and what
-/// that leaves unsettled.
+/// that leaves unsettled. Uses the carried `oxc_reason` when Oxc was already
+/// attempted so a failing file is never re-parsed by Oxc.
 pub(super) fn route_note(
     content: &str,
     file_path: &str,
     extension: &str,
+    oxc_reason: OxcFallbackReason,
 ) -> octocode_engine::graph::GraphFactDiagnostic {
     let mut diagnostic = super::note(octocode_engine::graph::GraphFactCode::ParserFallback);
-    if let Some((reason, line)) =
-        crate::signatures::js_oxc::parse_failure(content, file_path, extension)
-    {
+    let failure = match oxc_reason {
+        OxcFallbackReason::Known(failure) => failure,
+        OxcFallbackReason::Unknown => {
+            crate::signatures::js_oxc::parse_failure(content, file_path, extension)
+        }
+    };
+    if let Some((reason, line)) = failure {
         diagnostic.message = format!("oxc reported: {reason}. {}", diagnostic.message);
         diagnostic.line = line;
     }

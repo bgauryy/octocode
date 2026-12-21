@@ -118,7 +118,8 @@ Native change → rebuild native and the affected interface → restart MCP → 
   run focused tests (`dev test:dev --crate <crate>`) and report to the owner. Hand ownership over in one message
   that lists the files still held.
 - Gates are one command, run by the owner while nobody edits: `dev gates` (`build:dev` beside `core tests` and
-  `core typecheck`, then `deny`, `shear`, `native scripts`, `dev scripts`, `docs:rust`, `check:tool-contract`, `config tests`,
+  `core typecheck`, then `deny`, `shear`, `native scripts`, `dev scripts`, `docs:rust`, `check:cross` (Windows and Linux
+  type-check; fails naming the install command when a cross tool is missing), `check:tool-contract`, `config tests`,
   `mcp tests`, `graph tests`, `docs:verify` and `skills:check` side by side, then `check` beside `e2e local` (`dev e2e --tier local` on that
   build), then `test:rust` alone; one summary table). Then `dev prune:rust` and `df -h .`. A change to a reply's shape updates the end-to-end readers
   (`skills-dev/octocode-dev/scripts/e2e/`) in the same step; run `dev e2e --tier all` before a release.

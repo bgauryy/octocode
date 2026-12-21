@@ -9,7 +9,8 @@ use super::super::server_requests::{
 use super::notify_stall_ms;
 use super::shared::{FailOnExit, Outbound, Shared, stalled_write};
 use octocode_engine::error::{Error, RpcError};
-use serde_json::{Map, Value};
+use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -95,6 +96,136 @@ where
     }
 }
 
+/// Lightweight inbound JSON-RPC envelope: avoids allocating a top-level
+/// `serde_json::Map` (`IndexMap`) and skips `"jsonrpc"`, unknown fields, and
+/// `params` of noisy ignored notifications (`window/logMessage`, `$/logTrace`,
+/// `telemetry/event`, `window/showMessage`) when `method` precedes `params`.
+struct InboundFrame {
+    method: Option<String>,
+    id: Option<Value>,
+    params: Option<Value>,
+    result: Option<Value>,
+    error: Option<Value>,
+}
+
+fn is_ignored_notification_method(method: &str) -> bool {
+    matches!(
+        method,
+        "window/logMessage" | "window/showMessage" | "telemetry/event" | "$/logTrace"
+    )
+}
+
+impl<'de> serde::Deserialize<'de> for InboundFrame {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct FrameVisitor;
+
+        struct KeyStr<'de>(std::borrow::Cow<'de, str>);
+
+        impl<'de> serde::Deserialize<'de> for KeyStr<'de> {
+            fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                struct KeyVisitor;
+                impl<'de> Visitor<'de> for KeyVisitor {
+                    type Value = KeyStr<'de>;
+                    fn expecting(
+                        &self,
+                        formatter: &mut std::fmt::Formatter<'_>,
+                    ) -> std::fmt::Result {
+                        formatter.write_str("a JSON object key")
+                    }
+                    fn visit_borrowed_str<E: serde::de::Error>(
+                        self,
+                        v: &'de str,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(KeyStr(std::borrow::Cow::Borrowed(v)))
+                    }
+                    fn visit_str<E: serde::de::Error>(
+                        self,
+                        v: &str,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(KeyStr(std::borrow::Cow::Owned(v.to_owned())))
+                    }
+                    fn visit_string<E: serde::de::Error>(
+                        self,
+                        v: String,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(KeyStr(std::borrow::Cow::Owned(v)))
+                    }
+                }
+                deserializer.deserialize_str(KeyVisitor)
+            }
+        }
+
+        impl<'de> Visitor<'de> for FrameVisitor {
+            type Value = InboundFrame;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a JSON-RPC message object")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut method: Option<String> = None;
+                let mut id: Option<Value> = None;
+                let mut params: Option<Value> = None;
+                let mut result: Option<Value> = None;
+                let mut error: Option<Value> = None;
+
+                while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+                    match key.as_ref() {
+                        "method" => {
+                            let val: Value = map.next_value()?;
+                            if let Value::String(s) = val {
+                                method = Some(s);
+                            }
+                        }
+                        "id" => {
+                            id = Some(map.next_value()?);
+                        }
+                        "params" => {
+                            if id.is_none()
+                                && method
+                                    .as_deref()
+                                    .is_some_and(is_ignored_notification_method)
+                            {
+                                let _ = map.next_value::<IgnoredAny>()?;
+                            } else {
+                                params = Some(map.next_value()?);
+                            }
+                        }
+                        "result" => {
+                            result = Some(map.next_value()?);
+                        }
+                        "error" => {
+                            error = Some(map.next_value()?);
+                        }
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+
+                Ok(InboundFrame {
+                    method,
+                    id,
+                    params,
+                    result,
+                    error,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(FrameVisitor)
+    }
+}
+
 pub(super) async fn read_loop<R>(
     reader: R,
     mut exit: FailOnExit,
@@ -122,14 +253,14 @@ pub(super) async fn read_loop<R>(
         // The loop waits for each parse, so frames are dispatched in the
         // order the server wrote them wherever they are parsed.
         let parsed = if body.len() >= OFF_REACTOR_FRAME_BYTES {
-            tokio::task::spawn_blocking(move || serde_json::from_slice::<Value>(&body).ok())
+            tokio::task::spawn_blocking(move || serde_json::from_slice::<InboundFrame>(&body).ok())
                 .await
                 .ok()
                 .flatten()
         } else {
-            serde_json::from_slice::<Value>(&body).ok()
+            serde_json::from_slice::<InboundFrame>(&body).ok()
         };
-        let Some(Value::Object(message)) = parsed else {
+        let Some(message) = parsed else {
             shared.unparseable_frames.fetch_add(1, Ordering::Relaxed);
             continue;
         };
@@ -194,15 +325,15 @@ fn project_load_report(method: &str, params: Option<&Value>) -> Option<ProjectLo
 
 /// Routes one inbound message. `Err` carries a fatal reason.
 async fn dispatch(
-    mut message: Map<String, Value>,
+    message: InboundFrame,
     shared: &Shared,
     context: &ClientRequestContext,
     progress: &ProgressTracker,
 ) -> std::result::Result<(), String> {
     progress.on_message();
-    if let Some(Value::String(method)) = message.remove("method") {
-        let params = message.remove("params");
-        match (message.remove("id"), method.as_str()) {
+    if let Some(method) = message.method {
+        let params = message.params;
+        match (message.id, method.as_str()) {
             (Some(id), _) => {
                 note_watch_registration(&method, params.as_ref(), shared);
                 if let Some(cost) = declined_build_import(&method, params.as_ref()) {
@@ -266,12 +397,12 @@ async fn dispatch(
         }
         return Ok(());
     }
-    let Some(id) = message.get("id").and_then(parse_response_id) else {
+    let Some(id) = message.id.as_ref().and_then(parse_response_id) else {
         return Ok(());
     };
-    let result = match message.remove("error") {
+    let result = match message.error {
         Some(error) => Err(Error::rpc(RpcError::from_value(error))),
-        None => Ok(message.remove("result").unwrap_or(Value::Null)),
+        None => Ok(message.result.unwrap_or(Value::Null)),
     };
     if let Some(sender) = shared.take_pending(id) {
         // The server answered a live request: it is slow at worst, not wedged.

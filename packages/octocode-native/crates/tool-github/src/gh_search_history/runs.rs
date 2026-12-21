@@ -133,6 +133,14 @@ pub(super) async fn run(
     );
     if shown == 0 && !more {
         data["status"] = json!("empty");
+        if let Some(reference) = request.branch.as_deref() {
+            octocode_runtime_base::response::result::add_hints(
+                &mut data,
+                [format!(
+                    "No runs matched ref {reference}. Try the branch that started the workflow."
+                )],
+            );
+        }
     }
     octocode_runtime_base::response::paging::push_warnings(&mut data, read_as);
     octocode_runtime_base::response::result::finish_calls(&mut data);
@@ -275,13 +283,12 @@ fn failure(error: ProviderError, q: &GhSearchHistoryQueryWorkflowRun) -> GhFailu
     if failure.error.kind == ProviderErrorKind::NotFound {
         failure.message = match &q.workflow {
             Some(workflow) => format!(
-                "Workflow \"{workflow}\" not found in {owner}/{repo} (a file name under .github/workflows, or a workflow id), or the repository is missing or private to this token."
+                "Workflow \"{workflow}\" not found in {owner}/{repo} (a file name under .github/workflows, or a workflow id), or the repository is missing or private to this call."
             ),
             None => format!(
-                "Repository {owner}/{repo} not found, or private and not accessible to this token."
+                "Repository {owner}/{repo} not found, or private and not accessible to this call."
             ),
         };
-        failure.error.message = failure.message.clone().into_boxed_str();
     }
     failure
 }

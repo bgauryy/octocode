@@ -4,6 +4,7 @@
 //! call native publishes for the tool is written back as text
 //! ([`write_calls`]): agents see one form, in and out.
 
+use super::rg_command::RgCommandError;
 use super::{ValidationIssue, rg_command};
 use crate::id::ToolId;
 use serde_json::{Map, Value};
@@ -21,6 +22,25 @@ pub(crate) enum Caller {
     Internal,
     /// A request an issued cursor restored: its rows hold their progress.
     Saved,
+}
+
+/// Why a call cannot be written as its tool's text: a query with no text
+/// form, or a tool with no writer for its declared text field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextQueryError(String);
+
+impl std::fmt::Display for TextQueryError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for TextQueryError {}
+
+impl From<RgCommandError> for TextQueryError {
+    fn from(error: RgCommandError) -> Self {
+        Self(error.to_string())
+    }
 }
 
 /// The one text field `tool` takes its query in, as core declares it.
@@ -60,8 +80,8 @@ pub fn authored(tool: ToolId) -> Option<Vec<String>> {
     )
 }
 
-type Decode = fn(&str) -> Result<Map<String, Value>, String>;
-type Encode = fn(&Map<String, Value>) -> Result<String, String>;
+type Decode = fn(&str) -> Result<Map<String, Value>, RgCommandError>;
+type Encode = fn(&Map<String, Value>) -> Result<String, RgCommandError>;
 
 /// The reader and writer of a declared text field.
 fn codec(field: &str) -> Option<(Decode, Encode)> {
@@ -194,7 +214,7 @@ pub(crate) fn read_row(
         if super::query_declares(tool, name) {
             return Err(refuse(
                 at(name),
-                format!("{field} is the whole query: write {name} as a flag in it."),
+                format!("{field} is the whole query: {}", in_command(name)),
             ));
         }
         // Any other field is unknown, worded as every tool words one.
@@ -214,7 +234,7 @@ pub(crate) fn read_row(
             ),
         )
     })?;
-    let mut query = decode(text).map_err(|message| refuse(at(field), message))?;
+    let mut query = decode(text).map_err(|error| refuse(at(field), error.to_string()))?;
     for (name, value) in object.iter().filter(|(name, _)| *name != field) {
         query.insert(name.clone(), value.clone());
     }
@@ -313,15 +333,16 @@ fn meant(tool: ToolId, query: Map<String, Value>) -> Map<String, Value> {
 /// The text a rejected row of `tool` means, for the example beside its
 /// refusal: a command another program would run rewritten as the tool's
 /// ([`rg_command::mended`]), or a structured row written as its text. `None`
-/// when the row's own text reads, or nothing near it does.
+/// when the row's own text reads (and no path sits beside it), or nothing
+/// near it does.
 pub(crate) fn meant_text(tool: ToolId, row: &Map<String, Value>) -> Option<Value> {
     let field = field(tool)?;
     let text = match row.get(field) {
         Some(text) => {
             let text = text.as_str()?;
             let (decode, _) = codec(field)?;
-            if decode(text).is_ok() {
-                return None;
+            if let Ok(read) = decode(text) {
+                return with_path(field, read, row).map(Value::String);
             }
             (field == rg_command::FIELD).then(|| rg_command::mended(text))??
         }
@@ -342,6 +363,31 @@ pub(crate) fn meant_text(tool: ToolId, row: &Map<String, Value>) -> Option<Value
     Some(Value::String(text))
 }
 
+/// The command `read` (a row's own text, read) with the row's `path` beside
+/// it written in the command, where the command names none: a path sent
+/// beside the command is the positional one (`rg PATTERN PATH`). `None`
+/// when the row holds no such path or the command has its own.
+fn with_path(
+    field: &str,
+    mut read: Map<String, Value>,
+    row: &Map<String, Value>,
+) -> Option<String> {
+    let path = row.get("path")?.as_str()?;
+    if read
+        .get("path")
+        .and_then(Value::as_str)
+        .is_some_and(|own| own != ".")
+    {
+        return None;
+    }
+    read.insert("path".to_owned(), Value::String(path.to_owned()));
+    let mut text = encoded(field, &read)?;
+    if path == "." {
+        text.push_str(" .");
+    }
+    Some(text)
+}
+
 /// `query` (a structured row an agent wrote) as the text that states it, for
 /// a refusal's repair: [`meant`], with a visible placeholder for the pattern
 /// no command goes without ([`rg_command::PATTERN`]) when the row names none.
@@ -353,7 +399,24 @@ fn repaired(tool: ToolId, field: &str, query: Map<String, Value>) -> Option<Stri
             Value::Array(vec![Value::String(rg_command::PATTERN.to_owned())]),
         );
     }
-    encoded(field, &query)
+    // The caller states a case rule or none: ripgrep's own default stands
+    // for none, so the command carries no `-i` the caller never asked for.
+    if field == rg_command::FIELD && !query.contains_key("caseMode") {
+        query.insert("caseMode".to_owned(), Value::String("sensitive".to_owned()));
+    }
+    let kept_path = query
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|path| *path == ".")
+        .map(str::to_owned);
+    let mut text = encoded(field, &query)?;
+    // `encode` leaves out the default path; the caller wrote it, so the
+    // example keeps it (`rg foo .`).
+    if let Some(path) = kept_path {
+        text.push(' ');
+        text.push_str(&path);
+    }
+    Some(text)
 }
 
 /// The fields of `tool`'s request beside `queries`.
@@ -428,7 +491,7 @@ fn encoded(field: &str, query: &Map<String, Value>) -> Option<String> {
 /// every nested tool query (a clasify `source: {tool, query}`) as its text.
 /// A query that is text already stays; one with no text form is an error,
 /// since a call agents cannot send must not be published.
-pub fn write_calls(target: ToolId, input: &mut Value, rows: bool) -> Result<(), String> {
+pub fn write_calls(target: ToolId, input: &mut Value, rows: bool) -> Result<(), TextQueryError> {
     let Some(queries) = input.get_mut("queries").and_then(Value::as_array_mut) else {
         return Ok(());
     };
@@ -441,7 +504,7 @@ pub fn write_calls(target: ToolId, input: &mut Value, rows: bool) -> Result<(), 
     Ok(())
 }
 
-fn write_query(tool: ToolId, query: &mut Value) -> Result<(), String> {
+fn write_query(tool: ToolId, query: &mut Value) -> Result<(), TextQueryError> {
     let Some(field) = field(tool) else {
         return Ok(());
     };
@@ -451,7 +514,8 @@ fn write_query(tool: ToolId, query: &mut Value) -> Result<(), String> {
     if object.contains_key(field) {
         return Ok(());
     }
-    let (_, encode) = codec(field).ok_or_else(|| format!("No writer for {field}."))?;
+    let (_, encode) =
+        codec(field).ok_or_else(|| TextQueryError(format!("No writer for {field}.")))?;
     // A field the row holds beside its text stays beside it.
     let (kept, stated): (Map<String, Value>, Map<String, Value>) = object
         .iter()
@@ -465,7 +529,7 @@ fn write_query(tool: ToolId, query: &mut Value) -> Result<(), String> {
 
 /// Every object below `value` that names a tool and its query (the
 /// contract's `x-toolQuery` pair), its query written as the tool's text.
-fn write_nested(value: &mut Value) -> Result<(), String> {
+fn write_nested(value: &mut Value) -> Result<(), TextQueryError> {
     match value {
         Value::Object(object) => {
             let keys: Vec<&str> = object.keys().map(String::as_str).collect();
@@ -487,6 +551,16 @@ fn write_nested(value: &mut Value) -> Result<(), String> {
         _ => {}
     }
     Ok(())
+}
+
+/// How a field sent beside the command goes in it: `path` is the command's
+/// positional search path (`rg PATTERN PATH`), every other field a flag.
+fn in_command(name: &str) -> String {
+    if name == "path" {
+        "write path in the command, after the pattern: rg PATTERN PATH.".to_owned()
+    } else {
+        format!("write {name} as a flag in it.")
+    }
 }
 
 fn issue(path: Vec<String>, message: String) -> ValidationIssue {

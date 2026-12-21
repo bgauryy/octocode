@@ -4,6 +4,7 @@ use crate::gh_git::blobs::BlobSource;
 use std::path::{Path, PathBuf};
 
 mod blobs;
+mod links;
 mod snapshot;
 use blobs::{Blobs, Fetched, wave_len};
 use snapshot::{FileIdentity, Store};
@@ -21,6 +22,7 @@ pub(super) async fn materialize_page(
     scope: &Scope,
     commit_sha: &str,
     selection: &[TreeEntry],
+    unwritten: &[String],
     home: &Path,
     blobs: Option<&BlobSource>,
     context: &RequestContext,
@@ -39,6 +41,16 @@ pub(super) async fn materialize_page(
     let Some(outcome) =
         materialize_tree(provider, &snapshot, selection, offset, &scope.path, context).await?
     else {
+        // Nothing selected to write, yet folders below the depth may hold
+        // what the globs keep: the row still says they were not written.
+        if offset == 0 && !unwritten.is_empty() {
+            value["calls"]["expandDepth"] = expand_depth(query, scope, commit_sha, &unwritten[0])?;
+            octocode_runtime_base::response::paging::mark_partial(
+                value,
+                octocode_runtime_base::response::paging::PartialReason::MaterializeDepth,
+                &[],
+            );
+        }
         return Ok(None);
     };
     // Always advance unfinished walks. A fresh request can also offer one
@@ -52,7 +64,6 @@ pub(super) async fn materialize_page(
     // Folders at the listing's depth are listed, not written: `location.skipped`
     // names each (`<path>/`), so a local search below them is not mistaken
     // for absence, and `expandDepth` writes them.
-    let unwritten = unwritten_folders(selection, scope);
     if let Some(first) = unwritten.first() {
         value["calls"]["expandDepth"] = expand_depth(query, scope, commit_sha, first)?;
     }
@@ -87,19 +98,6 @@ pub(super) async fn materialize_page(
     }
     octocode_runtime_base::response::paging::push_warnings(value, outcome.warnings);
     Ok(resume)
-}
-
-/// Listed folders at the listing's depth: their contents were not listed,
-/// so a materialize did not write them.
-pub(super) fn unwritten_folders<'a>(entries: &'a [TreeEntry], scope: &Scope) -> Vec<&'a str> {
-    entries
-        .iter()
-        .filter(|entry| {
-            entry.kind == EntryKind::Dir
-                && relative(&entry.path, &scope.path).split('/').count() >= scope.depth
-        })
-        .map(|entry| entry.path.as_str())
-        .collect()
 }
 
 /// The materialize that writes what a depth-bounded one left out: the same
@@ -212,6 +210,63 @@ pub fn materialize_root(home: &Path) -> PathBuf {
         .fold(home.to_path_buf(), |path, segment| path.join(segment))
 }
 
+/// Offer a bounded local copy to the provider for verification against
+/// its own authenticated tree. A missing or modified copy is a normal miss.
+pub async fn reuse_snapshot(
+    home: &Path,
+    provider: &GitHubProvider,
+    group: &octocode_github::FilesAtCommit<'_>,
+    context: &RequestContext,
+    memo: &octocode_github::RefMemo,
+) -> Vec<String> {
+    use octocode_runtime_base::private_file::{BeneathDir, read_limited};
+    let mut reused = Vec::new();
+    if !octocode_github::is_full_sha(group.commit)
+        || [group.owner, group.repo]
+            .iter()
+            .any(|s| !crate::gh_shared::is_repo_relative(s) || s.contains('/'))
+    {
+        return reused;
+    }
+    let root = materialize_root(home)
+        .join(group.owner)
+        .join(group.repo)
+        .join(group.commit);
+    for path in group.paths {
+        if !crate::gh_shared::is_repo_relative(path)
+            || provider.has_pinned_body(group.owner, group.repo, path, group.commit, context)
+            || context.budget.check().is_err()
+        {
+            continue;
+        }
+        let file = root.join(path);
+        let boundary = home.to_owned();
+        let limit = context.budget.max_body_bytes as u64;
+        let Ok(Some(text)) = tokio::task::spawn_blocking(move || {
+            let dir = BeneathDir::open(&boundary, file.parent()?).ok()?;
+            let source = dir.open_file(file.file_name()?).ok()?;
+            String::from_utf8(read_limited(source, limit).ok()?).ok()
+        })
+        .await
+        else {
+            continue;
+        };
+        let request = octocode_github::ContentRequest {
+            owner: group.owner.to_owned(),
+            repo: group.repo.to_owned(),
+            path: path.clone(),
+            reference: Some(group.commit.to_owned()),
+        };
+        if provider
+            .reuse_snapshot_file(&request, text, context, memo)
+            .await
+        {
+            reused.push(path.clone());
+        }
+    }
+    reused
+}
+
 /// Write `entries[offset..]` under the locked, content-verified snapshot,
 /// reading up to [`read_concurrency`] files ahead and writing them in listing
 /// order. The call's own limits stop the walk, never a count of files or bytes:
@@ -279,10 +334,22 @@ pub(super) async fn materialize_tree(
             }
         }
     }
+    let has_more = writer.cursor < entries.len();
+    // A link is judged against the whole selection, once all of it is walked.
+    if !has_more {
+        links::write_links(
+            provider,
+            snapshot,
+            &store,
+            entries,
+            &mut writer.skips,
+            context,
+        )
+        .await?;
+    }
     store
         .record(std::mem::take(&mut writer.recorded), &writer.skips)
         .await?;
-    let has_more = writer.cursor < entries.len();
     let local = if listed.is_empty() {
         root.clone()
     } else {
@@ -305,6 +372,7 @@ pub(super) async fn materialize_tree(
                 .paths()
                 .iter()
                 .map(|path| relative(path, listed))
+                .chain(writer.skips.links.iter().map(|link| link.shown(listed)))
                 .collect::<Vec<_>>()
         );
     }
@@ -332,12 +400,15 @@ async fn acquire_wave(
     use futures_util::StreamExt as _;
     let mut acquired: Vec<Option<Acquired>> = futures_util::stream::iter(wave)
         .map(|entry| async move {
-            if entry.kind != EntryKind::File {
+            if entry.kind == EntryKind::Dir {
                 return Some(Acquired::NotAFile);
             }
-            // A credential-named file is withheld before any request.
+            // A credential-named file or link is withheld before any request.
             if octocode_runtime_base::policy::discovery::is_sensitive_repository_file(&entry.path) {
                 return Some(Acquired::Withheld);
+            }
+            if entry.kind == EntryKind::Link {
+                return Some(Acquired::NotAFile);
             }
             // Past what this call may read, by its listed size: asking
             // would spend a request on the same refusal.
@@ -355,10 +426,17 @@ async fn acquire_wave(
         .buffered(read_concurrency(provider))
         .collect()
         .await;
+    // A link's blob is its text: it comes with the files of its wave, for the
+    // links written once the walk ends.
+    let reads_link = |entry: &TreeEntry, held: &Option<Acquired>| {
+        entry.kind == EntryKind::Link
+            && matches!(held, Some(Acquired::NotAFile))
+            && store.link_text(&entry.path).is_none()
+    };
     let mut wanted: Vec<String> = wave
         .iter()
         .zip(&acquired)
-        .filter(|(_, held)| held.is_none())
+        .filter(|(entry, held)| held.is_none() || reads_link(entry, held))
         .filter_map(|(entry, _)| entry.oid.clone())
         .collect();
     wanted.sort_unstable();
@@ -367,6 +445,13 @@ async fn acquire_wave(
         .wave(snapshot.owner, snapshot.repo, wanted, read_limit)
         .await;
     for (entry, held) in wave.iter().zip(&mut acquired) {
+        if reads_link(entry, held)
+            && let (Ok(fetched), Some(oid)) = (&fetched, &entry.oid)
+            && let Some(Fetched::Bytes(bytes)) = fetched.get(oid)
+            && let Some(text) = link_text(bytes)
+        {
+            store.note_link(entry.path.clone(), text);
+        }
         let (None, Some(oid)) = (&held, &entry.oid) else {
             continue;
         };

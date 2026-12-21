@@ -435,6 +435,7 @@ pub(crate) fn published_chars(query: &HistoryItemRequest, row: &Value) -> usize 
 /// leaves as the response publishes it. Rows: the commit or comparison
 /// itself, each pull request and its commits, each issue.
 fn publish_section_pages(data: &mut Value) {
+    let mut omitted = false;
     publish_row_pages(data);
     for collection in ["pullRequests", "issues"] {
         for row in data
@@ -443,6 +444,7 @@ fn publish_section_pages(data: &mut Value) {
             .into_iter()
             .flatten()
         {
+            omitted |= source::take_body_notes(row);
             publish_row_pages(row);
             for commit in row
                 .get_mut("commits")
@@ -453,6 +455,12 @@ fn publish_section_pages(data: &mut Value) {
                 publish_row_pages(commit);
             }
         }
+    }
+    if omitted {
+        octocode_runtime_base::response::paging::push_notice(
+            data,
+            "Bodies omit HTML comments hidden by GitHub. Comments in code are preserved.",
+        );
     }
 }
 
@@ -528,7 +536,7 @@ pub async fn run(
 
 /// The clause a not-found item message ends with while the repository
 /// itself is unproven: a bare GitHub 404 cannot say which part is missing.
-pub(crate) const OR_REPOSITORY: &str = "or the repository is missing or private to this token";
+pub(crate) const OR_REPOSITORY: &str = "or the repository is missing or private to this call";
 
 /// Whether `error` is the bare 404 of an item read, which
 /// [`not_found_message`] words: not a commit's missing ref or a number that
@@ -558,7 +566,7 @@ fn not_found_message(
     );
     if reason == Some(ProviderErrorReason::RepositoryNotFound) {
         return format!(
-            "Repository {owner}/{repo} not found, or private and not accessible to this token"
+            "Repository {owner}/{repo} not found, or private and not accessible to this call"
         );
     }
     use gh_get_history_item_query::Subject;

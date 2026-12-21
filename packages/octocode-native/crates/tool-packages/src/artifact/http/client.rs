@@ -465,7 +465,7 @@ impl RegistryClient<'_> {
             && let Some(kept) = kept
             && kept.allows_stale()
         {
-            self.count_reused();
+            // Disclose the fallback. The 429 still cost a provider request.
             self.reused.record(kept.observed_ms);
             self.lifetime.stands(None);
             return Ok(Answered::kept(kept));
@@ -726,6 +726,7 @@ fn registry_error(
 ) -> ArtifactError {
     let kind = ProviderErrorKind::from_status(status);
     let registry = artifact_type::as_str(artifact_type);
+    let waiting = retry_after_seconds.map(|seconds| format!(" Retry after {seconds} seconds."));
     let (summary, advice) = match kind {
         ProviderErrorKind::Authentication | ProviderErrorKind::Permission => (
             format!("{registry} denied registry access (HTTP {status})"),
@@ -733,11 +734,7 @@ fn registry_error(
         ),
         ProviderErrorKind::RateLimited => (
             format!("{registry} rate limit reached (HTTP {status})"),
-            if retry_after_seconds.is_some() {
-                ""
-            } else {
-                " Retry later."
-            },
+            waiting.as_deref().unwrap_or(" Retry later."),
         ),
         ProviderErrorKind::NotFound => (
             format!("{registry} registry has no such resource (HTTP {status})"),

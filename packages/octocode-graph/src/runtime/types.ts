@@ -191,6 +191,8 @@ export interface WorkspaceExternals {
 }
 
 export interface Coverage extends Partial {
+  /** When LSP was requested: `unavailable` if no probe was answered, `partial` if some were not (lsp.ts markCoverage). */
+  lsp?: 'unavailable' | 'partial';
   scopes?: string[];
   bindingScope?: 'repository' | 'partitioned';
   files: number;
@@ -396,6 +398,16 @@ export interface CallStats {
   total?: number;
   scope?: string;
   unanswered?: UnansweredProbe[];
+  /** Languages whose probing stopped after the first batch failed systemically (lsp.ts systemicReason). */
+  stopped?: StoppedLanguage[];
+}
+
+/** A language the LSP pass stopped probing: why, how many probes it skipped, and what to do. */
+export interface StoppedLanguage {
+  language: string;
+  reason: string;
+  skipped: number;
+  action: string;
 }
 
 export interface Verification {
@@ -426,7 +438,7 @@ export interface GraphData extends Omit<
   hubFiles?: string[];
   chunks?: ChunkRow[];
   /** Delivery groups over the shared semantic snapshot, not independent graphs. */
-  exportPartitions?: Pick<Chunk, 'id' | 'path' | 'files'>[];
+  exportPartitions?: Pick<Chunk, 'id' | 'path' | 'files' | 'exclude'>[];
   uncoveredFiles?: string[];
   legends?: Record<string, string[]>;
   callStats?: CallStats;

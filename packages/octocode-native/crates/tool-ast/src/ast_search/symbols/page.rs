@@ -1,6 +1,5 @@
 use super::super::RowPaths;
 use super::ast_search_query_symbols;
-use super::left_out::Suppressed;
 use super::rows::group_by_file;
 use super::select::SymbolSet;
 use octocode_contract_types::{StructureSearchChannel, StructureSearchQuerySymbols};
@@ -99,6 +98,12 @@ pub(crate) fn render_page(
     {
         out["skippedPaths"] = serde_json::to_value(shown).unwrap_or_default();
     }
+    let (notice, suppressed) = set
+        .suppressed
+        .as_ref()
+        .filter(|_| first_page)
+        .map(|hidden| hidden.disclosure(q))
+        .unzip();
     octocode_runtime_base::response::paging::push_warnings(
         &mut out,
         set.kinds_left_out
@@ -106,12 +111,7 @@ pub(crate) fn render_page(
             .filter(|_| first_page)
             .map(|left_out| left_out.notice(q))
             .into_iter()
-            .chain(
-                set.suppressed
-                    .as_ref()
-                    .filter(|_| first_page)
-                    .map(Suppressed::notice),
-            )
+            .chain(notice)
             .chain((first_page && !set.unmatched_terms.is_empty()).then(|| {
                 format!(
                     "symbolFilter matched no declaration for: {}.",
@@ -145,6 +145,18 @@ pub(crate) fn render_page(
     } else {
         out["path"] = json!(row_paths.delivered(&set.path));
         out["symbols"] = Value::Array(declaration_rows(rows));
+    }
+    // A scan window's file notes follow its declarations once. The response
+    // stage can page a long file list without delaying the first declarations.
+    if cut.next.is_none() && !set.diagnostics.is_empty() {
+        let mut notes = set.diagnostics.clone();
+        if let Some(Value::Array(mut diagnostics)) = out
+            .as_object_mut()
+            .and_then(|fields| fields.shift_remove("diagnostics"))
+        {
+            notes.append(&mut diagnostics);
+        }
+        out["diagnostics"] = Value::Array(notes);
     }
     out["pagination"] = cut.pagination;
     // `limit` bounds top-level declarations, each shown with its members, so
@@ -181,9 +193,10 @@ pub(crate) fn render_page(
         );
     }
     // A scan cut resumes once the rows the outline lists first are served:
-    // with a depth bound, before the rows below it.
-    let expand_scan = expand_scan.filter(|_| cut.ends_listing);
-    attach_symbol_leads(q, set, &mut out, cut.next, expand_scan);
+    // with a depth bound, before the rows below it. The final member page
+    // also offers the identical resume for a reader following one call at a time.
+    let expand_scan = expand_scan.filter(|_| cut.ends_listing || cut.next.is_none());
+    attach_symbol_leads(q, set, &mut out, cut.next, expand_scan, suppressed);
     // No declaration and nothing left to outline: empty, a partial outline
     // too (its reasons say what it missed); a scan its time cut reads on.
     if set.declarations.is_empty() && !truncated {
@@ -324,7 +337,7 @@ fn unread_diagnostic(extensions: &std::collections::BTreeSet<String>) -> Option<
 /// The outline's diagnostics plus what its scan cut: a truncated candidate
 /// scan, and files no page outlines.
 fn outline_diagnostics(set: &SymbolSet) -> Vec<Value> {
-    let mut diagnostics = set.diagnostics.clone();
+    let mut diagnostics = Vec::new();
     if set.truncated {
         let message = "Candidate scan stopped at its time or memory budget; files beyond it were not outlined.";
         diagnostics.push(json!({"code":"structural.scan.truncated","message":message}));
@@ -370,6 +383,7 @@ fn attach_symbol_leads(
     out: &mut Value,
     next: Option<usize>,
     expand_scan: Option<crate::ast_search::scan_window::ScanWindow>,
+    suppressed: Option<Value>,
 ) {
     let first_page = !ast_search_query_symbols::continues(q);
     // A later page fills the budget: `limit` sized page 1 only.
@@ -413,7 +427,7 @@ fn attach_symbol_leads(
             .kinds_left_out
             .iter()
             .map(|left_out| left_out.lead(q))
-            .chain(set.suppressed.iter().map(|_| Suppressed::lead(q)));
+            .chain(suppressed);
         for lead in broaden {
             octocode_runtime_base::response::result::place_numbered(out, "broadenSearch", lead);
         }

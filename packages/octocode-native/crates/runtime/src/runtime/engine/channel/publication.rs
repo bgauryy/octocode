@@ -1,12 +1,11 @@
 //! Cursor publication binds saved work to the access identity used by the call.
 use super::ChannelRun;
-use super::batch::Fills;
 use crate::runtime::engine::cursors::{Pending, SavedWork};
 use crate::runtime::row_indices::RowOrigin;
 use octocode_runtime_base::contracts;
 use octocode_runtime_base::execution::{ExecutionContext, ExecutionError};
 use octocode_runtime_base::response::{
-    continuations, cursor::Cursor, outcome::ToolOutcome, page_model, pages, read_share,
+    continuations, cursor::Cursor, outcome::ToolOutcome, pages, read_share,
 };
 use octocode_runtime_base::security::Sanitized;
 use serde_json::{Value, json};
@@ -35,19 +34,23 @@ impl ChannelRun {
         if pending.is_empty() {
             return Ok(());
         }
-        let identity = self
-            .dispatcher
-            .github_access
-            .identity()
-            .map_err(|()| ExecutionError::WorkerFailed)?;
-        if let Some(expected) = &identity {
-            let current = self.dispatcher.github_response_identity(context);
-            context.check()?;
-            if !current.as_ref().is_ok_and(|current| current == expected) {
-                return Err(ExecutionError::WorkerFailed);
+        // What the call read of GitHub answers later pages for the one
+        // identity that read it, while that identity is still the call's. A
+        // token GitHub refused, or two in one call, leave none: the rows are
+        // served all the same, and what continues them asks again.
+        match self.dispatcher.github_access.identity() {
+            Ok(Some(observed)) => {
+                let current = self.dispatcher.github_response_identity(context);
+                context.check()?;
+                if current.is_ok_and(|current| current == observed) {
+                    pending.bind_github_identity(Some(observed));
+                } else {
+                    pending.disown_evidence(Some(observed));
+                }
             }
+            Ok(None) => pending.bind_github_identity(None),
+            Err(()) => pending.disown_evidence(None),
         }
-        pending.bind_github_identity(identity);
         self.retain_cursors(pending, context)
     }
 
@@ -134,7 +137,7 @@ impl ChannelRun {
     /// the row's last part (`row_pages`, `take_enclosing_walks`).
     ///
     /// `true` when it measured the envelope and left it as it is because it
-    /// fits one `page` (the call's automatic page, [`Self::reply_page`],
+    /// fits one `page` (the call's automatic page,
     /// unless the caller sized it), so the stage need not measure it again
     /// ([`octocode_runtime_base::response::page_model::ResponsePageOptions::fits_page`]).
     /// A fresh request's reply fits as its first page publishes it, without
@@ -183,34 +186,6 @@ impl ChannelRun {
         Ok(!self.options.pages_measured(page, || {
             units().saturating_sub(self.echo_units(structured, queries))
         }))
-    }
-
-    /// The page this call's reply fills when the caller sized none: the
-    /// call's automatic page, or the bounded page
-    /// ([`page_model::bounded_page`]) when every row is bounded by its own
-    /// request ([`Fills::Bounded`]) and the reply fits it as its first page
-    /// publishes it, or when the rows were read to fill it
-    /// ([`Fills::BoundedPage`]).
-    pub(super) fn reply_page(&self, structured: &Value, queries: &[Value], fills: Fills) -> usize {
-        let automatic = self.output.auto_page_chars;
-        let bounded = page_model::bounded_page(automatic);
-        match fills {
-            Fills::OnePage => automatic,
-            Fills::BoundedPage => bounded,
-            Fills::Bounded => {
-                let units = std::cell::OnceCell::new();
-                let units = || *units.get_or_init(|| json_units(structured));
-                if self.options.pages_measured(automatic, units)
-                    && !self.options.pages_measured(bounded, || {
-                        units().saturating_sub(self.echo_units(structured, queries))
-                    })
-                {
-                    bounded
-                } else {
-                    automatic
-                }
-            }
-        }
     }
 
     /// The units a fresh request's first page leaves out of `structured`:

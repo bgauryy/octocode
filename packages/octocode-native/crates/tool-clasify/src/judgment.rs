@@ -17,6 +17,20 @@ pub mod windows;
 pub use batch::Sends;
 pub use cap::RequestCap;
 pub(crate) use windows::RequestFit;
+pub use windows::{Basis, PRICE_MARGIN, PRIOR_PROMPT_TOKENS, PRIOR_TOKENS_PER_BYTE};
+
+/// What a row's plan was sized and priced at, for its reply to state
+/// ([`Evaluator::plan_basis`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanBasis {
+    /// What this endpoint's answers taught, else the prior.
+    pub sizing: Basis,
+    /// The provider window one first-round request is priced at most at.
+    pub window: u64,
+    /// The most input tokens one request past the first round can bill:
+    /// its window, the long one where a refused request is retried there.
+    pub retry_window: u64,
+}
 
 #[cfg(test)]
 mod tests;
@@ -160,6 +174,19 @@ pub struct Judged {
     pub reused_after: Option<Duration>,
 }
 
+impl Judged {
+    /// Return the counters for settlement and remove the entire receipt.
+    /// Neither a later twin nor a cache hit should report the original retry.
+    pub(crate) fn take_receipt(&mut self) -> (u64, u64) {
+        let calls = (self.provider_calls, self.known_usage_calls);
+        (self.provider_calls, self.known_usage_calls) = (0, 0);
+        (self.input_tokens, self.output_tokens) = (0, 0);
+        self.long_context_retry = None;
+        self.request_ids.clear();
+        calls
+    }
+}
+
 /// A long-context retry of a refused evaluation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LongContextRetry {
@@ -184,7 +211,7 @@ pub struct QuestionOutcomes {
 impl QuestionOutcomes {
     fn from_complete(result: Result<Judged, ClassificationError>, count: usize) -> Self {
         let answers = match &result {
-            Ok(judged) => judged.answers.iter().cloned().map(Ok).collect(),
+            Ok(judged) => judged.answers.iter().take(count).cloned().map(Ok).collect(),
             Err(error) => (0..count).map(|_| Err(error.clone())).collect(),
         };
         let models = result
@@ -377,6 +404,23 @@ impl Evaluator {
         self.provider.defaults().request_window(long)
     }
 
+    /// What a row of `model` and `long_context` (the row's field) is sized
+    /// and priced at now ([`PlanBasis`]): one read of the windows store.
+    pub fn plan_basis(&self, model: Option<&str>, long_context: Option<bool>) -> PlanBasis {
+        let long = long_context == Some(true);
+        PlanBasis {
+            sizing: windows::basis_at(
+                self.windows_store.as_deref(),
+                &self.base_url,
+                model.unwrap_or(&self.model),
+                long,
+            ),
+            window: self.request_window(long),
+            // Omitted, a refused request is retried in the long window.
+            retry_window: self.request_window(long_context != Some(false)),
+        }
+    }
+
     /// Whether a request this endpoint took for `model` in this window bounds
     /// the provider's own prompt, so a plan is priced near its bodies rather
     /// than at whole windows ([`windows::prompt_tokens_at_most_at`]).
@@ -509,13 +553,16 @@ impl Evaluator {
 
     /// Input tokens a round of `requests` (each its body bytes and its
     /// question count) costs at most, priced before any is sent so a real run
-    /// cannot pass it. Each request costs at most the provider's stated
+    /// stays under it. Each request costs at most the provider's stated
     /// window ([`Self::request_window`]): a larger one is refused, not run.
     /// Once a request of this model and window was taken, also at most its
     /// body at one token per byte (a token covers at least one byte of the
     /// text sent) and the provider's own prompt, which no body shows, at most
     /// what the requests taken here bound it to
-    /// ([`windows::prompt_tokens_at_most_at`]); the lesser of the two.
+    /// ([`windows::prompt_tokens_at_most_at`]), and at most the nearest taken
+    /// request scaled to its bytes, at [`windows::PRICE_MARGIN`] times their
+    /// cost a byte, and its questions
+    /// ([`windows::request_tokens_at_most_at`]); the least of the three.
     pub fn tokens_at_most(
         &self,
         model: Option<&str>,
@@ -526,14 +573,19 @@ impl Evaluator {
         let window = self.request_window(long);
         let store = self.windows_store.as_deref();
         requests.into_iter().fold(0_u64, |sum, (bytes, questions)| {
+            let whole = u64::try_from(bytes).unwrap_or(u64::MAX);
             let each =
                 windows::prompt_tokens_at_most_at(store, &self.base_url, model, long, questions)
-                    .map_or(window, |prompt| {
-                        u64::try_from(bytes)
-                            .unwrap_or(u64::MAX)
-                            .saturating_add(prompt)
-                            .min(window)
-                    });
+                    .map_or(window, |prompt| whole.saturating_add(prompt).min(window));
+            let each = windows::request_tokens_at_most_at(
+                store,
+                &self.base_url,
+                model,
+                long,
+                bytes,
+                questions,
+            )
+            .map_or(each, |scaled| scaled.min(each));
             sum.saturating_add(each)
         })
     }

@@ -3,7 +3,7 @@
 use crate::local_search::local_search_query::View;
 use octocode_engine::types::SearchSort;
 
-use super::super::enclosing::{annotate_enclosing, annotate_match_keys};
+use super::super::enclosing::{KeyPaths, annotate_enclosing};
 use super::super::layout::{Layout, file_pagination};
 use super::super::page_view::EntryFacts;
 use super::super::rows::{HitWindow, merge_context_windows, project_match};
@@ -47,6 +47,7 @@ pub(super) fn annotate_rows<'q>(
     (scanned, facts): (Vec<octocode_engine::types::TextSearchFile>, &[EntryFacts]),
     redacted: &Redacted,
     outlines: Outlines,
+    keys: KeyPaths,
 ) -> Annotated {
     let PageScope {
         query,
@@ -56,7 +57,8 @@ pub(super) fn annotate_rows<'q>(
         outlines: saved,
         ..
     } = *scope;
-    let (mut files, shown_redacted) = project_files(query, layout, (scanned, facts), redacted);
+    let (mut files, shown_redacted) =
+        project_files(query, layout, (scanned, facts), redacted, &keys);
     let declaring = (!layout.list)
         .then(|| super::super::enclosing::declaring_symbol(query))
         .flatten();
@@ -65,7 +67,7 @@ pub(super) fn annotate_rows<'q>(
     if minify {
         minify_rows(&mut files);
     } else {
-        annotate_match_keys(&mut files, output_root, expected_digest, security);
+        keys.annotate(&mut files);
     }
     // A matchOnly row is the hit's text and place; content rows name its
     // owner, unless minified.
@@ -145,6 +147,7 @@ fn project_files(
     layout: &Layout,
     (scanned, facts): (Vec<octocode_engine::types::TextSearchFile>, &[EntryFacts]),
     redacted: &Redacted,
+    keys: &KeyPaths,
 ) -> (Vec<SearchFile>, usize) {
     let match_only = local_search_query::view(query) == View::MatchOnly;
     let mut shown_redacted = 0usize;
@@ -200,7 +203,13 @@ fn project_files(
                         )
                     });
                     hits.dedup_by_key(|hit| hit.line);
-                    merge_context_windows(shown, context, &hits)
+                    // Keep each independently keyed hit addressable. The
+                    // same neighbours still assign shared context once.
+                    if keys.contains(&key.0) {
+                        super::super::rows::context_rows(shown, context, &hits, false)
+                    } else {
+                        merge_context_windows(shown, context, &hits)
+                    }
                 }
                 None => shown,
             };

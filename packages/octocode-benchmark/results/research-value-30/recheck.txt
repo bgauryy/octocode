@@ -1,0 +1,81 @@
+## previous · Astra · Astra judge · X = mcp, Y = gh
+
+**X — Quality: 9/10; Depth: 5/5.** Correct counts, confirmed in-range SHA, and an accurate `lib/` diff excerpt. It correctly distinguishes cumulative release changes from a parent-relative commit diff. It could more explicitly explain merge-base semantics and how intermediate changes can disappear from the aggregate patch.
+
+**Y — Quality: 9/10; Depth: 5/5.** Equally correct counts, SHA, and hunk, with a direct Compare API citation. Its explanation correctly distinguishes range membership from individual commit evidence, though it could explain aggregate patch semantics more explicitly.
+
+**Verification caveat:** Both specify the same parent SHA, which the supplied checks do not independently confirm. That detail requires manual verification but is not essential to the requested result. The checks also overstate that zero behind proves linear history; it establishes ancestry, not necessarily an absence of merges.
+
+**Preference: Tie.** Both substantiate all required claims. X explains cumulative changes slightly better; Y provides a more direct comparison citation.
+
+{"X":{"quality":9,"depth":5,"supported":true},"Y":{"quality":9,"depth":5,"supported":true}}
+
+## previous · Astra · Sol judge · X = gh, Y = mcp
+
+**X — Quality 9/10, depth 4/5.** The tag order, 61 ahead / 0 behind counts, in-range SHA, and `lib/adapters/http.js` hunk all match the checks. X correctly explains why a parent-relative diff cannot establish release-range membership or counts, but “61-commit release delta” leaves the aggregate patch behavior implicit.
+
+**Y — Quality 10/10, depth 4/5.** Y verifies the same counts, SHA, and hunk, and more clearly distinguishes the range’s cumulative file changes from the single commit’s parent-relative patch. The 119-file count also matches the checks. Neither answer explicitly traces the three-dot diff from merge base to head.
+
+**Preference: Y**, because it makes the aggregate-versus-single-commit distinction explicit. The source checks agree on the decisive facts. Both answers cite an exact parent SHA that the supplied checks do not independently confirm; it needs manual verification, but naming the exact parent was not required.
+
+{"X":{"quality":9,"depth":4,"supported":true},"Y":{"quality":10,"depth":4,"supported":true}}
+
+## previous · Sol · Astra judge · X = mcp, Y = gh
+
+**X — Quality 10/10, depth 5/5.** Correct comparison direction and counts. The supplied checks independently confirm the commit’s membership and exact `lib/helpers/AxiosURLSearchParams.js` change. The explanation correctly distinguishes aggregate changes from a parent-relative commit diff.
+
+**Y — Quality 10/10, depth 5/5.** Correct counts, verified SHA, and matching `HttpStatusCode.js` hunk. It also explicitly identifies the base tag as the merge base and explains why the individual diff establishes attribution rather than release distance.
+
+**Preference: Y**, narrowly, for explicitly connecting the merge base to the range comparison. Both answers fully satisfy the question. Neither requires further manual verification against the supplied checks. One minor issue in the answer key itself: the base being the merge base establishes ancestry, not necessarily linear history. Neither answer makes that unsupported inference.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## previous · Sol · Sol judge · X = gh, Y = mcp
+
+**X — Quality 10/10, depth 5/5.** The exact tag comparison supports 61 ahead and 0 behind. The cited SHA is in range, and the quoted `lib/helpers/HttpStatusCode.js` hunk matches the checks. X explicitly identifies the base tag as the merge base and distinguishes the net release diff from the commit’s parent-relative diff.
+
+**Y — Quality 10/10, depth 5/5.** The counts, commit membership, and `lib/helpers/AxiosURLSearchParams.js` hunk all match the independent recheck. Y correctly contrasts the net release changes with the single commit’s changes. It does not name the merge base, but “between the tags” is accurate here because the base tag is the merge base.
+
+**Preference: X, narrowly**, for making the comparison endpoints explicit. No material citation needs manual verification against the supplied checks. One caveat in the checks: a merge base equal to the base tag establishes ancestry, not necessarily linear history. Neither answer makes that unsupported inference.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## final · Astra · Astra judge · X = gh, Y = mcp
+
+**X — Quality: 10/10; Depth: 5/5.** Correct counts, confirmed in-range SHA, and an exact excerpt of the verified `lib/adapters/http.js` hunk. The comparison and commit API citations support the distinction between aggregate release changes and parent-relative changes.
+
+**Y — Quality: 10/10; Depth: 5/5.** Equally correct on all requested claims, including the verified hunk and the difference in comparison scope. The 119-file count also matches the checks. The additional parent SHA `885b3e85` and three-file count require manual verification, but neither is a required claim.
+
+**Preference: Tie.** Both establish the full requested evidence chain. Neither explicitly discusses merge-base semantics or reverted changes, but both adequately explain the requested distinction. No material source-check conflicts affect either answer.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## final · Astra · Sol judge · X = mcp, Y = gh
+
+**X — Quality 10/10, depth 4/5.** It gives the correct 61-ahead, 0-behind counts, cites an in-range SHA and a verified `lib/adapters/http.js` hunk, and correctly contrasts the aggregate release diff with the commit’s parent-relative diff. The 119-file count is verified. The abbreviated parent SHA and three-file count are not independently confirmed by the supplied checks and would need manual verification; neither is required.
+
+**Y — Quality 10/10, depth 4/5.** It gives the same correct counts and verified hunk, with direct citations to the Compare and Commit API records. It also explains why the single-commit diff cannot establish range membership. Like X, it leaves the merge-base endpoint implicit rather than explaining exactly how GitHub builds the three-dot diff.
+
+**Preference: Y, narrowly.** Both support all requested claims, but Y cites the API records directly and avoids X’s unconfirmed extras. One overstatement in the source checks: the base matching the merge base establishes ancestry, not that the intervening history is strictly linear. Neither answer relies on that inference.
+
+{"X":{"quality":10,"depth":4,"supported":true},"Y":{"quality":10,"depth":4,"supported":true}}
+
+## final · Sol · Astra judge · X = gh, Y = mcp
+
+**X — Quality 10/10, depth 5/5.** Correct comparison direction and counts, verified in-range SHA, and an exact matching `lib/` hunk. Correctly distinguishes aggregate release changes from a commit’s parent-relative diff. All required claims are supported.
+
+**Y — Quality 10/10, depth 5/5.** Correct counts and direction, independently confirmed in-range SHA, and an exact matching clamp change in `lib/helpers/progressEventReducer.js`. The abbreviated hunk is sufficient, and the comparison explanation is correct.
+
+**Preference: Tie.** Both establish the complete requested evidence chain. Neither needs to explicitly identify the merge base because it equals the base tag here. No material source conflicts, unsupported claims, or citations requiring additional verification.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}
+
+## final · Sol · Sol judge · X = mcp, Y = gh
+
+**X — Quality 10/10, depth 5/5.** The comparison supports 61 ahead and 0 behind, and the independent recheck confirms both the commit’s membership and the quoted `lib/helpers/progressEventReducer.js` hunk. The excerpt omits only context. X correctly distinguishes the net release diff from the commit’s parent-relative diff.
+
+**Y — Quality 10/10, depth 5/5.** The compare API supports the same counts, and the checks confirm the commit’s membership and the exact `lib/helpers/HttpStatusCode.js` hunk. “Between the release snapshots” is accurate here because the base tag is the merge base.
+
+**Tie.** Both support every requested claim. No decisive source conflict or citation gap requires manual verification. The checks’ claim of linear history is stronger than the evidence establishes: the merge-base result proves ancestry, not the absence of merges. Neither answer relies on linearity.
+
+{"X":{"quality":10,"depth":5,"supported":true},"Y":{"quality":10,"depth":5,"supported":true}}

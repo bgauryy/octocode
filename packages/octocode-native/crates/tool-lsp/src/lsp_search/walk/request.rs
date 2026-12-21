@@ -10,7 +10,9 @@ use super::nodes::NodeKeys;
 use super::outcome::{
     builtin_lib_names, expansion_outcome, mark_partial_expansion, mark_truncation, withheld_names,
 };
+use super::own_calls::OwnCalls;
 use super::public::public_edge;
+use super::reference_uses::{ListedCalls, ReferenceRead, ReferenceUses, disclose_values};
 use crate::lsp_search::anchor::Position;
 use crate::lsp_search::failure::{IMPORTER_REQUEST_FAILED, LspFailure, RequestFailures};
 use crate::lsp_search::importers::Importers;
@@ -109,11 +111,11 @@ async fn hierarchy_roots(
     Ok((roots, expansions))
 }
 
-/// The call hierarchy items of the trait members the anchor implements
-/// ([`crate::lsp_search::through::implemented_members`]): their callers reach
-/// it through `dyn Trait` or a generic bound, which the server lists as
-/// theirs. Also the members the server could not prepare, for the row's
-/// disclosure.
+/// The call hierarchy items of the members the anchor implements or
+/// overrides ([`crate::lsp_search::through::implemented_members`]): their
+/// callers can reach it, and a server that answers for one declaration
+/// lists them as theirs. Also the members the server could not prepare, for
+/// the row's disclosure.
 async fn dispatch_roots(
     client: &NativeLspClient,
     sources: &mut SourceCache<'_>,
@@ -125,6 +127,9 @@ async fn dispatch_roots(
         line: anchor.line,
         character: anchor.character,
     };
+    if crate::lsp_search::through::answers_for_family(&site.path) {
+        return Ok((Vec::new(), Vec::new()));
+    }
     let members = crate::lsp_search::through::implemented_members(
         (client, snippet_policy, cancel),
         sources,
@@ -212,9 +217,9 @@ pub(in crate::lsp_search) async fn hierarchy(
     } = request;
     let paths = sources.policy();
     let (roots, expansions) = hierarchy_roots(client, query, paths, anchor, cancel).await?;
-    // The callers of the trait members the anchor implements reach it
-    // through them: they are walked beside the anchor's own (each call site
-    // marked `through` once the page is cut).
+    // The callers of the members the anchor implements or overrides can
+    // reach it: they are walked beside the anchor's own, less the calls
+    // that only reach another method.
     let (dispatched, undispatched) = if lsp_search_query::op(query) == Op::Callers {
         dispatch_roots(client, sources, (cancel, snippet_policy), anchor).await?
     } else {
@@ -231,10 +236,15 @@ pub(in crate::lsp_search) async fn hierarchy(
     let mut anchor_answered = HashSet::new();
     let mut file_facts = FileFacts::default();
     let bounds = super::HierarchyBounds::for_window(budget);
+    // A type's callers are its uses already.
+    let reads_uses = lsp_search_query::op(query) == Op::Callers
+        && class_uses_warning(lsp_search_query::operation(query), &roots).is_none();
+    let mut uses = ReferenceUses::default();
+    let source = OwnCalls::new(client, snippet_policy, cancel, paths, &roots);
     for &expansion in expansions {
         let mut walk = Walk::with_bounds(paths, &walked, expansion, depth, bounds);
         let sent_before = client.documents_sent();
-        walk.step(client, cancel).await?;
+        walk.step(&source, cancel).await?;
         let mut derived_items = Vec::new();
         if expansion == Expansion::IncomingCalls
             && let Some(recovery) = &recovery
@@ -248,17 +258,52 @@ pub(in crate::lsp_search) async fn hierarchy(
                 sent_before,
             };
             let Some(recovered) = incoming
-                .run(client, sources, cancel, &mut walk, &mut file_facts)
+                .run(client, &source, sources, cancel, &mut walk, &mut file_facts)
                 .await?
             else {
                 return Ok((snapshot_changed(query), None));
             };
             derived_items = recovered.items;
+            uses.values = recovered.values;
             importer_failures.extend(recovered.failures);
             verified = Some(recovered.importers);
             anchor_answered = recovered.answered;
         }
-        let mut walk = walk.finish(client, cancel).await?;
+        // What the anchor's references add belongs to its own answer, on
+        // importer page 1.
+        if reads_uses
+            && recovery
+                .as_ref()
+                .is_none_or(|recovery| recovery.window.page <= 1)
+        {
+            let mut listed = ListedCalls::default();
+            for (uri, range) in walk.first_level_sites() {
+                listed.add(uri, range);
+            }
+            for site in public_sites(&derived_items).chain(source.left_out()) {
+                listed.add_start(site);
+            }
+            let mut read = ReferenceUses::read(
+                client,
+                &source,
+                sources,
+                cancel,
+                ReferenceRead {
+                    query,
+                    scope,
+                    anchor,
+                    snippet_policy,
+                    adds_calls: recovery.is_none(),
+                },
+                &listed,
+            )
+            .await?;
+            walk.join(std::mem::take(&mut read.calls));
+            read.values.append(&mut uses.values);
+            uses = read;
+        }
+        source.descend();
+        let mut walk = walk.finish(&source, cancel).await?;
         if expansion == Expansion::IncomingCalls {
             walk.edges = name_module_callers(
                 client,
@@ -277,19 +322,25 @@ pub(in crate::lsp_search) async fn hierarchy(
             };
             items.push(public_edge(expansion, edge, narrowed.as_ref()));
         }
+        uses.label(&mut items);
         items.extend(derived_items);
         walks.push((expansion, walk));
     }
+    let judged = source.into_judged();
+    let left_out = || judged.left_out.iter();
     scope.answer(
         answer_files(anchor.path, &items, verified.as_ref())
             .into_iter()
-            .chain(anchor_answered),
+            .chain(anchor_answered)
+            .chain(left_out().map(|site| site.path.clone())),
     );
     scope.cite_withheld(walks.iter().flat_map(|(_, walk)| &walk.withheld_files));
     if lsp_search_query::op(query) == Op::Callers {
         scope.answer_lines(
             true,
-            std::iter::once((anchor.path.to_owned(), anchor.line)).chain(caller_sites(&items)),
+            std::iter::once((anchor.path.to_owned(), anchor.line))
+                .chain(caller_sites(&items))
+                .chain(left_out().map(|site| (site.path.clone(), site.line))),
         );
     }
     for (_, walk) in &mut walks {
@@ -322,30 +373,9 @@ pub(in crate::lsp_search) async fn hierarchy(
             paths,
         );
         // A caller's call sites that reach a method through the interface or
-        // abstract method it implements say so, resolved for this page alone.
-        let dispatch = if lsp_search_query::op(query) == Op::Callers {
-            let anchors = roots
-                .iter()
-                .filter_map(|root| {
-                    let line = root.pointer("/selectionRange/start/line")?.as_u64()?;
-                    Some(crate::lsp_search::through::Place::of_uri(
-                        root.get("uri")?.as_str()?,
-                        u32::try_from(line).ok()?,
-                    ))
-                })
-                .collect();
-            crate::lsp_search::through::Dispatch::for_anchor(
-                (client, snippet_policy, cancel),
-                sources,
-                anchors,
-            )
-            .await?
-        } else {
-            None
-        };
-        if let Some(dispatch) = &dispatch {
-            let unresolved =
-                crate::lsp_search::through::mark_call_sites(&mut row, dispatch, sources).await;
+        // abstract method it implements say so.
+        if let Some(targets) = &judged.targets {
+            let unresolved = crate::lsp_search::through::mark_call_sites(&mut row, targets);
             octocode_runtime_base::response::paging::push_warnings(
                 &mut row,
                 crate::lsp_search::through::unresolved_warning(unresolved),
@@ -360,6 +390,12 @@ pub(in crate::lsp_search) async fn hierarchy(
     }
     test_scope::disclose(&mut row, excluded);
     crate::lsp_search::through::disclose_undispatched(&mut row, query, &undispatched);
+    // The walk's own facts are said on its first page.
+    uses.disclose(&mut row, query, scope, paths);
+    if lsp_search_query::page(query).unwrap_or(1) <= 1 {
+        disclose_values(&mut row, query, &uses.values, paths);
+        crate::lsp_search::through::disclose_overridden(&mut row, query, &judged.overridden, paths);
+    }
     mark_partial_expansion(&mut row, query, &failures, paths);
     importer_failures.disclose(
         &mut row,
@@ -429,9 +465,6 @@ fn production_first_observed(items: &mut [Value], paths: &PathPolicy) {
     index.keep();
 }
 
-/// Every file a walk's answer covers: the anchor, each listed node and call
-/// site file, the verified importers, and the candidates the server showed
-/// to name another declaration.
 /// The call sites of the anchor's direct callers, by caller file and
 /// zero-based line: what a `callers` answer lists of each file it answers.
 fn caller_sites(items: &[Value]) -> impl Iterator<Item = (String, u32)> + '_ {
@@ -452,6 +485,29 @@ fn caller_sites(items: &[Value]) -> impl Iterator<Item = (String, u32)> + '_ {
         .flatten()
 }
 
+/// The call sites of public caller `items`, by their starts.
+fn public_sites(items: &[Value]) -> impl Iterator<Item = crate::lsp_search::through::Site> + '_ {
+    items
+        .iter()
+        .filter_map(|item| {
+            let path = crate::lsp_search::scope::canonical(item.pointer("/from/path")?.as_str()?);
+            let ranges = item["fromRanges"].as_array()?;
+            Some(ranges.iter().filter_map(move |range| {
+                let zero_based =
+                    |field: &str| u32::try_from(range[field].as_u64()?.checked_sub(1)?).ok();
+                Some(crate::lsp_search::through::Site {
+                    path: path.clone(),
+                    line: zero_based("line")?,
+                    character: zero_based("column")?,
+                })
+            }))
+        })
+        .flatten()
+}
+
+/// Every file a walk's answer covers: the anchor, each listed node and call
+/// site file, the verified importers, and the candidates the server showed
+/// to name another declaration.
 fn answer_files(anchor: &str, items: &[Value], importers: Option<&Importers>) -> Vec<String> {
     let mut files = vec![anchor.to_owned()];
     for item in items {

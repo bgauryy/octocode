@@ -688,6 +688,21 @@ async fn identical_items_report_one_requests_spend_and_price_once() {
     runtime.close().await;
 }
 
+#[tokio::test]
+async fn cache_off_repeats_packed_units_on_fresh_calls() {
+    let server = reporting().await;
+    let workspace = Workspace::new();
+    let runtime = clasify_runtime(&workspace, &server, &[("OCTOCODE_CACHE", "false".into())]);
+    let row = item_row(&["first", "second"]);
+    let first = clasify(&runtime, vec![row.clone()]).await;
+    let initial = sent(&server).await.len();
+    assert!(initial > 0, "{first}");
+    let second = clasify(&runtime, vec![row]).await;
+    assert_eq!(sent(&server).await.len(), 2 * initial, "{second}");
+    assert_eq!(spend(&first["results"][0]), spend(&second["results"][0]));
+    runtime.close().await;
+}
+
 /// Rows that ask the same items send their one shared request once; their
 /// usage sums to what was billed, and the same row carries it on every run.
 #[tokio::test]
@@ -795,7 +810,9 @@ async fn a_units_row_over_its_max_requests_sends_nothing_and_its_confirm_runs() 
 async fn a_whole_source_its_cap_cannot_retry_states_its_price_before_any_spend() {
     let server = keeper().await;
     let workspace = Workspace::new();
-    workspace.write("big.txt", "needle skip line\n".repeat(2_500));
+    // Past the default window at the prior a cold plan sizes requests at.
+    let lines = (2_500.0 / octocode_tool_clasify::judgment::PRIOR_TOKENS_PER_BYTE).ceil() as usize;
+    workspace.write("big.txt", "needle skip line\n".repeat(lines));
     let runtime = clasify_runtime(&workspace, &server, &[]);
     let row = |max: u64| {
         json!({"operation":"evaluate","maxRequests":max,
@@ -827,8 +844,12 @@ async fn a_whole_source_its_cap_cannot_retry_states_its_price_before_any_spend()
 async fn a_resources_row_over_its_max_requests_sends_nothing() {
     let server = keeper().await;
     let workspace = Workspace::new();
-    // Each file over half the default window: no two share a request.
-    let lines = crate::support::WINDOW_TOKENS / 2 / "needle skip\n".len() + 1;
+    // Each file over half the default window at the prior a cold plan
+    // sizes requests at: no two share a request.
+    let half = crate::support::WINDOW_TOKENS as f64
+        / 2.0
+        / octocode_tool_clasify::judgment::PRIOR_TOKENS_PER_BYTE;
+    let lines = half as usize / "needle skip\n".len() + 1;
     for file in ["d/a.md", "d/b.md", "d/c.md"] {
         workspace.write(file, "needle skip\n".repeat(lines));
     }

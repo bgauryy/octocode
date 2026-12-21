@@ -182,12 +182,13 @@ pub(super) fn page_result(
         counted: _,
     } = cut;
     let q = q.as_ref();
-    let mut warnings = source.warnings.clone();
+    let mut warnings = Vec::new();
     let pg = scanned.page;
-    // The read's first page states what every page shares: the extraction's
-    // warnings describe the whole read, and the unmatched ones below.
+    // Decoding and extraction describe the whole read. An explicit initial
+    // offset still counts as the first page unless it carries read progress.
     let first_page = pg.pagination.offset == 0 || local_fetch_query::read_progress(asked).is_none();
     if first_page {
+        warnings.extend(source.warnings.iter().cloned());
         warnings.extend(ext.warnings.iter().cloned());
     }
     // A raw page's numbered lines say where it ends; a transformed view may
@@ -337,6 +338,7 @@ pub(super) fn page_result(
         source_line_ranges: source_ranges,
         continues_line,
         match_ranges: ext.match_ranges.clone(),
+        context_only: matched_lines.is_empty() && !ext.matched_lines.is_empty(),
         matched_lines,
         match_keys,
         blocks,

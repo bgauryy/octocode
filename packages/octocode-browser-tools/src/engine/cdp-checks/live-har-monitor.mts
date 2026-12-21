@@ -2,13 +2,18 @@ import { writeFileSync, appendFileSync } from 'fs';
 import { join } from 'path';
 import type { Session } from '../cdp-connection.mjs';
 import type { RunnerSession } from '../cdp-runner-session.mjs';
-import { errorMessage } from '../error-message.mjs';
+import { capturedFailure, closedAt, errorMessage } from '../error-message.mjs';
 import type {
   SharedWorkerGap,
   UnansweredCall,
   UnobservedSource,
 } from '../target-events.mjs';
-import { observeTargetEvents, passed } from '../target-events.mjs';
+import {
+  observeTargetEvents,
+  passed,
+  spender,
+  spending,
+} from '../target-events.mjs';
 import { beforeWindow, entryTime } from './capture-window.mjs';
 import { captureSubscriptions } from './capture-subscriptions.mjs';
 import type {
@@ -22,9 +27,9 @@ import {
   captureBound,
   captureGaps,
   captureSetup,
-  capturedFailure,
   printCaptureGaps,
   printFindings,
+  runStart,
   waitWindow,
 } from './live-har-wait.mjs';
 import { mainDocument } from './navigation-outcome.mjs';
@@ -442,6 +447,9 @@ const TARGET_CLOSED =
 const targetUnread = (error: unknown) =>
   `not read: ${errorMessage(error)}, so the page was not read for its URL, title or timing`;
 
+/** The run's bound beyond the window (MONITOR_TIMEOUT_MS): the runner's work on a tab it opened shares it. */
+export const bound = () => captureBound('MONITOR_TIMEOUT_MS');
+
 export async function run(
   cdp: MonitorSession,
   options: {
@@ -463,8 +471,19 @@ export async function run(
      * else CAPTURE_BOUND_MS. An action (`onReady`) of unknown length bounds its own steps.
      */
     boundMs?: number;
-    /** The caller's setup, when calls it made before this monitor share its bound. */
+    /**
+     * The caller's setup, when calls it made before this monitor share its bound. The caller's
+     * capture goes on after this monitor returns, so the verdicts it completes later (`settled`,
+     * the unanswered calls and their count) are the caller's to print, read from this setup as it
+     * writes its reply; this monitor prints each other gap it holds.
+     */
     setup?: CaptureSetup;
+    /**
+     * The caller's reads of the page (dev-check's screenshot, URL and title): core evidence, run
+     * right after this monitor's own page read and before any optional work (the exception
+     * source-map pass and its cleanup), so a stuck optional call cannot cost them.
+     */
+    readPage?: () => Promise<void>;
     /**
      * The caller's source-map resolver, listening since before this monitor (dev-check's):
      * exception frames resolve through it, and it is told where the navigated document begins.
@@ -489,14 +508,16 @@ export async function run(
   const boundMs =
     options.deadline !== undefined || waitUntil || onReady
       ? undefined
-      : (options.boundMs ?? captureBound('MONITOR_TIMEOUT_MS'));
+      : (options.boundMs ?? bound());
+  // A fixed window's bound counts from the run's start: the runner's work on a tab it opened is
+  // within it too.
   const deadline =
     options.deadline ??
     (waitUntil
       ? captureStartedAt + monitorMs
       : boundMs === undefined
         ? undefined
-        : captureStartedAt + monitorMs + boundMs);
+        : runStart(cdp) + monitorMs + boundMs);
   // The window ends at monitorMs, or earlier at the caller's bound.
   const windowMs =
     deadline === undefined
@@ -534,7 +555,6 @@ export async function run(
   let settled = false;
   let unobserved: UnobservedSource[] = [];
   let sharedWorkersNotCaptured: SharedWorkerGap[] = [];
-  let unansweredCalls: UnansweredCall[] = [];
   /** Script URLs whose source maps had not loaded when the exception pass reached the bound. */
   let unresolvedSourceMaps: string[] = [];
   let sourceMapError: string | null = null;
@@ -562,7 +582,7 @@ export async function run(
         undefined,
         setup.bound
       );
-      setup.adopt(targetEvents.unanswered());
+      setup.observe(targetEvents);
     }
     if (url) {
       // Scripts parsed before this point belong to the document the tab held before.
@@ -576,7 +596,7 @@ export async function run(
         ? (navigated.errorText ?? null)
         : setup.closed()
           ? 'Page.navigate was not answered: the connection closed; see connectionClosed'
-          : 'Page.navigate was not answered or not sent within the capture bound; see unanswered';
+          : "Page.navigate was not answered or not sent within the capture's bound; see unanswered";
     }
     if (onReady) {
       try {
@@ -598,15 +618,24 @@ export async function run(
     // see yet: not idle.
     // Setup spent the bound: no window is left to watch.
     if (!setup.spent()) setup.begin('window');
+    // The window is the wait in progress: the deadline passing during it is spent by it, also for
+    // a row made (a paused target released) before the window looks at the clock again.
+    const windowWait = `the window${waitUntil ? ` (waitUntil=${waitUntil} not met)` : ''}`;
     const met =
       !setup.spent() &&
-      (await waitWindow(
-        { waitUntil, monitorMs: windowMs, idleMs, startedAt: captureStartedAt },
-        () => loaded,
-        () => count(isInFlight) + (targetEvents?.settling() ?? 0)
+      (await spending(setup.bound, windowWait, () =>
+        waitWindow(
+          {
+            waitUntil,
+            monitorMs: windowMs,
+            idleMs,
+            startedAt: captureStartedAt,
+          },
+          () => loaded,
+          () => count(isInFlight) + (targetEvents?.settling() ?? 0)
+        )
       ));
-    if (!met && passed(setup.bound))
-      setup.bound.spentBy ??= `the window${waitUntil ? ` (waitUntil=${waitUntil} not met)` : ''}`;
+    if (!met && passed(setup.bound)) setup.bound.spentBy ??= windowWait;
     const atClose = targetEvents?.unobserved() ?? [];
     if (bodyReads.length)
       await setup.wait(
@@ -631,25 +660,41 @@ export async function run(
     }
     // Settled only when the condition held, every related source was observed throughout and
     // the capture's setup was answered.
-    settled =
-      met &&
-      !unobserved.length &&
-      !setup.merge(targetEvents?.unanswered() ?? []).length;
+    settled = met && !unobserved.length && !setup.unanswered().length;
   } finally {
     setup.begin('stop');
     clearInterval(progress);
     try {
       await targetEvents?.stop();
-      // Setup and cleanup calls still unanswered at the bound, named once each.
-      unansweredCalls = setup.merge(targetEvents?.unanswered() ?? []);
     } finally {
       subscriptions.dispose();
     }
   }
   // The window ends when the listeners go: what the monitor watched, not the ceiling it was given.
   const monitoredMs = Date.now() - captureStartedAt;
-  // Exception frames are mapped after cleanup, so a map that never loads cannot spend the bound
-  // cleanup needs. Source maps load until the bound; without one, until each map answered.
+  // The core evidence first: the page read (and the caller's), before any optional work, so a
+  // stuck optional call (a source map, its Debugger.disable) costs only its own row.
+  // Setup stopped short: the page was not loaded by this capture, so it is not read either.
+  let targetNotRead = setup.closed()
+    ? TARGET_CLOSED
+    : setup.stopped()
+      ? TARGET_NOT_READ
+      : undefined;
+  let performanceSnapshot: Awaited<
+    ReturnType<typeof collectPerformanceSnapshot>
+  > = { resources: [], longTasks: [] };
+  if (!targetNotRead)
+    try {
+      performanceSnapshot = await collectPerformanceSnapshot(setup.session());
+    } catch (error) {
+      // The bound ended the read, or the connection closed: the session named it; else an error.
+      if (!capturedFailure(error)) throw error;
+      targetNotRead = setup.closed() ? TARGET_CLOSED : targetUnread(error);
+    }
+  const pageRead = !targetNotRead;
+  await options.readPage?.();
+  // Exception frames are mapped after cleanup and the page reads, so a map that never loads cannot
+  // spend the bound they need. Source maps load until the bound; without one, until each answered.
   const hasMappedCandidates = events.some(e => {
     const f = e.frame as { scriptId?: string; lineNumber?: number } | undefined;
     return (
@@ -665,7 +710,7 @@ export async function run(
         throw new Error('not run: the connection closed');
       if (own && passed(setup.bound))
         throw new Error(
-          `not run: the bound was spent before Debugger.enable by ${setup.bound.spentBy ?? 'the steps before it'}`
+          `not run: the capture's bound was spent before Debugger.enable by ${spender(setup.bound) ?? 'the steps before it'}`
         );
       const maps =
         options.maps ??
@@ -687,35 +732,21 @@ export async function run(
           .send('Debugger.disable', {}, undefined, { cleanup: true })
           .catch(() => {});
     } catch (error) {
-      // Exception events stay unmapped; the reply says why.
-      sourceMapError = errorMessage(error);
+      // Exception events stay unmapped; the reply says why (a closure is named once, elsewhere).
+      sourceMapError =
+        closedAt(error) === undefined
+          ? errorMessage(error)
+          : 'not run: the connection closed (see connectionClosed)';
     }
   }
   const unanswered = pending();
   const answeredElsewhere = count(isAnsweredElsewhere);
-  // Setup stopped short: the page was not loaded by this capture, so it is not read either.
-  let targetNotRead = setup.closed()
-    ? TARGET_CLOSED
-    : setup.stopped()
-      ? TARGET_NOT_READ
-      : undefined;
-  let performanceSnapshot: Awaited<
-    ReturnType<typeof collectPerformanceSnapshot>
-  > = { resources: [], longTasks: [] };
-  if (!targetNotRead)
-    try {
-      performanceSnapshot = await collectPerformanceSnapshot(setup.session());
-    } catch (error) {
-      // The bound ended the read, or the connection closed: the session named it; else an error.
-      if (!capturedFailure(error)) throw error;
-      targetNotRead = setup.closed() ? TARGET_CLOSED : targetUnread(error);
-    }
-  const pageRead = !targetNotRead;
   // The connection closed (seen by any call up to here): what was captured is kept, and nothing
   // more is sent. Calls named after cleanup (source maps, the page read) join the rows.
   const connectionClosed = setup.closed();
   if (connectionClosed) settled = false;
-  unansweredCalls = setup.merge(targetEvents?.unanswered() ?? []);
+  // Setup and cleanup calls still unanswered at the bound, named once each, as of this summary.
+  const unansweredCalls = setup.unanswered();
   const resourceEntries = performanceSnapshot.resources ?? [];
   const summary: ReturnType<typeof summarize> & {
     actualMonitorMs?: number;
@@ -787,8 +818,11 @@ export async function run(
     lastNetworkSummaryPath: summaryPath,
   });
 
+  // A caller's capture goes on after this monitor: settled and the unanswered calls it completes
+  // later (a paused target released meanwhile is one) are its to print, once (one reply, one count).
+  const ownsReport = !options.setup;
   console.log(
-    `[METRIC] live-monitor target="${url || cdp.targetInfo.url}" monitoredMs=${monitoredMs} limitMs=${monitorMs}${waitUntil ? ` waitUntil=${waitUntil} settled=${settled}` : ''} pending=${unanswered}${answeredElsewhere ? ` answeredElsewhere=${answeredElsewhere}` : ''}${sharedWorkersNotCaptured.length ? ` sharedWorkersNotCaptured=${sharedWorkersNotCaptured.length}` : ''}${unobserved.length ? ` unobserved=${unobserved.length}` : ''}${unansweredCalls.length ? ` unanswered=${unansweredCalls.length}` : ''}`
+    `[METRIC] live-monitor target="${url || cdp.targetInfo.url}" monitoredMs=${monitoredMs} limitMs=${monitorMs}${waitUntil ? ` waitUntil=${waitUntil}${ownsReport ? ` settled=${settled}` : ''}` : ''} pending=${unanswered}${answeredElsewhere ? ` answeredElsewhere=${answeredElsewhere}` : ''}${sharedWorkersNotCaptured.length ? ` sharedWorkersNotCaptured=${sharedWorkersNotCaptured.length}` : ''}${unobserved.length ? ` unobserved=${unobserved.length}` : ''}${ownsReport && unansweredCalls.length ? ` unanswered=${unansweredCalls.length}` : ''}`
   );
 
   // Each shared worker whose requests are not all in this capture, and each related source the
@@ -796,7 +830,7 @@ export async function run(
   printCaptureGaps({
     sharedWorkersNotCaptured,
     unobserved,
-    unanswered: unansweredCalls,
+    unanswered: ownsReport ? unansweredCalls : [],
     ...(connectionClosed ? { connectionClosed } : {}),
   });
   // A caller's resolver (dev-check's) is the caller's to report: one line per gap.

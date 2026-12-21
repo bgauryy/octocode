@@ -40,16 +40,12 @@ pub(in crate::gh_search_code) struct EmptyScope {
     pub(in crate::gh_search_code) archived: bool,
 }
 
-/// The scope check of an empty search: a missing repository fails, an
-/// archived one is named in `coverage`, and every repository leads to what
-/// checks the miss: the listing of its scope (its folder, else the root,
-/// with the names the row asked for), or for a file's path the file's read
-/// and its parent; an owner-wide search leads to the owner's repositories.
+/// A missing repository fails and an archived one has its own coverage.
+/// Recovery calls are independent of the metadata check ([`scope_leads`]).
 /// `checked`: the metadata this request's rename check already read, so it
 /// is not read again.
 pub(in crate::gh_search_code) async fn empty_scope(
     value: &mut Value,
-    diagnostics: &mut octocode_runtime_base::response::result::ToolDiagnostics,
     query: &GhSearchCodeQuery,
     transport: &GitHubTransport,
     checked: Option<RepositoryMetadata>,
@@ -61,7 +57,6 @@ pub(in crate::gh_search_code) async fn empty_scope(
         ..
     } = query
     else {
-        add_owner_lead(value, diagnostics, query.owner.as_str());
         return Ok(EmptyScope::default());
     };
     let metadata = match checked {
@@ -87,27 +82,6 @@ pub(in crate::gh_search_code) async fn empty_scope(
         // exist, and its scope is listed all the same.
         Err(_) => false,
     };
-    // The index proves no absence: the scope is listed, at the ref the
-    // caller asked about (not the default branch the index covers). A
-    // folder (or the root) the row searched is listed by what the row asked
-    // of a path; for a file's path its parent is listed beside the file's
-    // read for the keywords, which checks it. No hint: the coverage reason
-    // states the gap, the leads are the row's.
-    ensure_calls(value);
-    let scope = query.path.as_deref().map(std::string::String::as_str);
-    let (folder, searched) = match scope.map(|scope| (scope, file_scope(scope))) {
-        Some((_, Some(file))) => {
-            if let Some(read) = crate::gh_search_code::leads::file_scope_read(query, file.path) {
-                value["calls"]["read"] = read;
-            }
-            (file.parent, false)
-        }
-        Some((scope, None)) => (scope.trim_matches('/'), true),
-        None => ("", true),
-    };
-    if let Some(listing) = crate::gh_search_code::leads::scope_listing(query, folder, searched) {
-        value["calls"]["viewTree"] = listing;
-    }
     // The index holds nothing of an archived repository: its empty answer
     // proves no absence, whatever the search itself completed. The reason
     // names the cause and the listing is the recovery: no hint restates them.
@@ -121,6 +95,43 @@ pub(in crate::gh_search_code) async fn empty_scope(
         default_branch,
         archived,
     })
+}
+
+/// Recovery is built entirely from this row without reading any trees.
+/// A name fragment filters the listing. It cannot supply a file path.
+pub(in crate::gh_search_code) fn scope_leads(
+    value: &mut Value,
+    diagnostics: &mut octocode_runtime_base::response::result::ToolDiagnostics,
+    query: &GhSearchCodeQuery,
+    withheld: bool,
+) {
+    if query.repo.is_none() {
+        add_owner_lead(value, diagnostics, query.owner.as_str());
+        return;
+    }
+    // The index proves no absence: the scope is listed, at the ref the
+    // caller asked about (not the default branch the index covers). A
+    // folder (or the root) the row searched is listed by what the row asked
+    // of a path; for a file's path its parent is listed beside the file's
+    // read for the keywords, which checks it. No hint: the coverage reason
+    // states the gap, the leads are the row's.
+    ensure_calls(value);
+    let scope = query.path.as_deref().map(std::string::String::as_str);
+    let (folder, searched) = match scope.map(|scope| (scope, file_scope(scope))) {
+        Some((_, Some(file))) => {
+            if !withheld
+                && let Some(read) = crate::gh_search_code::leads::file_scope_read(query, file.path)
+            {
+                value["calls"]["read"] = read;
+            }
+            (file.parent, false)
+        }
+        Some((scope, None)) => (scope.trim_matches('/'), true),
+        None => ("", true),
+    };
+    if let Some(listing) = crate::gh_search_code::leads::scope_listing(query, folder, searched) {
+        value["calls"]["viewTree"] = listing;
+    }
 }
 
 /// An owner-wide search has no one repository to list or clone: the

@@ -93,15 +93,16 @@ impl FileLink<'_, '_> {
     }
 
     /// Links one `import(..)` of the path `spec`.
-    fn dynamic_import(&mut self, spec: &str, line: u32) {
+    fn dynamic_import(&mut self, spec: &str, line: u32) -> (Option<String>, bool) {
         let target = self.resolve(spec, None, "*");
         let external = self.record(line, spec, &target, false, DYNAMIC_IMPORT);
         self.package_load(external, spec, line, DYNAMIC_IMPORT);
-        if let Some(t) = target {
-            self.edge(&t, DYNAMIC_IMPORT, line);
+        if let Some(t) = &target {
+            self.edge(t, DYNAMIC_IMPORT, line);
             self.node.dynamic_only.insert(t.clone());
-            self.b.namespace_targets.insert(t);
+            self.b.namespace_targets.insert(t.clone());
         }
+        (target, external)
     }
 
     pub(super) fn call(&mut self, mut c: octocode_engine::graph::GraphFactCall) {
@@ -306,22 +307,25 @@ impl FileLink<'_, '_> {
             ));
             return;
         };
-        if dynamic {
-            self.dynamic_import(&spec, c.line);
-            return;
-        }
-        let target = self.resolve(&spec, None, "*");
-        let kind = if c.binding == "create-require" {
-            "create-require"
+        // A lazy `require` is a deferred load that still binds what it proves.
+        let (target, external, kind) = if dynamic {
+            let (target, external) = self.dynamic_import(&spec, c.line);
+            (target, external, DYNAMIC_IMPORT)
         } else {
-            "commonjs-require"
+            let target = self.resolve(&spec, None, "*");
+            let kind = if c.binding == "create-require" {
+                "create-require"
+            } else {
+                "commonjs-require"
+            };
+            let external = self.record(c.line, &spec, &target, false, kind);
+            self.package_load(external, &spec, c.line, kind);
+            if let Some(t) = &target {
+                self.edge(t, kind, c.line);
+                self.b.namespace_targets.insert(t);
+            }
+            (target, external, kind)
         };
-        let external = self.record(c.line, &spec, &target, false, kind);
-        self.package_load(external, &spec, c.line, kind);
-        if let Some(t) = &target {
-            self.edge(t, kind, c.line);
-            self.b.namespace_targets.insert(t);
-        }
         for binding in c.bindings {
             self.facts.commonjs.push(CommonJsBinding {
                 import: Import {

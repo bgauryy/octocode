@@ -1,6 +1,7 @@
 //! The GraphQL documents of the pull-request fast path: the first-page
 //! read and each connection's continuation.
 use super::{GraphqlWants, Section};
+use crate::gh_shared::merge_commit;
 
 /// One paged PR connection: its response key, the field (with its alias)
 /// it selects, its page-size variable, the node fields, and where the PR
@@ -74,17 +75,35 @@ impl Connection {
     }
 }
 
-/// Who wrote an entry and its text: what a summary counts bot entries by.
+/// Who wrote an entry and its text: what a summary counts bot conversation
+/// comments and reviews by.
 const AUTHORED: &str = "nodes{ author{ login __typename } body }";
+
+/// An inline review comment's node id and author: a summary selects no thread
+/// comment bodies up front (100 threads × 100 comments could ship 10,000
+/// bodies) and fetches bodies by id only for entries a bot wrote
+/// ([`BOT_REVIEW_COMMENT_BODIES_DOCUMENT`]).
+const THREAD_COMMENT_AUTHOR: &str = "nodes{ id author{ login __typename } }";
+
+/// GitHub's `Query.nodes(ids:)` limit: at most 100 node IDs per request.
+pub(in crate::gh_get_history_item) const MAX_NODES_IDS: usize = 100;
+
+/// Reads the bodies of bot-written inline review comments named by a summary
+/// read, chunked at [`MAX_NODES_IDS`].
+pub(super) const BOT_REVIEW_COMMENT_BODIES_DOCUMENT: &str =
+    "query($ids:[ID!]!){ nodes(ids:$ids){ ... on PullRequestReviewComment { id body } } }";
 
 /// A summary read's selection: the whole comment count (conversation,
 /// inline review comments and review bodies, the count GitHub's search
-/// sorts by) and, for each discussion section, the authors and bodies of
-/// its first page (GitHub's largest), from which the summary counts what
-/// bots wrote ([`super::bot_entries`]). One request, as the count alone was.
+/// sorts by), the first page of conversation comments and reviews with their
+/// authors and bodies, and the first page of review threads' comments with
+/// their ids and authors (bot bodies are read by id in [`super::bot_entries`]).
+/// It also names the commit the pull request landed as, which the REST pull
+/// request beside it may not ([`merge_commit`]).
 pub(super) fn summary_selection() -> String {
     format!(
-        "totalCommentsCount comments(first:{CONNECTION_PAGE}){{ totalCount {AUTHORED} }} reviews(first:{CONNECTION_PAGE}){{ totalCount {AUTHORED} }} reviewThreads(first:{CONNECTION_PAGE}){{ totalCount nodes{{ comments(first:{CONNECTION_PAGE}){{ totalCount {AUTHORED} }} }} }}"
+        "{} totalCommentsCount comments(first:{CONNECTION_PAGE}){{ totalCount {AUTHORED} }} reviews(first:{CONNECTION_PAGE}){{ totalCount {AUTHORED} }} reviewThreads(first:{CONNECTION_PAGE}){{ totalCount nodes{{ comments(first:{CONNECTION_PAGE}){{ totalCount {THREAD_COMMENT_AUTHOR} }} }} }}",
+        merge_commit::SELECTION
     )
 }
 
@@ -98,7 +117,7 @@ pub(super) fn summary_document() -> String {
 
 /// The header fields only a `stats` row states (labels, dates, branches,
 /// sizes, who merged, review threads), as the projection reads them.
-const STATS_HEADER: &str = "url isDraft createdAt updatedAt closedAt mergedBy { login } baseRefName headRefName additions deletions labels(first:100){ pageInfo{ hasNextPage } nodes{ name } } reviewThreads{ totalCount }";
+const STATS_HEADER: &str = "url isDraft createdAt updatedAt closedAt mergedBy { login __typename } baseRefName headRefName additions deletions labels(first:100){ pageInfo{ hasNextPage } nodes{ name } } reviewThreads{ totalCount }";
 
 /// The pull-request document for the collections GraphQL serves, and the
 /// page size variable each collection binds. The body is selected only when
@@ -157,8 +176,8 @@ fn pull_request_selection(
     // Section reads keep the identity, state and commit pins. Their counts
     // size REST fallbacks too, even when GraphQL skips the filtered nodes.
     let mut selections = vec![
-        "number title state author { login } baseRefOid headRefOid mergedAt mergeCommit { oid }"
-            .to_owned(),
+        "number title state author { login __typename } baseRefOid headRefOid mergedAt".to_owned(),
+        merge_commit::SELECTION.to_owned(),
     ];
     // `stats` states the header a stats-only read does: its row is built
     // from this selection, so every field it reads is selected here.

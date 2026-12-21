@@ -194,6 +194,7 @@ async fn a_prompt_block_that_only_repeats_the_comment_folds_and_one_that_adds_st
         ),
     )
     .await;
+    assert!(!out.to_string().contains("HTML comments"), "{out}");
     let comments = &out["pullRequests"][0]["reviewComments"];
     let folded = comments[0]["body"].as_str().expect("body");
     assert!(!folded.contains("```"), "the repeat is folded: {out}");
@@ -209,4 +210,60 @@ async fn a_prompt_block_that_only_repeats_the_comment_folds_and_one_that_adds_st
         "a block that adds text stays whole: {out}"
     );
     assert!(!whole.contains("folded"), "{out}");
+}
+
+/// A read that shows whole bodies says once that it left comments out: what
+/// they held (a bot's metadata, a template's prompts) is otherwise taken for
+/// absent. A preview is no whole body, and a read that dropped nothing says
+/// nothing.
+#[tokio::test]
+async fn a_read_that_left_html_comments_out_says_so_once() {
+    use octocode_runtime_base::contracts::envelope::NOTICES;
+    let server = MockServer::builder().start().await;
+    mount_discussed_pr(&server).await;
+    let notes = async |sections: Value| {
+        let mut row = json!({"operation": "pullRequest", "owner": "o", "repo": "r", "number": 1});
+        if sections.is_array() {
+            row["sections"] = sections;
+        }
+        let out = read(&server, row).await;
+        assert!(!out.to_string().contains("_omittedHtmlComments"), "{out}");
+        out[NOTICES]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|note| note.to_string().contains("HTML comments"))
+            .count()
+    };
+    for (sections, said) in [
+        (json!(["body"]), 1),
+        (json!(["body", "comments", "reviews", "reviewComments"]), 1),
+        (json!(["comments"]), 1),
+        (json!(["reviewComments"]), 1),
+        (json!(["reviews"]), 1),
+        (Value::Null, 0),
+    ] {
+        assert_eq!(notes(sections.clone()).await, said, "{sections}");
+    }
+    let server = MockServer::builder().start().await;
+    mount_no_closer(&server).await;
+    for (number, body, said) in [
+        (1, TEMPLATE_BODY, 1),
+        (2, "Inline `<!-- code -->` stays.", 0),
+    ] {
+        mount_json(
+            &server,
+            &format!("/api/v3/repos/o/r/issues/{number}"),
+            200,
+            json!({"number": number, "title": "t", "state": "open", "body": body,
+                "user": {"login": "ada"}, "labels": [], "comments": 0,
+                "created_at": "2024-01-01T00:00:00Z", "updated_at": "2024-01-01T00:00:00Z"}),
+        )
+        .await;
+        let row = json!({"operation": "issue", "owner": "o", "repo": "r", "number": number,
+            "sections": ["body"]});
+        let out = read(&server, row).await;
+        let noted = out[NOTICES].to_string().matches("HTML comments").count();
+        assert_eq!(noted, said, "{out}");
+    }
 }

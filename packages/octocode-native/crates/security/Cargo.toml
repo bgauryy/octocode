@@ -29,13 +29,13 @@ regex = { workspace = true }
 # The patterns search through it directly: a search cache outlives the thread
 # that built it (`detector/regex_forms.rs`).
 regex-automata = "0.4"
-regex-syntax = "0.8"
+regex-syntax = { workspace = true }
 serde = { workspace = true }
 sha2 = { workspace = true }
 
 # The detector's prescan gate is extracted from the pattern table at build time.
 [build-dependencies]
-regex-syntax = "0.8"
+regex-syntax = { workspace = true }
 
 [dev-dependencies]
-proptest = "1"
+proptest = { workspace = true }

@@ -218,6 +218,14 @@ impl Reader<'_> {
             };
             offered.extend(calls.into_iter().map(|call| (named[0].to_owned(), call)));
         }
+        if let Some(named) = self.captures(r#"(?:;|, or) use (\w+):(\[[^]]*\])"#)
+            && let Ok(value) = serde_json::from_str::<Value>(&named[2])
+        {
+            let (holder, _) = self.sent.at.rsplit_once('/').expect("a pointer");
+            let mut call = self.plain.clone();
+            call.pointer_mut(holder).expect("held")[&named[1]] = value;
+            offered.push((named[0].to_owned(), call));
+        }
         if let Some(operation) =
             self.captures(r#"requires? (operation(?::"\w+"| one of "\w+"(?:, "\w+")*))\)"#)
         {
@@ -488,5 +496,23 @@ fn a_place_the_row_does_not_read_is_named_with_what_it_needs() {
         for word in named {
             assert!(line.contains(word), "{word:?} is not in {line}");
         }
+    }
+}
+
+/// Multiple reader forms accept ranges in the same view. The caller needs
+/// each switch once, independent of how many forms implement it.
+#[test]
+fn range_repair_names_each_compatible_view_once() {
+    let request = json!({"queries":[{
+        "path":"a.ts","view":"symbols","ranges":[{"startLine":2,"endLine":3}]
+    }]});
+    let refusal = refusal(ToolId::LocalFetch, &request).expect("symbols reads the whole outline");
+    let advice = refusal.lines().next().expect("repair");
+    for view in ["content", "compact", "auto"] {
+        assert_eq!(
+            advice.matches(&format!("\"{view}\"")).count(),
+            1,
+            "{advice}"
+        );
     }
 }

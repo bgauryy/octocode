@@ -110,7 +110,15 @@ pub(crate) mod receiver_fields;
 /// (`commonJs`), with the path its constant holds or the reason it has none.
 /// v47: Java type annotations on a varargs ellipsis retain the declaration
 /// and arity. Rust option patterns can carry a collection element type.
-pub const GRAPH_FACTS_SCHEMA_VERSION: u32 = 47;
+/// v48: C# and C++ declarations state their parameter arity (defaults,
+/// `params`/`...`, an extension method's `this` receiver) and their calls the
+/// argument count, so same-name overloads filter by structure.
+/// v49: TypeScript, Python and Scala declarations state their arity
+/// (Python `@overload` stubs are prototypes); Python `__all__` and Scala
+/// visibility decide `exported`; a require inside a function is a lazy load;
+/// `Class.forName`/`Type.GetType` literals are `reflects` calls; assembly
+/// states its calls, `.globl` exports and `.include` imports.
+pub const GRAPH_FACTS_SCHEMA_VERSION: u32 = 49;
 
 /// The declaration kinds an `extends`/`implements` clause can name or
 /// declare: the nodes of a type hierarchy. One list for the graph's linking
@@ -194,13 +202,17 @@ pub(crate) fn graph_facts_extraction_of(
     extension: Option<&str>,
 ) -> Option<GraphFactsExtraction> {
     let digest = source.text_digest();
-    js_oxc::extract_graph_facts_as(source.text(), digest, file_path, extension).or_else(|| {
-        unless_stopped(|| match extension {
-            Some(extension) => graph_facts::extract_graph_facts_with_metadata_with_extension(
-                source, file_path, extension,
-            ),
-            None => tree_sitter_graph_facts(source, file_path),
-        })
+    let oxc_reason =
+        match js_oxc::try_extract_graph_facts_as(source.text(), digest, file_path, extension) {
+            js_oxc::OxcAttempt::Ok(extraction) => return Some(extraction),
+            js_oxc::OxcAttempt::NotJs => graph_facts::OxcFallbackReason::Unknown,
+            js_oxc::OxcAttempt::Failed(failure) => graph_facts::OxcFallbackReason::Known(failure),
+        };
+    unless_stopped(|| match extension {
+        Some(extension) => graph_facts::extract_graph_facts_with_metadata_with_oxc_reason(
+            source, file_path, extension, oxc_reason,
+        ),
+        None => tree_sitter_graph_facts_with_oxc_reason(source, file_path, oxc_reason),
     })
 }
 
@@ -216,13 +228,28 @@ fn unless_stopped<T>(fallback: impl FnOnce() -> Option<T>) -> Option<T> {
 /// Tree-sitter graph facts with the grammar chosen from the path, except that
 /// Flow-typed JavaScript is read with the TSX grammar: the JS grammar recovers
 /// Flow annotations as garbage declarations (`if` "functions").
+#[cfg(test)]
 fn tree_sitter_graph_facts(
     source: &octocode_engine::text::analysis::AdmittedSource<'_>,
     file_path: &str,
 ) -> Option<GraphFactsExtraction> {
+    tree_sitter_graph_facts_with_oxc_reason(
+        source,
+        file_path,
+        graph_facts::OxcFallbackReason::Unknown,
+    )
+}
+
+fn tree_sitter_graph_facts_with_oxc_reason(
+    source: &octocode_engine::text::analysis::AdmittedSource<'_>,
+    file_path: &str,
+    oxc_reason: graph_facts::OxcFallbackReason,
+) -> Option<GraphFactsExtraction> {
     let ext = extension_of(file_path, true, "txt");
     let grammar = crate::grammar::grammar_extension(source.text(), &ext);
-    graph_facts::extract_graph_facts_with_metadata_with_extension(source, file_path, grammar)
+    graph_facts::extract_graph_facts_with_metadata_with_oxc_reason(
+        source, file_path, grammar, oxc_reason,
+    )
 }
 
 /// The doc line of `declaration`: the doc comment above its header (the
@@ -310,11 +337,12 @@ pub fn extract_declarations_of(
     extension: Option<&str>,
 ) -> Option<octocode_engine::graph::GraphFactsDocument> {
     let digest = source.text_digest();
-    if let Some(facts) =
-        js_oxc::extract_declarations_as(source.text(), digest, file_path, extension)
-    {
-        return Some(facts);
-    }
+    let oxc_reason =
+        match js_oxc::try_extract_declarations_as(source.text(), digest, file_path, extension) {
+            js_oxc::OxcAttempt::Ok(facts) => return Some(facts),
+            js_oxc::OxcAttempt::NotJs => graph_facts::OxcFallbackReason::Unknown,
+            js_oxc::OxcAttempt::Failed(failure) => graph_facts::OxcFallbackReason::Known(failure),
+        };
     if octocode_engine::deep_stack::caller_stopped() {
         return None;
     }
@@ -322,12 +350,13 @@ pub fn extract_declarations_of(
     let grammar = extension
         .unwrap_or_else(|| crate::grammar::grammar_extension(source.text(), &path_extension));
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        graph_facts::extract_facts_before(
+        graph_facts::extract_facts_before_with_oxc_reason(
             source,
             file_path,
             grammar,
             extractor::whole_file_deadline(),
             true,
+            oxc_reason,
         )
     }))
     .unwrap_or(None)

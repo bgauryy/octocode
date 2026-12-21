@@ -69,7 +69,9 @@ pub fn failure(
         ProviderErrorKind::NotFound if repository_not_found(&error) => {
             repository_not_found_message(owner, repo)
         }
-        ProviderErrorKind::NotFound if found.is_some() => at.not_found_message(at.reference),
+        ProviderErrorKind::NotFound => {
+            at.not_found_message(access::reference(query), found.is_some())
+        }
         // Provider-local validation (no HTTP status) carries a specific,
         // actionable message (directory/symlink/submodule path, bad name).
         ProviderErrorKind::Validation if error.status.is_none() => error.message.to_string(),
@@ -86,7 +88,7 @@ pub fn failure(
                 ..at
             };
             let mut leads = serde_json::Map::new();
-            leads.insert("viewTree".to_owned(), tree_recovery(&listing, None));
+            leads.insert("viewTree".to_owned(), tree_recovery(&listing));
             if is_image_path(at.path) {
                 let mut source_query = json!({
                     "owner": at.owner,
@@ -123,7 +125,7 @@ pub fn failure(
         {
             // The provider confirmed this path is a directory: listing it is
             // exact, and the lead is the whole repair.
-            (None, Some(json!({ "viewTree": tree_recovery(&at, None) })))
+            (None, Some(json!({ "viewTree": tree_recovery(&at) })))
         } else if repository_not_found(&error) {
             // Listing a tree of the same repository cannot recover; a search
             // for its name names the owner that holds it (as on the search
@@ -231,30 +233,13 @@ fn path_recovery(
     found: Option<Located>,
 ) -> (Option<String>, Option<Value>) {
     let Some(Located { found, renamed }) = found else {
-        let parent = parent_dir(at.path);
-        let listing = RepoPath {
-            path: &parent,
-            ..*at
-        };
-        return (
-            None,
-            Some(json!({ "viewTree": tree_recovery(&listing, None) })),
-        );
+        return (None, Some(at.path_repairs(None)));
     };
-    let directory = if found.directory.is_empty() {
-        "."
-    } else {
-        found.directory.as_str()
-    };
-    let listing = RepoPath {
-        path: directory,
-        ..*at
-    };
-    let view_tree = || Some(json!({ "viewTree": tree_recovery(&listing, None) }));
+    let view_tree = || Some(at.path_repairs(Some(&found)));
     // One repair: the read of the file under the path the tree names it by
     // (case-corrected, or the same path under the canonical name), else the
     // listing of the deepest existing directory (the lead's path is the fact).
-    let Some(path) = found.file else {
+    let Some(path) = found.file.as_deref() else {
         return (
             found
                 .truncated
@@ -264,7 +249,9 @@ fn path_recovery(
     };
     let hint = match (path == at.path, renamed) {
         // The path given was a whole listing entry: the read is of its path.
-        _ if found.listing_entry => octocode_tools_shared::root_read::listing_entry_note(&path),
+        _ if found.listing_entry && path != at.path => {
+            octocode_tools_shared::root_read::listing_entry_note(path)
+        }
         (false, _) => crate::gh_shared::CASE_DIFFERS_HINT.to_owned(),
         (true, true) => OLD_NAME_NOT_READ_HINT.to_owned(),
         // The read led to would be the one that failed.

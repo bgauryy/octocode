@@ -64,19 +64,32 @@ impl Linker<'_> {
     /// caller imports; a choice is made only when it is unique.
     pub(super) fn pick(&self, site: &Site, pool: &[u32]) -> Option<(u32, &'static str)> {
         let caller_dir = self.dir(self.file_of(site.caller));
-        let same_package = pool
-            .iter()
-            .copied()
-            .filter(|id| self.dir(self.file_of(*id)) == caller_dir)
-            .collect::<Vec<_>>();
+        let fitting = |ids: Vec<u32>| match site.arguments {
+            Some(count) if ids.len() > 1 => {
+                let fits = ids
+                    .iter()
+                    .copied()
+                    .filter(|id| self.arities.get(id).is_none_or(|a| a.accepts(count)))
+                    .collect::<Vec<_>>();
+                if fits.is_empty() { ids } else { fits }
+            }
+            _ => ids,
+        };
+        let same_package = fitting(
+            pool.iter()
+                .copied()
+                .filter(|id| self.dir(self.file_of(*id)) == caller_dir)
+                .collect(),
+        );
         if let [only] = same_package.as_slice() {
             return Some((*only, "same-package"));
         }
-        let imported = pool
-            .iter()
-            .copied()
-            .filter(|id| self.imported_by(site, *id))
-            .collect::<Vec<_>>();
+        let imported = fitting(
+            pool.iter()
+                .copied()
+                .filter(|id| self.imported_by(site, *id))
+                .collect(),
+        );
         if let [only] = imported.as_slice() {
             return Some((*only, "import-scope"));
         }

@@ -258,7 +258,8 @@ pub(super) fn document_symbols_payload(
     // (`impl Greeter`, kind `impl`, is named `Greeter`), in the rows and in
     // the `parent` their members name.
     let path = lsp_search_query::path(query).unwrap_or_default();
-    let mut renamed = rustc_hash::FxHashMap::<(String, u64), String>::default();
+    let mut renamed =
+        std::collections::HashMap::<(String, u64), String, foldhash::fast::FixedState>::default();
     for symbol in &mut symbols {
         let Some(kind) = symbol.get("kind").and_then(Value::as_str) else {
             continue;

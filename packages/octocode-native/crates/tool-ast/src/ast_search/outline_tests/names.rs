@@ -118,6 +118,57 @@ fn get_or_create() {}
     assert!(run_row(substring).get("warnings").is_none());
 }
 
+/// What an exact name hides is stated once in the least room: past the size
+/// of the call that lists the names, the row counts them and keeps that call,
+/// which lists every one with its line.
+#[test]
+fn a_long_list_of_hidden_names_is_the_call_that_lists_it() {
+    const HIDDEN: usize = 200;
+    let root = Fixture::new();
+    let hidden = |index: usize| format!("client_that_only_contains_the_name_{index}");
+    let mut source = String::from("fn client() {}\n");
+    for index in 0..HIDDEN {
+        source.push_str(&format!("fn {}() {{}}\n", hidden(index)));
+    }
+    let file = root.write("client.rs", source);
+    let out = run(
+        &root.0,
+        json!({"operation":"symbols","path":file,"symbolFilter":{"terms":["client"]}}),
+    )
+    .expect("symbols");
+    assert_eq!(outline_names(&out["symbols"]), ["client"], "{out}");
+    let call =
+        octocode_runtime_base::test_support::checks::related_call(&out, "structureSearch", |_| {
+            true
+        });
+    let warning = out["warnings"][0].as_str().expect("a notice");
+    assert!(
+        warning.contains(&HIDDEN.to_string()),
+        "the notice counts what it leaves out: {warning}"
+    );
+    assert!(
+        warning.len() <= call.to_string().len(),
+        "the notice takes more room than the call: {warning}"
+    );
+    let listed = super::super::paging_tests::walk(
+        &root.0,
+        call["input"]["queries"][0].clone(),
+        super::super::paging_tests::symbol_rows,
+    );
+    let names: std::collections::BTreeSet<String> = listed
+        .iter()
+        .flat_map(|page| outline_names(&page["symbols"]))
+        .map(str::to_owned)
+        .collect();
+    for index in 0..HIDDEN {
+        assert!(
+            names.contains(&hidden(index)),
+            "{} in the call",
+            hidden(index)
+        );
+    }
+}
+
 /// `kinds` never turns an exact `symbolName` into a substring search: a name
 /// declared only with kinds the filter leaves out stays exact, the row says
 /// which kinds hold it, and `broadenSearch` repeats the query with them.

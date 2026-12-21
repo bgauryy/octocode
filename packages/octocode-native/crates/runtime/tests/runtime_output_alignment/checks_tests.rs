@@ -226,13 +226,12 @@ fn reference_cycles_terminate_and_real_recursive_values_remain_visible() {
     );
 }
 
-/// The B4 echoes of `data` answering `request`, as lspSearch's contract
-/// declares its collections.
-fn echoes_of(request: &Value, data: &Value) -> Findings {
+/// The B4 echoes of `data` answering `request` under the tool's contract.
+fn echoes_of(tool: &str, request: &Value, data: &Value) -> Findings {
     let mut found = Findings::new();
     echoes(
         &mut Report {
-            tool: "lspSearch",
+            tool,
             findings: &mut found,
         },
         request,
@@ -253,7 +252,7 @@ fn a_path_that_locates_findings_is_a_location_and_a_real_echo_still_fails() {
         {"path": "src/a.ts", "declarations": ["2-4:function needleA"], "matches": ["2:export function needleA() {"]},
         {"path": "src/b.ts", "matches": ["1:import { needleA } from \"./a\";"]}
     ]});
-    assert_eq!(echoes_of(&request, &located), Findings::new());
+    assert_eq!(echoes_of("lspSearch", &request, &located), Findings::new());
     for (data, echo) in [
         (
             json!({"files": [{"path": "src/a.ts", "matches": []}]}),
@@ -279,10 +278,37 @@ fn a_path_that_locates_findings_is_a_location_and_a_real_echo_still_fails() {
             "files[].symbolName <- request symbolName",
         ),
     ] {
-        let found = echoes_of(&request, &data);
+        let found = echoes_of("lspSearch", &request, &data);
         assert!(
             found.contains(&format!("B4 echo | lspSearch | {echo}")),
             "{data} -> {found:?}"
         );
     }
+}
+
+#[test]
+fn only_resolve_details_identify_the_release_in_the_artifact_row() {
+    let mut request =
+        json!({"operation":"resolve","ecosystem":"npm","packageName":"lib","version":"1.2.3"});
+    let row = json!({"artifacts":[{"packageName":"lib","version":"1.2.3"}]});
+    let repeats = Findings::from([
+        "B4 echo | artifactSearch | artifacts[].packageName <- request packageName".to_owned(),
+        "B4 echo | artifactSearch | artifacts[].version <- request version".to_owned(),
+    ]);
+    assert_eq!(echoes_of("artifactSearch", &request, &row), repeats);
+    request["view"] = json!("summary");
+    assert_eq!(echoes_of("artifactSearch", &request, &row), repeats);
+    request["view"] = json!("details");
+    assert!(echoes_of("artifactSearch", &request, &row).is_empty());
+    let other = json!({"artifacts":[{"description":"lib","version":"lib"}],"version":"1.2.3"});
+    assert_eq!(
+        echoes_of("artifactSearch", &request, &other),
+        Findings::from([
+            "B4 echo | artifactSearch | artifacts[].description <- request packageName".to_owned(),
+            "B4 echo | artifactSearch | artifacts[].version <- request packageName".to_owned(),
+            "B4 echo | artifactSearch | version <- request version".to_owned(),
+        ])
+    );
+    request["operation"] = json!("search");
+    assert_eq!(echoes_of("artifactSearch", &request, &row), repeats);
 }

@@ -12,6 +12,7 @@ import {
   statSync,
   utimesSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1161,10 +1162,22 @@ const nativeBin = fileURLToPath(
   )
 );
 
+/** The warm tool servers' sockets in this user's socket directory under the temp dir. */
+function warmServerSockets() {
+  try {
+    return readdirSync(
+      join(tmpdir(), `octocode-${process.getuid?.() ?? 0}`)
+    ).filter(name => name.endsWith('.sock'));
+  } catch {
+    return [];
+  }
+}
+
 test(
   'the listing reads every file the engine lists: root entries, lone entries and folder groups',
   { skip: !existsSync(nativeBin) },
   () => {
+    const serversBefore = warmServerSockets();
     const project = tempDir('graph-listing-');
     const files = ['top.ts', 'src/lone/b.ts', 'src/many/c.ts', 'src/many/d.ts'];
     for (const file of files) {
@@ -1183,11 +1196,19 @@ test(
           ...process.env,
           OCTOCODE_HOME: tempDir('graph-listing-home-'),
           OCTOCODE_CLI: nativeBin,
+          // Memory storage runs the listing in this process tree: by default a CLI call starts a detached warm
+          // tool server (`octocode-mcp serve`) that outlives the test until its idle expiry.
+          OCTOCODE_STORAGE_MODE: 'memory',
         },
       }
     );
     assert.equal(child.status, 0, child.stderr);
     assert.deepEqual(JSON.parse(child.stdout).toSorted(), files.toSorted());
+    assert.deepEqual(
+      warmServerSockets().filter(name => !serversBefore.includes(name)),
+      [],
+      'the native listing leaves no warm tool server running'
+    );
   }
 );
 

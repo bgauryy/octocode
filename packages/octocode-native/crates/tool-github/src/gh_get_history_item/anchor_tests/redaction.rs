@@ -34,6 +34,7 @@ async fn read_secure_in(server: &MockServer, row: Value, page_chars: Option<usiz
 }
 
 async fn mount_issue(server: &MockServer, body: &str) {
+    mount_no_closer(server).await;
     mount_json(
         server,
         "/api/v3/repos/o/r/issues/7",
@@ -680,4 +681,30 @@ async fn head_text_widening_through_a_link_judges_the_target() {
     }
     assert!(shown.contains("DEBUG="), "the patch stays: {withheld}");
     assert_eq!(target_reads, 0, "a withheld target is never asked for");
+}
+
+#[tokio::test]
+async fn a_hidden_review_root_path_is_not_a_proved_miss() {
+    let server = MockServer::builder().start().await;
+    mount_json(&server,"/api/v3/repos/o/r/pulls/1",200,
+        json!({"number":1,"title":"test","head":{"sha":HEAD},"base":{"sha":BASE},"review_comments":2})).await;
+    mount_json(
+        &server,
+        "/api/v3/repos/o/r/pulls/1/comments",
+        200,
+        json!([{"id":1,"path":secret(),"body":"hidden"},
+              {"id":2,"path":"a.rs","body":"still present"}]),
+    )
+    .await;
+    let out = read_secure(
+        &server,
+        json!({"owner":"o","repo":"r","operation":"pullRequest","number":1,"reviewPath":"a.rs"}),
+    )
+    .await;
+    assert!(!leaks(&out.to_string()));
+    assert_eq!(out["isPartial"], true, "{out}");
+    assert_eq!(
+        out["pullRequests"][0]["reviewComments"][0]["body"],
+        "still present"
+    );
 }

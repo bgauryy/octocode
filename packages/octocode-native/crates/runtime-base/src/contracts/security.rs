@@ -158,16 +158,14 @@ impl SecurityContract {
     }
 }
 
-/// The embedded contract's `security` block, parsed once.
+/// The embedded contract's `security` block, parsed once from its byte span.
 pub fn security_contract() -> Result<&'static SecurityContract, &'static str> {
     static SECURITY: std::sync::OnceLock<Result<SecurityContract, String>> =
         std::sync::OnceLock::new();
     SECURITY
         .get_or_init(|| {
-            let block = super::parsed_contract()?
-                .get("security")
-                .ok_or("the embedded contract has no security block")?;
-            SecurityContract::deserialize(block).map_err(|error| error.to_string())
+            let raw = super::contract_security_json().map_err(str::to_owned)?;
+            serde_json::from_str(raw).map_err(|error| error.to_string())
         })
         .as_ref()
         .map_err(String::as_str)

@@ -344,7 +344,7 @@ impl SnapshotReader {
     pub(crate) fn topology_tables(
         &mut self,
         cancel: &dyn CancellationCheck,
-    ) -> Result<GraphTables, String> {
+    ) -> Result<GraphTables, FormatError> {
         #[cfg(test)]
         TOPOLOGY_DECODES.with(|decodes| decodes.set(decodes.get() + 1));
         let mut sections = BTreeMap::new();
@@ -418,7 +418,7 @@ impl SnapshotReader {
         &mut self,
         keep_degrees: bool,
         cancel: &dyn CancellationCheck,
-    ) -> Result<GraphTables, String> {
+    ) -> Result<GraphTables, FormatError> {
         self.point = true;
         let mut t = GraphTables::default();
         read_strings(

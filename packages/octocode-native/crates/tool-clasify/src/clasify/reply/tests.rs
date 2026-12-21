@@ -80,7 +80,7 @@ fn a_refused_resources_row_names_the_split() {
         limit: Limit::Max(1),
         room: 2,
         spent: 0,
-        whole_windows: None,
+        basis: None,
         learned: 0,
     };
     for can_resume in [true, false] {

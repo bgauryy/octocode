@@ -230,20 +230,22 @@ async fn answer(
                 notices.run(call).await
             }
         };
+        let cli_notices = if surface == Surface::Cli {
+            notices.notices()
+        } else {
+            Vec::new()
+        };
         // Rendered off the reactor, which keeps serving the other
         // connections meanwhile.
         let rendered = crate::cli::mcp_server::off_reactor(move || match surface {
-            Surface::Cli => ReplyFrame::Json(
-                Printed::finish(&tool, result, cli_mode, &query, cwd.as_deref()).to_json(),
+            Surface::Cli => cli_reply(
+                Printed::finish(&tool, result, cli_mode, &query, cwd.as_deref()),
+                &cli_notices,
             ),
             Surface::Mcp => mcp_reply(crate::cli::mcp_server::reply(&tool, result, &query)),
         })
         .await;
         Some(match rendered {
-            Some(ReplyFrame::Json(mut reply)) if surface == Surface::Cli => {
-                reply["notices"] = json!(notices.notices());
-                ReplyFrame::Json(reply)
-            }
             Some(frame) => frame,
             None => ReplyFrame::Json(json!({ "fallback": "the warm server is stopping" })),
         })
@@ -257,6 +259,16 @@ async fn answer(
     attended(work, client, frames, &backlog, cancel)
         .await
         .flatten()
+}
+
+/// Frame a CLI reply: raw JSON lines skip double-escaping `body` across the socket.
+fn cli_reply(printed: Printed, notices: &[String]) -> ReplyFrame {
+    if let Some(raw) = printed.to_raw_line(notices) {
+        return ReplyFrame::RawLine(raw);
+    }
+    let mut reply = printed.to_json();
+    reply["notices"] = json!(notices);
+    ReplyFrame::Json(reply)
 }
 
 /// Frame the compact JSON without double-escaping it across the socket.

@@ -30,10 +30,10 @@ const defsOf = (): Record<string, any> => built.bundle.$defs as Record<string, a
 
 it('keeps Unicode schema patterns in generated typed decoders', () => {
   const generated = read('contract/tool_types.rs');
-  expect(generated).toContain('::regress::Regex::with_flags(');
-  expect(generated).toContain(', "u")');
+  expect(generated).toContain('::regex::Regex::new(');
   expect(generated).toContain('White_Space');
-  expect(generated).not.toMatch(/Regex\s*::\s*new\s*\(/);
+  expect(generated).not.toContain('::regress');
+  expect(generated).not.toMatch(/PATTERN\s*\.\s*find\s*\(/);
 });
 
 it('omits only tautological property names from the native representation', () => {

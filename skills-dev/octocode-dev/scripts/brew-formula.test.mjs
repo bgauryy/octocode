@@ -23,9 +23,13 @@ test('the generated formula exercises the standalone CLI and Rust MCP server wit
   const artifact = { url: 'https://registry.example.test/native.tgz', sha256: 'a'.repeat(64) };
   const formula = renderFormula({ macos: { arm: artifact, intel: artifact }, linux: { arm: artifact, intel: artifact } });
   const query = /query = '([^']+)'/.exec(formula)?.[1];
-  const initialize = /request = '([^']+)'/.exec(formula)?.[1];
+  // Ruby joins the literals that a trailing backslash continues.
+  const initialize = /request = ((?:'[^']+'[\s\\]*)+)/.exec(formula)?.[1].replace(/'[\s\\]*'|'\s*$|^'/g, '');
   assert.ok(query && initialize, 'the formula emits CLI and MCP requests');
   assert.match(formula, /^class OctocodeMcp < Formula$/m);
+  // `brew style` checks both on the tap.
+  assert.match(formula, /^# frozen_string_literal: true\n\n/);
+  assert.deepEqual(formula.split('\n').filter(line => line.length > 118 && !line.includes('url "')), []);
   assert.match(formula, /^ {4}bin\.install "octocode-mcp"$/m);
   assert.match(formula, /shell_output\("#\{bin\}\/octocode-mcp --version"\)/);
   const directory = mkdtempSync(path.join(tmpdir(), 'octocode-brew-test-'));

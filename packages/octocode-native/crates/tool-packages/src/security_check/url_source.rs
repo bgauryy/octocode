@@ -142,7 +142,7 @@ pub(super) fn github(text: &str) -> Option<Result<GithubUrl, Unresolved>> {
         .collect::<Vec<_>>();
     let refused = |what: &str| {
         Err(unresolved(format!(
-            "{text} {what}. This tool reads github.com/<owner>/<repo>, github.com/<owner>/<repo>/commit/<full hash> and github.com/advisories/GHSA-xxxx-xxxx-xxxx. Not checked; nothing was sent."
+            "{text} {what}. This tool reads github.com/<owner>/<repo>, github.com/<owner>/<repo>/commit/<full hash> and github.com/advisories/GHSA-xxxx-xxxx-xxxx and github.com/<owner>/<repo>/security/advisories/GHSA-xxxx-xxxx-xxxx. Not checked; nothing was sent."
         )))
     };
     if let ["advisories", rest @ ..] = segments.as_slice() {
@@ -163,6 +163,10 @@ pub(super) fn github(text: &str) -> Option<Result<GithubUrl, Unresolved>> {
     };
     let (owner, repo) = (id.owner, id.name);
     Some(match rest {
+        ["security", "advisories", id, ..] if is_ghsa_id(id) => Ok(GithubUrl::Advisory {
+            id: (*id).to_owned(),
+        }),
+        ["security", "advisories", ..] => refused("names no advisory"),
         ["commit" | "commits", sha, ..] if is_full_hash(sha) => Ok(GithubUrl::Commit {
             owner,
             repo,
@@ -173,6 +177,40 @@ pub(super) fn github(text: &str) -> Option<Result<GithubUrl, Unresolved>> {
         ))),
         _ => Ok(GithubUrl::Repository { owner, repo }),
     })
+}
+
+/// The advisory a page other than GitHub's is about: the one an advisory
+/// database's page names (OSV's own, which this tool's rows link to, Go's and
+/// Rust's), or the CVE or GHSA id any other address holds, which is the same
+/// record wherever it is shown. `None` for a package's page, for an address
+/// with no id, and for one with credentials, which [`parse`] refuses.
+pub(super) fn advisory_id(text: &str) -> Option<String> {
+    let url = Url::parse(text.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    let host = url.host_str()?.trim_start_matches("www.");
+    let segments = url
+        .path_segments()?
+        .filter(|segment| !segment.is_empty())
+        .map(percent_decoded)
+        .collect::<Vec<_>>();
+    let named = segments.iter().map(String::as_str).collect::<Vec<_>>();
+    let id = match (host, named.as_slice()) {
+        ("osv.dev", ["vulnerability", id]) | ("pkg.go.dev", ["vuln", id]) => (*id).to_owned(),
+        ("rustsec.org", ["advisories", page]) => page.trim_end_matches(".html").to_owned(),
+        _ if from_page(&url).is_some() => return None,
+        _ => segments
+            .into_iter()
+            .chain(url.query_pairs().map(|(_, value)| value.into_owned()))
+            .find(|part| super::record::is_cve(&part.to_ascii_uppercase()) || is_ghsa_id(part))?,
+    };
+    id.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-_:.".contains(c))
+        .then_some(id)
 }
 
 /// `GHSA-xxxx-xxxx-xxxx`: GitHub's advisory id, four letters or digits a group.
@@ -193,7 +231,7 @@ fn is_ghsa_id(text: &str) -> bool {
 }
 
 /// A full commit hash: 40 (SHA-1) or 64 (SHA-256) hex digits.
-fn is_full_hash(text: &str) -> bool {
+pub(super) fn is_full_hash(text: &str) -> bool {
     matches!(text.len(), 40 | 64) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
@@ -243,16 +281,21 @@ fn from_page(url: &Url) -> Option<Coordinate> {
                 .map(str::to_owned),
         ),
         ("pkg.go.dev", path) if !path.is_empty() => {
-            let joined = path
+            // `<module>@<version>/<package>`: the version is one segment, and
+            // the package's path in the module follows it.
+            let mut version = None;
+            let name = path
                 .iter()
                 .map(|part| decoded(part))
+                .map(|part| match part.split_once('@') {
+                    Some((module, at)) if version.is_none() => {
+                        version = Some(at.to_owned());
+                        module.to_owned()
+                    }
+                    _ => part,
+                })
                 .collect::<Vec<_>>()
                 .join("/");
-            let (name, version) = joined
-                .split_once('@')
-                .map_or((joined.clone(), None), |(name, version)| {
-                    (name.to_owned(), Some(version.to_owned()))
-                });
             page_coordinate(ArtifactType::Go, name, version)
         }
         (
@@ -310,10 +353,11 @@ fn percent_decoded(segment: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// `type/namespace/name@version?distro=…`, without its `#subpath`. The contract
-/// maps the type to its ecosystem; a `distro` qualifier names the release.
+/// `type/namespace/name@version?distro=…#subpath`. The contract maps the type
+/// to its ecosystem; a `distro` qualifier names the release, and the subpath of
+/// an action is the action's path in its repository.
 fn from_purl(purl: &str) -> Result<Option<Coordinate>, ArtifactError> {
-    let purl = purl.split('#').next().unwrap_or_default();
+    let (purl, subpath) = purl.split_once('#').unwrap_or((purl, ""));
     let (purl, qualifiers) = purl.split_once('?').unwrap_or((purl, ""));
     let (path, version) = match purl.rsplit_once('@') {
         // `@` inside the path is an npm scope, which a purl percent-encodes
@@ -333,6 +377,8 @@ fn from_purl(purl: &str) -> Result<Option<Coordinate>, ArtifactError> {
             return Ok(None);
         };
         format!("{group}:{artifact}")
+    } else if ecosystem == Ecosystem::GitHubActions && !subpath.is_empty() {
+        format!("{name}/{}", percent_decoded(subpath))
     } else {
         name
     };

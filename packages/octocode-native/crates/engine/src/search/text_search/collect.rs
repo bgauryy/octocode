@@ -268,7 +268,8 @@ fn collect_from_snapshot<M: Matcher + Clone + Send + Sync>(
         return;
     }
 
-    let (order, known_stamps) = lpt_candidate_order_with_stamps(&candidates, workers);
+    let (order, known_stamps) =
+        lpt_candidate_order_with_stamps(&candidates, workers, scope.opts.test_code.as_ref());
     let slots: Vec<OnceLock<SlotOutcome>> =
         (0..candidates.len()).map(|_| OnceLock::new()).collect();
     let run_worker = || {
@@ -339,19 +340,20 @@ struct SlotOutcome {
 /// tail straggler, while equal-sized files keep their ascending walk index.
 #[cfg(test)]
 fn lpt_candidate_order(candidates: &[PathBuf], workers: usize) -> Vec<usize> {
-    lpt_candidate_order_with_stamps(candidates, workers).0
+    lpt_candidate_order_with_stamps(candidates, workers, None).0
 }
 
 fn lpt_candidate_order_with_stamps(
     candidates: &[PathBuf],
     workers: usize,
+    test_code: Option<&crate::types::TestCodeScope>,
 ) -> (Vec<usize>, Vec<Option<crate::stamp::SourceStamp>>) {
     let len = candidates.len();
     let mut order: Vec<usize> = (0..len).collect();
     if len <= 1 {
         return (order, Vec::new());
     }
-    let stats = candidate_stats(candidates, workers);
+    let stats = candidate_stats(candidates, workers, test_code);
     order.sort_unstable_by(|&a, &b| {
         let size_a = stats.get(a).map_or(0, |(sz, _)| *sz);
         let size_b = stats.get(b).map_or(0, |(sz, _)| *sz);
@@ -363,8 +365,23 @@ fn lpt_candidate_order_with_stamps(
 
 type CandidateStat = (u64, Option<crate::stamp::SourceStamp>);
 
-fn candidate_stats(candidates: &[PathBuf], workers: usize) -> Vec<CandidateStat> {
+fn candidate_stats(
+    candidates: &[PathBuf],
+    workers: usize,
+    test_code: Option<&crate::types::TestCodeScope>,
+) -> Vec<CandidateStat> {
     let stat_entry = |path: &Path| {
+        if let Some(scope) = test_code {
+            let test = (scope.unread_test_path)(path);
+            let searched = if scope.keep_test {
+                test || (scope.may_hold)(path)
+            } else {
+                !test
+            };
+            if !searched {
+                return (0, None);
+            }
+        }
         std::fs::symlink_metadata(path).map_or((0, None), |meta| {
             let stamp = meta
                 .file_type()

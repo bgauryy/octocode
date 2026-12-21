@@ -136,6 +136,10 @@ async fn npm_row_states_the_package_page_not_the_api_url() {
     .await
     .expect("lookup");
     assert_eq!(
+        json!(page.artifacts[0])["verificationUrl"],
+        "https://registry.npmjs.org/zod/4.6.5"
+    );
+    assert_eq!(
         page.artifacts[0].registry_url,
         "https://www.npmjs.com/package/zod"
     );
@@ -352,6 +356,10 @@ async fn npm_without_a_recorded_commit_pins_the_upstream_release_tag() {
     assert_eq!(item.source_ref.as_deref(), Some("commit-of-v3.25.76"));
     assert_eq!(item.release_tag.as_deref(), Some("v3.25.76"));
     assert!(item.source_tag);
+    assert_eq!(
+        json!(item)["verificationUrl"],
+        "https://api.github.com/repos/colinhacks/zod/commits/refs%2Ftags%2Fv3.25.76"
+    );
     let with_head = routes(Vec::new());
     let client = RegistryClient {
         tags: Some(&tags),

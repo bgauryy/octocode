@@ -38,7 +38,6 @@ foldhash = { workspace = true }
 simdutf8 = { workspace = true }
 zerocopy = { workspace = true }
 hex = { workspace = true }
-imagesize = { version = "0.15", default-features = false, features = ["png", "jpeg"] }
 ignore = { workspace = true }
 memchr = { workspace = true }
 rayon = "1"
@@ -47,7 +46,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 tokio = { workspace = true, features = ["process", "rt"] }
-regex-syntax = "0.8"
+regex-syntax = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
@@ -59,7 +58,7 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_
 octocode-test-support = { path = "../test-support" }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 criterion = { version = "0.8" }
-proptest = "1"
+proptest = { workspace = true }
 tempfile = { workspace = true }
 
 [[bench]]

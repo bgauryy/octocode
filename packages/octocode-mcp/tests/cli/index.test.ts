@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   delegate: vi.fn(async () => 0),
+  resolveInstalled: vi.fn<() => string | undefined>(() => undefined),
   resolve: vi.fn(async (): Promise<{ bin: string } | { error: string }> => ({
     bin: '/native/octocode-mcp',
   })),
@@ -11,8 +12,9 @@ vi.mock('../../src/cli/native-delegate.js', async importOriginal => ({
   ...(await importOriginal<
     typeof import('../../src/cli/native-delegate.js')
   >()),
+  resolveInstalledNativeBin: mocks.resolveInstalled,
   resolveNativeBin: mocks.resolve,
-  delegateToNative: mocks.delegate,
+  execOrDelegateToNative: mocks.delegate,
 }));
 
 import { runCLI } from '../../src/cli/index.js';
@@ -23,6 +25,7 @@ describe('runCLI native boundary', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     process.exitCode = undefined;
+    mocks.resolveInstalled.mockReturnValue(undefined);
     mocks.resolve.mockResolvedValue({ bin: '/native/octocode-mcp' });
     mocks.delegate.mockResolvedValue(0);
   });
@@ -92,5 +95,22 @@ describe('runCLI native boundary', () => {
   it('propagates spawn failure to the launcher boundary', async () => {
     mocks.delegate.mockRejectedValue(new Error('EACCES'));
     await expect(runCLI([])).rejects.toThrow('EACCES');
+  });
+
+  it('uses synchronous installed-binary fast path without calling async resolveNativeBin', async () => {
+    const savedOverride = process.env.OCTOCODE_NATIVE_BIN;
+    delete process.env.OCTOCODE_NATIVE_BIN;
+    try {
+      mocks.resolveInstalled.mockReturnValue('/installed/octocode-mcp');
+      await runCLI(['--version']);
+      expect(mocks.resolve).not.toHaveBeenCalled();
+      expect(mocks.delegate).toHaveBeenCalledExactlyOnceWith(
+        '/installed/octocode-mcp',
+        ['--version']
+      );
+    } finally {
+      if (savedOverride !== undefined)
+        process.env.OCTOCODE_NATIVE_BIN = savedOverride;
+    }
   });
 });

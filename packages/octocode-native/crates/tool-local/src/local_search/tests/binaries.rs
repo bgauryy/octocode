@@ -236,3 +236,41 @@ fn a_bom_marked_utf16_file_is_still_searched_as_text() {
     println!("utf16 files: {:?}", result.files.len());
     assert_eq!(result.files.len(), 1, "{:?}", result.files);
 }
+
+/// A file whose first NUL byte lies past its leading bytes has hits here and
+/// is binary to a read: the page that shows them says how to see the lines
+/// around them, which its own search does.
+#[test]
+fn a_hit_before_a_late_nul_byte_names_the_search_that_shows_its_lines() {
+    let root = tempfile::tempdir().expect("fixture directory");
+    let text = "one\ntwo\nneedle\nfour\n".to_owned() + &"filler line\n".repeat(2_000);
+    fs::write(
+        root.path().join("late.txt"),
+        [text.as_bytes(), b"\0\0"].concat(),
+    )
+    .expect("file");
+    let (policy, security) = policy_for(root.path());
+    let search = |context: u32| {
+        let query = ls_query(
+            serde_json::json!({
+                "path": root.path(), "matchString": ["needle"],
+                "contextLines": {"before": context, "after": context},
+            }),
+            None,
+        );
+        search_in(&query, &policy, &security, None).expect("search")
+    };
+    let hits = search(0);
+    assert!(
+        hits.warnings
+            .iter()
+            .any(|warning| warning.contains("late.txt") && warning.contains("-C")),
+        "{:?}",
+        hits.warnings
+    );
+    let around = search(1).to_row().expect("row").to_string();
+    assert!(
+        around.contains("two") && around.contains("four"),
+        "{around}"
+    );
+}

@@ -222,7 +222,10 @@ export function build({ root = resolve(here, '../..'), check = false } = {}) {
   const reportDirs = [];
   const everything = canonicalAssets(new Set(bundles));
   for (const dir of dirs) {
-    const wanted = sharedAssets(dir);
+    const wanted = new Map();
+    for (const target of bundleOutputs(selectBundles(dir)).keys()) {
+      wanted.set(target, everything.get(target));
+    }
     if (wanted.has('scripts/render-report.mjs')) reportDirs.push(dir);
     for (const [target, content] of wanted) {
       const destination = join(dir, target);

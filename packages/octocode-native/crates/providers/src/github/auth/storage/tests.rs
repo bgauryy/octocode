@@ -75,3 +75,37 @@ fn a_missing_platform_entry_is_asked_once() {
     assert!(unless_missing(host, ask(Ok(None))).unwrap().is_none());
     assert_eq!(asked.get(), 3);
 }
+
+/// What the Linux store's blocking client does on every call: drive a runtime
+/// of its own.
+fn drives_its_own_runtime(_: &OwnThread) -> Result<u8, ProviderError> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .build()
+        .expect("runtime");
+    Ok(runtime.block_on(async { 7 }))
+}
+
+/// A login, a refresh and a logout reach the platform store from inside the
+/// CLI's runtime, where the Linux store panicked ("Cannot start a runtime from
+/// within a runtime", `auth login`, exit 101). A store that panics is
+/// unavailable, not a crash.
+#[tokio::test(flavor = "current_thread")]
+async fn a_store_that_drives_a_runtime_answers_inside_one() {
+    assert_eq!(on_own_thread(drives_its_own_runtime), Ok(7));
+    let panicked: Result<u8, _> = on_own_thread(|_| panic!("the store failed"));
+    assert_eq!(
+        panicked.expect_err("no answer").kind,
+        ProviderErrorKind::CredentialStoreUnavailable
+    );
+}
+
+/// The real Linux store from inside a runtime. A machine without a keyring
+/// answers with an error or no entry; neither is a panic.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "current_thread")]
+async fn the_linux_store_answers_inside_a_runtime() {
+    let host = "no-login.storage.test";
+    assert!(!matches!(load_platform_password(host), Ok(Some(_))));
+    let _ = delete_platform_credential(host);
+}

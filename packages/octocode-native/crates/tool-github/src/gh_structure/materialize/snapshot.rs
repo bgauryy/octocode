@@ -43,6 +43,9 @@ struct Manifest {
     commit: String,
     files: BTreeMap<String, FileIdentity>,
     skipped: BTreeMap<String, SkippedFile>,
+    /// The text of each link read, by its path: a repeat reads none again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    links: BTreeMap<String, String>,
 }
 
 struct ManifestState {
@@ -320,6 +323,7 @@ impl Store {
                 commit: snapshot.commit.into(),
                 files: BTreeMap::new(),
                 skipped: BTreeMap::new(),
+                links: BTreeMap::new(),
             },
         };
         directory(&home, &root).await?;
@@ -398,6 +402,23 @@ impl Store {
         .await
         .ok()
         .flatten()
+    }
+
+    /// The text of the link at `path`, once a call read it.
+    pub(super) fn link_text(&self, path: &str) -> Option<String> {
+        lock(&self.checkpoint.state)
+            .manifest
+            .links
+            .get(path)
+            .cloned()
+    }
+
+    /// Keep the text of the link at `path` in the manifest.
+    pub(super) fn note_link(&self, path: String, text: String) {
+        let mut state = lock(&self.checkpoint.state);
+        state.manifest.links.insert(path, text);
+        state.generation = state.generation.wrapping_add(1);
+        state.dirty = true;
     }
 
     /// Skips before a saved cursor, restricted to this selection. A snapshot
@@ -511,6 +532,54 @@ fn write_file_sync(home: &Path, root: &Path, relative: &Path, bytes: &[u8]) -> i
         return Err(io::Error::other("Materialize directory moved during write"));
     }
     Ok(())
+}
+
+/// Write the link `relative` holding `text`, a path the caller proved to stay
+/// in the snapshot; `false` when the platform or another entry of that name
+/// keeps it out.
+pub(super) async fn write_link(
+    home: &Path,
+    root: &Path,
+    relative: &str,
+    text: &str,
+) -> Result<bool, ProviderError> {
+    let (home, dest, text) = (home.to_path_buf(), root.join(relative), PathBuf::from(text));
+    blocking("write materialized link", move || {
+        write_link_sync(&home, &dest, &text)
+    })
+    .await
+}
+
+#[cfg(unix)]
+fn write_link_sync(home: &Path, dest: &Path, text: &Path) -> io::Result<bool> {
+    let parent = dest
+        .parent()
+        .ok_or_else(|| io::Error::other("Link has no parent"))?;
+    // A folder of the link is real, never a link itself.
+    let directory = match BeneathDir::create_all(home, parent) {
+        Ok(directory) => directory,
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    match std::fs::read_link(dest) {
+        Ok(found) if found == text => return Ok(true),
+        Ok(_) => std::fs::remove_file(dest)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        // A file or folder of this name is there: the file system folds the
+        // two names into one, and the content stays.
+        Err(_) => return Ok(false),
+    }
+    std::os::unix::fs::symlink(text, dest)?;
+    if !directory.still_at(home, parent)? {
+        return Err(io::Error::other("Materialize directory moved during write"));
+    }
+    Ok(true)
+}
+
+/// Creating a link takes a privilege elsewhere: it is named instead.
+#[cfg(not(unix))]
+fn write_link_sync(_home: &Path, _dest: &Path, _text: &Path) -> io::Result<bool> {
+    Ok(false)
 }
 
 /// Whether the file `name` in `directory` is there and holds exactly `bytes`.

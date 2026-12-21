@@ -27,8 +27,12 @@ pub(crate) const FOREIGN_WORDS: &[(&str, &[&str])] = &[
     ("globs", &["include"]),
     ("lang", &["fileType", "parser", "extensions"]),
     ("language", &["fileType", "parser", "extensions"]),
-    ("file", &["path"]),
-    ("filename", &["path"]),
+    ("path", &["include"]),
+    ("paths", &["path", "include"]),
+    ("file", &["path", "include"]),
+    ("files", &["path", "include"]),
+    ("filename", &["path", "include"]),
+    ("name", &["nameRegex", "symbolFilter", "include"]),
     ("dir", &["path"]),
     ("directory", &["path"]),
     ("folder", &["path"]),
@@ -54,10 +58,75 @@ pub(crate) const FOREIGN_WORDS: &[(&str, &[&str])] = &[
 /// compile (a glob such as `*.md`) is no reading of them. Data only.
 const REGEX_FIELDS: &[&str] = &["nameRegex"];
 
+/// The field that selects files by path globs.
+const GLOBS: &str = "include";
+
 /// Meanings a word has only for a value of that field's shape: `pattern` is
 /// an include glob only when its value is a glob (holds `*` or `?`). Data
 /// only.
-const SHAPED_MEANINGS: &[(&str, &str)] = &[("pattern", "include")];
+const SHAPED_MEANINGS: &[(&str, &str)] = &[("pattern", GLOBS), ("name", GLOBS)];
+
+/// The glob that selects the names the regular expression `pattern` does,
+/// when it uses nothing a glob cannot say: plain characters, `.`, `.*` and
+/// the anchors (`^sem.*\.rs$` is `sem*.rs`, `sem` is `*sem*`). `None` for any
+/// other expression, and for one that names a path.
+fn as_glob(pattern: &str) -> Option<String> {
+    let (start, rest) = match pattern.strip_prefix('^') {
+        Some(rest) => ("", rest),
+        None => ("*", pattern),
+    };
+    let mut glob = start.to_owned();
+    let mut open = true;
+    let mut characters = rest.chars().peekable();
+    while let Some(character) = characters.next() {
+        match character {
+            '$' if characters.peek().is_none() => open = false,
+            '.' if characters.peek() == Some(&'*') => {
+                characters.next();
+                glob.push('*');
+            }
+            '.' => glob.push('?'),
+            '\\' => {
+                let escaped = characters.next().filter(char::is_ascii_punctuation)?;
+                if "*?[]{}!/\\".contains(escaped) {
+                    return None;
+                }
+                glob.push(escaped);
+            }
+            plain if plain.is_alphanumeric() || "-_ ,=@~".contains(plain) => glob.push(plain),
+            _ => return None,
+        }
+    }
+    if open {
+        glob.push('*');
+    }
+    while glob.contains("**") {
+        glob = glob.replace("**", "*");
+    }
+    glob.chars()
+        .any(|character| character != '*')
+        .then_some(glob)
+}
+
+/// The globs that ask what `field` of `row`, a regular expression its form
+/// does not take, does, as the include field of that form holds them:
+/// `None` where the form takes none, the row already sends some, or no glob
+/// says it.
+pub(super) fn own_globs(
+    tool_name: &str,
+    row: &serde_json::Map<String, Value>,
+    field: &str,
+) -> Option<(&'static str, Value)> {
+    let operation = row.get("operation").and_then(Value::as_str);
+    let takes = REGEX_FIELDS.contains(&field)
+        && !row.contains_key(GLOBS)
+        && authored_row_fields(tool_name)
+            .iter()
+            .any(|name| name == GLOBS)
+        && operation_takes(tool_name, operation, GLOBS);
+    let glob = as_glob(row.get(field)?.as_str()?).filter(|_| takes)?;
+    Some((GLOBS, serde_json::json!([glob])))
+}
 
 /// Words whose value is another one in the field they mean, with what that
 /// field holds instead: a language is no file suffix. Data only.
@@ -70,6 +139,9 @@ const TRANSLATED_WORDS: &[(&str, &str, &str)] = &[
 /// (`TRANSLATED_WORDS`).
 pub(super) fn translated(sent: &str, meant: &str) -> bool {
     values_of(sent, meant).is_some()
+        // A date belongs under a range and an endpoint. Treating it as
+        // the entire filter object can turn it into an author name.
+        || meant == "filters" && TIME_ENDS.iter().any(|(word, _)| super::super::repair::same_name(word, sent))
 }
 
 /// What `meant` holds where `sent` is one of `TRANSLATED_WORDS` for it.
@@ -247,9 +319,13 @@ pub(super) fn unknown_field_message(
             }
             _ => requires,
         };
-        let or = match own_range(tool, issue, request) {
-            Some(own) => format!("use '{own}'"),
-            None => "drop it".to_owned(),
+        let globs = issue_row(issue, request)
+            .and_then(Value::as_object)
+            .and_then(|row| own_globs(tool_name, row, field));
+        let or = match (own_range(tool, issue, request), globs) {
+            (Some(own), _) => format!("use '{own}'"),
+            (None, Some((own, globs))) => format!("use {own}:{globs}"),
+            (None, None) => "drop it".to_owned(),
         };
         return format!(
             "'{field}' is not allowed in this form of {query}; it requires {requires}, or {or}.{}",
@@ -414,6 +490,26 @@ pub(super) fn unknown_field_message(
     {
         return format!("Unknown field '{field}' in {query}; use {end}.");
     }
+    // A foreign word or a near spelling can belong to a different
+    // form. Check the rename as written, before any normalization.
+    let admits = |name: &str| {
+        let ([_, _, holder @ .., _], Some(row), Some(sent)) =
+            (issue.path.as_slice(), issue_row(issue, request), sent_value)
+        else {
+            return true;
+        };
+        let at = crate::json_pointer::of(holder);
+        let Some(candidate) = super::renamed_at(row, &at, field, (name, sent.clone())) else {
+            return false;
+        };
+        let request = serde_json::json!({"queries": [candidate]});
+        !super::check(tool_name, &request).is_err_and(|error| {
+            error.issues.iter().any(|fault| {
+                fault.rule_id == "schema.unknown-field"
+                    && fault.path.last().is_some_and(|key| key == name)
+            })
+        })
+    };
     let takes = |meant: &str| match sent_value {
         Some(value) => {
             fits(meant, value)
@@ -440,7 +536,9 @@ pub(super) fn unknown_field_message(
         let requires = needed_at(tool, issue, request, &place);
         let values =
             values_of(field, meant).map_or_else(String::new, |values| format!(" ({values})"));
-        return format!("Unknown field '{field}' in {query}; use '{meant}'{values}{requires}.");
+        if !requires.is_empty() || admits(meant) {
+            return format!("Unknown field '{field}' in {query}; use '{meant}'{values}{requires}.");
+        }
     }
     if let Some(message) = other_operation() {
         return message;
@@ -469,6 +567,7 @@ pub(super) fn unknown_field_message(
                 .filter(|name| operation_takes(tool_name, operation, name)),
         );
     }
+    near.retain(|name| admits(name));
     // Of several names as near, the ones that take the value sent.
     if let ([_, _, ..], Some((_, holder)), Some(sent)) = (
         near.as_slice(),
@@ -496,8 +595,8 @@ pub(super) fn unknown_field_message(
             return format!("Unknown field '{field}' in {query}; use {rest} or '{last}'.");
         }
     }
-    if let [_, _, _] = issue.path.as_slice() {
-        let owners = partner_tools_declaring(tool_name, field);
+    if let [_, _, key] = issue.path.as_slice() {
+        let owners = partner_tools_accepting(tool_name, key, sent_value);
         if !owners.is_empty() {
             return format!(
                 "Unknown field '{field}' in {query}: it belongs to {}, not {tool_name}. Allowed fields: {}.",
@@ -772,10 +871,13 @@ pub(super) fn authored_row_fields(tool_name: &str) -> Vec<String> {
         .collect()
 }
 
-/// The tools `tool_name`'s description names whose rows declare `field`: the
-/// tools it works with (graphBuild builds the graph graphQuery reads), where
-/// a field of the other one is sent to it.
-fn partner_tools_declaring(tool_name: &str, field: &str) -> Vec<&'static str> {
+/// When the request is available, check the value too. Shared names such
+/// as `view` can have disjoint values across tools.
+fn partner_tools_accepting(
+    tool_name: &str,
+    field: &str,
+    value: Option<&Value>,
+) -> Vec<&'static str> {
     let Some(description) = crate::contracts::cli_presentation()
         .ok()
         .and_then(|presentation| {
@@ -799,11 +901,13 @@ fn partner_tools_declaring(tool_name: &str, field: &str) -> Vec<&'static str> {
                     .is_some_and(u8::is_ascii_alphanumeric)
         })
     };
+    let place = [field.to_owned()];
     crate::id::ToolId::ALL
         .iter()
         .map(|tool| tool.as_str())
         .filter(|name| *name != tool_name && named(name))
         .filter(|name| authored_row_fields(name).iter().any(|known| known == field))
+        .filter(|name| value.is_none_or(|sent| takes_value(name, &place, sent)))
         .collect()
 }
 

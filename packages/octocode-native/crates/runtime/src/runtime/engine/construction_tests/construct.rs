@@ -49,7 +49,8 @@ async fn section_fixture(
     );
     let mut limits = RuntimeLimits::DEFAULT;
     limits.selection.max_chars = 1;
-    let runtime = ToolRuntime::with_limits(runtime.input.clone(), limits).expect("bounded runtime");
+    let runtime =
+        ToolRuntime::with_limits(runtime.input.as_ref().clone(), limits).expect("bounded runtime");
     (runtime, server)
 }
 
@@ -97,7 +98,7 @@ async fn sections_runtime_resumes_replays_and_partitions_access_and_policy() {
         assert_eq!(denied.code, ErrorCode::ResponseSnapshotExpired);
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
         let runtime = if mode == "persistent" {
-            let mut changed = runtime.input.clone();
+            let mut changed = runtime.input.as_ref().clone();
             changed
                 .env
                 .insert("OCTOCODE_ENABLE_LOCAL".into(), "false".into());
@@ -108,7 +109,8 @@ async fn sections_runtime_resumes_replays_and_partitions_access_and_policy() {
             assert_eq!(denied.code, ErrorCode::ResponseSnapshotExpired);
             other.close().await;
             runtime.close().await;
-            ToolRuntime::with_limits(runtime.input.clone(), runtime.limits).expect("reopened")
+            ToolRuntime::with_limits(runtime.input.as_ref().clone(), runtime.limits)
+                .expect("reopened")
         } else {
             runtime
         };

@@ -376,10 +376,11 @@ pub(super) fn row(
         .iter()
         .filter_map(|entry| entry["packageName"].as_str())
         .collect::<BTreeSet<_>>();
-    // Fixes of several packages are told apart by the row's `affected` entries.
-    if own.len() <= 1 {
-        row.fixed_in = patched(advisory, |name| own.contains(name));
-    }
+    // Fixes that differ by package are told apart by the row's `affected` entries.
+    row.fixed_in = record::common_fixes(
+        own.iter()
+            .map(|package| patched(advisory, |name| name == *package)),
+    );
     github_facts(&mut row, advisory);
     Ok(row)
 }
@@ -516,6 +517,9 @@ pub(super) struct Listed {
     pub osv_status: Option<&'static str>,
     /// Where a walk that stopped reads on.
     pub resume: Option<SavedWalk>,
+    /// With [`View::Brief`]: the ids of the advisories whose records state
+    /// fixes their brief row cannot, as several packages have their own.
+    pub fixes_apart: Vec<String>,
     /// With [`View::Whole`]: each database's record as read, whole (text,
     /// ranges, references), the records of one advisory together in the
     /// order of `advisories`; empty with [`View::Brief`].
@@ -581,6 +585,16 @@ pub(super) async fn list(
     };
     record::drop_restated_fixes(&mut records);
     record::drop_restated_text(&mut records);
+    let fixes_apart = groups
+        .iter()
+        .filter(|(brief, group)| {
+            view != View::Whole
+                && brief.get("fixedIn").is_none()
+                && brief.get("withdrawn").is_none()
+                && group.iter().any(|record| states_fix(record))
+        })
+        .filter_map(|(brief, _)| brief["id"].as_str().map(str::to_owned))
+        .collect();
     Ok(Listed {
         advisories: groups.into_iter().map(|(brief, _)| brief).collect(),
         end,
@@ -588,7 +602,27 @@ pub(super) async fn list(
         osv_failed,
         osv_status,
         resume,
+        fixes_apart,
         records,
+    })
+}
+
+/// Whether one of `record`'s packages has a fixed version: an event of a
+/// version range, or a version GitHub writes as patched.
+fn states_fix(record: &SecurityAdvisory) -> bool {
+    record.affected.iter().any(|entry| {
+        let ranged = entry["ranges"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|range| range["type"] != "GIT")
+            .flat_map(|range| range["events"].as_array().into_iter().flatten())
+            .any(|event| event.get("fixed").is_some());
+        let written = ["patched_versions", "first_patched_version"]
+            .into_iter()
+            .filter_map(|field| entry["ecosystemSpecific"][field].as_str())
+            .any(|text| !fixes(text).is_empty());
+        ranged || written
     })
 }
 
@@ -703,13 +737,23 @@ impl GhsaLookup {
     }
 
     /// What a failure adds when GitHub found nothing because a read failed:
-    /// each read not made, so not-found never stands for not-checked.
+    /// each read not made, so not-found never stands for not-checked, with
+    /// what stopped them said once.
     pub(super) fn failed_clause(&self) -> Option<String> {
         (self.asked && self.rows.is_empty() && !self.failed.is_empty()).then(|| {
-            let unread = self
-                .failed
+            let mut unread: Vec<(Vec<&str>, &str)> = Vec::new();
+            for (place, failure) in &self.failed {
+                match unread.iter_mut().find(|(_, why)| *why == failure.why) {
+                    Some((places, _)) => places.push(place),
+                    None => unread.push((vec![place], &failure.why)),
+                }
+            }
+            let unread = unread
                 .iter()
-                .map(|(place, failure)| format!("{place} was not read: {}", failure.why))
+                .map(|(places, why)| {
+                    let were = if places.len() > 1 { "were" } else { "was" };
+                    format!("{} {were} not read: {why}", places.join(" and "))
+                })
                 .collect::<Vec<_>>();
             format!("{} Whether GitHub has it is unknown.", unread.join(" "))
         })

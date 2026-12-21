@@ -10,7 +10,7 @@ pub(super) fn feature_languages() -> Vec<LanguageEntry> {
             syntax_tree_operation: true,
             outline_operation: true,
             name: "Assembly",
-            call_adapter: None,
+            call_adapter: Some(CallAdapter::Asm),
             visibility_adapter: VisibilityAdapter::None,
             export_forwarding_node: None,
             argument_adapter: None,

@@ -1,7 +1,7 @@
 /** The messaging commands: input and result schemas, help text and CLI flags. */
 import { z } from 'zod';
 import { mutating, readOnly, ref, type CommandDefinition } from './registry.ts';
-import { budgetSchema, contextIdSchema, continuationSchema, inboxPageSchema, keySchema, outcomeSchema, partsSchema, reasoningSchema, statusSchema, topicsSchema, ttlMsSchema, wakeSchema } from './defs.ts';
+import { budgetSchema, contextIdSchema, continuationSchema, inboxPageSchema, intentSchema, keySchema, outcomeSchema, partsSchema, reasoningSchema, statusSchema, topicsSchema, ttlMsSchema, wakeSchema } from './defs.ts';
 
 export const messagingCommands: readonly CommandDefinition[] = [
   {
@@ -32,12 +32,12 @@ export const messagingCommands: readonly CommandDefinition[] = [
   },
   {
     name: "send_message",
-    description: "Send to fixed recipients. Returns a durable receipt; handling requires recipient completion.",
+    description: "Send new mail. Receipt confirms storage only.",
     input: z.strictObject({
       to: z.string().min(1).max(256).describe("Peer name/ID; \"*\" snapshots live repository peers except you.").optional(),
-      topic: z.string().min(1).max(256).describe("Snapshot current subscribers; excludes to.").optional(),
+      topic: z.string().min(1).max(256).describe("Current subscribers only. Omit to.").optional(),
       parts: partsSchema,
-      replyRequired: z.boolean().default(false).describe("Require a final result from each recipient.").optional(),
+      replyRequired: z.boolean().default(false).describe("Each recipient owes a final reply.").optional(),
       key: keySchema.optional(),
       ttlMs: ttlMsSchema.optional(),
       reasoning: reasoningSchema,
@@ -55,8 +55,9 @@ export const messagingCommands: readonly CommandDefinition[] = [
   },
   {
     name: "inbox",
-    description: "Read pending mail without acknowledging it. For history, use records/read.",
+    description: "Read pending mail without acknowledgement. Intent matches any part.",
     input: z.strictObject({
+      intent: intentSchema.optional(),
       after: z.int().min(0).describe("Cursor from next.input.").optional(),
       message: z.int().min(1).describe("Message ID.").optional(),
     }).meta({"not":{"required":["after","message"]}}),
@@ -67,13 +68,13 @@ export const messagingCommands: readonly CommandDefinition[] = [
   },
   {
     name: "complete",
-    description: "Handle notices/results silently by message or messages. For requests, atomically reply with message, outcome and reply; retries must be unchanged.",
+    description: "Acknowledge notices silently or finish a request with message, outcome and reply. Retry unchanged.",
     input: z.strictObject({
       message: z.int().gt(0).describe("Message ID.").optional(),
       messages: z.array(z.int().gt(0)).min(1).max(100).meta({"uniqueItems":true}).describe("Handled FYI IDs; no reply.").optional(),
       reply: partsSchema.optional(),
       outcome: outcomeSchema.optional(),
-      reasoning: reasoningSchema.describe("Reply purpose only; omit for silent completion.").optional(),
+      reasoning: reasoningSchema.describe("Reply purpose only.").optional(),
     }).meta({"dependentRequired":{"reply":["message","outcome"],"outcome":["message","reply"],"reasoning":["reply"]},"oneOf":[{"required":["message"]},{"required":["messages"]}]}),
     annotations: mutating,
     usage: "complete <json> --session <id>",

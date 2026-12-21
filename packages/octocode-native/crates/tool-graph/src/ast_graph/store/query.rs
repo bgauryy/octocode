@@ -136,6 +136,9 @@ struct Graph {
     /// it: the row's response window ([`Graph::fit_page`]).
     page_budget: Option<usize>,
     explicit_path: Option<PathBuf>,
+    /// The requested directory below the snapshot's root, as a slash path
+    /// relative to it (a node key's spelling): answers cover only it.
+    scope_prefix: Option<String>,
     id: String,
     manifest: std::sync::Arc<Value>,
     t: snapshots::Tables,
@@ -270,11 +273,24 @@ fn run_with(
             let filter = query.filter(&[EdgeKind::Imports]).production();
             let page = cycles(g, &filter, options)?;
             let mut extra = edges_extra(&filter, !query.flags.edge_kinds.is_empty());
-            if options.list.as_deref() == Some("cycleNodes") {
+            let listing = options.list.as_deref() == Some("cycleNodes");
+            if listing {
                 extra.insert("list".into(), json!("cycleNodes"));
                 extra.insert("cycle".into(), json!(options.target));
+            } else {
+                // What was assessed, so no cycle is told from not assessed.
+                extra.insert("counts".into(), cycle_coverage(g, &filter, page.total));
             }
-            Ok(run_page(options, g, extra, page))
+            let mut out = run_page(options, g, extra, page);
+            if !listing && out.class == ExitClass::Empty {
+                let counts = &out.value["counts"];
+                let hint = format!(
+                    "No cycle: assessed {} files and {} edges of the requested kinds.",
+                    counts["files"], counts["edges"]
+                );
+                octocode_runtime_base::response::result::add_hints(&mut out.value, [hint]);
+            }
+            Ok(out)
         }
         Op::Hubs => query.hubs(),
         Op::Map => query.map(),

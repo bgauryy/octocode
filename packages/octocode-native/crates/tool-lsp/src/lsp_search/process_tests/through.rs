@@ -116,37 +116,6 @@ fn pages(
     (rows, asked)
 }
 
-/// Each site of `row` as `(file, line, through)`: a references row's
-/// location, or a call row's call site.
-fn sites(row: &serde_json::Value) -> Vec<(String, u64, Option<serde_json::Value>)> {
-    let mut found = Vec::new();
-    for file in row["files"].as_array().into_iter().flatten() {
-        let path = file["path"].as_str().expect("path");
-        let name = Path::new(path)
-            .file_name()
-            .expect("file name")
-            .to_string_lossy()
-            .into_owned();
-        for hit in file["matches"].as_array().into_iter().flatten() {
-            match hit["sites"].as_array() {
-                Some(calls) => found.extend(calls.iter().map(|site| {
-                    (
-                        name.clone(),
-                        site["line"].as_u64().expect("line"),
-                        site.get("through").cloned(),
-                    )
-                })),
-                None => found.push((
-                    name.clone(),
-                    hit["line"].as_u64().expect("line"),
-                    hit.get("through").cloned(),
-                )),
-            }
-        }
-    }
-    found
-}
-
 /// `row` with every `through` taken out, and its continuation, whose
 /// snapshot digests the fixture's own paths.
 fn unmarked(row: &serde_json::Value) -> serde_json::Value {
@@ -191,7 +160,7 @@ fn a_site_reached_through_an_interface_names_its_declaration_and_a_direct_call_d
         let [row] = rows.as_slice() else {
             panic!("one page: {rows:?}");
         };
-        let found = sites(row);
+        let found = listed_sites(row);
         let site = |line: u64| {
             found
                 .iter()
@@ -239,13 +208,13 @@ fn resolving_through_keeps_every_row_its_order_and_its_pages() {
             }
             let marks = marked
                 .iter()
-                .flat_map(sites)
+                .flat_map(listed_sites)
                 .filter(|(_, _, through)| through.is_some())
                 .count();
             assert_eq!(marks, 1, "{operation} {limit:?}: {marked:?}");
             let none = unresolved
                 .iter()
-                .flat_map(sites)
+                .flat_map(listed_sites)
                 .filter(|(_, _, through)| through.is_some())
                 .count();
             assert_eq!(none, 0, "{operation} {limit:?}: {unresolved:?}");

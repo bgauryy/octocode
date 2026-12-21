@@ -143,6 +143,30 @@ async fn pinned_index_miss_preserves_scope_in_coverage_and_recovery() {
     }
 }
 
+/// A name fragment is a filter, never evidence of a file at path/fragment.
+#[tokio::test]
+async fn incomplete_empty_recovery_never_guesses_a_file_from_a_name_fragment() {
+    let out = run_empty(
+        json!({"owner":"octo","repo":"demo","ref":"v1", "keywords":["needle"],
+                              "path":"src","nameContains":"util"}),
+    )
+    .await;
+    let calls = out.data["related"].as_array().expect("scope recovery");
+    assert!(
+        !calls.iter().any(|call| call["tool"] == "ghGetFileContent"),
+        "{}",
+        out.data
+    );
+    let tree = &octocode_runtime_base::test_support::checks::related_call(
+        &out.data,
+        "ghStructure",
+        |_| true,
+    )["input"]["queries"][0];
+    assert_eq!(tree["path"], "src");
+    assert_eq!(tree["ref"], "v1");
+    assert_eq!(tree["include"], json!(["*util*"]));
+}
+
 /// A ref naming the default branch was searched: no "not searched" hint,
 /// and a ref that differs names the branch the index covers.
 #[tokio::test]
@@ -233,4 +257,23 @@ async fn an_empty_row_offers_only_its_own_leads_and_no_restated_hint() {
             out.data
         );
     }
+}
+
+/// Search recovery must obey the same path policy as the file probe.
+#[tokio::test]
+async fn incomplete_empty_recovery_does_not_offer_a_withheld_read_or_clone() {
+    let out = run_empty(
+        json!({"owner":"octo","repo":"demo","ref":"v1", "keywords":["needle"],
+                              "path":"src/.env"}),
+    )
+    .await;
+    let calls = out.data["related"].as_array().expect("scope recovery");
+    assert!(
+        calls.iter().all(|call| call["tool"] == "ghStructure"),
+        "{}",
+        out.data
+    );
+    let tree = &calls[0]["input"]["queries"][0];
+    assert_eq!(tree["path"], "src", "{}", out.data);
+    assert_eq!(tree["ref"], "v1");
 }

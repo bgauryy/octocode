@@ -290,6 +290,16 @@ mod kept_answers {
             .await
             .unwrap_err();
             assert_eq!(error.retry_after_seconds, expected);
+            match expected {
+                Some(seconds) => assert!(
+                    error
+                        .message
+                        .contains(&format!("Retry after {seconds} seconds")),
+                    "{}",
+                    error.message
+                ),
+                None => assert!(error.message.contains("Retry later"), "{}", error.message),
+            }
         }
     }
 
@@ -559,8 +569,12 @@ mod kept_answers {
     /// A read the kept answer serves counts as reused; the read that went to
     /// the registry does not.
     #[tokio::test]
-    async fn a_read_served_from_the_kept_answer_is_counted_reused() {
-        let http = Scripted::new(vec![(200, "{\"v\":1}", &[])]);
+    async fn only_a_read_that_skips_the_wire_is_counted_reused() {
+        let http = Scripted::new(vec![
+            (200, "{\"v\":1}", &[("etag", "\"e\"")]),
+            (429, "", &[]),
+            (200, "{\"v\":2}", &[]),
+        ]);
         let answers = KeptAnswers::new(None);
         let reused = ReusedSince::default();
         let stats = std::sync::Arc::new(octocode_io::stats::RequestStats::default());
@@ -583,9 +597,17 @@ mod kept_answers {
                 .await
                 .unwrap()
         };
-        read().await;
-        assert_eq!(stats.snapshot().reused, 0);
-        read().await;
+        assert_eq!(read().await.unwrap()["v"], 1);
+        assert_eq!(read().await.unwrap()["v"], 1);
+        assert!(reused.get().is_some(), "rate limit fallback disclosed");
+        assert_eq!(
+            stats.snapshot().reused,
+            0,
+            "a fallback still sent a request"
+        );
+        assert_eq!(read().await.unwrap()["v"], 2);
+        assert_eq!(read().await.unwrap()["v"], 2);
+        assert_eq!(http.asked().len(), 3);
         assert_eq!(stats.snapshot().reused, 1);
     }
 

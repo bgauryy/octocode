@@ -18,9 +18,7 @@ pub struct RuntimeLimits {
     pub classification_timeout: Option<Duration>,
     /// Retries after a failed request.
     pub max_retries: u8,
-    /// Characters of the automatic response page each query of a call
-    /// that names no `responseChars` brings
-    /// (`response::page_model::automatic_page`).
+    /// Maximum target for a whole response page when the caller omits `responseChars`.
     pub auto_page_chars: usize,
     /// Retention of captured URL evidence.
     pub capture_ttl: Duration,
@@ -71,10 +69,24 @@ pub struct SelectionLimits {
 
 impl RuntimeLimits {
     pub const DEFAULT: Self = Self {
+        #[cfg_attr(
+            octocode_clippy_ratchet,
+            expect(
+                clippy::disallowed_methods,
+                reason = "The default network timeout itself, stated where the ban sends every duration"
+            )
+        )]
         network_timeout: Duration::from_secs(30),
         classification_timeout: None,
         max_retries: 3,
         auto_page_chars: crate::id::DEFAULT_RESPONSE_CHARS,
+        #[cfg_attr(
+            octocode_clippy_ratchet,
+            expect(
+                clippy::disallowed_methods,
+                reason = "The default capture TTL itself, stated where the ban sends every duration"
+            )
+        )]
         capture_ttl: Duration::from_secs(24 * 60 * 60),
         classification_concurrency: 10,
         selection: SelectionLimits { max_chars: 131_072 },

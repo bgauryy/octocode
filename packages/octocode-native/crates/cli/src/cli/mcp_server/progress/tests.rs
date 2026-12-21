@@ -1,5 +1,4 @@
 use super::*;
-use rmcp::model::NumberOrString;
 use std::sync::{Arc, Mutex};
 
 /// A fake client that records what it was sent.
@@ -19,7 +18,7 @@ impl ProgressPeer for Client {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_calls_progress_reaches_the_client_under_its_token() {
     let client = Client::default();
-    let token = ProgressToken(NumberOrString::String("build-1".into()));
+    let token = ProgressToken::String("build-1".into());
     let report = |line: &str| {
         let listener = octocode_io::notice::Scope::current()
             .and_then(|scope| scope.progress())
@@ -79,7 +78,7 @@ impl ProgressPeer for StalledPeer {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stalled_progress_peer_never_blocks_call_completion_or_cancellation_and_bounds_backlog() {
     let stalled = StalledPeer::default();
-    let token = ProgressToken(NumberOrString::String("stalled-1".into()));
+    let token = ProgressToken::String("stalled-1".into());
     let entered = Arc::clone(&stalled.entered);
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(2),

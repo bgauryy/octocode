@@ -46,6 +46,11 @@ async fn a_missing_path_is_classified_as_missing_and_located_from_its_parent_lis
     assert_eq!(failure.message, "Path not found in a/b: docs/nope/missing");
     let calls = failure.calls.expect("recovery lead");
     assert_eq!(calls["viewTree"]["input"]["queries"][0]["path"], "docs");
+    assert_eq!(calls["viewTree"]["input"]["queries"][0]["ref"], SHA);
+    assert_eq!(
+        calls["findPath"]["input"]["queries"][0],
+        json!({"operation":"tree","owner":"a","repo":"b","path":"docs","ref":SHA,"include":["**/missing"]})
+    );
     // Cost: the repository and its head, the path's own tree read (its
     // recursive tree, then the one level a folder walk reads), the
     // trees of its folders up to the deepest that answers (a Contents read
@@ -156,6 +161,7 @@ async fn a_missing_path_at_a_ref_names_the_ref() {
             "repo": "b",
             "path": "crates/searcher",
             "ref": SHA,
+            "maxDepth": 9,
         })),
         Ok(&context),
         home.path(),
@@ -169,6 +175,40 @@ async fn a_missing_path_at_a_ref_names_the_ref() {
         failure.message,
         format!("Path not found in a/b at {}: crates/searcher", &SHA[..7])
     );
+    let calls = failure.calls.expect("recovery");
+    let row = &calls["viewTree"]["input"]["queries"][0];
+    assert_eq!(
+        row,
+        &json!({"operation":"tree","owner":"a","repo":"b","path":".","ref":SHA})
+    );
+}
+
+#[tokio::test]
+async fn a_missing_path_with_a_case_match_keeps_the_permission_failure() {
+    let server = server().await;
+    let root = json!([{"name":"docs","path":"docs","type":"dir","size":0}]);
+    mount_folder_tree(&server, "/api/v3/repos/a/b", SHA, "", &root).await;
+    mount_json(
+        &server,
+        &format!("/api/v3/repos/a/b/git/trees/{SHA}:docs"),
+        403,
+        json!({"message":"Resource not accessible by personal access token"}),
+    )
+    .await;
+    let provider = crate::gh_shared::test_support::one_shot_provider(&server);
+    let home = tempfile::tempdir().expect("home");
+    let failure = run(
+        &provider,
+        &query(json!({"operation":"tree","owner":"a","repo":"b","path":"Docs"})),
+        Ok(&default_context()),
+        home.path(),
+        None,
+        None,
+    )
+    .await
+    .expect_err("denied corrected listing");
+    assert_eq!(failure.error.kind, ProviderErrorKind::Permission);
+    assert!(failure.calls.is_none());
 }
 
 /// A missing path whose parent's git tree GitHub truncated may sit past the

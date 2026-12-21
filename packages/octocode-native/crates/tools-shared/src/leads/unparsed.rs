@@ -142,7 +142,9 @@ impl SourceTypes {
                 });
             extensions
                 .iter()
-                .filter_map(|extension| known_type(Path::new(&format!("source.{extension}"))))
+                .filter_map(|extension| {
+                    known_type(Path::new(&format!("source.{extension}")), Vec::new)
+                })
                 .collect()
         })
     }
@@ -169,9 +171,23 @@ impl Passed {
         Some(Self {
             path: path.to_string_lossy().into_owned(),
             shown,
-            known: known_type(path),
+            known: known_type(path, || head_of(path)),
         })
     }
+}
+
+/// The leading bytes of the regular file at `path`
+/// ([`octocode_engine::text::SNIFF_BYTES`]); none
+/// when it cannot be read.
+fn head_of(path: &Path) -> Vec<u8> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    if let Ok((file, _)) = octocode_engine::text::open_regular(path) {
+        let _ = file
+            .take(octocode_engine::text::SNIFF_BYTES as u64)
+            .read_to_end(&mut head);
+    }
+    head
 }
 
 /// Whether the leading bytes of the regular file at `path` are binary.
@@ -364,10 +380,32 @@ pub fn file_types_of(file_name: &str) -> Vec<&'static str> {
 
 /// The type `path`'s name is of in [`type_table`], if any; of several
 /// (`CMakeLists.txt` is `cmake` and `txt`), the first by name, so the count
-/// is the same in every process.
-fn known_type(path: &Path) -> Option<&'static str> {
+/// is the same in every process. Two names the table lists under several
+/// languages are settled by language: `.rb` is Ruby, not Puppet; `.m` is
+/// Objective-C when `head` (read only for such a name) has its directives,
+/// else MATLAB.
+fn known_type(path: &Path, head: impl FnOnce() -> Vec<u8>) -> Option<&'static str> {
     let name = path.file_name()?.to_string_lossy();
-    file_types_of(&name).into_iter().next()
+    let types = file_types_of(&name);
+    let prefer = |wanted: &str| types.iter().copied().find(|known| *known == wanted);
+    let extension = name.rsplit_once('.').map(|(_, extension)| extension);
+    let settled = match extension {
+        Some("rb") => prefer("ruby"),
+        Some("m") if has_objective_c_directive(&head()) => prefer("objc"),
+        Some("m") => prefer("matlab"),
+        _ => None,
+    };
+    settled.or_else(|| types.into_iter().next())
+}
+
+/// Whether `head` holds a line opening with an Objective-C directive.
+fn has_objective_c_directive(head: &[u8]) -> bool {
+    String::from_utf8_lossy(head).lines().any(|line| {
+        let line = line.trim_start();
+        ["#import", "@interface", "@implementation"]
+            .iter()
+            .any(|directive| line.starts_with(directive))
+    })
 }
 
 #[cfg(test)]

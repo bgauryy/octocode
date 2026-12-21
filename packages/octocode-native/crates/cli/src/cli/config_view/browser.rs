@@ -128,16 +128,8 @@ fn arguments(page: &str, profile: &Path) -> Vec<OsString> {
     arguments
 }
 
-fn private_temp_dir() -> Option<tempfile::TempDir> {
-    let mut builder = tempfile::Builder::new();
-    builder.prefix("octocode-config-view-");
-    // A temp directory otherwise takes the umask, and this one holds the session link.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        builder.permissions(std::fs::Permissions::from_mode(0o700));
-    }
-    builder.tempdir().ok()
+fn private_temp_dir() -> Option<crate::cli::scratch::ScratchDir> {
+    crate::cli::scratch::ScratchDir::in_temp("octocode-config-view-").ok()
 }
 
 /// The session link, in a file only this user can read: a command line is visible
@@ -160,7 +152,7 @@ fn launch_page(profile: &Path, url: &str) -> Option<String> {
 /// Chromium-family kiosk browser is available, keeping `#<bootstrap>` off the
 /// default browser opener's process `argv`.
 pub(super) struct FallbackLaunchPage {
-    _dir: tempfile::TempDir,
+    _dir: crate::cli::scratch::ScratchDir,
     page_url: String,
 }
 
@@ -182,7 +174,7 @@ impl FallbackLaunchPage {
 /// A kiosk window on its own profile, closed and deleted when the session ends.
 pub(super) struct IsolatedWindow {
     child: Child,
-    profile: tempfile::TempDir,
+    profile: crate::cli::scratch::ScratchDir,
 }
 
 impl IsolatedWindow {

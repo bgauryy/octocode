@@ -10,7 +10,8 @@ pub(in crate::lsp_search) struct Fingerprint {
     pub(in crate::lsp_search) digest: String,
     /// The files of the server's extensions it covers: a workspace answer
     /// naming any other file is not saved.
-    pub(in crate::lsp_search) covered: Arc<rustc_hash::FxHashSet<PathBuf>>,
+    pub(in crate::lsp_search) covered:
+        Arc<std::collections::HashSet<PathBuf, foldhash::fast::FixedState>>,
 }
 
 /// Digest over every non-generated family and project file under `root`,
@@ -84,7 +85,10 @@ pub(super) fn savable_dir(dir: &Path, roots: &[&Path], global: &GlobalIgnore) ->
 
 /// Whether every symbol of a `workspace/symbol` `answer` lies in a file of
 /// `covered`.
-pub(super) fn names_only(answer: &Value, covered: &rustc_hash::FxHashSet<PathBuf>) -> bool {
+pub(super) fn names_only(
+    answer: &Value,
+    covered: &std::collections::HashSet<PathBuf, foldhash::fast::FixedState>,
+) -> bool {
     render::items(answer).iter().all(|symbol| {
         symbol
             .pointer("/location/uri")

@@ -31,6 +31,38 @@ pub enum BoundedError {
     Failed(String),
 }
 
+/// A read of a command's output pipe that failed: an I/O error, a record over
+/// its cap, an unterminated record, or the caller's sink refusing a piece.
+/// The text joins the run's label in [`BoundedError::Failed`].
+#[derive(Debug, Eq, PartialEq)]
+pub struct ReadError(String);
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ReadError {}
+
+impl From<String> for ReadError {
+    fn from(message: String) -> Self {
+        Self(message)
+    }
+}
+
+impl From<&str> for ReadError {
+    fn from(message: &str) -> Self {
+        Self(message.to_owned())
+    }
+}
+
+impl From<std::io::Error> for ReadError {
+    fn from(error: std::io::Error) -> Self {
+        Self(error.to_string())
+    }
+}
+
 impl From<BoundedError> for String {
     fn from(error: BoundedError) -> Self {
         match error {
@@ -141,7 +173,7 @@ fn run_bounded_with_stdout<T: Send, F>(
     reader: F,
 ) -> Result<(ExitStatus, T, Vec<u8>), BoundedError>
 where
-    F: FnOnce(Option<Gated<std::process::ChildStdout>>) -> Result<T, String> + Send,
+    F: FnOnce(Option<Gated<std::process::ChildStdout>>) -> Result<T, ReadError> + Send,
 {
     cancel.check().map_err(BoundedError::Cancelled)?;
     command
@@ -250,7 +282,7 @@ pub fn run_bounded_records(
     timeout: Duration,
     max_record: usize,
     cancel: &dyn CancellationCheck,
-    record: &mut (dyn FnMut(&[u8]) -> Result<(), String> + Send),
+    record: &mut (dyn FnMut(&[u8]) -> Result<(), ReadError> + Send),
 ) -> Result<BoundedOutput, BoundedError> {
     let (status, (), stderr) = run_bounded_with_stdout(
         command,
@@ -277,7 +309,7 @@ pub fn run_bounded_chunks(
     timeout: Duration,
     input: Option<&[u8]>,
     cancel: &dyn CancellationCheck,
-    chunk: &mut (dyn FnMut(&[u8]) -> Result<(), String> + Send),
+    chunk: &mut (dyn FnMut(&[u8]) -> Result<(), ReadError> + Send),
 ) -> Result<BoundedOutput, BoundedError> {
     let (status, (), stderr) = run_bounded_with_stdout(
         command,

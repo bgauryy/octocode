@@ -110,9 +110,10 @@ pub(super) struct FrameWriter {
     ends: Vec<FrameEnd>,
     files: usize,
     /// Each file's deferred-value classes, shared by its frames.
-    classes: rustc_hash::FxHashMap<
+    classes: std::collections::HashMap<
         usize,
         std::collections::HashMap<[u8; 32], u64, foldhash::fast::FixedState>,
+        foldhash::fast::FixedState,
     >,
 }
 
@@ -124,7 +125,7 @@ impl FrameWriter {
             out: Writer::new(Vec::new(), max_raw),
             ends: Vec::new(),
             files,
-            classes: rustc_hash::FxHashMap::default(),
+            classes: std::collections::HashMap::default(),
         }
     }
 

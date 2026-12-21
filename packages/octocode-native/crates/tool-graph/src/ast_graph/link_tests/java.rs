@@ -369,3 +369,66 @@ fn grammar_recovery_java_static_import_with_annotated_varargs() {
     );
     assert!(callees(root, "q/Use.java#Use.zero").is_empty());
 }
+
+/// A scan rooted inside the package path (`.../com/acme`) links an explicit
+/// and a wildcard import that spell the package from its top.
+#[test]
+fn java_imports_link_when_the_scan_root_lies_inside_the_package_path() {
+    let temp = fixture(&[
+        (
+            "src/com/acme/B.java",
+            "package com.acme;\npublic class B { public static void go() {} }\n",
+        ),
+        (
+            "src/com/acme/app/C.java",
+            "package com.acme.app;\npublic class C { public static void go() {} }\n",
+        ),
+        (
+            "src/com/acme/app/A.java",
+            "package com.acme.app;\nimport com.acme.B;\nimport com.acme.app.*;\nimport com.acme.*;\nclass A { void run() { B.go(); C.go(); } }\n",
+        ),
+    ]);
+    let root = temp.0.as_path();
+    assert_eq!(
+        ingest(root, &root.join("src/com/acme")).value.get("error"),
+        None
+    );
+    let deps =
+        super::imports::scoped_file_deps(root, Some("src/com/acme"), "src/com/acme/app/A.java")
+            .into_iter()
+            .map(|(target, _, _)| target)
+            .collect::<Vec<_>>();
+    assert!(deps.contains(&"src/com/acme/B.java".to_owned()), "{deps:?}");
+    assert!(
+        deps.contains(&"src/com/acme/app/C.java".to_owned()),
+        "{deps:?}"
+    );
+    let imports = ask_with(root, "stats", None, |o| {
+        o.path = Some("src/com/acme".into());
+    })["imports"]
+        .clone();
+    assert_eq!(imports["unresolvedInternal"], 0, "{imports}");
+}
+
+/// `Class.forName("pkg.B")` names its type by a fully qualified literal: the
+/// site links the class declaration as `reflects:<how it was found>`; a name
+/// that is no in-repo type, or a bare simple name, stays unresolved.
+#[test]
+fn class_for_name_literals_reflect_to_the_named_class() {
+    let temp = fixture(&[
+        ("com/acme/B.java", "package com.acme;\npublic class B {}\n"),
+        (
+            "com/acme/Use.java",
+            "package com.acme;\nclass Use {\n  void load() throws Exception {\n    Class.forName(\"com.acme.B\");\n    Class.forName(\"org.other.Missing\");\n    Class.forName(\"org.other.B\");\n    Class.forName(\"B\");\n  }\n}\n",
+        ),
+    ]);
+    let root = ingested(&temp);
+    let edges = call_edges(root, "com/acme/Use.java#Use.load");
+    let reflected = edges
+        .iter()
+        .filter(|(_, via, _)| via.starts_with("reflects:"))
+        .map(|(id, _, _)| id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(reflected, ["com/acme/B.java#B"], "{edges:?}");
+    assert_eq!(edges.len(), 1, "{edges:?}");
+}

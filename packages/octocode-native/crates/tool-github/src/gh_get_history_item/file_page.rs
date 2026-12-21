@@ -4,7 +4,7 @@
 //! ref comparison, each with one page of changed files.
 use super::HistoryItemRequest;
 use super::axis::Axis;
-use super::filter::{FileScope, FilteredPage};
+use super::filter::{FileScope, FilteredPage, Side, UnsearchedFile};
 use super::patch_hop::DiffCursors;
 use super::pr_menu::{ChangeSides, change_reads, without_match_string};
 use super::util::str_at;
@@ -99,15 +99,14 @@ pub(super) fn shape_file_page(
     out["sectionPagination"][Axis::Files.key()] = page;
     let mut without_match = None;
     if first_page(query) {
-        if let Some(filters) = scope_filters(
-            !gh_get_history_item_query::include_patterns(query).is_empty(),
-            !gh_get_history_item_query::file_status(query).is_empty(),
-        ) && in_scope > 0
-            && in_scope < loaded
-        {
+        if gh_get_history_item_query::has_file_filter(query) && in_scope > 0 && in_scope < loaded {
             push_warnings(
                 out,
-                [super::filter::scope_kept_warning(filters, in_scope, loaded)],
+                [super::filter::scope_kept_warning(
+                    &scope_filters(query),
+                    in_scope,
+                    loaded,
+                )],
             );
         }
         if match_removed_all && gh_get_history_item_query::match_strings(query).is_some() {
@@ -172,11 +171,11 @@ pub(super) fn patch_needle(
 
 /// List the files a `matchString` could not search (`!reason path`, as on
 /// a pull request), mark the row partial, and lead to the literal search of
-/// every one's source: at `old` for a removed file, else at `new`.
+/// each readable side at its own revision.
 fn mark_unsearched(
     out: &mut Value,
     query: &HistoryItemRequest,
-    unsearched: &[(&'static str, String, bool)],
+    unsearched: &[UnsearchedFile],
     (new, old): (Option<&str>, Option<&str>),
 ) {
     if unsearched.is_empty() {
@@ -185,16 +184,19 @@ fn mark_unsearched(
     out["unsearchedFiles"] = json!(
         unsearched
             .iter()
-            .map(|(reason, path, _)| format!("!{reason} {path}"))
+            .map(|file| &file.notice)
             .collect::<Vec<_>>()
     );
     // A withheld credential file is listed but is no lead and leaves the row
     // whole: the path policy refuses a read of it.
     let reads = unsearched
         .iter()
-        .filter(|(reason, ..)| *reason != super::inventory::WITHHELD)
-        .map(|(_, path, removed)| {
-            let sha = if *removed { old } else { new };
+        .flat_map(|file| &file.searches)
+        .map(|(path, side)| {
+            let sha = match side {
+                Side::New => new,
+                Side::Old => old,
+            };
             (path.clone(), sha.map(str::to_owned))
         })
         .collect::<Vec<_>>();
@@ -236,14 +238,12 @@ pub(super) fn first_page(query: &HistoryItemRequest) -> bool {
         && gh_get_history_item_query::char_offset(query).is_none_or(|offset| offset == 0)
 }
 
-/// The filters a file scope holds, as the warnings name them; `None` when it
-/// holds none.
-fn scope_filters(include: bool, status: bool) -> Option<&'static str> {
-    match (include, status) {
-        (true, false) => Some("include"),
-        (true, true) => Some("include and fileStatus"),
-        (false, true) => Some("fileStatus"),
-        (false, false) => None,
+/// The filters a nonempty file scope holds, as warnings name them.
+fn scope_filters(query: &HistoryItemRequest) -> String {
+    match gh_get_history_item_query::path_filter_name(query) {
+        None => "fileStatus".to_owned(),
+        Some(paths) if gh_get_history_item_query::file_status(query).is_empty() => paths.to_owned(),
+        Some(paths) => format!("{paths} and fileStatus"),
     }
 }
 
@@ -268,9 +268,7 @@ pub(super) fn empty_scope_warning(
     } else {
         format!("at least {}", files.len())
     };
-    let Some(filters @ ("include" | "include and fileStatus")) =
-        scope_filters(scope.paths.is_some(), !scope.status.is_empty())
-    else {
+    if gh_get_history_item_query::path_filter_name(query).is_none() {
         let mut statuses: Vec<&str> = Vec::new();
         for status in files
             .iter()
@@ -284,7 +282,8 @@ pub(super) fn empty_scope_warning(
             "fileStatus matched 0 of {count} changed files; their statuses: {}.",
             statuses.join(", ")
         ));
-    };
+    }
+    let filters = scope_filters(query);
     let target = gh_get_history_item_query::include_patterns(query)
         .into_iter()
         .find_map(literal_prefix)
@@ -334,6 +333,7 @@ pub(super) fn empty_scope_warning(
             *index,
         )
     });
+    let total_dirs = ranked.len();
     let nearest = ranked
         .into_iter()
         .take(NEAREST_DIRS)
@@ -345,8 +345,13 @@ pub(super) fn empty_scope_warning(
             }
         })
         .collect::<Vec<_>>();
+    let disclosure = if nearest.len() < total_dirs {
+        format!(" ({} of {total_dirs} changed directories)", nearest.len())
+    } else {
+        String::new()
+    };
     Some(format!(
-        "{filters} matched 0 of {count} changed files; changed directories: {}.",
+        "{filters} matched 0 of {count} changed files; changed directories: {}.{disclosure}",
         nearest.join(", ")
     ))
 }

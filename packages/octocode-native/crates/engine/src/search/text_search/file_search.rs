@@ -229,7 +229,7 @@ pub(super) struct FileOutcome {
     pub(super) binary: bool,
     /// The first NUL came before any text: nothing text-searchable was lost.
     pub(super) opaque: bool,
-    /// A returned line was not UTF-8 (see [`CollectSink::not_utf8`]).
+    /// The matched file contained non-UTF-8 text, possibly outside the hits.
     pub(super) not_utf8: bool,
     /// A matched file starts with a UTF-8 byte-order mark the searcher
     /// dropped: line 1's columns and byte offsets count the text after it.
@@ -391,7 +391,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
             };
             enum SingleRead {
                 Clean,
-                Served(crate::types::ServedText, bool, Option<u32>),
+                Served(crate::types::ServedText, bool, bool, Option<u32>),
                 Fallback,
             }
             let mut clean_outcome: Option<FileOutcome> = None;
@@ -418,7 +418,12 @@ impl<M: Matcher> FileSearcher<'_, M> {
                         } else {
                             None
                         };
-                        return Ok(SingleRead::Served(served, raw_utf8_bom, raw_lines));
+                        return Ok(SingleRead::Served(
+                            served,
+                            raw_utf8_bom,
+                            !utf16 && std::str::from_utf8(raw_bytes).is_err(),
+                            raw_lines,
+                        ));
                     }
                     let mut work = self.work;
                     if utf16 {
@@ -426,6 +431,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
                     }
                     let mut outcome = self.search_bytes(Searched::own(raw_bytes), path, work)?;
                     if outcome.matched_lines > 0 {
+                        outcome.not_utf8 |= !utf16 && std::str::from_utf8(raw_bytes).is_err();
                         outcome.utf8_bom = raw_utf8_bom;
                     }
                     if outcome.matched_lines > 0 || keep_unmatched {
@@ -458,7 +464,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
                         return Ok(outcome);
                     }
                 }
-                SingleRead::Served(served, raw_utf8_bom, raw_lines) => {
+                SingleRead::Served(served, raw_utf8_bom, not_utf8, raw_lines) => {
                     ticket.shrink_to(served.text.len());
                     let mut work = self.work;
                     if crate::text::has_utf16_bom(&served.text) {
@@ -467,6 +473,7 @@ impl<M: Matcher> FileSearcher<'_, M> {
                     let mut outcome = self.search_bytes((&served).into(), path, work)?;
                     outcome.served = true;
                     outcome.masked = served.masked_spans();
+                    outcome.not_utf8 |= not_utf8;
                     if outcome.matched_lines > 0 {
                         outcome.utf8_bom = raw_utf8_bom;
                     }
@@ -534,9 +541,16 @@ impl<M: Matcher> FileSearcher<'_, M> {
         };
         // Only a matched file's values and positions are shown.
         if outcome.matched_lines > 0 {
-            let prefix = peek_prefix(file, 3)?;
-            outcome.utf8_bom =
-                !crate::text::has_utf16_bom(&prefix) && crate::text::bom_len(&prefix) > 0;
+            // A file can require decoding even if every matching line
+            // is ASCII. Use the bytes already held by its digest.
+            if let Some(bytes) = self.read.unhashed_whole(len) {
+                outcome.not_utf8 |= std::str::from_utf8(bytes).is_err();
+                outcome.utf8_bom = crate::text::bom_len(bytes) > 0;
+            } else {
+                let prefix = peek_prefix(file, 3)?;
+                outcome.utf8_bom =
+                    !crate::text::has_utf16_bom(&prefix) && crate::text::bom_len(&prefix) > 0;
+            }
         }
         Ok(outcome)
     }

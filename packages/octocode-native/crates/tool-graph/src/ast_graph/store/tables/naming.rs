@@ -86,7 +86,7 @@ pub(super) fn ecosystem(language: &str) -> &'static str {
         "rust" => "cargo",
         "go" => "go",
         "java" | "scala" => "maven",
-        "c" | "cpp" | "cuda" => "system",
+        "c" | "cpp" | "cuda" | "asm" => "system",
         _ => "other",
     }
 }

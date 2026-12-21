@@ -247,8 +247,9 @@ pub(super) async fn exchange_refresh_token(
     refresh_token: &str,
 ) -> Result<RefreshedToken, ProviderError> {
     let client = &login_client(endpoints)?;
-    let token: TokenResponse = auth_call(endpoints, &Cancellation::new(), async {
-        post_form(
+    let cancellation = Cancellation::new();
+    let token: TokenResponse = auth_call(endpoints, &cancellation, async {
+        let response = post_form(
             client,
             endpoints,
             "/login/oauth/access_token",
@@ -265,12 +266,9 @@ pub(super) async fn exchange_refresh_token(
             );
             failed.status = status;
             failed
-        })?
-        .json()
-        .await
-        .map_err(|_| {
-            ProviderError::new(ProviderErrorKind::Decode, "invalid token refresh response")
-        })
+        })?;
+        super::http::read_login_json(response, &cancellation, "invalid token refresh response")
+            .await
     })
     .await?;
     if let Some(error) = token.error.filter(|value| !value.is_empty()) {

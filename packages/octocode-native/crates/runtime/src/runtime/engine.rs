@@ -105,9 +105,11 @@ impl RuntimeError {
 
 pub struct ToolRuntime {
     pub requests: RequestRuntime,
-    input: ConfigInput,
+    input: Arc<ConfigInput>,
     config: Arc<ConfigOutput>,
-    analysis_capabilities: octocode_contract_types::AnalysisCapabilities,
+    analysis_capabilities: Arc<octocode_contract_types::AnalysisCapabilities>,
+    /// Whether the host serves later calls or ends with its one call.
+    lifetime: HostLifetime,
     /// Internal limits: code constants ([`RuntimeLimits::DEFAULT`]), never
     /// configuration.
     limits: RuntimeLimits,
@@ -196,6 +198,7 @@ impl ToolRuntime {
         self.page_replays.store.clear_memory();
         self.cursors.clear_memory();
         self.section_sessions.clear_memory();
+        self.evaluator.clear_reused_answers();
         self.lsp_answers.clear_memory();
         self.graph_rows.clear_memory();
         self.graph_snapshots.clear_memory();
@@ -207,9 +210,10 @@ impl ToolRuntime {
     pub(super) fn clone_for_call(&self) -> Self {
         Self {
             requests: self.requests.clone(),
-            input: self.input.clone(),
+            input: Arc::clone(&self.input),
             config: Arc::clone(&self.config),
-            analysis_capabilities: self.analysis_capabilities.clone(),
+            analysis_capabilities: Arc::clone(&self.analysis_capabilities),
+            lifetime: self.lifetime,
             limits: self.limits,
             paths: Arc::clone(&self.paths),
             security: Arc::clone(&self.security),

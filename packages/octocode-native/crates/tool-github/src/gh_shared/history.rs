@@ -1,14 +1,56 @@
-//! Failure wording shared by both history tools: the message and the hint
-//! for a provider error.
+//! Shared text selection and error reporting for both history tools.
 use super::{GhFailure, provider_hint, provider_message, validation_message};
+use octocode_contract_types::{CaseMode, LocalFetchQuery, RegexEngine};
 use octocode_github::{ProviderError, ProviderErrorKind, ProviderErrorReason};
+
+/// Configure the shared source reader for history text. Keep pattern errors
+/// separate from decoding errors: an item reports them on its row, while a
+/// diff rejects the search before opening the clone.
+pub(crate) fn text_query(
+    terms: impl serde::Serialize,
+    case_mode: CaseMode,
+    engine: RegexEngine,
+) -> Result<(LocalFetchQuery, Option<String>), serde_json::Error> {
+    let query = serde_json::from_value(serde_json::json!({
+        "path":"history.patch", "matchString":terms,
+        "caseMode":case_mode, "regexEngine":engine,
+    }))?;
+    let failure = octocode_tools_shared::source_view::match_spans(&query, "")
+        .err()
+        .map(|error| format!("Invalid `matchString`: {}", error.detail));
+    Ok((query, failure))
+}
 
 /// The note of pull-request rows without `totalCommentsCount`: GitHub's
 /// whole count (conversation, inline review comments and review bodies,
 /// as the output reference defines it) could not be read (GraphQL).
 /// `commentsCount` still counts the conversation, as it always does.
-pub const WHOLE_COUNT_UNREAD: &str =
-    "totalCommentsCount unread (GraphQL failed); commentsCount counts the conversation only.";
+pub fn whole_count_unread(context: &octocode_github::RequestContext) -> String {
+    comment_counts_unread("totalCommentsCount", context)
+}
+
+/// [`whole_count_unread`] of a pull request's `stats`, whose one GraphQL read
+/// also counts what bots wrote.
+pub fn summary_counts_unread(context: &octocode_github::RequestContext) -> String {
+    comment_counts_unread("totalCommentsCount and botEntries", context)
+}
+
+fn comment_counts_unread(fields: &str, context: &octocode_github::RequestContext) -> String {
+    format!(
+        "{fields} unread ({}); commentsCount counts the conversation only.",
+        unread_because(context)
+    )
+}
+
+/// Why a field only GraphQL states was not read. GitHub answers GraphQL to a
+/// credential only, so without one it is not asked: a token reads the field.
+pub fn unread_because(context: &octocode_github::RequestContext) -> &'static str {
+    if context.resolved_credential().is_none() {
+        "needs a token"
+    } else {
+        "GraphQL failed"
+    }
+}
 
 /// The message and the optional hint for a history failure. `search`
 /// distinguishes ghSearchHistory from the direct-fetch ghGetHistoryItem: a

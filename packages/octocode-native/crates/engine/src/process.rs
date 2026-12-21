@@ -179,10 +179,20 @@ fn children_lookup() -> impl Fn(u32) -> Vec<Process> {
 )]
 pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     let mut command = std::process::Command::new(program);
-    #[cfg(unix)]
-    open_files::for_child(&mut command, open_files::inherited());
+    inherit_open_files(&mut command);
     command
 }
+
+/// Give a child the open-file limit the runtime inherited ([`open_files`]).
+#[cfg(unix)]
+fn inherit_open_files(command: &mut std::process::Command) {
+    open_files::for_child(command, open_files::inherited());
+}
+
+/// Windows has no open-file limit to hand on: a child starts with the
+/// system's own.
+#[cfg(not(unix))]
+fn inherit_open_files(_command: &mut std::process::Command) {}
 
 /// Give a long-lived child its own process group before spawning it, without
 /// Linux's thread-bound `PR_SET_PDEATHSIG`. On Linux `PR_SET_PDEATHSIG` fires

@@ -374,7 +374,8 @@ fn symbol_keys(
 
 mod c_definitions;
 mod edges;
-mod resolve;
+mod overload_stubs;
+pub(in crate::ast_graph) mod resolve;
 use resolve::*;
 
 #[cfg(test)]

@@ -17,10 +17,11 @@ autobenches = false
 doctest = false
 
 [features]
-http = ["dep:http", "dep:hyper-util", "dep:reqwest"]
+http = ["dep:flate2", "dep:http", "dep:hyper-util", "dep:reqwest"]
 
 [dependencies]
 bytes = { workspace = true }
+flate2 = { workspace = true, optional = true }
 futures-util = { workspace = true }
 getrandom = { workspace = true }
 hex = { workspace = true }

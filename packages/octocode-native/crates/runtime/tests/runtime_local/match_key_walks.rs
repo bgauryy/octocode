@@ -100,6 +100,43 @@ async fn key_paths_are_reachable_exactly_once_at_every_window_of_the_full_set() 
     assert_key_paths_reachable_exactly_once(&WINDOWS).await;
 }
 
+/// At the automatic page, a document's hits and their key paths share every
+/// reply: no reply is key paths alone, whatever their length.
+#[tokio::test]
+async fn no_reply_holds_key_paths_without_their_hits() {
+    const PACKAGES: usize = 600;
+    let workspace = Workspace::new();
+    let mut text = String::from("{\n  \"packages\": {\n");
+    for index in 0..PACKAGES {
+        let comma = if index + 1 < PACKAGES { "," } else { "" };
+        text.push_str(&format!(
+            "    \"node_modules/@scope/a-package-with-a-name-{index}\": {{\n      \"license\": \"MIT\"\n    }}{comma}\n"
+        ));
+    }
+    text.push_str("  }\n}\n");
+    workspace.write("lock.json", text);
+    let runtime = workspace.runtime(&[]);
+    let seed = json!({"queries":[{"rgCommand":"rg license lock.json"}]});
+    let walk = support::walk(&runtime, "localSearch", support::envelope(seed), |reply| {
+        let rows = page_rows(reply);
+        let keyed: std::collections::BTreeSet<&str> = rows
+            .iter()
+            .filter_map(|row| row.split_once('=').map(|(line, _)| line))
+            .collect();
+        let hits: std::collections::BTreeSet<&str> = rows
+            .iter()
+            .filter(|row| !row.contains('='))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(hits, keyed, "each hit beside its key path: {reply}");
+        rows
+    })
+    .await;
+    assert_eq!(walk.rows.len(), 2 * PACKAGES);
+    assert!(walk.queries.len() > 2, "{} replies", walk.queries.len());
+    runtime.close().await;
+}
+
 /// A manifest's key paths read as they are (B152): `serde` and `serde_json`
 /// are dependency names, not credentials, whatever the field that carries
 /// them is called. A secret-shaped name inside a key path stays hidden.

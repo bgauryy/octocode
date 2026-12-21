@@ -796,7 +796,7 @@ fn names_node(rule: &Value) -> bool {
 /// narrowed before every page is read.
 fn narrowing_notice(matches: u64, files: usize, pages: u64) -> String {
     format!(
-        "{matches} matches in {} fill {pages} pages; to read fewer, narrow the rule (pattern, has, inside, not) or the scope (include, extensions, exclude, a deeper path); where they are or how many: view \"paths\" or \"countMatches\", without rows.",
+        "{matches} matches in {} fill {pages} pages. To read fewer, narrow the rule (pattern, has, inside, not) or the scope (include, extensions, exclude, a deeper path).",
         octocode_engine::text::counted(files as u64, "file", "files")
     )
 }

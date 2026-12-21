@@ -216,3 +216,51 @@ fn a_hits_preview_of_several_questions_says_windows_bill_per_question() {
         );
     }
 }
+
+/// A cap below the first round runs nothing, and only a preview can say so
+/// before the call: it names the cap, what the first round needs, and the
+/// cap that runs it. At that cap the row says nothing and holds to it.
+#[test]
+fn a_preview_says_when_its_cap_is_below_the_first_round() {
+    let provider = Transient::start();
+    let reader = Judging {
+        evaluator: provider.evaluator(1),
+        handle: provider.executor.handle().clone(),
+    };
+    let items = (1..=600)
+        .map(|item| format!("Entry {item}: the nightly job copied {item} records of the store."))
+        .collect::<Vec<_>>();
+    let previewed = |max: Option<u64>| {
+        let mut query = json!({
+            "operation": "evaluate",
+            "content": items,
+            "each": true,
+            "questions": {"k": {"type": "noul", "instructions": "Names a copy."}}
+        });
+        if let Some(max) = max {
+            query["maxRequests"] = json!(max);
+        }
+        let evaluator = &reader.evaluator;
+        match super::super::super::preview::row(evaluator, &row(&query), &reader, &context()) {
+            RowOutcome::Preview(out) => out,
+            _ => panic!("a preview"),
+        }
+    };
+    let planned = previewed(None)["preview"]["requestsPlanned"]
+        .as_u64()
+        .expect("content is priced");
+    assert!(planned > 1, "the items span requests");
+    let short = previewed(Some(planned - 1));
+    let warnings = short["warnings"].as_array().expect("a note");
+    assert_eq!(warnings.len(), 1, "{short:#}");
+    let note = warnings[0].as_str().expect("text");
+    assert!(
+        note.contains(&format!("maxRequests {}", planned - 1))
+            && note.contains(&format!("{planned} runs it")),
+        "{note}"
+    );
+    let fits = previewed(Some(planned));
+    assert!(fits.get("warnings").is_none(), "{fits:#}");
+    assert_eq!(fits["preview"]["requestsCeiling"], planned, "{fits:#}");
+    assert!(provider.bodies().is_empty(), "a preview sends nothing");
+}

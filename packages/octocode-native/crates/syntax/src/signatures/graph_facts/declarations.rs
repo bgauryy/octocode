@@ -147,19 +147,21 @@ fn python_member(
 
 /// Whether the declaration `owner` names is a type that is not exported: its
 /// members are reached through it, so none is exported whatever its own modifier
-/// says (a `pub` field of a `pub(super)` struct). `impl` blocks and modules do not
-/// hide their items: those carry their own visibility.
+/// says (a `pub` field of a `pub(super)` struct). `impl` blocks and Rust modules
+/// do not hide their items: those carry their own visibility. A Scala `object`
+/// is a type too: nothing in a `private object` is reachable from outside it.
 fn hidden_by_owner(acc: &GraphAccumulator, owner: Option<&str>) -> bool {
     let Some(owner) = owner else { return false };
+    let objects_hide = matches!(acc.ext.as_str(), "scala" | "sc" | "sbt");
     acc.declarations
         .iter()
         .rfind(|declared| declared.id == owner)
         .is_some_and(|declared| {
             !declared.exported
-                && matches!(
+                && (matches!(
                     declared.kind.as_str(),
                     "struct" | "class" | "enum" | "interface" | "trait" | "union" | "record"
-                )
+                ) || (objects_hide && declared.kind == "module"))
         })
 }
 
@@ -264,7 +266,7 @@ pub(super) fn named_declaration(
                     written_signature(node, content)
                 };
             GraphFactDeclaration {
-                arity: super::java_arity::declaration(node, &acc.ext),
+                arity: super::arity::declaration(node, &acc.ext, content),
                 id,
                 name,
                 kind: kind.to_owned(),
@@ -286,10 +288,11 @@ pub(super) fn named_declaration(
                 },
                 doc_line: None,
                 exported_as: Vec::new(),
-                prototype: matches!(
+                prototype: (matches!(
                     acc.visibility_adapter,
                     crate::signatures::visibility::VisibilityAdapter::CFamily
-                ) && super::c_family::is_prototype(node, kind),
+                ) && super::c_family::is_prototype(node, kind))
+                    || super::arity::is_overload_stub(node, &acc.ext, content),
                 return_type: returns.ty,
                 try_type: returns.try_ty,
                 return_elements: returns.elements,

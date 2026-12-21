@@ -87,12 +87,16 @@ async fn gh_rejected_credential_is_reselected_and_loses_its_identity() {
         .await
         .unwrap()
         .unwrap();
-    auth.reject_shared(&call, HOST, Some(&used.credential));
-    let error = auth
+    auth.reject_shared(&call, HOST, Some(&used.credential), "Bad credentials");
+    let identity = auth
         .identity_shared_with(&call, HOST, &budget(), &backend)
         .await
-        .unwrap_err();
-    assert_eq!(error.kind, ProviderErrorKind::Authentication);
+        .unwrap();
+    assert_eq!(
+        identity,
+        octocode_github::Partition::new(HOST, None::<&secrecy::SecretString>).identity(),
+        "the next row reads anonymously, and so does what opens its pages"
+    );
     let next = auth
         .resolve_shared_with(&call, HOST, &budget(), &backend)
         .await

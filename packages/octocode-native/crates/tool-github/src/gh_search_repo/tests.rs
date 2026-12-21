@@ -60,10 +60,22 @@ fn an_empty_search_leads_only_to_wider_searches_that_match() {
     assert_eq!(queries[1]["keywords"], json!(["x"]), "{counted}");
     let hint = counted["hints"][0].as_str().expect("hint");
     assert!(
+        hint.contains(&format!("runs {} searches", queries.len())),
+        "{hint}"
+    );
+    assert!(
         hint.contains(
             "with archived repositories and forks (1 match), without `zebra` (240 matches)"
         ),
         "{hint}"
+    );
+    let single = widened(&query, &[Some(1), Some(0), Some(0), Some(0), Some(0)]);
+    assert!(
+        single["hints"][0]
+            .as_str()
+            .expect("hint")
+            .contains("runs 1 search "),
+        "{single}"
     );
     let none = widened(&query, &[Some(0); 5]);
     assert!(none.get("related").is_none(), "{none}");

@@ -51,6 +51,7 @@ pub fn files_listing(path: &str) -> Option<StructureSearchQueryFiles> {
         name_regex: None,
         operation: StructureSearchQueryFilesOperation::Files,
         path: path.try_into().ok()?,
+        path_regex: None,
         permissions: None,
         row_offset: None,
         scan_offset: None,

@@ -339,7 +339,12 @@ fn partial_file_metadata_records_are_rejected_by_full_and_freshness_reads() {
             .collect();
         let (malformed, _) = writer::assemble(sections);
         for read in [decode, decode_files] {
-            assert!(read(&malformed).unwrap_err().contains("incomplete record"));
+            assert!(
+                read(&malformed)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("incomplete record")
+            );
         }
     }
 }
@@ -388,7 +393,7 @@ fn source_correspondence_section_is_mandatory() {
         })
         .collect();
     let (missing, _) = writer::assemble(sections);
-    assert!(decode(&missing).unwrap_err().contains("SRCE"));
+    assert!(decode(&missing).unwrap_err().to_string().contains("SRCE"));
 }
 
 #[test]

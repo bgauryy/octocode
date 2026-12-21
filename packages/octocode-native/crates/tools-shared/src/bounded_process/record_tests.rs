@@ -20,8 +20,8 @@ fn incomplete_and_oversized_records_fail_instead_of_becoming_partial_evidence() 
     let mut record = |_: &[u8]| Ok(());
     let incomplete = read_nul_records(Some(Cursor::new(b"no delimiter")), 100, &mut record)
         .expect_err("unterminated record");
-    assert!(incomplete.contains("unterminated"));
+    assert!(incomplete.to_string().contains("unterminated"));
     let oversized =
         read_nul_records(Some(Cursor::new(b"long\0")), 3, &mut record).expect_err("per-record cap");
-    assert!(oversized.contains("3 byte"), "{oversized}");
+    assert!(oversized.to_string().contains("3 byte"), "{oversized}");
 }

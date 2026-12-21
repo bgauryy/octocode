@@ -358,7 +358,7 @@ __metadata:
   resolution: "@octocodeai/config@workspace:packages/octocode-config"
   dependencies:
     "@octocodeai/mcp-to-cli": "workspace:*"
-    "@octocodeai/octocode-core": "npm:21.10.0"
+    "@octocodeai/octocode-core": "npm:21.11.0"
     "@types/node": "npm:^24.19.2"
     "@vitest/coverage-v8": "npm:^5.1.2"
     ajv: "npm:^8.20.0"
@@ -421,12 +421,12 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@octocodeai/octocode-core@npm:21.10.0":
-  version: 21.10.0
-  resolution: "@octocodeai/octocode-core@npm:21.10.0"
+"@octocodeai/octocode-core@npm:21.11.0":
+  version: 21.11.0
+  resolution: "@octocodeai/octocode-core@npm:21.11.0"
   dependencies:
     zod: "npm:^4.6.2"
-  checksum: 10c0/b76b47f05fdec544fcc2a78302315891964568c9edd40abe5c270cf911235e74f0e62e7a5f36e725d087c9dda6a0d286b70e2060e766e7a545681ffefe7b6ad6
+  checksum: 10c0/9a55526eea8e54a4bb9e37d72c6e5a08b9333862cfd44323211289d0c21c6bb85de8c81ca4014542e4e220fdd8ce3ab9e83f27dd4a11b2b01e3115e83723ef66
   languageName: node
   linkType: hard
 
@@ -437,7 +437,7 @@ __metadata:
     3d-force-graph: "npm:1.80.1"
     "@octocodeai/config": "workspace:*"
     "@octocodeai/mcp-to-cli": "workspace:*"
-    "@octocodeai/octocode-mcp": "npm:^20.0.0"
+    "@octocodeai/octocode-mcp": "npm:^20.4.0"
     "@types/d3": "npm:^7.4.3"
     "@types/node": "npm:^24.19.2"
     "@typescript/native-preview": "npm:7.0.0-dev.20260707.2"
@@ -450,7 +450,7 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@octocodeai/octocode-mcp@npm:^20.0.0, @octocodeai/octocode-mcp@workspace:packages/octocode-mcp":
+"@octocodeai/octocode-mcp@npm:^20.4.0, @octocodeai/octocode-mcp@workspace:packages/octocode-mcp":
   version: 0.0.0-use.local
   resolution: "@octocodeai/octocode-mcp@workspace:packages/octocode-mcp"
   dependencies:
@@ -470,9 +470,7 @@ __metadata:
     prettier: "npm:^3.9.10"
     typescript: "npm:^6.0.3"
     typescript-language-server: "npm:^6.0.2"
-    vite: "npm:^8.3.4"
     vitest: "npm:^5.1.2"
-    zod: "npm:^4.6.7"
   dependenciesMeta:
     "@octocodeai/octocode-native-darwin-arm64":
       optional: true
@@ -489,6 +487,8 @@ __metadata:
     "@octocodeai/octocode-native-win32-arm64-msvc":
       optional: true
     "@octocodeai/octocode-native-win32-x64-msvc":
+      optional: true
+    "@typescript/native-preview":
       optional: true
   bin:
     octocode-mcp: out/octocode-mcp
@@ -556,7 +556,6 @@ __metadata:
   resolution: "@octocodeai/octocode-native@workspace:packages/octocode-native"
   dependencies:
     "@types/node": "npm:^24.19.2"
-    vite: "npm:^8.3.4"
     vitest: "npm:^5.1.2"
   languageName: unknown
   linkType: soft

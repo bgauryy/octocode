@@ -157,7 +157,7 @@ fn schema_routing_uses_mcp_permissions_and_stable_order() {
     assert_eq!(json["routing"], hint);
     assert!(hint.starts_with("With deferred Octocode tools"), "{hint}");
     assert!(
-        hint.ends_with("ghStructure for paths and refs, ghGetHistoryItem for history details."),
+        hint.ends_with("ghStructure for paths, refs and local inspection of selected files at a tag or SHA (materialize if offered), ghGetHistoryItem for history details."),
         "{hint}"
     );
     assert!(!hint.contains("ghSearchCode") && !hint.contains("localFetch"));
@@ -287,12 +287,13 @@ fn schema_views_and_help_examples_are_usable_without_node() {
     );
 }
 
-/// `full`, `flow` and `routing` are catalog views: a tool asked for one is refused
-/// with the call that reads it, not just the views a tool has.
+/// `flow` and `routing` are catalog views: a tool asked for one is a usage
+/// error naming the catalog call that reads it. `full` with a tool prints the
+/// tool's three views.
 #[test]
 fn a_catalog_view_asked_of_a_tool_is_refused_with_the_catalog_call() {
     let workspace = Workspace::new();
-    for view in ["full", "flow", "routing"] {
+    for view in ["flow", "routing"] {
         let output = workspace
             .cli()
             .args(["schema", "ghSearchCode", "--view", view])
@@ -305,11 +306,21 @@ fn a_catalog_view_asked_of_a_tool_is_refused_with_the_catalog_call() {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(
-            text.contains("query (default), variants or output")
-                && text.contains("octocode-mcp schema --view full|flow")
-                && text.contains("without a tool"),
+            text.contains(&format!("octocode-mcp schema --view {view}"))
+                && text.contains("without a tool name"),
             "{view}: {text}"
         );
+    }
+    let output = workspace
+        .cli()
+        .args(["schema", "ghSearchCode", "--view", "full", "--json"])
+        .output()
+        .expect("schema");
+    assert!(output.status.success(), "{}", stdout(&output));
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    assert_eq!(value["tool"], "ghSearchCode");
+    for view in ["query", "variants", "output"] {
+        assert!(value["views"][view].is_object(), "{view}: {value}");
     }
 }
 

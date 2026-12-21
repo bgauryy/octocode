@@ -7,6 +7,7 @@ mod c_family;
 mod choice;
 mod classes;
 mod constructors;
+mod enclosing;
 mod es_declared;
 mod es_members;
 mod exports;
@@ -17,7 +18,7 @@ mod linker;
 mod rust;
 mod rust_members;
 mod rust_returns;
-mod scala;
+pub(in crate::ast_graph) mod scala;
 mod scip;
 mod scope;
 pub(super) use es_declared::DeclaredTypes;
@@ -190,6 +191,7 @@ pub(super) fn link_calls(
         let resolved = resolved.and_then(|(mut targets, resolution, confidence)| {
             if call.binding == GraphCallBinding::SyntaxLookup
                 && let Some(arguments) = call.argument_count
+                && !targets.is_empty()
             {
                 targets.retain(|id| {
                     linker
@@ -197,12 +199,13 @@ pub(super) fn link_calls(
                         .get(id)
                         .is_none_or(|arity| arity.accepts(arguments))
                 });
+                // Every candidate's parameter list refuses this argument
+                // count: the name is declared here, but no declaration fits.
+                if targets.is_empty() {
+                    return Err("arity-mismatch");
+                }
             }
-            if targets.is_empty() {
-                Err("other")
-            } else {
-                Ok((targets, resolution, confidence))
-            }
+            Ok((targets, resolution, confidence))
         });
         let precise = linker.scip_target(unit, call, callable, method);
         let (resolved, constructs) = match precise {
@@ -394,6 +397,10 @@ fn resolve_call(
             self_template: call.self_template.as_deref(),
             value_qualifier: matches!(unit.language, "rust" | "c" | "cpp" | "cuda")
                 && call.callee.as_bytes().get(qualifier.len()) == Some(&b'.'),
+            arguments: call
+                .argument_count
+                .filter(|_| call.binding == GraphCallBinding::SyntaxLookup),
+            scoped: true,
         };
         let recovered = matches!(
             call.parse_assessment,
@@ -525,17 +532,22 @@ pub(super) fn link_heritage(
             continue;
         };
         let (qualifier, name) = split_callee(&heritage.target);
+        // A type never extends itself: a base of its own name is the one an
+        // outer scope or an import binds.
+        let accept = |id| id != src && is_type(id);
         let site = Site {
             bindings: &unit.bindings,
             index: unit.index,
             caller: src,
             qualifier,
             name,
-            accept: is_type,
+            accept: &accept,
             receiver_type: None,
             term_binding: false,
             self_template: None,
             value_qualifier: false,
+            arguments: None,
+            scoped: true,
         };
         let linked = if unit.language == "scala" {
             let linked = linker.scala_base(&site, &heritage.target);

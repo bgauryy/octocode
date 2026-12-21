@@ -1,14 +1,16 @@
 // Local tier: localSearch, localFetch, structureSearch and lspSearch on the fixtures, offline.
+import { checkFetchBatch } from './fetch-batch.mjs';
+import { checkMatchPages } from './match-pages.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
-  Run,
   data,
   environment,
   errorOf,
   mcpSession,
   rows,
+  suggestedQueries,
   warningsOf,
 } from './harness.mjs';
 import {
@@ -16,6 +18,7 @@ import {
   FILES,
   GUTTER,
   bytesOf,
+  declarationRow,
   entryFacts,
   filesUnder,
   hitsLeadRow,
@@ -26,6 +29,7 @@ import {
   occurrences,
   readContent,
   rowLine,
+  sourceRow,
   sitesOf,
   unnumbered,
 } from './fixtures.mjs';
@@ -96,15 +100,7 @@ async function coldRustHover(run, input) {
     },
   });
   const mcp = await mcpSession(run.bin, { env, cwd: run.cwd });
-  const cold = new Run({
-    bin: run.bin,
-    cwd: run.cwd,
-    env,
-    mcp,
-    tools: run.tools,
-  });
-  cold.current = run.current;
-  cold.sent = run.sent;
+  const cold = run.inSession(mcp, { env });
   try {
     const reply = await cold.call('lspSearch', input, {
       label: 'cold Rust hover',
@@ -158,7 +154,7 @@ export const localCases = [
       });
       run.check(
         'countLines counts lines',
-        text(data(countLines)).includes(`"matchedLineCount":${wanted.length}`),
+        data(countLines).matchedLineCount === wanted.length,
         data(countLines)
       );
       const files = await run.call('localSearch', {
@@ -171,20 +167,24 @@ export const localCases = [
           },
         ],
       });
-      run.check(
-        'files: the files with a hit',
-        text(data(files)).includes('hits.txt') &&
-          text(data(files)).includes('longline.txt') &&
-          !text(data(files)).includes('none.txt'),
-        data(files)
+      const candidates = filesUnder('local/data').filter(file =>
+        file.endsWith('.txt')
       );
-      run.check(
-        'filesWithout: the files with none',
-        text(data(without)).includes('none.txt') &&
-          text(data(without)).includes('empty.txt') &&
-          !text(data(without)).includes('hits.txt'),
-        data(without)
-      );
+      for (const [reply, hit] of [
+        [files, true],
+        [without, false],
+      ]) {
+        const expected = candidates.filter(
+          file => FILES[file].includes('beacon') === hit
+        );
+        run.check(
+          hit
+            ? 'files lists exactly the matching paths'
+            : 'filesWithout lists the complement',
+          text(listed(reply).sort()) === text(expected),
+          { expected, got: listed(reply) }
+        );
+      }
       const only = await run.pages('localSearch', {
         queries: [{ rgCommand: `rg -o 'beacon(?:less)?' ${HITS}` }],
       });
@@ -246,7 +246,6 @@ export const localCases = [
           hitTextsExact(pages.flatMap(hitRowsOf)),
         { pages: pages.length, got: pages.flatMap(at).length }
       );
-      run.walkCli('localSearch', input);
       const empty = await run.call('localSearch', {
         queries: [{ rgCommand: `rg not_present_741 ${HITS}` }],
       });
@@ -317,22 +316,248 @@ export const localCases = [
   ],
   [
     'localFetch',
+    'literal search handoff, regex decoy and scoped recovery',
+    async run => {
+      const pathName = 'local/data/literal.ts';
+      const literal = 'a.b[0]+';
+      const source = [
+        `// ${literal}`,
+        'const decoy = "axb00";',
+        `const upper = "${literal.toUpperCase()}";`,
+        `const exact = "${literal}";`,
+        'const lower = "ωmega";',
+        'const gap = "ωMEGA";',
+        'const other = "Ωmega";',
+        `const last = "${literal.toUpperCase()}";`,
+      ];
+      const location = path.join(run.cwd, pathName);
+      fs.writeFileSync(location, source.join('\r\n') + '\r\n');
+      try {
+        const found = await run.pages('localSearch', {
+          queries: [
+            { rgCommand: `rg -s -F "${literal}" ${pathName}`, minify: true },
+          ],
+        });
+        const hits = found.flatMap(hitRowsOf);
+        const exact = source.flatMap((line, i) =>
+          line.includes(literal) ? [i + 1] : []
+        );
+        run.check(
+          'fixed-string search excludes the regex decoy and case variants',
+          text(hits.map(row => row.line)) === text(exact) &&
+            hits.every(row => row.path === pathName),
+          hits
+        );
+        if (!hits.length) return;
+        const query = {
+          path: hits[0].path,
+          matchString: [literal],
+          regexEngine: 'literal',
+          caseMode: 'sensitive',
+        };
+        const result = await run.call('localFetch', {
+          queries: [
+            { ...query, ranges: [{ startLine: 2, endLine: 2 }] },
+            { ...query, ranges: [{ startLine: 2, endLine: 1 }] },
+            { ...query, regexEngine: 'rust' },
+            {
+              ...query,
+              matchString: [literal.toUpperCase(), 'ωmega'],
+              caseMode: 'smart',
+              ranges: [
+                { startLine: 7 },
+                { startLine: 2, endLine: 4 },
+                { startLine: 3, endLine: 5 },
+              ],
+              contextLines: { before: 1, after: 0 },
+              view: 'content',
+            },
+          ],
+        });
+        const byIndex = index =>
+          result.results?.find(row => row.index === index)?.data;
+        const expected = marks =>
+          marks.map(([line, mark]) => `${line}${mark}${source[line - 1]}`);
+        const body = row =>
+          readContent(row?.content ?? '').body.filter(line => line !== '--');
+        const lead = byIndex(0)?.related?.find(
+          call => call.tool === 'localFetch'
+        );
+        run.check(
+          'a range miss offers recovery and a reversed range fails only its own row',
+          byIndex(0)?.content === '' &&
+            lead &&
+            byIndex(1)?.errorCode === 'invalidInput',
+          result
+        );
+        run.check(
+          'the Rust regex selects only the decoy',
+          text(body(byIndex(2))) === text(expected([[2, ':']])),
+          byIndex(2)
+        );
+        run.check(
+          'per-pattern smart case, context and overlapping scopes preserve ordered citations',
+          text(body(byIndex(3))) ===
+            text(
+              expected([
+                [2, '-'],
+                [3, ':'],
+                [4, '-'],
+                [5, ':'],
+                [7, ':'],
+                [8, ':'],
+              ])
+            ),
+          byIndex(3)
+        );
+        if (!lead) return;
+        const recovered = await run.pages(lead.tool, lead.input, {
+          label: 'expand scope',
+        });
+        run.check(
+          'the emitted read restores the exact search hits without broadening case or syntax',
+          text(recovered.flatMap(page => body(data(page)))) ===
+            text(expected(exact.map(n => [n, ':']))),
+          recovered
+        );
+      } finally {
+        fs.unlinkSync(location);
+      }
+    },
+  ],
+  [
+    'localFetch',
+    'disjoint search hits survive compact and exact reads at the default budget',
+    async run => {
+      const file = 'local/data/sparse.ts';
+      const needle = 'item';
+      const lines = Array.from(
+        { length: 360 },
+        (_, i) =>
+          `    export const ${i % 3 ? needle : 'skip'}${i}   =    "🦀 // https://example.org/${i}";    // original row ${i}`
+      );
+      const expected = lines.flatMap((text, i) =>
+        text.includes(needle) ? [i + 1] : []
+      );
+      const complete = rows =>
+        rows.length === expected.length &&
+        rows.every((r, i) => r?.line === expected[i]);
+      fs.writeFileSync(path.join(run.cwd, file), lines.join('\r\n') + '\r\n');
+      try {
+        let hit;
+        for (const minify of [false, true]) {
+          const pages = await run.pages(
+            'localSearch',
+            { queries: [{ rgCommand: `rg -F ${needle} ${file}`, minify }] },
+            { label: `search minify=${minify}` }
+          );
+          const hits = pages.flatMap(hitRowsOf);
+          run.check(
+            `search minify=${minify} preserves all hit locations and literals`,
+            pages.length > 1 &&
+              complete(hits) &&
+              hits.every(
+                r =>
+                  r.path === file &&
+                  r.text.trimStart() === lines[r.line - 1].trimStart()
+              ),
+            { pages: pages.length, hits: hits.length }
+          );
+          hit = hits[0];
+        }
+        if (!hit) return;
+        const query = {
+          path: hit.path,
+          matchString: [needle],
+          regexEngine: 'literal',
+          caseMode: 'sensitive',
+        };
+        let exactChars;
+        for (const view of ['content', 'auto', 'compact']) {
+          const start = run.current.calls.length;
+          const pages = await run.pages(
+            'localFetch',
+            { queries: [{ ...query, view }] },
+            { label: `sparse ${view}` }
+          );
+          const chars = run.current.calls
+            .slice(start)
+            .reduce((sum, call) => sum + call.chars, 0);
+          const rows = pages.flatMap(page =>
+            readContent(data(page).content ?? '')
+              .body.filter(line => line !== '--')
+              .map(sourceRow)
+          );
+          const exact = view === 'content';
+          if (exact) exactChars = chars;
+          run.check(
+            `${view} returns each search hit once with its original literal`,
+            pages.length > 1 &&
+              complete(rows) &&
+              rows.every(
+                r =>
+                  r.mark === ':' &&
+                  (exact
+                    ? r.text === lines[r.line - 1]
+                    : r.text.includes(`item${r.line - 1}`) &&
+                      r.text.includes(
+                        `"🦀 // https://example.org/${r.line - 1}"`
+                      ))
+              ) &&
+              (exact || (data(pages[0]).minified && chars < exactChars)),
+            { pages: pages.length, hits: rows.length, chars, exactChars }
+          );
+        }
+        const precise = await run.pages(
+          'localFetch',
+          {
+            queries: [
+              {
+                ...query,
+                matchString: [`original row ${lines.length - 1}`],
+                view: 'auto',
+              },
+            ],
+          },
+          { label: 'comment match' }
+        );
+        run.check(
+          'a precise comment hit stays exact in one reply',
+          precise.length === 1 &&
+            !data(precise[0]).minified &&
+            unnumbered(contentOf(precise)) === lines.at(-1),
+          precise
+        );
+      } finally {
+        fs.unlinkSync(path.join(run.cwd, file));
+      }
+    },
+  ],
+  [
+    'localFetch',
     'views, ranges and the exact default',
     async run => {
       const lines = linesOf('local/src/calls.ts');
-      const range = await run.call('localFetch', {
-        queries: [
-          {
-            path: 'local/src/calls.ts',
-            ranges: [{ startLine: 4, endLine: 8 }],
-          },
-        ],
+      const { range, match } = await checkFetchBatch(run, 'localFetch', {
+        range: {
+          path: 'local/src/calls.ts',
+          ranges: [{ startLine: 4, endLine: 8 }],
+        },
+        match: { path: HITS, matchString: ['beaconless'] },
       });
       run.check(
         'a read without view is exact',
         unnumbered(data(range).content ?? '') ===
           lines.slice(3, 8).join('\n') && data(range).minified === undefined,
         data(range)
+      );
+      const windows = lineNumbers(HITS, /beaconless/).map(
+        n => `${n}:${linesOf(HITS)[n - 1]}`
+      );
+      run.check(
+        'sparse matches retain every gap',
+        data(match).content === `${windows.join('\n--\n')}\n`,
+        match
       );
       // Each field one level from its place: the range beside `ranges`, the view beside the rows, the page size in one.
       const misplaced = await run.call('localFetch', {
@@ -378,19 +603,76 @@ export const localCases = [
       run.check(
         'view compact strips comments, keeps line numbers and says minified',
         data(compact).minified === true &&
-          !text(data(compact)).includes('how often') &&
+          !data(compact).content?.includes('how often') &&
           (data(compact).content ?? '')
             .split('\n')
             .some(line => GUTTER.test(line)),
         data(compact)
       );
+      const adaptive = await run.call('localFetch', {
+        queries: [{ path: 'local/src/config.ts', view: 'auto' }],
+      });
+      run.check(
+        'auto uses compact for a larger code selection',
+        data(adaptive).minified === true &&
+          data(adaptive).content === data(compact).content,
+        data(adaptive)
+      );
+      const short = await run.call('localFetch', {
+        queries: [
+          {
+            path: 'local/src/config.ts',
+            view: 'auto',
+            ranges: [{ startLine: 2, endLine: 4 }],
+          },
+        ],
+      });
+      run.check(
+        'auto keeps a short selection exact',
+        !data(short).minified && data(short).content?.includes('how often'),
+        data(short)
+      );
+      const env = { ...run.env, OCTOCODE_MINIFY_DEFAULT: 'true' };
+      const mcp = await mcpSession(run.bin, { env, cwd: run.cwd });
+      try {
+        const configured = run.inSession(mcp, { env });
+        const file = 'local/src/config.ts';
+        const reply = await configured.call(
+          'localFetch',
+          {
+            queries: [
+              { path: file },
+              { path: file, view: 'content' },
+              { path: file, matchString: ['how often'] },
+            ],
+          },
+          { label: 'configured minification' }
+        );
+        const [implicit, explicit, comment] = reply.results.map(
+          row => row.data
+        );
+        run.check(
+          'configured minification respects exact overrides and comment matches',
+          implicit.minified &&
+            implicit.content === data(compact).content &&
+            !explicit.minified &&
+            unnumbered(explicit.content) === FILES[file].trimEnd() &&
+            !comment.minified &&
+            comment.content.includes('how often'),
+          reply
+        );
+      } finally {
+        run.check('configured session closes', await mcp.close());
+      }
       const symbols = await run.call('localFetch', {
         queries: [{ path: 'local/src/calls.ts', view: 'symbols' }],
       });
       run.check(
         'view symbols lists the declarations',
         ['runTask', 'outer', 'prose'].every(name =>
-          text(data(symbols)).includes(name)
+          new RegExp(`\\b(?:function|const) ${name}\\b`).test(
+            data(symbols).content
+          )
         ),
         data(symbols)
       );
@@ -455,8 +737,83 @@ export const localCases = [
   ],
   [
     'localFetch',
+    'mixed batch across pages and CLI --all-pages',
+    async run => {
+      const tool = 'localFetch';
+      const input = {
+        queries: [
+          { path: HITS, view: 'content' },
+          { path: 'local/data/missing.txt' },
+          { path: 'local/src/calls.ts', view: 'symbols' },
+          { path: HITS, matchString: ['absent_marker'] },
+        ],
+        responseChars: 790,
+      };
+      const pages = await run.pages(tool, input);
+      const manual = pages.flatMap(page => page.results);
+      const joined = run.cli(tool, input, { allPages: true });
+      run.check(
+        'a failed row retains its exit status while independent rows finish',
+        pages.length > 1 &&
+          joined.status === 2 &&
+          !joined.reply.next &&
+          joined.reply.pages > 1,
+        {
+          status: joined.status,
+          read: joined.reply.pages,
+          expected: pages.length,
+        }
+      );
+      for (const [label, results] of [
+        ['client pages', manual],
+        ['CLI --all-pages', joined.reply.results ?? []],
+      ]) {
+        const byIndex = i => results.filter(row => row.index === i);
+        const body = i =>
+          byIndex(i)
+            .map(row => row.data.content ?? '')
+            .join('');
+        const rejected = byIndex(1),
+          empty = byIndex(3);
+        run.check(
+          label +
+            ' preserves the whole file, late symbols, error and empty row',
+          unnumbered(body(0)) === FILES[HITS].trimEnd() &&
+            ['const prose', 'function runTask', 'function outer'].every(
+              name => body(2).split(name).length === 2
+            ) &&
+            rejected.length === 1 &&
+            rejected[0].data.errorCode === 'notFound' &&
+            empty.length === 1 &&
+            empty[0].status === 'empty',
+          results.map(r => [r.index, r.status, r.data.content?.length])
+        );
+      }
+      const noHits = run.cli(
+        tool,
+        { queries: [input.queries[3]] },
+        { allPages: true }
+      );
+      run.check(
+        'joining a wholly empty response keeps the empty exit',
+        noHits.status === 1 && noHits.reply.results?.[0]?.status === 'empty',
+        noHits
+      );
+    },
+  ],
+  [
+    'localFetch',
     'pages, long line, errors, freshness',
     async run => {
+      await checkMatchPages(
+        run,
+        'localFetch',
+        {
+          path: 'local/src/long.ts',
+          matchString: ['item0', 'item2', 'item4', 'item200'],
+        },
+        FILES['local/src/long.ts']
+      );
       const input = { queries: [{ path: HITS }], responseChars: 600 };
       const pages = await run.pages('localFetch', input);
       run.check(
@@ -464,16 +821,37 @@ export const localCases = [
         unnumbered(contentOf(pages)) === FILES[HITS].trimEnd(),
         { pages: pages.length }
       );
-      run.walkCli('localFetch', input);
-      const long = await run.pages(
+      const file = 'local/data/longline.txt';
+      const window = await run.pages(
         'localFetch',
-        { queries: [{ path: 'local/data/longline.txt' }], responseChars: 4000 },
-        { label: 'long line' }
+        {
+          queries: [{ path: file, matchString: ['beacon'], view: 'auto' }],
+        },
+        { label: 'precise match on a huge line' }
       );
+      const { pagination, content, related } = data(window[0]);
+      const full = related?.find(call => call.tool === 'localFetch');
+      run.check(
+        'a byte window matches the original UTF-8 and offers the full line',
+        window.length === 1 &&
+          full &&
+          pagination?.unit === 'bytes' &&
+          pagination.length < pagination.total &&
+          content.includes('beacon') &&
+          Buffer.from(FILES[file])
+            .subarray(pagination.offset, pagination.offset + pagination.length)
+            .toString() === content,
+        window
+      );
+      if (!full) return;
+      const long = await run.pages(full.tool, full.input, {
+        label: 'read the offered line',
+      });
       run.check(
         'a 9,000-character line rebuilds exactly from its pages',
-        unnumbered(contentOf(long)) ===
-          FILES['local/data/longline.txt'].trimEnd(),
+        long.length > 1 &&
+          unnumbered(contentOf(long)) ===
+            FILES['local/data/longline.txt'].trimEnd(),
         { pages: long.length }
       );
       const empty = await run.call('localFetch', {
@@ -485,8 +863,27 @@ export const localCases = [
       });
       run.check(
         'a missing file names its path',
-        errorOf(missing) && text(missing).includes('missing.txt'),
+        data(missing).errorCode === 'notFound' &&
+          errorOf(missing)?.includes('local/data/missing.txt'),
         missing
+      );
+      const badContext = await run.call('localFetch', {
+        queries: [
+          {
+            path: 'local/src/calls.ts',
+            view: 'auto',
+            matchString: ['core'],
+            contextLines: 'abc',
+          },
+        ],
+      });
+      run.check(
+        'correcting a malformed window preserves the requested context',
+        errorOf(badContext)?.includes('contextLines') &&
+          suggestedQueries(badContext).every(
+            row => row.contextLines && row.view === 'auto'
+          ),
+        badContext
       );
       const span = await run.call('localFetch', {
         queries: [{ path: 'local/src/calls.ts', startLine: 1, endLine: 2 }],
@@ -495,7 +892,9 @@ export const localCases = [
         'startLine and endLine beside path read exactly those lines, and say so',
         unnumbered(contentOf([span])).trimEnd() ===
           linesOf('local/src/calls.ts').slice(0, 2).join('\n') &&
-          text(span).includes('startLine as ranges[0].startLine'),
+          warningsOf(span).some(
+            w => w.includes('startLine') && w.includes('ranges')
+          ),
         span
       );
       nearMiss(
@@ -539,15 +938,32 @@ export const localCases = [
     'structureSearch',
     'tree, files, sorts and filters',
     async run => {
+      const folder = 'local/tree';
+      const maxDepth = 2;
       const tree = await run.call('structureSearch', {
-        queries: [{ operation: 'tree', path: 'local/tree', maxDepth: 2 }],
+        queries: [{ operation: 'tree', path: folder, maxDepth }],
       });
+      const fixturePaths = filesUnder(folder);
+      const folders = new Set();
+      for (const file of fixturePaths) {
+        for (
+          let dir = path.posix.dirname(file);
+          dir !== folder;
+          dir = path.posix.dirname(dir)
+        )
+          folders.add(dir + '/');
+      }
+      const directories = [...folders].sort();
+      const expected = [...fixturePaths, ...directories]
+        .filter(
+          file =>
+            path.posix.relative(folder, file).split('/').length <= maxDepth
+        )
+        .sort();
       run.check(
-        'tree at depth 2 holds the depth-2 entries only',
-        ['parent', 'peer', 'b.txt', 'c.txt', 'child'].every(name =>
-          text(data(tree)).includes(name)
-        ) && !text(data(tree)).includes('a.txt'),
-        data(tree)
+        'tree at depth 2 has every entry through that depth only',
+        text(listed(tree).sort()) === text(expected),
+        { expected, got: listed(tree) }
       );
       const bySize = await run.call('structureSearch', {
         queries: [
@@ -598,6 +1014,28 @@ export const localCases = [
         text([...listed(paths)].sort()) === text(filesUnder('local/tree')),
         listed(paths)
       );
+      const selected = await run.pages('structureSearch', {
+        queries: [
+          {
+            operation: 'files',
+            path: 'local/tree',
+            entryType: 'file',
+            pathRegex: '^parent/(child/)?[ab][.]txt$',
+            limit: 1,
+          },
+        ],
+      });
+      const picked = selected.flatMap(listed);
+      const expectedFiles = listed(paths).filter(file =>
+        file.startsWith('local/tree/parent/')
+      );
+      run.check(
+        'pathRegex keeps the matching descendants across pages relative to the search root',
+        picked.length > 1 &&
+          selected.length > 1 &&
+          text(picked.toSorted()) === text(expectedFiles.toSorted()),
+        { picked, expectedFiles }
+      );
       // A listed path is the next call's path as it stands.
       const next = listed(paths)[0];
       const read = await run.call('localFetch', {
@@ -616,10 +1054,8 @@ export const localCases = [
         ],
       });
       run.check(
-        'entryType directory lists the three folders',
-        ['parent', 'child', 'peer'].every(name =>
-          text(data(dirs)).includes(name)
-        ) && !text(data(dirs)).includes('.txt'),
+        'entryType directory lists exactly the fixture folders',
+        text(listed(dirs).sort()) === text(directories),
         data(dirs)
       );
       const empty = await run.call('structureSearch', {
@@ -634,8 +1070,12 @@ export const localCases = [
       });
       run.check(
         'empty: true lists the empty file only',
-        text(data(empty)).includes('empty.txt') &&
-          !text(data(empty)).includes('hits.txt'),
+        text(listed(empty)) ===
+          text(
+            filesUnder('local/data').filter(
+              file => file.endsWith('.txt') && !FILES[file]
+            )
+          ),
         data(empty)
       );
       const dotted = await run.call('structureSearch', {
@@ -665,6 +1105,33 @@ export const localCases = [
       });
       nearMiss(run, unscoped, 'testCode', 'a filter the operation lacks');
       nearMiss(run, unscoped, 'files', 'a filter the operation lacks');
+      const missing = 'local/never-existing';
+      const refusal = data(
+        await run.call('structureSearch', {
+          queries: [{ operation: 'files', path: missing }],
+        })
+      );
+      const parent = refusal.related?.find(
+        lead =>
+          lead.tool === 'structureSearch' &&
+          lead.input?.queries?.[0]?.path === 'local'
+      );
+      run.check(
+        'an unknown path identifies the failed input and offers its parent',
+        refusal.errorCode === 'notFound' &&
+          refusal.errorClass === 'correctInput' &&
+          refusal.error?.includes(missing) &&
+          !!parent,
+        refusal
+      );
+      if (parent) {
+        const recovered = await run.call(parent.tool, parent.input);
+        run.check(
+          'the suggested parent can be browsed',
+          !errorOf(recovered) && listingEntries(data(recovered)).length > 0,
+          data(recovered)
+        );
+      }
       const absent = await run.call('structureSearch', {
         queries: [
           { operation: 'files', path: 'local/tree', nameRegex: 'zz_absent' },
@@ -706,7 +1173,24 @@ export const localCases = [
           seen.length === new Set(seen).size,
         { seen: seen.length, want: filesUnder('local').length }
       );
-      run.walkCli('structureSearch', input);
+      const folder = 'wide';
+      const names = Array.from(
+        { length: 240 },
+        (_, i) => `${folder}/module-${i}-with-a-detailed-name.ts`
+      );
+      fs.mkdirSync(path.join(run.cwd, folder));
+      for (const name of names) fs.writeFileSync(path.join(run.cwd, name), '');
+      const wide = await run.pages(
+        'structureSearch',
+        { queries: [{ operation: 'files', path: folder, entryType: 'file' }] },
+        { label: 'wide directory' }
+      );
+      const paths = wide.flatMap(listed);
+      run.check(
+        'default directory pages reach every path exactly once',
+        wide.length > 1 && text(paths.sort()) === text(names.sort()),
+        { pages: wide.length, seen: paths.length }
+      );
       const dir = path.join(run.cwd, 'treecopy');
       fs.cpSync(path.join(run.cwd, 'local/tree'), dir, { recursive: true });
       await run.call('structureSearch', {
@@ -906,7 +1390,6 @@ export const localCases = [
           ),
         { names: names.length }
       );
-      run.walkCli('structureSearch', input);
       fs.mkdirSync(path.join(run.cwd, 'fresh'), { recursive: true });
       fs.writeFileSync(
         path.join(run.cwd, 'fresh/ast.ts'),
@@ -956,13 +1439,57 @@ export const localCases = [
         'lspSearch',
         q({ operation: 'diagnostic', path: 'sem/service.js' })
       );
+      // A textual search also finds the import. Use the structural call site
+      // as the LSP anchor, then read the declaration at the returned location.
+      const alias = 'compute';
+      const search = await run.pages('localSearch', {
+        queries: [{ rgCommand: `rg -F ${alias} sem` }],
+      });
+      const hits = search.flatMap(hitRowsOf);
+      if (
+        !run.check(
+          'the alias occurs at an import and a call',
+          hitTextsExact(hits) &&
+            hits.some(row => row.text.startsWith('import ')) &&
+            hits.some(row => row.text.includes(`${alias}(`)) &&
+            hits.every(row => row.path === 'sem/service.js'),
+          hits
+        )
+      )
+        return;
+      const calls = await run.pages('structureSearch', {
+        queries: [
+          {
+            operation: 'match',
+            path: hits[0].path,
+            rule: { pattern: `${alias}($A)` },
+          },
+        ],
+      });
+      const sites = calls.flatMap(hitRowsOf);
+      const site = sites[0];
+      if (
+        !run.check(
+          'the structural result identifies just the call among the text hits',
+          sites.length === 1 &&
+            hits.some(
+              row =>
+                row.path === site.path &&
+                row.line === site.line &&
+                row.text.includes(site.text)
+            ) &&
+            site.text.includes(`${alias}(`),
+          sites
+        )
+      )
+        return;
       const definition = await run.call(
         'lspSearch',
         q({
           operation: 'definition',
-          path: 'sem/service.js',
-          line: 2,
-          symbolName: 'compute',
+          path: site.path,
+          line: site.line,
+          symbolName: alias,
           view: 'content',
         })
       );
@@ -978,7 +1505,9 @@ export const localCases = [
       }
       run.check(
         'diagnostic reports the implicit any',
-        text(data(diagnostic)).includes(String(EXPECT.serviceDiagnosticCode)),
+        data(diagnostic).matches?.some(
+          m => m.code === EXPECT.serviceDiagnosticCode && m.severity === 'error'
+        ),
         data(diagnostic)
       );
       run.check(
@@ -986,6 +1515,26 @@ export const localCases = [
         lspAt(definition).includes(EXPECT.computeDefinition),
         lspAt(definition)
       );
+      const target = hitRowsOf(definition).find(
+        row =>
+          `${path.basename(row.path)}:${row.line}` === EXPECT.computeDefinition
+      );
+      if (target) {
+        const read = await run.pages('localFetch', {
+          queries: [
+            {
+              path: target.path,
+              ranges: [{ startLine: target.line, endLine: target.line }],
+              view: 'content',
+            },
+          ],
+        });
+        run.check(
+          'the resolved definition leads to the original source line',
+          unnumbered(contentOf(read)) === linesOf(target.path)[target.line - 1],
+          read
+        );
+      }
       const refs = await run.call(
         'lspSearch',
         q({
@@ -1121,7 +1670,11 @@ export const localCases = [
       );
       run.check(
         'supertypes of NamedCircle hold Circle',
-        text(data(sup)).includes(EXPECT.namedCircleSupertype),
+        data(sup).matches?.some(
+          m =>
+            m.symbolName === EXPECT.namedCircleSupertype &&
+            m.path === 'sem/types.ts'
+        ),
         data(sup)
       );
       const sub = await run.call(
@@ -1135,7 +1688,10 @@ export const localCases = [
       );
       run.check(
         'subtypes of Circle hold NamedCircle',
-        text(data(sub)).includes(EXPECT.circleSubtype),
+        data(sub).matches?.some(
+          m =>
+            m.symbolName === EXPECT.circleSubtype && m.path === 'sem/types.ts'
+        ),
         data(sub)
       );
       const hover = await run.call(
@@ -1149,7 +1705,7 @@ export const localCases = [
       );
       run.check(
         'hover gives the signature',
-        text(data(hover)).includes(EXPECT.areaHover),
+        data(hover).hover?.contents?.value?.includes(EXPECT.areaHover),
         data(hover)
       );
       const doc = await run.call(
@@ -1158,7 +1714,9 @@ export const localCases = [
       );
       run.check(
         'documentSymbols lists every declaration',
-        EXPECT.typesDeclarations.every(name => text(data(doc)).includes(name)),
+        EXPECT.typesDeclarations.every(name =>
+          data(doc).symbols?.some(row => declarationRow(row)?.name === name)
+        ),
         data(doc)
       );
       const ws = await run.call(
@@ -1167,7 +1725,11 @@ export const localCases = [
       );
       run.check(
         'workspaceSymbol finds Circle',
-        text(data(ws)).includes('types.ts'),
+        data(ws).files?.some(
+          file =>
+            file.path === 'sem/types.ts' &&
+            file.matches?.some(m => m.symbolName === 'Circle')
+        ),
         data(ws)
       );
       run.check(
@@ -1221,7 +1783,6 @@ export const localCases = [
           text(pages.flatMap(key).sort()) === text(key(whole).sort()),
         { pages: pages.length, whole: key(whole), walked: pages.flatMap(key) }
       );
-      run.walkCli('lspSearch', input);
       const cursor = pages[0]?.next?.input;
       if (cursor) {
         const resumed = run.cli('lspSearch', cursor).reply;
@@ -1231,6 +1792,49 @@ export const localCases = [
             text(key(resumed)) === text(key(pages[1])),
           { cli: key(resumed), mcp: key(pages[1]) }
         );
+      }
+      const file = 'sem/many.ts';
+      const declaration = 'export function manySites() {}';
+      const lines = [
+        declaration,
+        ...Array.from(
+          { length: 240 },
+          (_, i) => `manySites(); // unique use ${i}`
+        ),
+      ];
+      fs.writeFileSync(path.join(run.cwd, file), lines.join('\n') + '\n');
+      try {
+        const many = await run.pages(
+          'lspSearch',
+          {
+            queries: [
+              {
+                operation: 'references',
+                path: file,
+                line: 1,
+                symbolName: 'manySites',
+              },
+            ],
+          },
+          { label: 'many references' }
+        );
+        const uses = many
+          .flatMap(hitRowsOf)
+          .filter(row => row.tags.role !== 'declaration');
+        run.check(
+          'default reference pages return every call site exactly once',
+          many.length > 1 &&
+            uses.length === lines.length - 1 &&
+            uses.every((row, i) => row.path === file && row.line === i + 2),
+          {
+            pages: many.length,
+            uses: uses.length,
+            first: uses[0],
+            last: uses.at(-1),
+          }
+        );
+      } finally {
+        fs.unlinkSync(path.join(run.cwd, file));
       }
       const shadow = await run.call('lspSearch', {
         queries: [
@@ -1248,6 +1852,16 @@ export const localCases = [
         lspAt(shadow).every(hit => hit === 'shadow.js:1') &&
           lspAt(shadow).length > 0,
         lspAt(shadow)
+      );
+      const rename = await run.call('lspSearch', {
+        queries: [
+          { operation: 'rename', path: 'sem/core.js', symbolName: 'core' },
+        ],
+      });
+      run.check(
+        'an unsupported rename never suggests a different operation',
+        errorOf(rename)?.includes('rename') && !suggestedQueries(rename).length,
+        rename
       );
       nearMiss(
         run,

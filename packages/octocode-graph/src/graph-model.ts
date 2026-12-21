@@ -13,6 +13,10 @@ import { loadOf, type Load } from './loads.ts';
 export const isCallableKind = (kind: string) =>
   kind === 'function' || kind === 'method' || kind === 'constructor';
 
+/** Declarations the saved call graph keeps: callables, and assembly labels (the targets of its jumps and calls). */
+export const isCallGraphKind = (kind: string) =>
+  isCallableKind(kind) || kind === 'label';
+
 export interface Witness {
   source: string;
   target: string;

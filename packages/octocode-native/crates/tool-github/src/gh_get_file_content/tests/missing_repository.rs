@@ -186,6 +186,11 @@ async fn a_resolved_ref_spends_no_repository_read_on_a_missing_path() {
         Some(octocode_github::ProviderErrorReason::RepositoryNotFound)
     );
     assert_eq!(repository_reads(&server).await, 0, "{}", failure.message);
+    assert!(failure.message.contains("main"), "{}", failure.message);
+    assert!(failure.message.contains(&SHA[..7]), "{}", failure.message);
+    let calls = failure.calls.expect("parent listing");
+    assert_eq!(calls["viewTree"]["input"]["queries"][0]["ref"], SHA);
+    assert!(calls.get("findPath").is_none(), "{calls}");
 }
 
 /// GFC-3: a missing path under a missing directory costs the read, then the
@@ -238,6 +243,19 @@ async fn a_missing_path_sends_the_minimum_requests() {
         "{}",
         failure.message
     );
+    let calls = failure.calls.expect("recovery");
+    let parent = &calls["viewTree"]["input"]["queries"][0];
+    assert_eq!(
+        parent,
+        &json!({"operation":"tree","owner":"a","repo":"b","path":".","ref":SHA})
+    );
+    let moved = &calls["findPath"]["input"];
+    assert_eq!(
+        moved["queries"][0],
+        json!({"operation":"tree","owner":"a","repo":"b","path":".","ref":SHA,"include":["**/missing.md"]})
+    );
+    octocode_runtime_base::contracts::validate("ghStructure", moved.clone())
+        .expect("runnable search");
     let seen = |suffix: &str| {
         let wanted = format!("/api/v3/repos/a/b{suffix}");
         let server = &server;

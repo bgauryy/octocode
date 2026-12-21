@@ -18,6 +18,7 @@ mod narrowing;
 mod one_item;
 mod readings;
 mod repairs;
+mod shared_scope;
 mod strictness;
 
 /// Core's example row of each form of each tool's rows.
@@ -218,6 +219,28 @@ fn a_page_size_beside_a_cursor_is_left_for_the_opened_cursor() {
         assert!(notes.is_empty(), "{sent}: {notes:?}");
         assert_eq!(input, sent);
         crate::contracts::validate("localSearch", input).expect_err("refused");
+    }
+}
+
+#[test]
+fn history_item_bots_applies_to_implicit_review_path() {
+    for extra in [
+        json!({}),
+        json!({"matchString":["needle"]}),
+        json!({"include":["*.rs"]}),
+    ] {
+        let mut request = json!({"queries":[{
+            "operation":"pullRequest","owner":"o","repo":"r","number":1,
+            "reviewPath":"src/a.rs","bots":false
+        }]});
+        request["queries"][0]
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (kept, notes) = normalized_readings("ghGetHistoryItem", request.clone());
+        assert_eq!(kept, request, "{notes:?}");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(refusal(ToolId::GhGetHistoryItem, &kept), None);
     }
 }
 

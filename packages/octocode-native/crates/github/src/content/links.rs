@@ -295,6 +295,60 @@ impl GitHubProvider {
         }
     }
 
+    /// Accept local text only when the current credential's pinned Git
+    /// tree proves both the regular path and the exact bytes. Neither a
+    /// manifest nor a caller-supplied commit alone establishes access.
+    pub async fn reuse_snapshot_file(
+        &self,
+        request: &ContentRequest,
+        text: String,
+        context: &RequestContext,
+        memo: &crate::RefMemo,
+    ) -> bool {
+        let Some(commit) = request
+            .reference
+            .as_deref()
+            .filter(|sha| super::is_full_sha(sha))
+        else {
+            return false;
+        };
+        if text.len() > context.budget.max_body_bytes || context.budget.check().is_err() {
+            return false;
+        }
+        let Some((dir, tree)) = self.held_tree(request, commit, context).await else {
+            return false;
+        };
+        let Some(entry) = below(&dir, &request.path).and_then(|path| tree.entry(path)) else {
+            return false;
+        };
+        if entry.kind != "blob"
+            || !matches!(entry.mode.as_deref(), Some("100644" | "100755"))
+            || !matches!(walk_tree(&dir, &tree, &request.path), OnPath::Listed)
+        {
+            return false;
+        }
+        let oid = super::batch::blob_oid(text.as_bytes());
+        if !entry
+            .sha
+            .as_deref()
+            .is_some_and(|sha| oid.eq_ignore_ascii_case(sha))
+        {
+            return false;
+        }
+        let (Some(scope), Ok(spec), Some(page)) = (
+            self.transport.answer_scope(context),
+            self.contents_spec(request, commit),
+            super::batch::raw_page(text, &oid),
+        ) else {
+            return false;
+        };
+        memo.snapshot_files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert((scope, spec.url.to_string()), page);
+        true
+    }
+
     /// The deepest whole recursive tree of the commit held for a directory
     /// above the path, with that directory. Nothing is asked.
     async fn held_tree(

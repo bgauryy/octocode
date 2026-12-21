@@ -110,6 +110,7 @@ fn file_classifier(file: &Path) -> OsString {
 /// What the rows of one batch share ([`DomainDispatcher::plan_warm`]): the
 /// GitHub warm-up of what they name, a package tool's call share, batch-scoped
 /// `localFetch` single-flight sharing, and batch-deduplicated LSP prewarming.
+#[derive(Default)]
 pub(crate) struct RowsShare {
     github: Option<github::BatchWarm>,
     packages: Option<octocode_tool_packages::CallShare>,
@@ -191,6 +192,12 @@ impl DomainDispatcher {
         self.github_services()
             .map_err(Clone::clone)?
             .response_identity(context, &self.handle, &self.github_access)
+    }
+
+    /// Whether saved work bound to `identity` holds only what an anonymous
+    /// caller read: public, so any identity may open it.
+    pub(super) fn read_anonymously(&self, identity: &str) -> bool {
+        (self.github_services()).is_ok_and(|services| services.is_anonymous(identity))
     }
 
     /// The policy a local row reads under. A graph writes what it reads to disk
@@ -288,9 +295,8 @@ impl DomainDispatcher {
         let _enter = self.handle.enter();
         context.check()?;
         let packages = warm.and_then(|warm| warm.packages.as_ref());
-        let github_warm = warm.and_then(|warm| warm.github.as_ref());
         let mut result = execute_row(|| match tool.family() {
-            ToolFamily::GitHub => self.execute_github(tool, query, context, egress, github_warm),
+            ToolFamily::GitHub => self.execute_github(tool, query, context, egress, warm),
             ToolFamily::Local if tool == ToolId::LspSearch => {
                 self.execute_lsp(query, context, egress)
             }
@@ -336,7 +342,7 @@ impl DomainDispatcher {
         query: &Value,
         context: &ExecutionContext,
         egress: bool,
-        warm: Option<&github::BatchWarm>,
+        warm: Option<&RowsShare>,
     ) -> Result<DomainResult, ExecutionError> {
         if tool == ToolId::GhGetFileContent
             && egress
@@ -352,7 +358,7 @@ impl DomainDispatcher {
                     context,
                     handle: &self.handle,
                     access: &self.github_access,
-                    warm,
+                    warm: warm.and_then(|rows| rows.github.as_ref()),
                 },
                 &self.security,
                 &self.paths,

@@ -31,6 +31,10 @@ pub struct ArtifactItem {
     pub repository: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repository_directory: Option<String>,
+    /// Published npm executable paths. Candidates for a pinned source read,
+    /// never evidence that the Git tree contains the published files.
+    #[serde(skip)]
+    pub(crate) npm_bins: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub package_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -90,6 +94,9 @@ pub struct ArtifactItem {
     /// unchecked), or `defaultBranch` (no release ref; default-branch code).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verification: Option<&'static str>,
+    /// Public record supporting the release ref, distinct from the package page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) verification_url: Option<String>,
     /// `source_ref` came from a provenance attestation bound to this
     /// tarball and repository, not from an unchecked registry field.
     #[serde(skip)]
@@ -181,6 +188,10 @@ pub enum TagAbsence {
     ListUnread(String),
     /// No tag could be checked, for this reason.
     Unchecked(String),
+    /// A tag names the version and no package, in a repository that may hold
+    /// several, and it is not shown to be this package's release: the tag,
+    /// and what its commit says or why that was not read.
+    Unproven(String),
 }
 
 /// What GitHub says of the repository a registry row names, when it says
@@ -255,6 +266,7 @@ impl ArtifactItem {
             license: None,
             homepage: None,
             repository: None,
+            npm_bins: Vec::new(),
             repository_directory: None,
             package_path: None,
             module_path: None,
@@ -273,6 +285,7 @@ impl ArtifactItem {
             recent_downloads: None,
             source_ref: None,
             verification: None,
+            verification_url: None,
             source_attested: false,
             source_tag: false,
             release_tag: None,
@@ -410,7 +423,8 @@ pub struct ArtifactError {
 }
 
 /// The recovery of a version a known package does not publish.
-const VERSION_NOT_FOUND_HINT: &str = "Version not found: check the registry and manifest/lockfile version; discover published versions before choosing another version.";
+const VERSION_NOT_FOUND_HINT: &str =
+    "Version not found: check the registry and manifest/lockfile version.";
 /// The recovery of a version a known package does not publish, when the
 /// error names its nearest published versions and the repair resolves one.
 const NEAREST_VERSIONS_HINT: &str = "Set version to a published one; repair resolves the nearest.";

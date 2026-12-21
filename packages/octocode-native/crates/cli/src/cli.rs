@@ -14,6 +14,7 @@ mod mcp_server;
 mod output;
 mod parse;
 mod schema;
+mod scratch;
 mod serve;
 mod skill;
 mod system;
@@ -230,7 +231,7 @@ pub(crate) async fn run(args: Args) -> u8 {
             socket: None,
             stdio: false,
         } => return 2,
-        Command::Mcp => mcp_server::run().await,
+        Command::Mcp { signatures } => mcp_server::run(signatures).await,
         Command::Tool(tool) => return run_tool(tool, mode).await,
         Command::Install(args)
             if args.list
@@ -440,7 +441,7 @@ async fn dispatch(
         }
         Command::LspServer { command } => lsp_provision::run(runtime, command, json_out).await,
         // Handled in `run` before the runtime starts.
-        Command::Tool(_) | Command::Serve { .. } | Command::Mcp => 2,
+        Command::Tool(_) | Command::Serve { .. } | Command::Mcp { .. } => 2,
     }
 }
 

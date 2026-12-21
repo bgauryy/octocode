@@ -109,6 +109,9 @@ pub(super) struct Recorder {
     shards: [Mutex<Seen>; SHARDS],
     weight: Weight,
     started: SystemTime,
+    /// The include/exclude globs a one-file root is held to: the walker takes
+    /// an explicit file whatever its overrides, so the filter applies them.
+    file_globs: Option<octocode_engine::search::glob::Globs>,
     /// Directories whose ignore inputs were read (tests).
     #[cfg(test)]
     input_reads: AtomicUsize,
@@ -237,6 +240,7 @@ impl Recorder {
                 oversize: AtomicBool::new(false),
             },
             started: octocode_engine::stamp::settle_clock(),
+            file_globs: None,
             #[cfg(test)]
             input_reads: AtomicUsize::new(0),
         };
@@ -250,6 +254,30 @@ impl Recorder {
         }
         drop(seen);
         recorder
+    }
+
+    /// Hold a one-file root to `include`/`exclude`, matched against its path
+    /// below its directory as a walk of that directory would. A directory
+    /// root, or no globs, leaves the walker's own overrides to decide. An
+    /// invalid glob is left for the walk to refuse.
+    pub(super) fn with_file_globs(mut self, include: &[String], exclude: &[String]) -> Self {
+        if self.root.is_file()
+            && !(include.is_empty() && exclude.is_empty())
+            && let Some(parent) = self.root.parent()
+        {
+            self.file_globs = octocode_engine::search::glob::compile(parent, include, exclude).ok();
+        }
+        self
+    }
+
+    /// Whether the one-file root's globs leave `path` in the search.
+    fn globs_admit(&self, path: &Path, is_dir: bool) -> bool {
+        match &self.file_globs {
+            Some(globs) if !is_dir && path == self.root => {
+                globs.includes(path, false) && !globs.excludes(path, false)
+            }
+            _ => true,
+        }
     }
 
     /// What the walk recorded: every shard's record, in shard order. Each
@@ -407,13 +435,23 @@ fn lock(shard: &Mutex<Seen>) -> MutexGuard<'_, Seen> {
 
 impl TextSearchPathFilter for Recorder {
     fn allows(&self, path: &Path, is_dir: bool) -> bool {
-        self.admitted(path, is_dir, !is_dir, self.walk.allows(path, is_dir))
+        self.admitted(
+            path,
+            is_dir,
+            !is_dir,
+            self.walk.allows(path, is_dir) && self.globs_admit(path, is_dir),
+        )
     }
 
     fn allows_entry(&self, path: &Path, file_type: Option<std::fs::FileType>) -> bool {
         let is_dir = file_type.is_some_and(|kind| kind.is_dir());
         let file = file_type.is_some_and(|kind| kind.is_file());
-        self.admitted(path, is_dir, file, self.walk.allows_entry(path, file_type))
+        self.admitted(
+            path,
+            is_dir,
+            file,
+            self.walk.allows_entry(path, file_type) && self.globs_admit(path, is_dir),
+        )
     }
 
     fn skipped_hidden(&self, path: &Path, is_dir: bool) {

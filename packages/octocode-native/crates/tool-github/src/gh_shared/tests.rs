@@ -293,13 +293,21 @@ fn a_pick_of_an_identity_key_no_row_carries_warns_nothing() {
 /// reference defines the whole count, so the note does not.
 #[test]
 fn the_unread_whole_count_note_is_one_short_sentence() {
-    let note = history::WHOLE_COUNT_UNREAD;
-    assert!(note.chars().count() <= 150, "{note}");
-    assert!(note.starts_with("totalCommentsCount"), "{note}");
-    assert!(
-        note.contains("commentsCount counts the conversation"),
-        "{note}"
-    );
+    use crate::gh_shared::test_support::default_context;
+    let anonymous = octocode_github::RequestContext::new(default_context().budget, None);
+    for (context, why) in [
+        (default_context(), "GraphQL failed"),
+        (anonymous, "needs a token"),
+    ] {
+        let note = history::whole_count_unread(&context);
+        assert!(note.chars().count() <= 150, "{note}");
+        assert!(note.starts_with("totalCommentsCount"), "{note}");
+        assert!(note.contains(why), "{note}");
+        assert!(
+            note.contains("commentsCount counts the conversation"),
+            "{note}"
+        );
+    }
 }
 
 /// The fit lists the most rows whose page fits: a page that holds every

@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { binEntry } from '../scripts/bin-entry.mjs';
+import { checkEntrypoints } from '../scripts/check-entrypoints.mjs';
 
 interface PackageManifest {
   name: string;
@@ -21,7 +22,7 @@ interface PackageManifest {
   files: string[];
   exports: Record<string, string>;
   scripts: { prepack: string; postinstall?: string };
-  dependencies: Record<string, string>;
+  dependencies?: Record<string, string>;
   optionalDependencies: Record<string, string>;
 }
 
@@ -116,9 +117,16 @@ describe('published launcher package', () => {
   it('refuses to pack a missing launcher entry', () => {
     const dxt = readJson<DxtManifest>('manifest.json');
     const entries = [
-      bin,
-      packageJson.exports['./native']!,
-      dxt.server.entry_point,
+      ...new Set(
+        [
+          bin,
+          packageJson.exports['./native']!,
+          dxt.server.entry_point,
+          ...packageJson.files.filter(
+            file => file.startsWith('dist/') && file.endsWith('.js')
+          ),
+        ].map(entry => entry.replace(/^\.\//, ''))
+      ),
     ];
     const dir = mkdtempSync(resolve(tmpdir(), 'mcp-prepack-'));
     try {
@@ -133,9 +141,7 @@ describe('published launcher package', () => {
       const run = () =>
         spawnSync(process.execPath, [script!], { cwd: dir, encoding: 'utf8' });
       for (const [index, entry] of entries.entries()) {
-        const missing = run();
-        expect(missing.status, entry).toBe(1);
-        expect(missing.stderr).toContain(
+        expect(() => checkEntrypoints(dir), entry).toThrow(
           `missing ${entries.slice(index).join(', ')}`
         );
         mkdirSync(resolve(dir, entry, '..'), { recursive: true });
@@ -144,13 +150,15 @@ describe('published launcher package', () => {
           entry === bin ? '#!/usr/bin/env node\n' : ''
         );
       }
+      expect(() => checkEntrypoints(dir)).not.toThrow();
       expect(run().status).toBe(0);
 
       // A swapped native binary (non-Node shebang) in out/octocode-mcp must fail prepack.
       writeFileSync(resolve(dir, bin), '\x7fELFnot-a-node-stub');
-      const swapped = run();
-      expect(swapped.status).toBe(1);
-      expect(swapped.stderr).toContain('#!/usr/bin/env node');
+      expect(() => checkEntrypoints(dir)).toThrow('#!/usr/bin/env node');
+      const swappedCli = run();
+      expect(swappedCli.status).toBe(1);
+      expect(swappedCli.stderr).toContain('#!/usr/bin/env node');
 
       // A bin that names no single command must fail prepack rather than
       // packing an arbitrary entry.
@@ -167,9 +175,7 @@ describe('published launcher package', () => {
           resolve(dir, 'package.json'),
           JSON.stringify({ ...packageJson, bin: invalid }, null, 2)
         );
-        const refused = run();
-        expect(refused.status).toBe(1);
-        expect(refused.stderr).toContain('"bin" must be one path');
+        expect(() => checkEntrypoints(dir)).toThrow('"bin" must be one path');
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -195,6 +201,9 @@ describe('published launcher package', () => {
       'out/octocode-mcp',
       dxt.server.entry_point,
       'dist/native.js',
+      'dist/fetch-binary.js',
+      'dist/native-config.js',
+      'dist/startup-failure.js',
     ]) {
       expect(packageJson.files, entry).toContain(entry);
     }
@@ -217,15 +226,15 @@ describe('published launcher package', () => {
     }
     // One command (the bin) and one import, the engine locator the graph package uses: no internal file is public.
     expect(packageJson.exports).toEqual({ './native': './dist/native.js' });
-    expect(Object.keys(packageJson.dependencies)).toEqual([
-      '@typescript/native-preview',
-    ]);
+    expect(Object.keys(packageJson.dependencies ?? {})).toEqual([]);
     expect(
-      Object.keys(packageJson.optionalDependencies).length
-    ).toBeGreaterThan(0);
-    for (const [name, version] of Object.entries(
+      packageJson.optionalDependencies['@typescript/native-preview']
+    ).toEqual(expect.any(String));
+    const nativeOptionalEntries = Object.entries(
       packageJson.optionalDependencies
-    )) {
+    ).filter(([name]) => name !== '@typescript/native-preview');
+    expect(nativeOptionalEntries.length).toBeGreaterThan(0);
+    for (const [name, version] of nativeOptionalEntries) {
       expect(name).toMatch(/^@octocodeai\/octocode-native-/);
       expect(version).toBe(packageJson.version);
     }

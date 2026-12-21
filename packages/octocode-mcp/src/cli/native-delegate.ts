@@ -11,8 +11,7 @@
 // when the platform package is missing, config when `OCTOCODE_NATIVE_BIN` is set.
 import { statSync } from 'node:fs';
 import * as resolver from '../../../octocode-native/bin/resolve-binary.cjs';
-import * as launcher from '../../../octocode-native/bin/launch-native.cjs';
-import { servesMcp } from '../startup-failure.js';
+import { servesMcp } from '../serves-mcp.js';
 
 /** Total fallback download timeout budget when launched as an MCP server (<60s client timeout). */
 export const MCP_FETCH_TIMEOUT_MS = 45_000;
@@ -60,11 +59,10 @@ function missingSuffix(error: unknown): string | undefined {
  * MCP stream), so a caller testing a candidate binary knows it is not running.
  */
 async function devOverride(
+  requested: string,
   env: NodeJS.ProcessEnv
 ): Promise<string | undefined> {
-  const requested = env.OCTOCODE_NATIVE_BIN?.trim();
-  if (!requested) return undefined;
-  const { devOverridesAllowed } = await import('@octocodeai/config');
+  const { devOverridesAllowed } = await import('./native-config.js');
   if (devOverridesAllowed(env, devOverrideOptions)) return requested;
   process.stderr.write(
     `octocode: OCTOCODE_NATIVE_BIN is ignored with NODE_ENV=${env.NODE_ENV ?? '(unset)'}; set NODE_ENV=development to run ${requested}\n`
@@ -81,7 +79,7 @@ async function downloadNativeBin(
 ): Promise<string> {
   const [fetcher, { getOctocodeHome }] = await Promise.all([
     import('../../../octocode-native/bin/fetch-binary.cjs'),
-    import('@octocodeai/config'),
+    import('./native-config.js'),
   ]);
   return fetcher.fetchNativeBinary({
     suffix,
@@ -102,7 +100,9 @@ export async function resolveNativeBin(
   nativeVersion: string | undefined = bundledNativeVersion,
   options?: ResolveNativeOptions
 ): Promise<NativeBin> {
-  const explicit = await devOverride(env);
+  // The common call sets no override: it skips the config import and its microtask hops.
+  const requested = env.OCTOCODE_NATIVE_BIN?.trim();
+  const explicit = requested ? await devOverride(requested, env) : undefined;
   if (explicit) {
     const stat = statSync(explicit, { throwIfNoEntry: false });
     if (!stat) {
@@ -159,6 +159,8 @@ export async function delegateToNative(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<number> {
   try {
+    const launcher =
+      await import('../../../octocode-native/bin/launch-native.cjs');
     return await launcher.runForwardingSignals(bin, argv, { env });
   } catch (error) {
     throw new NativeLaunchError(
@@ -166,4 +168,88 @@ export async function delegateToNative(
       { cause: error }
     );
   }
+}
+
+function hasDirtyEnvEntry(env: NodeJS.ProcessEnv): boolean {
+  for (const key in env) {
+    if (!Object.prototype.hasOwnProperty.call(env, key)) continue;
+    const value = env[key];
+    if (
+      typeof value !== 'string' ||
+      key.includes('\0') ||
+      value.includes('\0')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function normalizeExecEnv(
+  env: NodeJS.ProcessEnv
+): NodeJS.ProcessEnv | Record<string, string> {
+  if (!hasDirtyEnvEntry(env)) return env;
+  const clean: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (typeof value !== 'string' || key.includes('\0') || value.includes('\0'))
+      continue;
+    clean[key] = value;
+  }
+  return clean;
+}
+
+function safeExecErrorMessage(error: unknown): string {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === 'ERR_INVALID_ARG_VALUE'
+  ) {
+    return 'ERR_INVALID_ARG_VALUE';
+  }
+  return errorMessage(error);
+}
+
+export async function execOrDelegateToNative(
+  bin: string,
+  argv: readonly string[],
+  env: NodeJS.ProcessEnv = process.env
+): Promise<number> {
+  if (process.platform !== 'win32' && typeof process.execve === 'function') {
+    const cleanEnv = normalizeExecEnv(env);
+    for (const stream of [process.stdin, process.stdout, process.stderr]) {
+      (
+        stream as { _handle?: { setBlocking?: (blocking: boolean) => void } }
+      )._handle?.setBlocking?.(true);
+    }
+    const originalEmitWarning = process.emitWarning;
+    process.emitWarning = (warning: string | Error, ...rest: unknown[]) => {
+      const type =
+        typeof rest[0] === 'string'
+          ? rest[0]
+          : (warning as { name?: string })?.name;
+      if (type === 'ExperimentalWarning') return;
+      Reflect.apply(originalEmitWarning, process, [warning, ...rest]);
+    };
+    try {
+      process.execve(bin, [bin.includes('\0') ? '' : bin, ...argv], cleanEnv);
+    } catch (error) {
+      for (const stream of [process.stdin, process.stdout, process.stderr]) {
+        if (!stream.isTTY) {
+          (
+            stream as {
+              _handle?: { setBlocking?: (blocking: boolean) => void };
+            }
+          )._handle?.setBlocking?.(false);
+        }
+      }
+      throw new NativeLaunchError(
+        `The native Octocode binary could not start (${bin}): ${safeExecErrorMessage(error)}`,
+        { cause: error }
+      );
+    } finally {
+      process.emitWarning = originalEmitWarning;
+    }
+  }
+  return delegateToNative(bin, argv, env);
 }

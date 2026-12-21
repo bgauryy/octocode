@@ -1,0 +1,13 @@
+model,question,judge,X,Y,X_quality,X_depth,X_supported,Y_quality,Y_depth,Y_supported,input,cached,output,wallMs
+Astra,G01,Astra,earlier MCP,MCP,9,4,True,10,5,True,8492,5120,277,10135
+Astra,G01,Sol,MCP,earlier MCP,10,5,True,9,4,False,8491,4864,384,11412
+Astra,G10,Astra,MCP,earlier MCP,10,5,True,10,5,True,8976,5120,245,10364
+Astra,G10,Sol,earlier MCP,MCP,10,5,True,10,5,True,8977,4864,290,10434
+Astra,G16,Astra,earlier MCP,MCP,10,5,True,10,5,True,9222,5120,222,9011
+Astra,G16,Sol,MCP,earlier MCP,10,5,True,10,5,True,9221,4864,244,31449
+Sol,G01,Astra,MCP,earlier MCP,10,5,True,10,5,True,8288,3968,208,8149
+Sol,G01,Sol,earlier MCP,MCP,10,5,True,10,5,True,8288,4864,285,9438
+Sol,G10,Astra,MCP,earlier MCP,10,5,True,10,5,True,8778,5120,268,9884
+Sol,G10,Sol,earlier MCP,MCP,10,5,True,10,5,True,8777,4864,271,39142
+Sol,G16,Astra,earlier MCP,MCP,10,5,True,10,5,True,8827,5120,218,27712
+Sol,G16,Sol,MCP,earlier MCP,10,5,True,10,5,True,8826,4864,263,11487

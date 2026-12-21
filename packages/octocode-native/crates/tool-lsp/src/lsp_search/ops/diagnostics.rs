@@ -164,7 +164,8 @@ pub(in super::super) fn dedupe_diagnostics(items: Value) -> Value {
 
     let mut listed: Vec<(Value, Vec<Value>)> = Vec::new();
     let hashes = foldhash::fast::FixedState::default();
-    let mut indices = rustc_hash::FxHashMap::<u64, Vec<usize>>::default();
+    let mut indices =
+        std::collections::HashMap::<u64, Vec<usize>, foldhash::fast::FixedState>::default();
     for mut item in into_items(items) {
         let range = item
             .as_object_mut()

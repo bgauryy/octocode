@@ -16,6 +16,17 @@ Reuse a working host binding and select the interface that fits the task. These 
 
 The companion skill helps an agent choose and verify a route; it installs no hooks. Add documents, records or leases when the work needs those capabilities. Storage acceptance, host submission and recipient handling remain separate observations whichever route is used.
 
+## Agent loop
+
+| When | Action | Check |
+| --- | --- | --- |
+| Set up the host | Choose one delivery route per identity. Install hooks only for event delivery. | A skill provides guidance. MCP exposes tools. Neither activates hooks. |
+| Start a session | Reuse the host identity through [MCP or CLI](#mcp-initialization-and-provider-hooks). Give each independent child a separate binding. | Verify the database ID. Never hardcode a session ID in shared settings. |
+| Receive work | Read all parts or follow the supplied references. Check the message ID against work already in progress. | The hook and inbox can show the same pending request. Start work once. |
+| Wait for input | Leave the request pending. Send a specific question or changed evidence under the same `contextId`. | End the turn when there is no other work. Hooks cannot wake an idle host. |
+| Resume | Recheck pending mail, work already done and any leases. | [Restored context](HOST_HOOKS.md#identity-context-generations) does not authorize repeating a side effect. |
+| Finish | [Complete the request](WORKFLOW.md#request-progress-and-final-answer) with an outcome and evidence. The sender verifies the result and acknowledges it silently. | Match the original ID and sender. Only the lifecycle owner releases the session. |
+
 ## Setup
 
 MCP runs over stdio with one bound process per agent: JSON-RPC on stdout, diagnostics on stderr. For npm, use the [README MCP example](../README.md#connect-through-mcp). The `/cli` route needs the explicit `mcp` command:
@@ -51,7 +62,7 @@ If authentication is enabled, supply only the listener environment with `OPENCOD
 Set the last variable to the exact attached endpoint string. Credentials stay outside the database.
 
 Preflight checks native session identity, canonical directory, and idle status before staging. Busy sessions defer.
-Passive mail uses `noReply:true`; action uses `prompt_async`. Submission does not acknowledge handling.
+On OpenCode 2, the adapter checks the session’s location and the active-session map before posting to [the prompt API](https://opencode.ai/docs/build/api). Passive mail sets `resume:false`. Action mail sets `resume:true`. On servers with the original session API, passive mail uses `noReply:true` and action uses `prompt_async`. A successful response confirms submission only. Inspect an uncertain receipt before any retry.
 [Service receipts](SERVICE_PROTOCOL.md#identity-and-capabilities) and [optional edit admission](HOST_LEASE_GUARDS.md#opencode-opt-in) describe their separate contracts.
 
 ## Install messaging hooks
@@ -67,7 +78,7 @@ Use native delivery when an existing host binding and its installed version have
      > communication-hooks.preview.json
    ```
 
-2. Inspect the JSON and stderr capability receipt. The command prints settings only; it installs nothing, joins no identity, and creates no DB. Merge each generated event array into the existing `hooks` object at the host location below. Preserve unrelated keys and handlers; avoid duplicate entries. For a new file, the preview is the complete JSON config. Keep previews outside discovered hook directories until ready to enable them.
+2. Inspect the JSON and the capability receipt on stderr. Generation creates no session or database. Preview outside hook directories. Merge the event arrays into the host’s `hooks` object or Antigravity’s named group. Preserve unrelated handlers, disabled groups and file permissions. For a new file, the preview contains the complete configuration. The `octocode-agentic` skill includes `scripts/hook-merge.mjs` for a local dry run. Keep the output private because it includes existing settings.
 
    | Host | Project location | Enable and verify |
    | --- | --- | --- |
@@ -76,10 +87,10 @@ Use native delivery when an existing host binding and its installed version have
    | Grok Build | `.grok/hooks/communication.json` | From the Git project root, run `grok inspect --json`; verify `projectRoot`, `projectTrusted`, and loaded hooks. |
    | Cursor | `.cursor/hooks.json` | Merge `version:1` and generated hooks; restart and inspect host hook diagnostics. |
    | Antigravity | `.agents/hooks.json` (or global `~/.gemini/config/hooks.json`) | Merge the named `octocode-agents-communication` hook group (`SessionStart`/`PreInvocation` flat handlers, `PostToolUse` matcher); start a new conversation in the mounted workspace. |
-   | Octocode coding agent | `.octocode/hooks.json` | Select `--vendor octocode`; trust project configuration with `/trust`, then `/reload` and inspect `/harness hooks`. |
+   | Octocode coding agent | `.octocode/hooks.json` | Select `--vendor octocode`. Verify folder trust and run `octocode security list`. Review each generated command before approving its exact hook ID. Reload and inspect `/harness hooks`. |
 
 3. Start a host session. `SessionStart` registers/reuses the identity. Claude/Codex/Cursor/Octocode/Antigravity receive initial binding context; Grok emits it on its first supported post-tool event. Wait for the hook to finish, then run `peers` with the same workspace/DB to find the exact recipient ID: Grok ACP session creation can return before its async `SessionStart` hook finishes. The host's binding context includes its CLI flags. Keep heartbeat/listener presence when the host stays idle for more than 60 seconds.
-4. In an authorized isolated check, send a small direct message from a second participant. Have the recipient run a harmless tool (or start the next model invocation in Antigravity): the delivery event should inject it once. Recover it through `inbox` if needed, then `complete` its exact ID. `health` can expose storage/delivery trouble; it cannot prove the model read the text. `SessionEnd` leaves the identity and releases its leases (hosts without `SessionEnd`, such as Antigravity, expire presence by TTL).
+4. In an isolated check, send a direct request from a second participant. Trigger two harmless tool events or two model invocations in Antigravity. Expect one injection. Verify the request remains in the inbox until the recipient completes it with a reply. The sender should see one correlated result. Acknowledge it and check both inboxes. `health` can expose delivery trouble but cannot prove the model read the text. `SessionEnd` releases the identity and leases. Hosts without that event, such as Antigravity, rely on expiry.
 
 Previews use ten-second timeouts, except Codex `SessionEnd` uses its three-second maximum. Codex's context threshold is set only for hooks that emit context. Commands use absolute `node` and entry paths; regenerate after moving the package or changing Node.js. Hook configuration requires the host's normal trust/approval flow; preview generation grants no approval. These messaging hooks install no edit guard. Claude and Antigravity can add their separate [lease guards](HOST_LEASE_GUARDS.md); Codex and Grok have none bundled.
 

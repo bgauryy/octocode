@@ -4,7 +4,6 @@
 //! number, so a citation is right by construction, with nothing to align
 //! afterward. Lines are never joined: a newline can be syntax.
 
-use super::apply::KeptLine;
 use super::grammars::Spacing;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,43 +28,6 @@ pub(super) enum Indent {
     Strip,
 }
 
-/// `source` line for line, under each line's own number.
-pub(super) fn as_is(source: &str) -> Vec<KeptLine> {
-    source
-        .split_inclusive('\n')
-        .enumerate()
-        .map(|(index, line)| KeptLine {
-            line: index + 1,
-            text: line.to_owned(),
-        })
-        .collect()
-}
-
-/// `source` without blank lines and trailing whitespace: all a reader can do
-/// without knowing where a language's strings are. Indentation and spacing
-/// inside a line stay, since either can be syntax or content.
-pub(super) fn whitespace_only(source: &str) -> Vec<KeptLine> {
-    as_is(source)
-        .into_iter()
-        .filter_map(|mut kept| {
-            let ending = if kept.text.ends_with('\n') { "\n" } else { "" };
-            let body = kept.text.trim_end_matches([' ', '\t', '\r', '\n']).len();
-            (body > 0).then(|| {
-                #[cfg_attr(
-                    octocode_clippy_ratchet,
-                    expect(
-                        clippy::disallowed_methods,
-                        reason = "The whitespace-only view removes only trailing ASCII whitespace; trim_end_matches supplies a UTF-8 boundary, not an evidence-size cap"
-                    )
-                )]
-                kept.text.truncate(body);
-                kept.text.push_str(ending);
-                kept
-            })
-        })
-        .collect()
-}
-
 /// `source` without its comments and spare whitespace. `regions` are sorted
 /// and do not overlap.
 pub(super) fn lay_out(
@@ -73,8 +35,9 @@ pub(super) fn lay_out(
     regions: &[Region],
     indent: Indent,
     spacing: Spacing,
-) -> Vec<KeptLine> {
-    let mut writer = Writer::new(indent, spacing);
+    emit: impl FnMut(usize, &str),
+) {
+    let mut writer = Writer::new(indent, spacing, emit);
     let mut pos = 0;
     for region in regions {
         writer.code(source.get(pos..region.start).unwrap_or(""));
@@ -86,13 +49,13 @@ pub(super) fn lay_out(
         pos = region.end;
     }
     writer.code(source.get(pos..).unwrap_or(""));
-    writer.finish()
+    writer.flush_line();
 }
 
-struct Writer {
+struct Writer<F> {
     indent: Indent,
     spacing: Spacing,
-    kept: Vec<KeptLine>,
+    emit: F,
     /// 1-based number of the source line being written.
     line: usize,
     text: String,
@@ -111,12 +74,12 @@ fn is_space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | 0x0b | 0x0c)
 }
 
-impl Writer {
-    fn new(indent: Indent, spacing: Spacing) -> Self {
+impl<F: FnMut(usize, &str)> Writer<F> {
+    fn new(indent: Indent, spacing: Spacing, emit: F) -> Self {
         Self {
             indent,
             spacing,
-            kept: Vec::new(),
+            emit,
             line: 1,
             text: String::new(),
             leading: String::new(),
@@ -230,12 +193,7 @@ impl Writer {
         }
         self.continued = self.text.ends_with("\\\n");
         if !self.text.is_empty() {
-            // The line keeps an exact copy; the buffer, grown to the longest
-            // line so far, writes the next one without growing again.
-            self.kept.push(KeptLine {
-                line: self.line,
-                text: self.text.as_str().to_owned(),
-            });
+            (self.emit)(self.line, &self.text);
             self.text.clear();
         }
         self.line += 1;
@@ -243,11 +201,6 @@ impl Writer {
         self.at_line_start = true;
         self.space_pending = false;
         self.last_code = None;
-    }
-
-    fn finish(mut self) -> Vec<KeptLine> {
-        self.flush_line();
-        self.kept
     }
 }
 

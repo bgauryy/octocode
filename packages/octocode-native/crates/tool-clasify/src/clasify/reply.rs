@@ -202,9 +202,9 @@ pub struct OverBudget {
     /// The requests already sent: a source the window refused whole, whose
     /// sections are what was not admitted.
     pub spent: u64,
-    /// The provider window each first-round request was priced at whole
-    /// (input tokens), when no request of the model was taken here yet.
-    pub whole_windows: Option<u64>,
+    /// What sized and priced the plan (`None`: an unpriced plan), stated
+    /// beside the price ([`basis_text`]).
+    pub basis: Option<crate::judgment::PlanBasis>,
     /// Requests sent with no evidence to learn the provider's own prompt
     /// before this price ([`LEARNED_PROMPT`]): billed, so counted in `calls`.
     pub learned: u64,
@@ -213,6 +213,59 @@ pub struct OverBudget {
 /// What a row says when it spent one of the requests it names learning the
 /// provider's own prompt before pricing its first round.
 pub(super) const LEARNED_PROMPT: &str = "One request with no evidence measured the provider's own prompt before this row was priced; usage counts it.";
+
+/// What sized and priced a plan, as its refusal states it: whether this
+/// endpoint's answers or the stated prior sized the requests (so two
+/// identical calls on different stores can be told apart), how
+/// `inputTokensAtMost` prices each first-round request, and what the
+/// requests past the first round (`requestsCeiling` less `requestsPlanned`)
+/// can bill, which that price does not cover.
+pub(super) fn basis_text(basis: crate::judgment::PlanBasis, price: Price) -> String {
+    use crate::judgment::{PRICE_MARGIN, PRIOR_PROMPT_TOKENS, PRIOR_TOKENS_PER_BYTE};
+    let sizing = basis.sizing;
+    let window = basis.window;
+    let sized = if sizing.learned() {
+        format!(
+            "Planned at what {} taken here for this model taught: {:.2} input tokens a body byte.",
+            octocode_engine::text::counted(
+                u64::try_from(sizing.takes).unwrap_or(u64::MAX),
+                "request",
+                "requests"
+            ),
+            sizing.tokens_per_byte,
+        )
+    } else {
+        format!(
+            "Planned at a stated prior of {PRIOR_TOKENS_PER_BYTE} input tokens a body byte and a provider prompt of {PRIOR_PROMPT_TOKENS} tokens a request: no request of this model was taken here yet, and the first one taken replaces the prior, so the same row may then plan other counts."
+        )
+    };
+    let priced = if !sizing.prompt_bounded {
+        format!(
+            "The provider's own prompt is unknown until a request of this model is taken here, so inputTokensAtMost prices each request at its whole window ({window} input tokens)."
+        )
+    } else if sizing.learned() {
+        format!(
+            "inputTokensAtMost prices each request as the nearest of those requests scaled to its questions and to its bytes at {PRICE_MARGIN}x their cost a byte, at most its window ({window} input tokens); a text denser than that bills more, never past one token a byte beside the provider's prompt."
+        )
+    } else {
+        format!(
+            "inputTokensAtMost prices each request at one input token a body byte plus the provider's prompt as the requests taken here bound it, at most its window ({window} input tokens)."
+        )
+    };
+    let beyond = match price.ceiling {
+        Some(ceiling) if ceiling > price.planned => {
+            let more = ceiling - price.planned;
+            format!(
+                " inputTokensAtMost covers the first round's {} only; the up to {more} more that requestsCeiling allows (refusal retries, splits, re-asks, transient retries) bill at most {} input tokens each (a refused request bills none), {} in all.",
+                octocode_engine::text::counted(price.planned, "request", "requests"),
+                basis.retry_window,
+                more.saturating_mul(basis.retry_window),
+            )
+        }
+        _ => String::new(),
+    };
+    format!("{sized} {priced}{beyond}")
+}
 
 /// What bounds a row's first round: its `maxRequests`, or, without one, the
 /// sources, resources and items it names, one request each.
@@ -360,10 +413,8 @@ pub(super) fn over_budget(row: &Row, over: &OverBudget, can_resume: bool) -> Val
     } else {
         error
     };
-    let error = match over.whole_windows {
-        Some(window) => format!(
-            "{error} The prompt size is unknown, so each request is priced at its whole window ({window} input tokens)."
-        ),
+    let error = match over.basis {
+        Some(basis) => format!("{error} {}", basis_text(basis, over.price)),
         None => error,
     };
     let mut failure = json!({
@@ -404,10 +455,18 @@ pub(super) fn over_budget(row: &Row, over: &OverBudget, can_resume: bool) -> Val
         } else {
             "To reduce the cost, narrow the source.".to_owned()
         };
+        // The least that runs it: the first round alone. (A source refused
+        // whole is asked whole again first, so its first round is no price.)
+        let first = over.price.planned.saturating_add(row.walk_requests);
+        let least = if over.spent == 0 && over.price.planned < ceiling {
+            format!(" maxRequests {first} runs its first round without retries.")
+        } else {
+            String::new()
+        };
         octocode_runtime_base::response::result::add_hints(
             &mut failure,
             vec![format!(
-                "{channel} reruns the row at its ceiling{retries} (billed). {cheaper}"
+                "{channel} reruns the row at its ceiling{retries} (billed).{least} {cheaper}"
             )],
         );
         octocode_runtime_base::response::result::attach_calls(

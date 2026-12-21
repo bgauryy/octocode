@@ -597,7 +597,19 @@ fn an_unpaired_bracket_in_a_regex_reads_as_text() {
     let [note] = notes.as_slice() else {
         panic!("one warning: {notes:?}");
     };
-    assert!(note.contains("matchString[1] as `def route\\(`"), "{note}");
+    assert!(
+        note.contains("matchString[1] `def route(` as `def route\\(`"),
+        "{note}"
+    );
+    let (structure, structure_notes) = normalized_readings(
+        "structureSearch",
+        json!({"queries": [{"operation": "files", "nameRegex": "foo("}]}),
+    );
+    assert_eq!(structure["queries"][0]["nameRegex"], json!("foo\\("));
+    assert!(
+        structure_notes[0].contains("nameRegex `foo(` as `foo\\(`"),
+        "{structure_notes:?}"
+    );
     for kept in [
         json!({"path": "a.py", "regexEngine": "rust", "matchString": ["(?:x"]}),
         json!({"path": "a.py", "matchString": ["def route("]}),
@@ -670,7 +682,10 @@ fn only_a_reading_that_changes_meaning_is_stated() {
     let [note] = said.as_slice() else {
         panic!("one warning: {said:?}");
     };
-    assert!(note.contains("matchString[0] as `def route\\(`"), "{note}");
+    assert!(
+        note.contains("matchString[0] `def route(` as `def route\\(`"),
+        "{note}"
+    );
     assert!(!note.contains("bare fields"), "{note}");
 }
 

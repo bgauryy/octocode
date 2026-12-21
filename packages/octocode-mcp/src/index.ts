@@ -6,12 +6,14 @@
 // first request; a person or a script gets it on stderr, exit 5.
 import { runCLI } from './cli/index.js';
 import { errorMessage } from './cli/native-delegate.js';
-import { failStartup, servesMcp } from './startup-failure.js';
+import { servesMcp } from './serves-mcp.js';
 
 const argv = process.argv.slice(2);
 runCLI(argv).catch((error: unknown) => {
   if (servesMcp(argv, process.stdin.isTTY)) {
-    failStartup(`Server initialization failed: ${errorMessage(error)}`);
+    void import('./startup-failure.js').then(({ failStartup }) => {
+      failStartup(`Server initialization failed: ${errorMessage(error)}`);
+    });
   } else {
     console.error(errorMessage(error));
     process.exitCode = 5;

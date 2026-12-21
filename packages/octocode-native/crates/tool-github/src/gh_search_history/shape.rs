@@ -521,10 +521,29 @@ fn disclose_provider_limits(
         },
     );
     if paging.capped
+        && paging.page == 1
+        && paging.more
+        && let Some((leads::PastWindow::FromLastRow, _)) = &narrow
+        && query.filters().created.is_none()
+        && query.filters().updated.is_none()
+        && query.filters().committed.is_none()
+    {
+        octocode_runtime_base::response::paging::push_warnings(
+            value,
+            [
+                "On the last reachable page, check related[] for a continuation by date."
+                    .to_owned(),
+            ],
+        );
+    }
+    if paging.capped
         && let Some((route, lead)) = narrow
         && route.stated_on(paging.page, paging.more)
     {
         value["calls"]["narrowScope"] = lead;
+        if let Some(fields) = value.as_object_mut() {
+            fields.remove("terminalLimit");
+        }
         octocode_runtime_base::response::paging::push_warnings(value, [route.warning().to_owned()]);
     }
 }

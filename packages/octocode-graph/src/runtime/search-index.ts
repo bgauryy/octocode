@@ -98,22 +98,61 @@ export const STOP_WORDS = new Set(
   )
 );
 
-const VOWEL = /[aeiou]/;
+const isLowerVowel = (code: number) =>
+  code === 97 || code === 101 || code === 105 || code === 111 || code === 117;
+
+const hasDigit = (word: string) => {
+  for (let i = 0; i < word.length; i++) {
+    const c = word.charCodeAt(i);
+    if (c >= 48 && c <= 57) return true;
+  }
+  return false;
+};
+
+const isAllDigits = (word: string) => {
+  for (let i = 0; i < word.length; i++) {
+    const c = word.charCodeAt(i);
+    if (c < 48 || c > 57) return false;
+  }
+  return word.length > 0;
+};
+
 // Porter's consonant-vowel measure of a stem: the number of VC sequences.
 function measure(base: string) {
   let m = 0,
     prevVowel = false;
   for (let i = 0; i < base.length; i++) {
-    const c = base[i];
-    const vowel: boolean = VOWEL.test(c) || (c === 'y' && i > 0 && !prevVowel);
+    const c = base.charCodeAt(i);
+    const vowel: boolean =
+      isLowerVowel(c) || (c === 121 && i > 0 && !prevVowel);
     if (!vowel && prevVowel) m++;
     prevVowel = vowel;
   }
   return m;
 }
-const hasVowel = (base: string) => /[aeiou]|(?<=.)y/.test(base);
+const hasVowel = (base: string) => {
+  for (let i = 0; i < base.length; i++) {
+    const c = base.charCodeAt(i);
+    if (isLowerVowel(c) || (c === 121 && i > 0)) return true;
+  }
+  return false;
+};
 // Ends consonant-vowel-consonant, the last not w, x or y (`hop` → `hope`, never `bow`).
-const cvc = (s: string) => /[^aeiou][aeiouy][^aeiouwxy]$/.test(s);
+const cvc = (s: string) => {
+  const len = s.length;
+  if (len < 3) return false;
+  const c0 = s.charCodeAt(len - 3);
+  const c1 = s.charCodeAt(len - 2);
+  const c2 = s.charCodeAt(len - 1);
+  return (
+    !isLowerVowel(c0) &&
+    (isLowerVowel(c1) || c1 === 121) &&
+    !isLowerVowel(c2) &&
+    c2 !== 119 &&
+    c2 !== 120 &&
+    c2 !== 121
+  );
+};
 
 const STEM_CACHE_LIMIT = 32_768;
 const stemCache = new Map<string, string>();
@@ -123,14 +162,20 @@ export function stem(word: string) {
   if (word.length < 4) return word;
   const cached = stemCache.get(word);
   if (cached !== undefined) return cached;
-  if (/\d/.test(word)) {
+  if (hasDigit(word)) {
     if (stemCache.size < STEM_CACHE_LIMIT) stemCache.set(word, word);
     return word;
   }
   let w = word;
   if (w.endsWith('sses')) w = w.slice(0, -2);
   else if (w.endsWith('ies')) w = w.slice(0, -2);
-  else if (w.endsWith('s') && !/(ss|us|is)$/.test(w)) w = w.slice(0, -1);
+  else if (
+    w.endsWith('s') &&
+    !w.endsWith('ss') &&
+    !w.endsWith('us') &&
+    !w.endsWith('is')
+  )
+    w = w.slice(0, -1);
   let step = false;
   if (w.endsWith('eed')) {
     if (measure(w.slice(0, -3)) > 0) w = w.slice(0, -1);
@@ -142,11 +187,24 @@ export function stem(word: string) {
     step = true;
   }
   if (step) {
-    if (/(at|bl|iz)$/.test(w)) w += 'e';
-    else if (/([^aeiouslz])\1$/.test(w)) w = w.slice(0, -1);
+    if (w.endsWith('at') || w.endsWith('bl') || w.endsWith('iz')) w += 'e';
+    else if (
+      w.length >= 2 &&
+      w.charCodeAt(w.length - 1) === w.charCodeAt(w.length - 2) &&
+      !isLowerVowel(w.charCodeAt(w.length - 1)) &&
+      w.charCodeAt(w.length - 1) !== 115 &&
+      w.charCodeAt(w.length - 1) !== 108 &&
+      w.charCodeAt(w.length - 1) !== 122
+    )
+      w = w.slice(0, -1);
     else if (measure(w) === 1 && cvc(w)) w += 'e';
   }
-  if (/[^aeiou]y$/.test(w) && w.length > 2) w = `${w.slice(0, -1)}i`;
+  if (
+    w.length > 2 &&
+    w.charCodeAt(w.length - 1) === 121 &&
+    !isLowerVowel(w.charCodeAt(w.length - 2))
+  )
+    w = `${w.slice(0, -1)}i`;
   // Step 5a: a final e goes, so `parse` and `parsed` meet.
   if (w.endsWith('e')) {
     const base = w.slice(0, -1);
@@ -161,7 +219,7 @@ export function stem(word: string) {
 export function terms(text: string, prose = false) {
   const out: string[] = [];
   for (const w of words(text)) {
-    if (prose && (STOP_WORDS.has(w) || w.length < 2 || /^\d+$/.test(w)))
+    if (prose && (STOP_WORDS.has(w) || w.length < 2 || isAllDigits(w)))
       continue;
     out.push(stem(w));
   }
@@ -360,7 +418,7 @@ class TermTable {
 function fieldTerms(table: TermTable, text: string, prose: boolean) {
   const out: number[] = [];
   for (const w of words(text)) {
-    if (prose && (STOP_WORDS.has(w) || w.length < 2 || /^\d+$/.test(w)))
+    if (prose && (STOP_WORDS.has(w) || w.length < 2 || isAllDigits(w)))
       continue;
     out.push(table.word(w));
   }
@@ -376,12 +434,12 @@ class Collector {
   add(d: number, ids: number[]) {
     this.length[d] = ids.length;
     if (!ids.length) return;
-    const sorted = ids.length > 1 ? ids.toSorted((a, b) => a - b) : ids;
-    for (let i = 0; i < sorted.length;) {
+    if (ids.length > 1) ids.sort((a, b) => a - b);
+    for (let i = 0; i < ids.length;) {
       let j = i + 1;
-      while (j < sorted.length && sorted[j] === sorted[i]) j++;
+      while (j < ids.length && ids[j] === ids[i]) j++;
       this.doc.push(d);
-      this.term.push(sorted[i]);
+      this.term.push(ids[i]);
       this.tf.push(j - i);
       i = j;
     }
@@ -424,7 +482,9 @@ function buildIndex(D: QueryData): SearchIndex {
     FIELDS.map(f => [f, new Collector()])
   ) as Record<(typeof FIELDS)[number], Collector>;
   const pathCollect = new Collector();
-  const forward: number[][] = [];
+  const docTermCounts: number[] = [];
+  const docTermsFlat: number[] = [];
+  const scratchContent: number[] = [];
   let documented = 0;
 
   // Names each symbol calls and each file imports or takes, for the uses field.
@@ -449,14 +509,22 @@ function buildIndex(D: QueryData): SearchIndex {
     const d = docs.length;
     docs.push(doc);
     fileDocs[doc.at].push(d);
-    const content: number[] = [];
+    scratchContent.length = 0;
     for (const f of FIELDS) {
       const ids = fieldText[f] ?? [];
+      if (f !== 'kind') for (const t of ids) scratchContent.push(t);
       collect[f].add(d, ids);
-      if (f !== 'kind') for (const t of ids) content.push(t);
     }
-    content.sort((a, b) => a - b);
-    forward.push(content.filter((t, i) => !i || t !== content[i - 1]));
+    if (scratchContent.length > 1) scratchContent.sort((a, b) => a - b);
+    let uniqueCount = 0;
+    for (let i = 0; i < scratchContent.length; i++) {
+      const t = scratchContent[i];
+      if (i === 0 || t !== scratchContent[i - 1]) {
+        docTermsFlat.push(t);
+        uniqueCount++;
+      }
+    }
+    docTermCounts.push(uniqueCount);
   };
 
   files.forEach((id, at) => {
@@ -533,11 +601,10 @@ function buildIndex(D: QueryData): SearchIndex {
   ) as SearchIndex['fields'];
   const path = pathCollect.build(termCount, files.length);
   const docTermOffsets = new Int32Array(docs.length + 1);
-  forward.forEach((ids, d) => {
-    docTermOffsets[d + 1] = docTermOffsets[d] + ids.length;
-  });
-  const docTerms = new Int32Array(docTermOffsets[docs.length]);
-  forward.forEach((ids, d) => docTerms.set(ids, docTermOffsets[d]));
+  for (let d = 0; d < docTermCounts.length; d++) {
+    docTermOffsets[d + 1] = docTermOffsets[d] + docTermCounts[d];
+  }
+  const docTerms = Int32Array.from(docTermsFlat);
   return {
     docs,
     files,

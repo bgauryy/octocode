@@ -631,10 +631,22 @@ fn the_plan_matches_the_requests_sent() {
         plan.input_tokens_at_most
             <= provider.evaluator.request_window(false) * plan.requests_at_most
     );
+    // After it answered, the price is what the answers taught, and what the
+    // same call then reports stays within it (billed <= quoted).
     let learned = provider
         .evaluator
         .plan_units_at(&call(&units, &questions), 1);
-    assert!(learned.input_tokens_at_most >= learned.body_bytes as u64);
+    let again = provider.judge(&call(&units, &questions), 1);
+    let reported = again
+        .spends
+        .iter()
+        .map(|spend| spend.input_tokens)
+        .sum::<u64>();
+    assert!(
+        reported <= learned.input_tokens_at_most,
+        "reported {reported} over {}",
+        learned.input_tokens_at_most
+    );
 }
 
 /// A price's input tokens are a bound a real run cannot pass, small
@@ -712,7 +724,13 @@ fn a_plan_packs_a_text_into_the_requests_its_reported_tokens_need() {
     judge.prompt = Some((600, 120));
     let provider = Provider::start(judge);
     let questions = question();
-    let window = provider.evaluator.request_fit(None, false).bytes;
+    // The question window's stated tokens, as bytes.
+    let window = usize::try_from(
+        octocode_providers::classification::provider()
+            .defaults()
+            .question_window(false),
+    )
+    .expect("window");
     let part = |at: usize, bytes: usize| {
         json!({"lines": format!("{}-{}", at * 40 + 1, at * 40 + 40),
             "text": format!("part {at} ").repeat(bytes / 8)})
@@ -759,13 +777,101 @@ fn a_plan_packs_a_text_into_the_requests_its_reported_tokens_need() {
     assert!(values(&judged).iter().all(Option::is_some));
 }
 
+/// A cold plan (no request of the model taken here) sizes requests at the
+/// stated prior, not at one token a byte (E1, round 7: a 5,098-line file was
+/// planned as 14 requests cold, 3 warm, about 80k tokens billed): a text of
+/// twice the question window's bytes is planned as the one request its
+/// prior tokens need, and its basis says the prior sized it. Its price,
+/// with no prompt bounded yet, is that request's whole window.
+#[test]
+fn a_cold_plan_sizes_requests_at_the_stated_prior() {
+    let provider = Provider::start(Judge::new());
+    let questions = question();
+    let window = octocode_providers::classification::provider()
+        .defaults()
+        .question_window(false);
+    let bytes = usize::try_from(window).expect("window") * 2;
+    let parts = (0..40)
+        .map(|at| {
+            json!({"lines": format!("{}-{}", at * 40 + 1, at * 40 + 40),
+                "text": format!("part {at} ").repeat(bytes / 40 / 8)})
+        })
+        .collect::<Vec<_>>();
+    let units = units(&parts);
+    let plan = provider.evaluator.plan_units(&call(&units, &questions));
+    let basis = provider.evaluator.plan_basis(None, None);
+    assert!(!basis.sizing.learned() && !basis.sizing.prompt_bounded);
+    assert!(
+        (plan.body_bytes as f64) * crate::judgment::PRIOR_TOKENS_PER_BYTE < window as f64,
+        "{plan:?}"
+    );
+    assert_eq!(plan.requests, 1, "{plan:?}");
+    assert_eq!(
+        plan.input_tokens_at_most,
+        provider.evaluator.request_window(false)
+    );
+}
+
+/// Once the provider answered here, a price counts a body byte at the
+/// stated margin over what the requests taken taught, not at one token a
+/// byte (E2, round 7: 192,000 quoted against 75,868 billed), and what the
+/// run then reports stays within it (billed <= quoted).
+#[test]
+fn a_learned_price_counts_a_body_byte_at_its_margin_and_bounds_the_run() {
+    let mut judge = Judge::new();
+    judge.prompt = Some((300, 0));
+    let provider = Provider::start(judge);
+    let questions = question();
+    let part = |at: usize, bytes: usize| {
+        json!({"lines": format!("{}-{}", at * 40 + 1, at * 40 + 40),
+            "text": format!("part {at} ").repeat(bytes / 8)})
+    };
+    provider.learn();
+    let small = (0..5).map(|at| part(at, 4_000)).collect::<Vec<_>>();
+    let small_units = units(&small);
+    provider.judge(
+        &call(&small_units, &questions),
+        super::requests::GROUP_UNITS,
+    );
+    let basis = provider.evaluator.plan_basis(None, None);
+    assert!(
+        basis.sizing.learned() && basis.sizing.prompt_bounded,
+        "{basis:?}"
+    );
+    let large = (0..20).map(|at| part(at, 3_000)).collect::<Vec<_>>();
+    let large_units = units(&large);
+    let plan = provider.evaluator.plan_units_at(
+        &call(&large_units, &questions),
+        super::requests::GROUP_UNITS,
+    );
+    assert!(
+        plan.input_tokens_at_most < plan.body_bytes as u64,
+        "priced at a token a byte or more: {plan:?}"
+    );
+    let judged = provider.judge(
+        &call(&large_units, &questions),
+        super::requests::GROUP_UNITS,
+    );
+    let reported = judged
+        .spends
+        .iter()
+        .map(|spend| spend.input_tokens)
+        .sum::<u64>();
+    assert!(
+        reported <= plan.input_tokens_at_most,
+        "reported {reported} over {}",
+        plan.input_tokens_at_most
+    );
+}
+
 /// Many questions close a file's group at the provider's request window:
-/// no request is over it, and every hit is still answered. Each question's
-/// words are too short to be stated once, so every hit's questions carry
-/// them.
+/// no request is over it as planned (cold, at the stated prior: a body
+/// byte at [`crate::judgment::PRIOR_TOKENS_PER_BYTE`] beside the prior
+/// prompt), and every hit is still answered. Each question's words are too
+/// short to be stated once, so every hit's questions carry them.
 #[test]
 fn a_hit_group_closes_at_the_request_window() {
-    let states = hits(&[("a.md", 40)], &[7]);
+    let states = hits(&[("a.md", 120)], &[7]);
     let questions = (0..20)
         .map(|n| json!({"type":"noul","instructions":format!("Kept {n}?")}))
         .collect::<Vec<_>>();
@@ -785,9 +891,11 @@ fn a_hit_group_closes_at_the_request_window() {
             serde_json::to_vec(&json!({"state":body["state"],"questions":body["questions"]}))
                 .expect("body")
                 .len();
+        let planned = sent as f64 * crate::judgment::PRIOR_TOKENS_PER_BYTE
+            + crate::judgment::PRIOR_PROMPT_TOKENS as f64;
         assert!(
-            sent <= window,
-            "{sent} over the {window}-byte request window"
+            planned <= window as f64,
+            "{sent} bytes planned at {planned} tokens, over the {window}-token request window"
         );
     }
     assert!(values(&judged).iter().all(Option::is_some));

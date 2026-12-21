@@ -210,7 +210,7 @@ fn held<Q: Listing>(
 ) -> Option<usize> {
     let left = WalkLeft::new(paths, folder, q.default_excludes(), &[]);
     let policy = WalkPolicy {
-        probe: FilterProbe::new(folder, &[], &[], None).ok()?,
+        probe: FilterProbe::new(folder, &[], &[], None, None).ok()?,
         show_hidden: q.show_hidden(),
         filtered: false,
     };

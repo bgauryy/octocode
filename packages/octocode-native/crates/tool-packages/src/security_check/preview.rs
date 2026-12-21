@@ -37,16 +37,19 @@ pub fn preview(
                 plan.commit(&sha, Some((&owner, &repo)));
             }
             Some(url_source::GithubUrl::Advisory { id }) => plan.advisory(&id, None),
-            None => {
-                let coord = url_source::parse(&r.url)
-                    .map_err(|e| ArtifactError::new(ErrorCode::InvalidInput, e.reason))?;
-                plan.package(
-                    coord.ecosystem,
-                    &coord.name,
-                    coord.version.as_deref(),
-                    coord.release.as_deref(),
-                )?;
-            }
+            None => match url_source::advisory_id(&r.url) {
+                Some(id) => plan.advisory(&id, None),
+                None => {
+                    let coord = url_source::parse(&r.url)
+                        .map_err(|e| ArtifactError::new(ErrorCode::InvalidInput, e.reason))?;
+                    plan.package(
+                        coord.ecosystem,
+                        &coord.name,
+                        coord.version.as_deref(),
+                        coord.release.as_deref(),
+                    )?;
+                }
+            },
         },
     }
     Ok(json!({"preview":{"destinations":destinations}}))
@@ -68,6 +71,8 @@ impl Plan<'_> {
         release: Option<&str>,
     ) -> Result<(), ArtifactError> {
         ecosystem::check_release(ecosystem, release)?;
+        let named = repository_name::named(ecosystem, name, version)?;
+        let (name, version) = (named.name.as_str(), named.version.as_deref());
         let mut coordinates = vec![
             format!("ecosystem={ecosystem}"),
             format!("packageName={name}"),
@@ -101,10 +106,15 @@ impl Plan<'_> {
                 Some("GitHub confirms that source repository is public"),
             ));
         }
-        let mut osv_sends = vec![
-            format!("ecosystem={}", ecosystem::osv_name(ecosystem, release)),
-            format!("packageName={name}"),
-        ];
+        let mut osv_sends = vec![format!(
+            "ecosystem={}",
+            ecosystem::osv_name(ecosystem, release)
+        )];
+        osv_sends.extend(
+            repository_name::filed_under(name, named.path.as_deref())
+                .iter()
+                .map(|name| format!("packageName={name}")),
+        );
         if ecosystem::osv_orders_versions(ecosystem)? {
             if let Some(version) = version {
                 osv_sends.push(format!("version={version}"));
@@ -117,6 +127,14 @@ impl Plan<'_> {
             .push("advisory IDs and aliases from returned records when cross-checking them".into());
         self.destinations
             .push(destination("osv", Some(self.osv), &osv_sends, None));
+        if let Some((owner, repo)) = repository_name::on_github(ecosystem, name) {
+            self.destinations.push(destination(
+                "github",
+                Some(self.github),
+                &[format!("repository={owner}/{repo}")],
+                Some("OSV lists no advisory under this name"),
+            ));
+        }
         if release.is_none()
             && let Some(gh_ecosystem) =
                 octocode_runtime_base::contracts::security::security_contract()

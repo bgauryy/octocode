@@ -23,8 +23,8 @@ path = "tests/query_branches.rs"
 
 [dependencies]
 octocode-contract-base = { path = "../contract-base" }
-# Generated contract types use ECMAScript pattern validation.
-regress = { workspace = true }
+# Generated contract types validate ECMAScript patterns via linear-time regex.
+regex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
@@ -34,4 +34,4 @@ workspace = true
 # The generated file `src/lib.rs` `include!`s uses all four (it re-exports the
 # base crate's types); cargo-shear does not read included source.
 [package.metadata.cargo-shear]
-ignored = ["octocode-contract-base", "regress", "serde", "serde_json"]
+ignored = ["octocode-contract-base", "regex", "serde", "serde_json"]

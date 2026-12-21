@@ -168,7 +168,7 @@ fn symbols_outline_data_keys_and_name_why_an_outline_is_missing() {
     let text = t.0.join("notes.txt");
     fs::write(&text, "plain\n".repeat(100)).expect("fixture");
     let r = fetch(&qj(&text, json_fixture(r#"{"view": "symbols"}"#)), &paths);
-    // L6: no outline, and a compact view would only lose whitespace (no
+    // L6: no outline, and a compact view cannot place literals (no
     // grammar reads `.txt`): the content view is served as what it is (not
     // near-raw text labelled compact, nor an error), and `viewFallback`
     // names the view served and both reasons.
@@ -183,9 +183,7 @@ fn symbols_outline_data_keys_and_name_why_an_outline_is_missing() {
         "{r:?}"
     );
     assert!(
-        fallback
-            .reason
-            .contains("unsupported-language; whitespace-only-no-grammar"),
+        fallback.reason.contains("unsupported-language; no-grammar"),
         "{r:?}"
     );
 }
@@ -381,13 +379,12 @@ fn a_compact_view_no_smaller_than_the_content_view_serves_the_content() {
 }
 
 /// L17: `viewFallback` names a view served in place of the one requested.
-/// A compact read served compact carries none, whatever its compaction
-/// could remove (here a file no grammar reads: whitespace only).
+/// A grammar-backed compact read served compact carries none.
 #[test]
 fn a_view_served_as_requested_carries_no_fallback() {
     let t = Fixture::new();
-    let p = t.0.join("notes.txt");
-    fs::write(&p, "one   \n\n\n\ntwo\t\t\n\n\n\nthree\n").expect("fixture");
+    let p = t.0.join("notes.rs");
+    fs::write(&p, "// implementation note\nfn run() {}\n").expect("fixture");
     let r = fetch(
         &qj(&p, json_fixture(r#"{"view": "compact"}"#)),
         &Paths(t.0.clone()),
@@ -403,4 +400,20 @@ fn a_view_served_as_requested_carries_no_fallback() {
     ] {
         assert_eq!(r.view_fallback, None, "{r:?}");
     }
+}
+
+#[test]
+fn compact_without_a_grammar_keeps_blank_lines_and_trailing_spaces() {
+    let t = Fixture::new();
+    let p = t.0.join("notes.txt");
+    let source = "one   \n\n\n\ntwo\t\t\n\n\n\nthree\n";
+    fs::write(&p, source).expect("fixture");
+    let row = fetch(
+        &qj(&p, json_fixture(r#"{"view": "compact"}"#)),
+        &Paths(t.0.clone()),
+    );
+    assert_eq!(row.status, ReadStatus::Success, "{row:?}");
+    assert_eq!(row.view, None);
+    assert_eq!(row.content.as_deref(), Some(source));
+    assert_eq!(row.view_fallback, None);
 }

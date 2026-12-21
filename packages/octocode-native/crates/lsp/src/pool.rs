@@ -4,12 +4,14 @@ mod pool_client;
 mod start_guards;
 mod state;
 
+pub use state::restart_backoff_delay;
+
 use crate::client::{Launch, LspLease, NativeLspClient, OpenWork};
 use crate::commands::has_path_separator;
 use crate::types::LspLanguageServerConfig;
 use acquire::GenericPool;
 use octocode_engine::error::{Error, Result};
-use octocode_engine::stamp::{Proof, settle_clock};
+use octocode_engine::stamp::{Proof, SourceStamp, settle_clock};
 use octocode_io::memo::{CostTier, Memo};
 use serde_json::Value;
 use start_guards::run_cancellation_safe_start;
@@ -627,6 +629,50 @@ fn stamp_binary_candidate(proof: &mut ProofBuilder, candidate: PathBuf) {
     proof.follow(candidate);
 }
 
+fn candidate_exists(candidate: &Path) -> bool {
+    #[cfg(windows)]
+    if candidate.extension().is_none() {
+        let base = candidate.as_os_str().to_owned();
+        for ext in [".exe", ".cmd", ".bat"] {
+            let mut with_ext = base.clone();
+            with_ext.push(ext);
+            if octocode_engine::stamp::exists(&PathBuf::from(with_ext)) {
+                return true;
+            }
+        }
+    }
+    octocode_engine::stamp::exists(candidate)
+}
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+struct PathLookupKey {
+    binary: String,
+    path_var: Option<OsString>,
+    /// Only populated when `path_var` contains a relative directory entry.
+    relative_cwd: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug)]
+struct CachedPathBinary {
+    /// Earlier `PATH` entries before the directory holding `found`: must stay
+    /// absent for `found` to remain the winning binary, and must be stamped
+    /// into each caller's `Proof` so `POOL_KEYS` invalidates on `PATH` shadowing.
+    shadow_candidates: Vec<PathBuf>,
+    holder_candidate: Option<PathBuf>,
+    found: PathBuf,
+    stamp: SourceStamp,
+}
+
+static PATH_BINARY_CACHE: Memo<PathLookupKey, CachedPathBinary> =
+    Memo::new(&octocode_engine::memory::MEMORY).reusable();
+
+fn path_has_relative_entry(path_var: Option<&OsStr>) -> bool {
+    path_var
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .any(|dir| !dir.as_os_str().is_empty() && !dir.is_absolute())
+}
+
 fn stamp_path_lookup(proof: &mut ProofBuilder, path_var: Option<&OsStr>, cwd: &Path, binary: &str) {
     if Path::new(binary).is_absolute() || has_path_separator(binary) {
         let candidate = if Path::new(binary).is_absolute() {
@@ -637,8 +683,35 @@ fn stamp_path_lookup(proof: &mut ProofBuilder, path_var: Option<&OsStr>, cwd: &P
         stamp_binary_candidate(proof, candidate);
         return;
     }
+    let key = PathLookupKey {
+        binary: binary.to_owned(),
+        path_var: path_var.map(OsStr::to_os_string),
+        relative_cwd: path_has_relative_entry(path_var).then(|| cwd.to_path_buf()),
+    };
+    if let Some(hit) = PATH_BINARY_CACHE.get(&key)
+        && hit
+            .value
+            .shadow_candidates
+            .iter()
+            .all(|candidate| !candidate_exists(candidate))
+        && let Ok(meta) = std::fs::metadata(&hit.value.found)
+        && meta.file_type().is_file()
+        && SourceStamp::of(&meta) == Some(hit.value.stamp)
+    {
+        for candidate in &hit.value.shadow_candidates {
+            stamp_binary_candidate(proof, candidate.clone());
+        }
+        if let Some(holder_candidate) = &hit.value.holder_candidate {
+            stamp_binary_candidate(proof, holder_candidate.clone());
+        }
+        proof.link(hit.value.found.clone());
+        proof.follow(hit.value.found.clone());
+        return;
+    }
     let found = which::which_in(binary, path_var, cwd).ok();
     let holder = found.as_deref().and_then(Path::parent);
+    let mut shadow_candidates = Vec::new();
+    let mut holder_candidate = None;
     for dir in path_var.into_iter().flat_map(std::env::split_paths) {
         if dir.as_os_str().is_empty() {
             continue;
@@ -649,14 +722,45 @@ fn stamp_path_lookup(proof: &mut ProofBuilder, path_var: Option<&OsStr>, cwd: &P
             cwd.join(dir)
         };
         let last = holder == Some(resolved_dir.as_path());
-        stamp_binary_candidate(proof, resolved_dir.join(binary));
+        let candidate = resolved_dir.join(binary);
+        stamp_binary_candidate(proof, candidate.clone());
         if last {
+            holder_candidate = Some(candidate);
             break;
         }
+        shadow_candidates.push(candidate);
     }
     if let Some(found) = found {
         proof.link(found.clone());
-        proof.follow(found);
+        proof.follow(found.clone());
+        if holder_candidate.is_some()
+            && let Ok(meta) = std::fs::metadata(&found)
+            && meta.file_type().is_file()
+            && let Some(stamp) = SourceStamp::of(&meta)
+        {
+            let candidates_bytes: usize = shadow_candidates
+                .iter()
+                .chain(holder_candidate.iter())
+                .map(|p| p.as_os_str().len() + std::mem::size_of::<PathBuf>())
+                .sum();
+            let weight = key.binary.len()
+                + key.path_var.as_ref().map_or(0, |v| v.len())
+                + key.relative_cwd.as_ref().map_or(0, |p| p.as_os_str().len())
+                + candidates_bytes
+                + found.as_os_str().len()
+                + std::mem::size_of::<CachedPathBinary>();
+            PATH_BINARY_CACHE.insert(
+                key,
+                CachedPathBinary {
+                    shadow_candidates,
+                    holder_candidate,
+                    found,
+                    stamp,
+                },
+                weight.max(64),
+                Some(octocode_engine::memory::IDLE),
+            );
+        }
     }
 }
 

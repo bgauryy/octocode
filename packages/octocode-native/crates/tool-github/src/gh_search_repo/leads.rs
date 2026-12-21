@@ -209,7 +209,8 @@ pub(super) fn widening(searches: Vec<Wider>, counts: &[Option<usize>]) -> Option
         });
     }
     let hint = format!(
-        "No match. related[] asks wider: {}; run one only if that scope still answers.",
+        "No match. related[] runs {} for this query — {}.",
+        counted(some.len(), "search", "searches"),
         labels(&some)
     );
     let rows = some

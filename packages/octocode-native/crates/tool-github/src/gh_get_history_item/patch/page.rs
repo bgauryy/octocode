@@ -1,9 +1,9 @@
 //! Patch pages: changed files packed into one patch char window, the
 //! page-stream cursor that continues it, and the file rows it shows.
-use super::super::HistoryItemRequest;
 use super::super::inventory::*;
 use super::super::util::str_at;
 use super::super::window::patch_room;
+use super::super::{HistoryItemRequest, ItemOperation};
 use super::hunks::history_patch_view;
 use crate::gh_get_history_item::gh_get_history_item_query;
 use octocode_runtime_base::response::pages::SpanFacts;
@@ -17,6 +17,8 @@ use stream::{PatchStream, Stream, mark_patchless, window_end};
 /// A page of changed files sharing one patch char window.
 pub(in crate::gh_get_history_item) struct PatchPage {
     pub(in crate::gh_get_history_item) rows: Vec<Value>,
+    /// The inventory carried only by a pull request's first split window.
+    pub(in crate::gh_get_history_item) summary: Option<Vec<Value>>,
     /// Files whose patch is not fully delivered yet, in page order: what the
     /// packing tests read.
     #[cfg(test)]
@@ -44,18 +46,6 @@ pub(in crate::gh_get_history_item) fn shape_patch_page(
     files: impl AsRef<[Value]>,
     query: &HistoryItemRequest,
 ) -> PatchPage {
-    shape_patch_page_reserving(files, query, 0)
-}
-
-/// [`shape_patch_page`] with `reserve` response chars of the window left to
-/// other evidence the same row carries (a pull request's `fileSummary`), so
-/// the row still fits one response page. The window keeps at least a
-/// quarter of itself, so a walk always moves.
-pub(in crate::gh_get_history_item) fn shape_patch_page_reserving(
-    files: impl AsRef<[Value]>,
-    query: &HistoryItemRequest,
-    reserve: usize,
-) -> PatchPage {
     let files = files.as_ref();
     let PatchViews {
         views,
@@ -79,16 +69,18 @@ pub(in crate::gh_get_history_item) fn shape_patch_page_reserving(
         .unwrap_or(0)
         .min(total);
     let share = patch_room(query);
-    let window = share.saturating_sub(reserve).max(share / 4).max(1);
-    // The first window also lists every patch-less file of the page as a
-    // metadata row on the same response page: a window that would push the
-    // row past the page's patch share shrinks by those rows (an explicit
-    // smaller `length` already fits). The quarter floor keeps a walk moving.
-    let window = if offset == 0 {
-        let used = reserve + patchless_rows_chars(files, &views, &lengths);
-        window.min(share.saturating_sub(used).max(share / 4)).max(1)
+    let pull_request = gh_get_history_item_query::operation(query) == ItemOperation::PullRequest;
+    let patchless = if offset == 0 {
+        patchless_rows_chars(files, &views, &lengths)
     } else {
-        window
+        0
+    };
+    // Leave at least a quarter of the window for patches to keep a walk moving.
+    let room = |reserve: usize| {
+        share
+            .saturating_sub(patchless + reserve)
+            .max(share / 4)
+            .max(1)
     };
     // Stream start of every file.
     let starts = lengths
@@ -99,17 +91,36 @@ pub(in crate::gh_get_history_item) fn shape_patch_page_reserving(
             Some(start)
         })
         .collect::<Vec<_>>();
-    let headers = files.iter().map(row_header_units).collect::<Vec<_>>();
-    let end = window_end(
-        &Stream {
-            views: &views,
-            starts: &starts,
-            lengths: &lengths,
-            headers: &headers,
-        },
-        offset,
-        window,
-    );
+    let headers = files
+        .iter()
+        .map(|file| {
+            if pull_request && offset > 0 {
+                // The first window already published this file's change facts.
+                let header = json!({"path":str_at(file, "/filename").unwrap_or(""),"patch":""});
+                octocode_engine::json_size::utf16_units(&header).unwrap_or(0) + 1
+            } else {
+                row_header_units(file)
+            }
+        })
+        .collect::<Vec<_>>();
+    let layout = Stream {
+        views: &views,
+        starts: &starts,
+        lengths: &lengths,
+        headers: &headers,
+    };
+    let mut end = window_end(&layout, offset, room(0));
+    // Fit the inventory only when necessary. Reuse the same numbered,
+    // matched and deduplicated views instead of building a discarded page.
+    let summary =
+        (pull_request && end < total && gh_get_history_item_query::char_offset(query).is_none())
+            .then(|| patch_summary(files));
+    if let Some(reserve) = summary
+        .as_ref()
+        .and_then(octocode_engine::json_size::utf16_units)
+    {
+        end = window_end(&layout, offset, room(reserve));
+    }
     // A file whose patch runs past the window's end leaves the stream to
     // continue there.
     let stream_window = SpanFacts::window("chars", offset, end.saturating_sub(offset), total);
@@ -128,6 +139,7 @@ pub(in crate::gh_get_history_item) fn shape_patch_page_reserving(
     let (rows, _unfinished, clipped) = stream.rows(files);
     PatchPage {
         rows,
+        summary,
         #[cfg(test)]
         unfinished: _unfinished,
         cursor,

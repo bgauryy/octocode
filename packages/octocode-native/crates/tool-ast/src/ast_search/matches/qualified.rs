@@ -42,6 +42,8 @@ pub(super) struct QualifiedMiss {
     /// scope, where the path is the request's own); `None` when no probed
     /// file holds one.
     first: Option<String>,
+    /// The tree at precisely the location named in the note.
+    tree: Option<Value>,
     /// The files whose longer spellings are unknown: their count and the
     /// first one's path.
     unprobed: Option<(usize, String)>,
@@ -116,6 +118,10 @@ pub(super) fn qualified_miss(
     if hits.is_empty() && unprobed.is_empty() {
         return None;
     }
+    let tree = hits.first_key_value().and_then(|(path, line)| {
+        let file = super::reads::row_file(scope, &json!({"path": path}))?;
+        super::continuations::tree_lead(q, scope, &file, Some(*line))
+    });
     let first = hits.first_key_value().map(|(path, line)| {
         if scope.is_file {
             format!("line {line}")
@@ -160,6 +166,7 @@ pub(super) fn qualified_miss(
         count,
         floor,
         files: hits.len(),
+        tree,
         first,
         unprobed,
         queries,
@@ -576,6 +583,7 @@ impl QualifiedMiss {
     /// spelling.
     pub(super) fn attach(self, out: &mut Value) {
         let Self {
+            tree,
             names,
             count,
             floor,
@@ -605,6 +613,9 @@ impl QualifiedMiss {
             None => format!("The pattern matches the path as written.{unprobed}"),
         };
         if out["status"] == "empty" {
+            if let Some(lead) = tree {
+                out["calls"]["viewSyntax"] = lead;
+            }
             // An empty page reads as "no such call": the one line that says
             // otherwise is a hint, where every surface shows it.
             octocode_runtime_base::response::result::add_hints(

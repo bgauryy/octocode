@@ -7,9 +7,10 @@
 //! listing's item names its target branch, a search item does not; and a
 //! merged pull request's merge commit (`mergeCommitSha`), which neither
 //! names (REST's `merge_commit_sha` is a test merge before the merge, and
-//! 2026-03-10 drops it), read only when picked.
+//! 2026-03-10 drops it), read only when picked ([`merge_commit`]).
 use super::{HistoryOperation, HistorySearch, gh_search_history_query};
-use crate::gh_shared::history::WHOLE_COUNT_UNREAD;
+use crate::gh_shared::history::{unread_because, whole_count_unread};
+use crate::gh_shared::merge_commit;
 use octocode_github::{GitHubTransport, ProviderError, RequestContext};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -70,7 +71,7 @@ impl Wanted {
             facts.push("baseRefName");
         }
         if self.merge_commit {
-            facts.push("mergeCommit { oid }");
+            facts.push(merge_commit::SELECTION);
         }
         format!(
             "query($ids: [ID!]!) {{ nodes(ids: $ids) {{ ... on PullRequest {{ {} }} }} }}",
@@ -143,8 +144,10 @@ pub(super) async fn read(
                 None => missing_base += 1,
             }
         }
-        if wanted.merge_commit && super::rows::merged_at(item).is_some() {
-            match node.and_then(|node| node.pointer("/mergeCommit/oid")?.as_str()) {
+        if wanted.merge_commit
+            && let Some(merged_at) = super::rows::merged_at(item).and_then(Value::as_str)
+        {
+            match node.and_then(|node| merge_commit::landed(node, merged_at)) {
                 Some(oid) => item[MERGE_COMMIT_KEY] = json!(oid),
                 None => missing_merge += 1,
             }
@@ -152,16 +155,18 @@ pub(super) async fn read(
     }
     let mut notes = Vec::new();
     if unread {
-        notes.push(WHOLE_COUNT_UNREAD.to_owned());
+        notes.push(whole_count_unread(context));
     }
     if missing_base > 0 {
         notes.push(format!(
-            "baseRef unread for {missing_base} pull request(s)."
+            "baseRef unread ({}) for {missing_base} pull request(s).",
+            unread_because(context)
         ));
     }
     if missing_merge > 0 {
         notes.push(format!(
-            "mergeCommitSha unread for {missing_merge} merged pull request(s)."
+            "mergeCommitSha unread ({}) for {missing_merge} merged pull request(s).",
+            unread_because(context)
         ));
     }
     Ok((!notes.is_empty()).then(|| notes.join(" ")))

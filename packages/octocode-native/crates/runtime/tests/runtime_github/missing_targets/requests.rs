@@ -24,49 +24,52 @@ struct Sent {
     contents: usize,
 }
 
-/// GraphQL's view of `a/b`, whose `HEAD` is `head`: `src/a.rs` and its
-/// folder, and no other path. Read through a ref, a path it lacks is `null`
-/// and a typed error; read as `<sha>:<path>`, `null` alone, as GitHub does.
+/// GraphQL's view of `a/b`, whose `HEAD` is `head`: `src/a.rs` and no other
+/// path, read via `Commit.file(path:)`. Read through a ref, a path it lacks is
+/// `null` and a typed error; read at [`COMMIT`], `null` alone.
 fn graphql(request: &Request, head: &str) -> ResponseTemplate {
     let body: Value = serde_json::from_slice(&request.body).expect("graphql body");
     let variables = body["variables"].as_object().expect("variables");
-    let at_ref = variables.contains_key("c0");
-    let mut objects = serde_json::Map::new();
+    let expression = variables
+        .get("c0")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let at_commit = expression.eq_ignore_ascii_case(COMMIT);
+    let mut commit = serde_json::Map::new();
+    commit.insert("oid".into(), json!(if at_commit { COMMIT } else { head }));
     let mut errors = Vec::new();
     for (alias, named) in variables {
+        if !alias.starts_with('f') {
+            continue;
+        }
         let named = named.as_str().expect("variable");
-        let named = named.split_once(':').map_or(named, |(_, at)| at);
-        let object = match (alias.chars().next(), named) {
-            (Some('f'), "src/a.rs") => {
-                json!({"oid": BLOB, "byteSize": TEXT.len(), "isBinary": false, "isTruncated": false, "text": TEXT})
-            }
-            (Some('d'), "src") => {
-                json!({"entries": [{"name": "a.rs", "mode": 0o100_644, "type": "blob", "oid": BLOB}]})
-            }
-            (Some('f' | 'd'), _) => Value::Null,
-            _ => continue,
-        };
-        let answer = match (at_ref, object.is_null()) {
-            (true, false) => json!({ "object": object }),
-            (true, true) => {
+        let answer = if named == "src/a.rs" {
+            json!({
+                "mode": 0o100_644,
+                "type": "blob",
+                "oid": BLOB,
+                "object": {
+                    "oid": BLOB,
+                    "byteSize": TEXT.len(),
+                    "isBinary": false,
+                    "isTruncated": false,
+                    "text": TEXT,
+                },
+            })
+        } else {
+            if !at_commit {
                 errors.push(json!({
                     "type": "NOT_FOUND",
                     "path": ["r0", "c0", alias],
                     "message": format!("Could not resolve file for path '{named}'."),
                 }));
-                Value::Null
             }
-            _ => object,
+            Value::Null
         };
-        objects.insert(alias.clone(), answer);
+        commit.insert(alias.clone(), answer);
     }
-    let repository = if at_ref {
-        objects.insert("oid".into(), json!(head));
-        json!({ "c0": objects })
-    } else {
-        Value::Object(objects)
-    };
-    ResponseTemplate::new(200).set_body_json(json!({"data": {"r0": repository}, "errors": errors}))
+    ResponseTemplate::new(200)
+        .set_body_json(json!({"data": {"r0": {"c0": commit}}, "errors": errors}))
 }
 
 /// Runs `tool` on `at` in `a/b` at its default branch: the row, and what it

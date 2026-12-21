@@ -606,6 +606,7 @@ fn only_file_readers_are_not_row_tools() {
 }
 
 mod judged_window;
+pub(in crate::clasify) mod local;
 mod preview;
 pub(in crate::clasify) mod retry;
 mod reuse;

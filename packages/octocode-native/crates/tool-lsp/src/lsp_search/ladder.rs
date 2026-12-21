@@ -22,7 +22,9 @@ pub(super) async fn run_page(
 ) -> Result<Value, Exit> {
     // A call hierarchy of a name no call names is empty on every rung: the
     // anchor's parse says so before any server starts.
-    if let Some(row) = syntax::non_callable(query, &path) {
+    if let Some(row) = syntax::non_callable(query, &path, || {
+        discover_server(query, path.clone(), paths, execution_config).is_ok()
+    }) {
         return Ok(row);
     }
     // A later page of a location walk is cut from the answer its first page

@@ -310,27 +310,20 @@ impl ArtifactHttp for SystemArtifactHttp {
         sink: BodySink<'a>,
     ) -> StatusFuture<'a> {
         Box::pin(async move {
-            let (mut response, _, _) = self.send(&request, None, budget, 0).await?;
+            let (response, _, _) = self.send(&request, None, budget, 0).await?;
             let status = response.status().as_u16();
             if !(200..300).contains(&status) {
                 drain(response, budget).await?;
                 return Ok(status);
             }
-            let mut read = 0usize;
-            while let Some(chunk) = budget
-                .wait_stalled(response.chunk())
+            octocode_io::retry::read_bounded_chunks(response, budget, budget.max_body_bytes, sink)
                 .await
-                .map_err(budget_error)?
-                .map_err(|error| transport_error(&error, &request))?
-            {
-                read = read.saturating_add(chunk.len());
-                if read > budget.max_body_bytes {
-                    return Err(body_too_large());
-                }
-                if sink(&chunk).is_break() {
-                    break;
-                }
-            }
+                .map_err(|error| match error {
+                    BodyError::Stopped(stop) => budget_error(stop),
+                    BodyError::TooLarge => body_too_large(),
+                    BodyError::Decode => body_undecodable(),
+                    BodyError::Transport => body_broke_off(&request),
+                })?;
             Ok(status)
         })
     }

@@ -11,7 +11,8 @@
 //! window reads each shown char once.
 use super::super::SCAN_PATH;
 use super::super::source::Source;
-use octocode_github::{ProviderError, RequestContext};
+use octocode_github::{ProviderError, ProviderErrorKind, RequestContext};
+use serde_json::Value;
 use std::ops::Range;
 
 /// Bytes the first range read of a log asks for: a log this long arrives
@@ -19,10 +20,76 @@ use std::ops::Range;
 /// next. A request size, never a limit on what is read.
 const FIRST_READ_BYTES: usize = 1 << 20;
 
-/// The output requires runId, but the log endpoint takes only jobId.
-/// Qualify that echoed input on every window alongside the display rule.
-pub(super) const VIEW_NOTE: &str =
-    "Fetched by jobId. Supplied runId unverified. Timestamps and ANSI escapes omitted.";
+/// The display rule of every log window.
+pub(super) const VIEW_NOTE: &str = "Timestamps and ANSI escapes omitted.";
+
+/// How a log window states its run: the log endpoint takes only the job id,
+/// so the run is the one the job names ([`octocode_github`]'s job read).
+pub(super) struct RunOf {
+    pub(super) run: u64,
+    /// What the caller must know of `run`: it is not the one asked for, or
+    /// nothing confirmed it.
+    pub(super) note: Option<String>,
+}
+
+impl RunOf {
+    pub(super) fn of(asked: u64, job_id: u64, job: Option<&Value>) -> Self {
+        let named = job
+            .and_then(|job| job.get("run_id"))
+            .and_then(Value::as_u64);
+        let note = match named {
+            Some(run) if run == asked => None,
+            Some(run) => Some(format!(
+                "Job {job_id} is of run {run}, not of the runId sent ({asked}): runId corrected."
+            )),
+            None => Some(format!(
+                "Fetched by jobId: that run {asked} is the job's is unverified."
+            )),
+        };
+        Self {
+            run: named.unwrap_or(asked),
+            note,
+        }
+    }
+}
+
+/// How long GitHub can keep the logs of a run: 90 days at most for a public
+/// repository on its cloud, up to 400 for any other
+/// (<https://docs.github.com/en/organizations/managing-organization-settings/configuring-the-retention-period-for-github-actions-artifacts-and-logs-in-your-organization>).
+/// On 2026-12-17 the logs of cli/cli, vitejs/vite, nodejs/node and
+/// rust-lang/cargo were gone from 91 days back and served from 89 days on.
+#[derive(Clone, Copy)]
+pub(super) struct Retention {
+    days: i64,
+    now: i64,
+}
+
+impl Retention {
+    pub(super) fn of(run: &Value, cloud: bool, now: i64) -> Self {
+        let public = run.pointer("/repository/private").and_then(Value::as_bool) == Some(false);
+        Self {
+            days: if cloud && public { 90 } else { 400 },
+            now,
+        }
+    }
+
+    /// Whether `job` ended so long ago that no setting keeps its log; a day
+    /// over the limit, since GitHub deletes by the day.
+    pub(super) fn expired(self, job: &Value) -> bool {
+        job.get("completed_at")
+            .and_then(Value::as_str)
+            .and_then(octocode_runtime_base::civil_date::parse_rfc3339)
+            .is_some_and(|(ended, _)| self.now - ended > (self.days + 1) * 86_400)
+    }
+
+    /// Why the failed jobs of a page offer no log.
+    pub(super) fn note(self) -> String {
+        format!(
+            "Failed jobs without next.log ended over {} days ago, the longest GitHub keeps this repository's logs: those are expired.",
+            self.days
+        )
+    }
+}
 
 /// The line GitHub marks a step's failure with.
 const ERROR_MARK: &str = "##[error]";
@@ -55,6 +122,33 @@ impl LogText {
 /// slice boundary.
 const REDACT_LOOKBEHIND_BYTES: usize = 4 * 1024;
 
+/// GitHub serves a public repository's job log to any signed-in caller and
+/// answers an anonymous one 403 "Must have admin rights to Repository", which
+/// names a right nobody needs: without a credential the refusal is the
+/// missing token, so the row's recovery is to sign in. A log past its
+/// retention answers 410 with the body "Server Error": the ids are right, and
+/// the failure says what GitHub's words do not.
+fn refusal(error: ProviderError, job: u64, context: &RequestContext) -> ProviderError {
+    if error.status == Some(410) {
+        return ProviderError {
+            message: format!(
+                "The log of job {job} has expired: GitHub deletes a job's log after its retention period (90 days by default)."
+            )
+            .into_boxed_str(),
+            ..error
+        };
+    }
+    if error.kind != ProviderErrorKind::Permission || context.resolved_credential().is_some() {
+        return error;
+    }
+    let mut refused = ProviderError::new(
+        ProviderErrorKind::Authentication,
+        "job logs need a token; this call ran without one.",
+    );
+    refused.status = error.status;
+    refused
+}
+
 /// `job`'s log, shown and redacted ([module docs](self)): read whole when it
 /// fits the body limit, else its last `limit` bytes.
 pub(super) async fn read(
@@ -66,7 +160,8 @@ pub(super) async fn read(
     let limit = context.budget.max_body_bytes.max(1);
     let first = source
         .job_log_range(owner, repo, job, 0..FIRST_READ_BYTES.min(limit), context)
-        .await?;
+        .await
+        .map_err(|error| refusal(error, job, context))?;
     let cached_head =
         (first.start == 0 && first.bytes.len() < first.total).then(|| first.bytes.clone());
     let served = if first.start == 0 && first.bytes.len() >= first.total {

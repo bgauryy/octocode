@@ -472,5 +472,13 @@ async fn a_short_rest_list_after_a_graphql_connection_error_is_partial() {
         "{data}"
     );
     assert!(data["providerLimit"]["reason"].is_string(), "{data}");
+    // Raw tool data retains row evidence; response publication may hoist it.
+    assert_eq!(data["terminalLimit"], true, "{data}");
+    for stated in ["isPartial", "partialReasons", "terminalLimit"] {
+        assert_eq!(
+            data["pullRequests"][0][stated], data[stated],
+            "{stated}: {data}"
+        );
+    }
     assert_declared(data);
 }

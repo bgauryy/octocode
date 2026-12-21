@@ -143,6 +143,11 @@ impl Linker<'_> {
             term_binding: false,
             self_template: None,
             value_qualifier: false,
+            arguments: None,
+            scoped: !site
+                .receiver_type
+                .unwrap_or(site.qualifier)
+                .contains([':', '.']),
         };
         let Some((owners, _, confidence)) = self.link(&type_site) else {
             return TypedMember::Unbound;

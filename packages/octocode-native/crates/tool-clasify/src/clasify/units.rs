@@ -605,26 +605,61 @@ pub(super) fn judge_source(
     if walking || row.walk_requests > 0 || row.max_requests.is_some() {
         judged.walk_spend = Some(spend);
     }
-    let output = &mut judged.output;
-    // The tool's own next page, as the same row over it; a retry re-asks
-    // units of a page whose next page its first call offered.
+    walk_on(
+        &mut judged.output,
+        row,
+        tool,
+        &data,
+        page_rows,
+        spend,
+        can_resume,
+    );
+    RowOutcome::Units(Ok(judged))
+}
+
+/// The way past `tool`'s page `data`: the tool's own next page, as the same
+/// row over it. While the row's `maxRequests` leaves a request it is the
+/// reply's walk; once the pages so far sent all of it, going on takes a
+/// higher bound, which only the caller may accept, so the same call is
+/// offered as a billed confirmation and never as the reply's `next`. A retry
+/// re-asks units of a page whose next page its first call offered.
+fn walk_on(
+    output: &mut Value,
+    row: &Row,
+    tool: ToolId,
+    data: &Value,
+    page_rows: usize,
+    spend: WalkSpend,
+    can_resume: bool,
+) {
+    let name = tool.as_str();
     let next = &data["next"]["nextPage"];
     let next_query = next["input"]["queries"][0]
         .as_object()
         .filter(|_| row.retry_units.is_none());
+    let raised = raised_bound(row.max_requests, spend);
+    let bound = raised.or(row.max_requests);
     match next_query {
-        Some(query) => match next_page(row, tool, query, spend.total, can_resume) {
+        Some(query) => match next_page(row, tool, query, spend.total, bound, can_resume) {
             Some(NextPage::Call(call)) => {
                 // The next page is judged like this one: it bills, and the
-                // reply's continuation is otherwise read as a free page;
-                // `maxRequests` bounds the whole walk, so what it leaves
-                // says whether the next judges anything unchanged.
-                let note = match row.max_requests {
-                    Some(max) => walk_budget_note(name, max, spend, page_rows, &data, can_resume),
-                    None => billed_next_note(name, spend.page, page_rows, &data, can_resume),
+                // reply's continuation is otherwise read as a free page.
+                let note = match (row.max_requests, raised) {
+                    (Some(max), Some(raised)) => {
+                        spent_walk_note(name, max, spend, raised, data, can_resume)
+                    }
+                    (Some(max), None) => {
+                        walk_budget_note(name, max, spend, page_rows, data, can_resume)
+                    }
+                    (None, _) => billed_next_note(name, spend.page, page_rows, data, can_resume),
                 };
                 octocode_runtime_base::response::paging::push_warnings(output, [note]);
-                if can_resume {
+                if raised.is_some() {
+                    octocode_runtime_base::response::result::attach_calls(
+                        output,
+                        json!({"confirm": call.build()}),
+                    );
+                } else if can_resume {
                     octocode_runtime_base::response::collection::insert_walk(
                         &mut output["next"],
                         ToolId::Clasify,
@@ -662,7 +697,6 @@ pub(super) fn judge_source(
         }
         None => {}
     }
-    RowOutcome::Units(Ok(judged))
 }
 
 /// Capture the sender's spend before shared-call attribution moves it between
@@ -678,6 +712,11 @@ fn walk_spend(judged: &UnitsOutcome, before: u64) -> WalkSpend {
     }
 }
 
+/// The reply's `next` that judges and bills the next page. A split row shows
+/// its warnings on its first part, whose own next only shows the rest of
+/// this page.
+pub(super) const WALK_NEXT: &str = "The next that walks on (on a row split into parts, the last part's; an earlier part's next is free)";
+
 /// What running the reply's `next` costs, on a page of `tool`'s rows that
 /// has a next page: the next page is judged too, so it bills as this one
 /// did. States this page's own count as the measure and how many rows
@@ -690,9 +729,7 @@ fn billed_next_note(tool: &str, calls: u64, rows: usize, data: &Value, resumes: 
     // Where the next page's call rides: the reply's continuation, or, with
     // no saved work, the row's related call.
     let call = if resumes {
-        // A split row shows its warnings on its first part, whose own next
-        // only shows the rest of this page.
-        "The next that walks on (on a row split into parts, the last part's; an earlier part's next is free)"
+        WALK_NEXT
     } else {
         "The related[] call"
     };
@@ -701,12 +738,43 @@ fn billed_next_note(tool: &str, calls: u64, rows: usize, data: &Value, resumes: 
     )
 }
 
+/// The bound a walk goes on under once its pages sent all its `maxRequests`
+/// (`max`) allows: as many requests more as this page sent, the measure of
+/// what a page of this source takes. A page that needs more still sends
+/// nothing and states its own price. `None` while requests are left.
+fn raised_bound(max: Option<u64>, spend: WalkSpend) -> Option<u64> {
+    max.filter(|max| spend.total >= *max)
+        .map(|_| spend.total.saturating_add(spend.page.max(1)))
+}
+
+/// What a page says when it spent the last request `maxRequests` (`max`)
+/// left its walk: what the walk sent, what stays unjudged, and the most the
+/// call that raises the bound to `raised` can bill.
+fn spent_walk_note(
+    tool: &str,
+    max: u64,
+    spend: WalkSpend,
+    raised: u64,
+    data: &Value,
+    resumes: bool,
+) -> String {
+    let counted = |calls| octocode_engine::text::counted(calls, "request", "requests");
+    let call = if resumes {
+        "next.confirm"
+    } else {
+        "The related call"
+    };
+    format!(
+        "maxRequests ({max}) bounds the whole walk, and its pages so far sent {}, all it allows; {}, not judged. {call} judges {tool}'s next page with maxRequests raised to {raised}: it bills at most {} more.",
+        counted(spend.total),
+        rows_remaining(tool, data),
+        counted(raised.saturating_sub(spend.total)),
+    )
+}
+
 /// What running the reply's `next` does on a walk `maxRequests` (`max`)
-/// bounds whole: the next page spends only what this and the earlier pages
-/// left. With some left it judges on and bills again within it; with none
-/// left it sends nothing, so it is no way on unchanged: it answers
-/// `classificationOverBudget` with its page's price and a `next.confirm`,
-/// and the note says to raise `maxRequests` instead.
+/// bounds whole, while it leaves some: the next page judges on and bills
+/// again, within what this and the earlier pages left.
 fn walk_budget_note(
     tool: &str,
     max: u64,
@@ -715,17 +783,12 @@ fn walk_budget_note(
     data: &Value,
     resumes: bool,
 ) -> String {
-    let remain = rows_remaining(tool, data);
     let sent = octocode_engine::text::counted(spend.total, "request", "requests");
-    match max.checked_sub(spend.total).filter(|left| *left > 0) {
-        Some(left) => format!(
-            "{} maxRequests ({max}) bounds the whole walk: its pages so far sent {sent}, so the next page may send the {left} left, and one that needs more is refused with its price and a next.confirm.",
-            billed_next_note(tool, spend.page, rows, data, resumes)
-        ),
-        None => format!(
-            "maxRequests ({max}) bounds the whole walk, and its pages so far sent {sent}, all it allows: run unchanged, the next that walks on sends nothing and answers classificationOverBudget with its page's price and a next.confirm. To judge the rest ({remain}), raise maxRequests on that call by what its page needs."
-        ),
-    }
+    let left = max.saturating_sub(spend.total);
+    format!(
+        "{} maxRequests ({max}) bounds the whole walk: its pages so far sent {sent}, so the next page may send the {left} left, and one that needs more is refused with its price and a next.confirm.",
+        billed_next_note(tool, spend.page, rows, data, resumes)
+    )
 }
 
 /// What remains of `tool`'s rows past its page `data`: how many when the
@@ -858,13 +921,15 @@ enum NextPage {
 /// which only the issued cursor carries, so the row a cursor restores passes
 /// the gate as the runtime wrote it however long the walk grew. A fresh
 /// related call carries no private progress: without saved work, a page that
-/// needs it is [`NextPage::Unsaved`]. `None` when the call breaks the
-/// contract.
+/// needs it is [`NextPage::Unsaved`]. `max_requests` bounds the whole walk,
+/// so the next page spends what the `walked` requests leave of it. `None`
+/// when the call breaks the contract.
 fn next_page(
     row: &Row,
     tool: ToolId,
     query: &Map<String, Value>,
     walked: u64,
+    max_requests: Option<u64>,
     can_resume: bool,
 ) -> Option<NextPage> {
     let private = octocode_runtime_base::contracts::state_fields(tool);
@@ -899,11 +964,9 @@ fn next_page(
     if row.per_hit {
         call[super::rows::EACH] = json!(true);
     }
-    if let Some(max) = row.max_requests {
+    if let Some(max) = max_requests {
         call["maxRequests"] = json!(max);
     }
-    // `maxRequests` bounds the whole walk: the next page spends what this
-    // and the earlier pages left.
     call["walkRequests"] = json!(walked);
     // The source as a caller writes it: a text-query tool's next query as
     // its command, its progress beside it in `sourceProgress`.
@@ -1154,6 +1217,7 @@ fn judge(
                 units: part.len(),
                 tokens: plan.input_tokens_at_most,
                 window: Some(evaluator.request_window(row.long_context == Some(true))),
+                basis: Some(evaluator.plan_basis(row.model.as_deref(), row.long_context)),
             };
             let ceiling =
                 match super::admission::admit(row.budget(), retried, retried.first, allowed) {
@@ -1287,19 +1351,16 @@ fn price_confirm_walk(
         let call = unit_call(row, &sent);
         let plan = evaluator.plan_units(&call);
         let planned = admission_plan(evaluator, row, &plan, sent.iter().flatten().count(), 0);
-        let (price, room, whole_windows) =
-            match super::admission::admit(budget, planned, 1, retries) {
-                Ok(admitted) => (admitted.price, admitted.price.room, planned.whole_windows()),
-                Err(walked) if walked.price.ceiling > Some(ceiling) => {
-                    (walked.price, walked.room, walked.whole_windows)
-                }
-                Err(_) => return,
-            };
+        let (price, room) = match super::admission::admit(budget, planned, 1, retries) {
+            Ok(admitted) => (admitted.price, admitted.price.room),
+            Err(walked) if walked.price.ceiling > Some(ceiling) => (walked.price, walked.room),
+            Err(_) => return,
+        };
         let held = price.ceiling.is_some_and(|stated| stated <= ceiling);
         over.units = planned.units;
         over.price = price;
         over.room = room;
-        over.whole_windows = whole_windows;
+        over.basis = planned.basis;
         if held {
             return;
         }
@@ -1439,6 +1500,7 @@ fn admission_plan(
         units,
         tokens: plan.input_tokens_at_most.saturating_add(extra_tokens),
         window: Some(evaluator.request_window(row.long_context == Some(true))),
+        basis: Some(evaluator.plan_basis(row.model.as_deref(), row.long_context)),
     }
 }
 

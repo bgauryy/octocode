@@ -540,3 +540,399 @@ async fn tag_objects_graphql_cannot_answer_are_read_by_rest() {
         );
     }
 }
+
+#[tokio::test]
+async fn low_graphql_quota_reads_tag_targets_by_rest() {
+    let server = MockServer::builder().start().await;
+    let tag_oid = "a".repeat(40);
+    let commit = "1".repeat(40);
+    let reset = (crate::tests::epoch_secs() + 3600).to_string();
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-ratelimit-remaining", "1")
+                .insert_header("x-ratelimit-reset", reset.as_str())
+                .insert_header("x-ratelimit-resource", "graphql")
+                .set_body_json(serde_json::json!({"data": {"viewer": {"login": "me"}}})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v3/repos/o/r/git/tags/{tag_oid}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "object": {"sha": commit, "type": "commit"}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let transport = anonymous_transport(&mock_endpoint(&server));
+    let context = with_token("t", Duration::from_secs(10), 1 << 20);
+    transport
+        .execute_graphql(
+            "query { viewer { login } }",
+            serde_json::json!({}),
+            &context,
+        )
+        .await
+        .expect("seed quota");
+    let tags = [TagRef {
+        name: "v1".into(),
+        object: Some(TagObject::Annotated(tag_oid)),
+    }];
+    let commits = transport
+        .tag_commits("o", "r", &tags, &context)
+        .await
+        .expect("commits");
+    assert_eq!(commits, [Some(commit)]);
+}
+
+#[tokio::test]
+async fn pinned_tag_targets_answer_unasked_when_graphql_quota_is_exhausted_or_low() {
+    for remaining in ["0", "1"] {
+        let server = MockServer::builder().start().await;
+        let tag_oid = "a".repeat(40);
+        let commit = "1".repeat(40);
+        let reset = (crate::tests::epoch_secs() + 3600).to_string();
+        let targets = vec![(tag_oid.clone(), tagged("Commit", &commit))];
+        Mock::given(method("POST"))
+            .and(path("/api/graphql"))
+            .respond_with(move |request: &wiremock::Request| {
+                tag_targets_answer(targets.clone())(request)
+                    .insert_header("x-ratelimit-remaining", remaining)
+                    .insert_header("x-ratelimit-reset", reset.as_str())
+                    .insert_header("x-ratelimit-resource", "graphql")
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let mut transport = anonymous_transport(&mock_endpoint(&server));
+        transport.set_saved_answers(Some(std::sync::Arc::new(
+            super::saved_answers::Memory::default(),
+        )));
+        let tags = [TagRef {
+            name: "v1".into(),
+            object: Some(TagObject::Annotated(tag_oid)),
+        }];
+        for _ in 0..2 {
+            let context = with_token("t", Duration::from_secs(10), 1 << 20);
+            let commits = transport
+                .tag_commits("o", "r", &tags, &context)
+                .await
+                .expect("commits");
+            assert_eq!(commits, [Some(commit.clone())], "remaining={remaining}");
+        }
+    }
+
+    // With batch 0 already pinned, only batch 1 counts against quota (`remaining = 2 > 1`).
+    let server = MockServer::builder().start().await;
+    let commit = "1".repeat(40);
+    let reset = (crate::tests::epoch_secs() + 3600).to_string();
+    let targets = (0..=crate::MAX_PER_PAGE)
+        .map(|idx| (format!("{idx:040x}"), tagged("Commit", &commit)))
+        .collect::<Vec<_>>();
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(move |request: &wiremock::Request| {
+            tag_targets_answer(targets.clone())(request)
+                .insert_header("x-ratelimit-remaining", "2")
+                .insert_header("x-ratelimit-reset", reset.as_str())
+                .insert_header("x-ratelimit-resource", "graphql")
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let mut transport = anonymous_transport(&mock_endpoint(&server));
+    transport.set_saved_answers(Some(std::sync::Arc::new(
+        super::saved_answers::Memory::default(),
+    )));
+    let all_tags = (0..=crate::MAX_PER_PAGE)
+        .map(|idx| TagRef {
+            name: format!("v{idx}"),
+            object: Some(TagObject::Annotated(format!("{idx:040x}"))),
+        })
+        .collect::<Vec<_>>();
+    let context = with_token("t", Duration::from_secs(10), 1 << 20);
+    // Pin batch 0 (`MAX_PER_PAGE` tags), seeding `remaining = 2`.
+    transport
+        .tag_commits("o", "r", &all_tags[..crate::MAX_PER_PAGE], &context)
+        .await
+        .expect("pin batch 0");
+    // Now read all `MAX_PER_PAGE + 1` tags: batch 0 is pinned, batch 1 is covered (`2 > 1`).
+    let commits = transport
+        .tag_commits("o", "r", &all_tags, &context)
+        .await
+        .expect("read pinned + 1 live batch");
+    assert_eq!(commits.len(), crate::MAX_PER_PAGE + 1);
+    assert!(
+        commits
+            .iter()
+            .all(|c| c.as_deref() == Some(commit.as_str()))
+    );
+}
+
+#[tokio::test]
+async fn shared_annotated_tag_object_and_converging_chains_peel_every_ref() {
+    let server = MockServer::builder().start().await;
+    let (commit_shared, commit_converged) = ("1".repeat(40), "2".repeat(40));
+    let (shared_obj, signed_outer, listed_inner, branch_a, branch_b, unlisted_inner) = (
+        "a".repeat(40),
+        "b".repeat(40),
+        "c".repeat(40),
+        "d".repeat(40),
+        "e".repeat(40),
+        "f".repeat(40),
+    );
+    let (cycle_a, cycle_b) = ("8".repeat(40), "9".repeat(40));
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(tag_targets_answer(vec![
+            (shared_obj.clone(), tagged("Commit", &commit_shared)),
+            (signed_outer.clone(), tagged("Tag", &listed_inner)),
+            (listed_inner.clone(), tagged("Commit", &commit_converged)),
+            (branch_a.clone(), tagged("Tag", &unlisted_inner)),
+            (branch_b.clone(), tagged("Tag", &unlisted_inner)),
+            (unlisted_inner.clone(), tagged("Commit", &commit_converged)),
+            (cycle_a.clone(), tagged("Tag", &cycle_b)),
+            (cycle_b.clone(), tagged("Tag", &cycle_a)),
+        ]))
+        .mount(&server)
+        .await;
+    let mut transport = anonymous_transport(&mock_endpoint(&server));
+    transport.set_saved_answers(Some(std::sync::Arc::new(
+        super::saved_answers::Memory::default(),
+    )));
+    let tags = [
+        TagRef {
+            name: "v1".into(),
+            object: Some(TagObject::Annotated(shared_obj.clone())),
+        },
+        TagRef {
+            name: "v1-alias".into(),
+            object: Some(TagObject::Annotated(shared_obj)),
+        },
+        TagRef {
+            name: "v2-signed".into(),
+            object: Some(TagObject::Annotated(signed_outer)),
+        },
+        TagRef {
+            name: "v2".into(),
+            object: Some(TagObject::Annotated(listed_inner)),
+        },
+        TagRef {
+            name: "v2-mirror-a".into(),
+            object: Some(TagObject::Annotated(branch_a)),
+        },
+        TagRef {
+            name: "v2-mirror-b".into(),
+            object: Some(TagObject::Annotated(branch_b)),
+        },
+        TagRef {
+            name: "cyclic".into(),
+            object: Some(TagObject::Annotated(cycle_a)),
+        },
+    ];
+    for _ in 0..2 {
+        let context = with_token("t", Duration::from_secs(10), 1 << 20);
+        let commits = transport
+            .tag_commits("o", "r", &tags, &context)
+            .await
+            .expect("commits");
+        assert_eq!(
+            commits,
+            [
+                Some(commit_shared.clone()),
+                Some(commit_shared.clone()),
+                Some(commit_converged.clone()),
+                Some(commit_converged.clone()),
+                Some(commit_converged.clone()),
+                Some(commit_converged.clone()),
+                None,
+            ]
+        );
+    }
+    let asked = server.received_requests().await.expect("requests");
+    assert_eq!(
+        asked.len(),
+        2,
+        "step 1 (roots), step 2 (unlisted_inner + cycle_b), and zero on the repeat: {asked:?}"
+    );
+}
+
+#[tokio::test]
+async fn graphql_rate_limit_and_cancellation_propagate_from_tag_targets_and_rest_fanout_is_bounded()
+{
+    // 1. Rate-limited GraphQL propagates without falling back to REST.
+    let limited = MockServer::builder().start().await;
+    let reset = (crate::tests::epoch_secs() + 3600).to_string();
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-ratelimit-remaining", "0")
+                .insert_header("x-ratelimit-reset", reset.as_str())
+                .insert_header("x-ratelimit-resource", "graphql")
+                .set_body_json(serde_json::json!({
+                    "errors": [{"type": "RATE_LIMITED", "message": "API rate limit already exceeded"}]
+                })),
+        )
+        .expect(1)
+        .mount(&limited)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&limited)
+        .await;
+    let transport = anonymous_transport(&mock_endpoint(&limited));
+    let tags = [TagRef {
+        name: "v1".into(),
+        object: Some(TagObject::Annotated("a".repeat(40))),
+    }];
+    let error = transport
+        .tag_commits(
+            "o",
+            "r",
+            &tags,
+            &with_token("t", Duration::from_secs(5), 1 << 20),
+        )
+        .await
+        .expect_err("rate limit must propagate");
+    assert_eq!(error.kind, ProviderErrorKind::RateLimited);
+
+    // 2a. Cancelled GraphQL across >1 batch stops at batch 0 without REST fallback.
+    let many_for_cancel = (0..=crate::MAX_PER_PAGE)
+        .map(|idx| TagRef {
+            name: format!("c{idx}"),
+            object: Some(TagObject::Annotated(format!("{idx:040x}"))),
+        })
+        .collect::<Vec<_>>();
+    let cancelled_server = MockServer::builder().start().await;
+    let context = with_token("t", Duration::from_secs(5), 1 << 20);
+    let cancel = context.budget.cancellation.clone();
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(move |_: &wiremock::Request| {
+            cancel.cancel();
+            ResponseTemplate::new(503)
+        })
+        .expect(1)
+        .mount(&cancelled_server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&cancelled_server)
+        .await;
+    let error = anonymous_transport(&mock_endpoint(&cancelled_server))
+        .tag_commits("o", "r", &many_for_cancel, &context)
+        .await
+        .expect_err("cancellation must propagate");
+    assert_eq!(error.kind, ProviderErrorKind::Cancelled, "{error:?}");
+
+    // 2b. Per-request GraphQL stall Timeout (while context.check() stays Ok) propagates
+    // immediately without sending batch 1 or falling back to REST.
+    let timeout_server = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(300)))
+        .expect(1)
+        .mount(&timeout_server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "object": {"sha": "1".repeat(40), "type": "commit"}
+        })))
+        .expect(0)
+        .mount(&timeout_server)
+        .await;
+    let stall_transport = GitHubTransport::new(
+        mock_endpoint(&timeout_server),
+        RetryPolicy {
+            max_attempts: 1,
+            ..RetryPolicy::default()
+        },
+        GitHubBudget::relaxed(),
+    )
+    .expect("transport");
+    let stall_context = RequestContext::new(
+        RequestBudget::with_timeout(Duration::from_secs(5), 1 << 20)
+            .with_stall(Duration::from_millis(80)),
+        Some(ResolvedCredential::new("t", CredentialSource::Environment)),
+    );
+    let error = stall_transport
+        .tag_commits("o", "r", &many_for_cancel, &stall_context)
+        .await
+        .expect_err("per-request timeout must propagate");
+    assert_eq!(error.kind, ProviderErrorKind::Timeout, "{error:?}");
+    assert!(
+        stall_context.check().is_ok(),
+        "caller deadline remained unspent"
+    );
+
+    // 3. REST fallback fan-out is bounded by read_concurrency (never unbounded join_all).
+    let fanout = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(ResponseTemplate::new(502))
+        .mount(&fanout)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
+            "message": "Bad credentials"
+        })))
+        .mount(&fanout)
+        .await;
+    let config = ExecutorConfig {
+        global_concurrency: 2,
+        ..ExecutorConfig::relaxed()
+    };
+    let transport = GitHubTransport::new(
+        mock_endpoint(&fanout),
+        RetryPolicy {
+            max_attempts: 1,
+            ..RetryPolicy::default()
+        },
+        Arc::new(GitHubBudget::with_config(config)),
+    )
+    .expect("transport");
+    let many_tags = (0..8)
+        .map(|idx| TagRef {
+            name: format!("v{idx}"),
+            object: Some(TagObject::Annotated(format!("{idx:040x}"))),
+        })
+        .collect::<Vec<_>>();
+    let error = transport
+        .tag_commits(
+            "o",
+            "r",
+            &many_tags,
+            &with_token("t", Duration::from_secs(5), 1 << 20),
+        )
+        .await
+        .expect_err("REST 401 must propagate");
+    assert_eq!(error.kind, ProviderErrorKind::Authentication);
+    let rest_sent = fanout
+        .received_requests()
+        .await
+        .expect("requests")
+        .into_iter()
+        .filter(|request| request.url.path() != "/api/graphql")
+        .count();
+    assert!(
+        rest_sent <= transport.read_concurrency(),
+        "REST fan-out ({rest_sent}) must stay within read_concurrency ({})",
+        transport.read_concurrency()
+    );
+}

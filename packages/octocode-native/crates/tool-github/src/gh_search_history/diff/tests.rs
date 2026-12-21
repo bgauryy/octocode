@@ -81,6 +81,21 @@ fn a_blob_counts_its_matches_case_sensitively_and_binary_is_skipped() {
 
 /// A pattern the engine refuses fails the row before any git work, naming
 /// the field.
+/// What an empty search offers for a spelling nobody knows: the regex
+/// engine's own flag folds case where the search does not.
+#[test]
+fn a_pattern_can_fold_case_itself() {
+    let text = b"loadEnv LOADENV";
+    assert_eq!(
+        counter(&["loadenv"], "literal").count(text),
+        Count::Text(vec![0])
+    );
+    assert_eq!(
+        counter(&["(?i)loadenv"], "rust").count(text),
+        Count::Text(vec![2])
+    );
+}
+
 #[test]
 fn an_invalid_pattern_fails_before_the_walk() {
     let failure = Counter::of(

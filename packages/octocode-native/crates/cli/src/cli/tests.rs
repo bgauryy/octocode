@@ -317,7 +317,7 @@ fn a_bare_call_serves_mcp_on_a_pipe_and_prints_help_in_a_terminal() {
         };
         let served = parse_args_on([program], piped).expect("bare on a pipe parses");
         assert!(
-            matches!(served.command, Command::Mcp),
+            matches!(served.command, Command::Mcp { signatures: false }),
             "stdout terminal: {stdout}"
         );
         assert_eq!(
@@ -327,7 +327,10 @@ fn a_bare_call_serves_mcp_on_a_pipe_and_prints_help_in_a_terminal() {
         );
         for stdin in [piped, terminal] {
             let explicit = parse_args_on([program, "mcp"], stdin).expect("mcp parses");
-            assert!(matches!(explicit.command, Command::Mcp));
+            assert!(matches!(
+                explicit.command,
+                Command::Mcp { signatures: false }
+            ));
         }
     }
 }
@@ -636,7 +639,13 @@ async fn dispatch_routes_runtime_commands_to_their_owner() {
     for json in [false, true] {
         let mode = OutputMode::from(json);
         assert_eq!(
-            dispatch(Command::Mcp, &runtime, mode, super::ToolPackage::Research).await,
+            dispatch(
+                Command::Mcp { signatures: false },
+                &runtime,
+                mode,
+                super::ToolPackage::Research
+            )
+            .await,
             2
         );
         assert_eq!(

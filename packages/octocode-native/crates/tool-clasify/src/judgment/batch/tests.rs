@@ -61,12 +61,7 @@ fn partial_failure_keeps_successful_question_and_all_attempt_usage() {
 #[test]
 fn grouped_partial_answers_preserve_siblings_and_count_the_post_once() {
     let questions = vec![json_fixture(r#"{"type": "noul", "instructions": "question"}"#); 12];
-    let request = jev().build(
-        &json!("state"),
-        &questions.iter().collect::<Vec<_>>(),
-        "m",
-        None,
-    );
+    let request = jev().build(&json!("state"), &questions, "m", None);
     let mut answers = serde_json::Map::new();
     for index in 0..questions.len() {
         answers.insert(

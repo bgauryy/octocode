@@ -66,7 +66,9 @@ pub(super) fn minified(text: &str, path: &str) -> Option<Minified> {
         return None;
     }
     let extension = octocode_engine::text::extension_of(path, true, "");
-    octocode_syntax::signatures::languages::find_entry(&extension)?;
+    if !octocode_syntax::minify::apply::has_grammar(&extension) {
+        return None;
+    }
     // Runs of word bytes, as a lexer cuts identifiers and numbers, and the
     // spaces, tabs and newlines between them.
     let (mut words, mut in_word, mut blanks, mut newlines) = (0usize, false, 0usize, 0usize);
@@ -92,12 +94,28 @@ const EXACT_MATCHES: &str = "exact-matches";
 /// Why a compact block read is served exact: the text is minified already.
 const ALREADY_MINIFIED: &str = "already-minified";
 
+/// The held-out source study (MINIFY-TUNING.md) favored exact tiny reads.
+/// Require the whole selection to pay for its additional response marker.
+pub(super) const AUTO_MIN_LINES: usize = 5;
+pub(super) const AUTO_MIN_SAVINGS: usize = r#","minified":true"#.len();
+
+fn enough_lines(text: &str, lines: Option<&[usize]>) -> bool {
+    text.lines()
+        .enumerate()
+        .filter(|(index, line)| {
+            !line.trim().is_empty()
+                && lines.and_then(|rows| rows.get(*index))
+                    != Some(&super::super::extraction::OMISSION_LINE)
+        })
+        .nth(AUTO_MIN_LINES - 1)
+        .is_some()
+}
+
 /// Apply the requested `view` to the extracted text. A match read searched
 /// the exact source: it is minified only while every match stays as the
-/// source has it ([`minified_matches`]), else served exact. An outline the
+/// source has it ([`keeps_matches`]), else served exact. An outline the
 /// file cannot give falls back to the compact view when compaction reads
-/// the file's grammar, else to the content view: a whitespace-only compact
-/// is near-raw text, not a smaller view of the code, and a source too large
+/// the file's grammar, else to the content view. A source too large
 /// to parse is neither outlined nor compacted; that fallback names the view
 /// served and the reason (`viewFallback`). A compact read minifying cannot
 /// shrink (too large to lex, no smaller, already minified) is served exact:
@@ -108,34 +126,24 @@ pub(super) fn select_view(
     q: &LocalFetchQuery,
     ext: &mut super::super::extraction::Extraction,
     full_source: &str,
+    window: Option<usize>,
     cancel: &impl CancellationCheck,
 ) -> Result<View, Refused> {
     let requested = local_fetch_query::view(q);
+    let automatic = local_fetch_query::automatic(q);
     let selected = std::mem::take(&mut ext.text);
     // A compact block read served exact says so: the declaration it asked
     // for is whole, but not minified.
     let exact_block = |reason: &str| {
-        (requested == ReadView::Compact && local_fetch_query::block(q)).then(|| ViewFallback {
-            requested,
-            applied: ReadView::Content,
-            reason: reason.to_owned(),
+        (!automatic && requested == ReadView::Compact && local_fetch_query::block(q)).then(|| {
+            ViewFallback {
+                requested,
+                applied: ReadView::Content,
+                reason: reason.to_owned(),
+            }
         })
     };
-    // Their preparation scanned the whole source (see `prepare_source`).
-    if local_fetch_query::has_matches(q) {
-        let served = (requested == ReadView::Compact)
-            .then(|| minified_matches(q, ext, &selected, full_source, cancel))
-            .flatten();
-        return Ok(View {
-            mode: served.is_some().then_some(ReadView::Compact),
-            fallback: served
-                .is_none()
-                .then(|| exact_block(EXACT_MATCHES))
-                .flatten(),
-            text: served.unwrap_or(selected),
-            note: None,
-        });
-    }
+    let matching = local_fetch_query::has_matches(q);
     // Every transformed view keeps the citation gutter (`N\t`): the standard
     // view numbers each kept line with its source line, the outline uses the
     // same separator in every language.
@@ -145,71 +153,69 @@ pub(super) fn select_view(
         fallback: None,
         note: None,
     };
-    // The compact view, with a typed notice when it stands in for an outline
-    // or the content view stands in for it. A compact view no smaller than
-    // the content view of the same lines is not one: the content view is
-    // served, and the notice says why.
-    let compact_view = |selected: String, requested: ReadView, outline_reason: Option<&str>| {
-        let Some((text, unreduced)) = compact::render(
+    if automatic && !enough_lines(&selected, ext.source_lines.as_deref()) {
+        return Ok(view(selected, None));
+    }
+    // A long line's byte windows refer to the exact line. A match read
+    // requests text even when an outline would otherwise be the default.
+    if matching && (requested != ReadView::Compact || !ext.match_windows.is_empty()) {
+        return Ok(View {
+            fallback: exact_block(EXACT_MATCHES),
+            ..view(selected, None)
+        });
+    }
+    let compact_view = |selected: String, outline_reason: Option<&str>| {
+        let exact = |text, reasons: &[&str]| View {
+            fallback: (!automatic
+                && (requested == ReadView::Symbols || local_fetch_query::block(q)))
+            .then(|| ViewFallback {
+                requested,
+                applied: ReadView::Content,
+                reason: outline_reason
+                    .into_iter()
+                    .chain(reasons.iter().copied())
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            }),
+            ..view(text, None)
+        };
+        let lines = ext.source_lines.as_deref();
+        let rendered = match compact::rendered(
             full_source,
             &selected,
             local_fetch_query::path(q),
-            ext.source_lines.as_deref(),
+            lines,
+            matching,
             cancel,
-        ) else {
-            // Too large to lex: the content view is served, and says why.
-            let reason = outline_reason
-                .into_iter()
-                .chain([compact::TOO_LARGE])
-                .collect::<Vec<_>>()
-                .join("; ");
-            return View {
-                fallback: (requested != ReadView::Compact || local_fetch_query::block(q))
-                    .then_some(ViewFallback {
-                        requested,
-                        applied: ReadView::Content,
-                        reason,
-                    }),
-                ..view(selected, None)
-            };
+        ) {
+            Ok(rendered) => rendered,
+            Err(reason) => return exact(selected, &[reason]),
         };
-        // Like with like: what the content view serves for the same
-        // selection (every page of it), gutters included. A compact view
-        // no smaller is not served. What a smaller one saved is no evidence
-        // and no coverage, so no warning states it: the view served is
-        // `viewFallback`'s to say.
-        let content = compact::content_bytes(&selected, ext.source_lines.as_deref());
-        let smaller = text.len() < content;
-        let reasons: Vec<&str> = outline_reason
-            .into_iter()
-            .chain(unreduced.map(compact::Unreduced::reason))
-            // A format that stays as it is has said why its content is
-            // served: it is no smaller by design.
-            .chain(
-                (!smaller && unreduced != Some(compact::Unreduced::AsIs))
-                    .then_some(compact::NOT_SMALLER),
-            )
-            .collect();
-        let reason = (!reasons.is_empty()).then(|| reasons.join("; "));
-        let (text, mode, applied) = if smaller {
-            (text, Some(ReadView::Compact), ReadView::Compact)
-        } else {
-            (selected, None, ReadView::Content)
-        };
+        if automatic
+            && rendered
+                .text
+                .trim_start_matches(octocode_runtime_base::response::numbered::GAP)
+                .is_empty()
+        {
+            return view(selected, None);
+        }
+        let auto = automatic.then(|| (window, local_fetch_query::line_limit(q)));
+        if !compact::smaller(&selected, lines, &rendered.text, auto) {
+            return exact(selected, &[compact::NOT_SMALLER]);
+        }
+        if matching
+            && ((automatic && !rendered.contains_hits(&ext.matched_lines))
+                || !keeps_matches(q, lines, &selected, &rendered, ext.count))
+        {
+            return exact(selected, &[EXACT_MATCHES]);
+        }
         View {
-            // A fallback names an outline served as text; a compact read
-            // served exact says so by stating no `minified`.
-            fallback: reason
-                .filter(|_| {
-                    applied != requested
-                        && (requested != ReadView::Compact || local_fetch_query::block(q))
-                })
-                .map(|reason| ViewFallback {
-                    requested,
-                    applied,
-                    reason,
-                }),
-            ..view(text, mode)
+            fallback: outline_reason.map(|reason| ViewFallback {
+                requested,
+                applied: ReadView::Compact,
+                reason: reason.to_owned(),
+            }),
+            ..view(rendered.text, Some(ReadView::Compact))
         }
     };
     if requested != ReadView::Content
@@ -228,7 +234,7 @@ pub(super) fn select_view(
     }
     Ok(match requested {
         ReadView::Content => view(selected, None),
-        ReadView::Compact => compact_view(selected, ReadView::Compact, None),
+        ReadView::Compact => compact_view(selected, None),
         ReadView::Symbols => {
             match render_symbols_view(&selected, local_fetch_query::path(q)) {
                 super::super::outline::SymbolsView {
@@ -260,25 +266,7 @@ pub(super) fn select_view(
                             ..view(selected, None)
                         });
                     }
-                    let content = selected.clone();
-                    let compact = compact_view(selected, ReadView::Symbols, Some(reason.as_str()));
-                    match compact.fallback {
-                        // Compaction that reads no grammar, or removes
-                        // nothing, is near-raw text and no smaller view of
-                        // the code: the content view is served as what it
-                        // is, and the fallback says why.
-                        Some(fallback) if fallback.reason != reason.as_str() => View {
-                            fallback: Some(ViewFallback {
-                                applied: ReadView::Content,
-                                ..fallback
-                            }),
-                            ..view(content, None)
-                        },
-                        fallback => View {
-                            fallback,
-                            ..compact
-                        },
-                    }
+                    compact_view(selected, Some(reason.as_str()))
                 }
             }
         }
@@ -288,30 +276,15 @@ pub(super) fn select_view(
 #[cfg(test)]
 mod minified_tests;
 
-/// The minified view of a match read's selection, when it keeps every match
-/// as the source has it: on each selected line the read's patterns select
-/// the same texts, in order, in the exact and the minified line. A match in
-/// a comment, one whose spaces minifying drops and one minifying would
-/// create all fail that, and the read is served exact (`None`), as is a
-/// selection minifying cannot shrink, text already minified, a source too
-/// large to lex and a match in a line too long for any page (its byte
-/// windows address the exact line).
-fn minified_matches(
+/// Every selected line must match the same texts in order. A removed
+/// comment, changed spacing or newly created hit can invalidate the view.
+fn keeps_matches(
     q: &LocalFetchQuery,
-    ext: &super::super::extraction::Extraction,
+    source_lines: Option<&[usize]>,
     selected: &str,
-    full_source: &str,
-    cancel: &impl CancellationCheck,
-) -> Option<String> {
-    let path = local_fetch_query::path(q);
-    if !ext.match_windows.is_empty() || minified(selected, path).is_some() {
-        return None;
-    }
-    let source_lines = ext.source_lines.as_deref();
-    let rendered = compact::rendered(full_source, selected, path, source_lines, cancel)?;
-    if rendered.text.len() >= compact::content_bytes(selected, source_lines) {
-        return None;
-    }
+    rendered: &compact::Rendered,
+    count: Option<usize>,
+) -> bool {
     let numbers = source_lines.map_or_else(
         || (1..=selected.split_inclusive('\n').count()).collect(),
         <[usize]>::to_vec,
@@ -325,6 +298,5 @@ fn minified_matches(
         exact.push_str(line.trim_end_matches('\n'));
         exact.push('\n');
     }
-    super::super::extraction::spans::same_matches(q, &exact, &rendered.lines_of(&numbers))
-        .then_some(rendered.text)
+    super::super::extraction::spans::same_matches(q, &exact, &rendered.lines_of(&numbers), count)
 }

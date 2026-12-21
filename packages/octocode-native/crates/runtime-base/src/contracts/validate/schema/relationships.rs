@@ -149,43 +149,9 @@ fn nearest_known_field(inner: &ValidationIssue) -> Option<String> {
 /// The `(tool, query)` field names of the embedded contract's `x-toolQuery`
 /// rule.
 fn tool_query_rule() -> Option<(&'static str, &'static str)> {
-    static RULES: std::sync::OnceLock<Vec<(&'static str, &'static str, &'static str)>> =
-        std::sync::OnceLock::new();
-    fn collect(value: &'static Value, rules: &mut Vec<(&'static str, &'static str, &'static str)>) {
-        match value {
-            Value::Object(fields) => {
-                if let Some(rule) = fields.get("x-toolQuery")
-                    && let (Some(id), Some(tool), Some(query)) = (
-                        rule["id"].as_str(),
-                        rule["tool"].as_str(),
-                        rule["query"].as_str(),
-                    )
-                    && !rules.iter().any(|(known, ..)| *known == id)
-                {
-                    rules.push((id, tool, query));
-                }
-                for value in fields.values() {
-                    collect(value, rules);
-                }
-            }
-            Value::Array(items) => {
-                for value in items {
-                    collect(value, rules);
-                }
-            }
-            _ => {}
-        }
-    }
-    RULES
-        .get_or_init(|| {
-            let mut rules = Vec::new();
-            if let Ok(contract) = crate::contracts::parsed_contract() {
-                collect(contract, &mut rules);
-            }
-            rules
-        })
+    crate::contracts::tool_query_rules()
         .first()
-        .map(|(_, tool, query)| (*tool, *query))
+        .map(|&(_, tool, query)| (tool, query))
 }
 
 /// The `(tool, query)` field names of the `x-toolQuery` rule an object
@@ -341,7 +307,7 @@ fn validate_tokens(
         .as_f64()
         .ok_or_else(|| internal("x-numericTokens requires maximum".into()))?;
     for matched in pattern.find_iter(&compact) {
-        let valid = compact.get(matched.range).is_some_and(|token| {
+        let valid = compact.get(matched.range()).is_some_and(|token| {
             token
                 .parse::<f64>()
                 .is_ok_and(|number| number.is_finite() && number >= minimum && number <= maximum)

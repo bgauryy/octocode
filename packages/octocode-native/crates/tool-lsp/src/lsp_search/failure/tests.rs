@@ -291,3 +291,31 @@ fn a_timeout_names_the_work_its_server_has_open() {
     let other = LspFailure::invalid_query("bad");
     assert_eq!(other.clone().with_open_work("jdtls", &open), other);
 }
+
+/// A path that never reached a language server states no server status.
+#[test]
+fn a_path_failure_row_claims_no_server_state() {
+    let dir = tempfile::tempdir().expect("dir");
+    let root = dir.path().canonicalize().expect("canonical");
+    std::fs::create_dir(root.join("sub")).expect("sub");
+    let paths = octocode_runtime_base::test_support::workspace_policy(&root);
+    let row_for = |path: &str, code: ErrorCode| {
+        let query: LspSearchQuery = serde_json::from_value(json_fixture(&format!(
+            r#"{{"operation": "definition", "path": {path:?}, "symbolName": "x", "line": 1}}"#
+        )))
+        .expect("query");
+        let failure = LspFailure {
+            code,
+            message: "bad path".into(),
+            retryable: false,
+            lexical_fallback: false,
+        };
+        path_failure(&query, &paths, failure).expect("row")
+    };
+    let missing = row_for(&root.join("gone.ts").to_string_lossy(), ErrorCode::NotFound);
+    assert_eq!(missing["errorCode"], "notFound", "{missing}");
+    assert!(missing.get("lsp").is_none(), "{missing}");
+    let directory = row_for(&root.join("sub").to_string_lossy(), ErrorCode::NotAFile);
+    assert_eq!(directory["errorCode"], "notAFile", "{directory}");
+    assert!(directory.get("lsp").is_none(), "{directory}");
+}

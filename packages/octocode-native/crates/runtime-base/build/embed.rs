@@ -3,6 +3,13 @@
 
 use super::tool_gen::{render_listing_roles, render_query_limits, render_tool_ids};
 use super::{config_path, inputs, integer, invalid, string};
+
+#[path = "embed_spans.rs"]
+mod embed_spans;
+use embed_spans::{
+    all_object_field_spans, expr_in_presentation, render_classification_notices,
+    render_continuation_tables, render_tool_query_rules,
+};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::env;
@@ -173,8 +180,9 @@ fn presentation_mcp_spans(
             mcp,
             "cli presentation tool",
         )?;
+        let name_expr = expr_in_presentation(presentation_text, name);
         out.push(format!(
-            "({name:?}, {}, {})",
+            "({name_expr}, {}, {})",
             t_start + rel_start,
             t_start + rel_end
         ));
@@ -182,9 +190,13 @@ fn presentation_mcp_spans(
     Ok(out.join(", "))
 }
 
-/// Project the generated strings into static tables. Even short help can run
-/// without parsing the catalog or inspecting a schema at startup.
-fn cli_tool_text(presentation: &Value, key: &str) -> Result<String, Box<dyn Error>> {
+/// Project the generated strings into static tables, slicing directly into
+/// `presentation_text` whenever the UTF-8 bytes appear verbatim.
+fn cli_tool_text(
+    presentation: &Value,
+    key: &str,
+    presentation_text: &str,
+) -> Result<String, Box<dyn Error>> {
     let tools = presentation["tools"]
         .as_array()
         .ok_or_else(|| invalid("cli presentation has no tools[]"))?;
@@ -192,7 +204,11 @@ fn cli_tool_text(presentation: &Value, key: &str) -> Result<String, Box<dyn Erro
     for tool in tools {
         let name = string(&tool["name"], "cli presentation tool name")?;
         let text = string(&tool[key], &format!("cli presentation {name}.{key}"))?;
-        rows.push(format!("({name:?}, {text:?})"));
+        rows.push(format!(
+            "({}, {})",
+            expr_in_presentation(presentation_text, name),
+            expr_in_presentation(presentation_text, text),
+        ));
     }
     Ok(rows.join(", "))
 }
@@ -220,6 +236,30 @@ pub(super) fn embed_tool_contract() -> Result<BTreeSet<String>, Box<dyn Error>> 
         .and_then(Value::as_array)
         .ok_or_else(|| invalid("tool contract has no tools[]"))?;
     let spans = tool_spans(&text, tools)?;
+    let defs_value = contract
+        .get("$defs")
+        .ok_or_else(|| invalid("tool contract has no $defs"))?;
+    let defs_map = defs_value
+        .as_object()
+        .ok_or_else(|| invalid("tool contract $defs is not an object"))?;
+    let (defs_start, defs_end) = object_field_span(&text, "$defs", defs_value, "tool contract")?;
+    let mut def_spans =
+        all_object_field_spans(&text[defs_start..defs_end], defs_map, defs_start, "$defs")?;
+    def_spans.sort_by(|left, right| left.0.cmp(&right.0));
+    let def_spans_code = def_spans
+        .iter()
+        .map(|(key, start, end)| format!("({key:?}, {start}, {end})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let security_value = contract
+        .get("security")
+        .ok_or_else(|| invalid("tool contract has no security"))?;
+    let (sec_start, sec_end) =
+        object_field_span(&text, "security", security_value, "tool contract")?;
+    let (continuation_collections, linear_row_channels) =
+        render_continuation_tables(&contract, tools)?;
+    let classification_notices = render_classification_notices(&contract)?;
+    let tool_query_rules = render_tool_query_rules(&contract);
     let mut tool_names = BTreeSet::new();
     for (index, tool) in tools.iter().enumerate() {
         let name = string(
@@ -273,11 +313,45 @@ pub(super) fn embed_tool_contract() -> Result<BTreeSet<String>, Box<dyn Error>> 
     // Re-serialize compactly so embedded `.rodata` drops indentation whitespace
     // and byte spans below match the exact embedded bytes.
     let raw_presentation_bytes = fs::read(file("cli-presentation.json"))?;
-    let presentation: Value = serde_json::from_slice(&raw_presentation_bytes)?;
+    let mut presentation: Value = serde_json::from_slice(&raw_presentation_bytes)?;
     if presentation.get("fingerprint").and_then(Value::as_str) != Some(fingerprint) {
         return Err(invalid(
             "octocode-config contract/cli-presentation.json does not match tool-contract.json; run `yarn workspace @octocodeai/config generate:tool-contract`",
         ));
+    }
+    // Extract help and shortHelp before compacting CLI_PRESENTATION_JSON so
+    // ~44 KB of multi-line help text is stored once in CLI_TOOL_HELP /
+    // CLI_TOOL_SHORT_HELP rather than duplicated JSON-escaped in CLI_PRESENTATION_JSON.
+    // `cli_presentation()` re-attaches both fields when parsed.
+    let cli_help_raw: Vec<(String, String)> = presentation["tools"]
+        .as_array()
+        .ok_or_else(|| invalid("cli presentation has no tools[]"))?
+        .iter()
+        .map(|tool| {
+            Ok((
+                string(&tool["name"], "cli presentation tool name")?.to_owned(),
+                string(&tool["help"], "cli presentation help")?.to_owned(),
+            ))
+        })
+        .collect::<Result<_, Box<dyn Error>>>()?;
+    let short_help_raw: Vec<(String, String)> = presentation["tools"]
+        .as_array()
+        .ok_or_else(|| invalid("cli presentation has no tools[]"))?
+        .iter()
+        .map(|tool| {
+            Ok((
+                string(&tool["name"], "cli presentation tool name")?.to_owned(),
+                string(&tool["shortHelp"], "cli presentation shortHelp")?.to_owned(),
+            ))
+        })
+        .collect::<Result<_, Box<dyn Error>>>()?;
+    if let Some(tools_mut) = presentation.get_mut("tools").and_then(Value::as_array_mut) {
+        for tool in tools_mut {
+            if let Some(obj) = tool.as_object_mut() {
+                obj.swap_remove("help");
+                obj.swap_remove("shortHelp");
+            }
+        }
     }
     let presentation_text = serde_json::to_string(&presentation)?;
     let instructions_value = presentation
@@ -291,15 +365,19 @@ pub(super) fn embed_tool_contract() -> Result<BTreeSet<String>, Box<dyn Error>> 
     )?;
     let mcp_spans = presentation_mcp_spans(&presentation_text, &presentation)?;
     let routing = &presentation["researchRouting"];
-    let lead = string(&routing["lead"], "routing lead")?;
+    let lead = expr_in_presentation(
+        &presentation_text,
+        string(&routing["lead"], "routing lead")?,
+    );
     let routes = routing["routes"]
         .as_array()
         .ok_or_else(|| invalid("missing research routes"))?;
     let mut hints = Vec::with_capacity(routes.len());
     for route in routes {
-        let name = string(&route["name"], "route name")?;
-        let text = string(&route["text"], "route text")?;
-        hints.push(format!("({name:?}, {text:?})"));
+        let name = expr_in_presentation(&presentation_text, string(&route["name"], "route name")?);
+        let route_text =
+            expr_in_presentation(&presentation_text, string(&route["text"], "route text")?);
+        hints.push(format!("({name}, {route_text})"));
     }
     let hints = hints.join(", ");
     let resources = presentation["agentText"]["resources"]
@@ -307,13 +385,33 @@ pub(super) fn embed_tool_contract() -> Result<BTreeSet<String>, Box<dyn Error>> 
         .ok_or_else(|| invalid("missing agentText.resources"))?;
     let mut descriptions = Vec::with_capacity(resources.len());
     for (name, value) in resources {
-        let description = string(value, "resource description")?;
-        descriptions.push(format!("({name:?}, {description:?})"));
+        let name_expr = expr_in_presentation(&presentation_text, name);
+        let description =
+            expr_in_presentation(&presentation_text, string(value, "resource description")?);
+        descriptions.push(format!("({name_expr}, {description})"));
     }
     let descriptions = descriptions.join(", ");
-    let cli_help = cli_tool_text(&presentation, "help")?;
-    let short_help = cli_tool_text(&presentation, "shortHelp")?;
-    let cli_triggers = cli_tool_text(&presentation, "summary")?;
+    let cli_help = cli_help_raw
+        .iter()
+        .map(|(name, help)| {
+            format!(
+                "({}, {help:?})",
+                expr_in_presentation(&presentation_text, name)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let short_help = short_help_raw
+        .iter()
+        .map(|(name, help)| {
+            format!(
+                "({}, {help:?})",
+                expr_in_presentation(&presentation_text, name)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let cli_triggers = cli_tool_text(&presentation, "summary", &presentation_text)?;
     let out_dir = PathBuf::from(env::var("OUT_DIR")?);
     fs::write(out_dir.join("tool_ids.rs"), render_tool_ids(&contract)?)?;
     fs::write(
@@ -341,16 +439,29 @@ pub(super) fn embed_tool_contract() -> Result<BTreeSet<String>, Box<dyn Error>> 
     };
     let output = format!(
         "// @generated by crates/runtime-base/build.rs from packages/octocode-config/contract/.\n\
+         const fn present_slice(start: usize, end: usize) -> &'static str {{\n\
+             CLI_PRESENTATION_JSON.split_at(end).0.split_at(start).1\n\
+         }}\n\
          pub const CONTRACT_JSON: &str = {};\n\
          /// Byte span of each `tools[]` element in `CONTRACT_JSON`, in `ToolId::ALL` order.\n\
          pub const CONTRACT_TOOL_SPANS: [(usize, usize); {}] = [{}];\n\
+         /// Sorted `(name, start, end)` byte spans of `$defs` entries in `CONTRACT_JSON`.\n\
+         pub static CONTRACT_DEF_SPANS: [(&str, usize, usize); {}] = [{def_spans_code}];\n\
+         /// Byte span of `security` in `CONTRACT_JSON`.\n\
+         pub const CONTRACT_SECURITY_SPAN: (usize, usize) = ({sec_start}, {sec_end});\n\
+         /// Declared collection continuation channels per tool, in `ToolId::ALL` order.\n\
+         pub const TOOL_CONTINUATION_COLLECTIONS: [&[&str]; {}] = [{continuation_collections}];\n\
+         /// Declared linear row continuation channels per tool, in `ToolId::ALL` order.\n\
+         pub const TOOL_LINEAR_ROW_CHANNELS: [&[&str]; {}] = [{linear_row_channels}];\n\
+         pub const CLASSIFICATION_NOTICES: &[(&str, &str)] = &[{classification_notices}];\n\
+         pub const TOOL_QUERY_RULES: &[(&str, &str, &str)] = &[{tool_query_rules}];\n\
          /// CLI discovery content projected from the same contract by octocode-config.\n\
          pub const CLI_PRESENTATION_JSON: &str = {};\n\
          /// Byte span of `instructions` in `CLI_PRESENTATION_JSON`.\n\
          pub const CLI_PRESENTATION_INSTRUCTIONS_SPAN: (usize, usize) = ({inst_start}, {inst_end});\n\
          /// `(name, start, end)` byte span of each presentation tool's `mcp` object in `CLI_PRESENTATION_JSON`.\n\
          pub const CLI_PRESENTATION_MCP_SPANS: &[(&str, usize, usize)] = &[{mcp_spans}];\n\
-         pub const ROUTING_LEAD: &str = {lead:?};\n\
+         pub const ROUTING_LEAD: &str = {lead};\n\
          pub const ROUTING_HINTS: &[(&str, &str)] = &[{hints}];\n\
          pub const RESOURCE_DESCRIPTIONS: &[(&str, &str)] = &[{descriptions}];\n\
          /// Each presentation tool's `<tool> --help` section, by name.\n\
@@ -370,6 +481,9 @@ pub(super) fn embed_tool_contract() -> Result<BTreeSet<String>, Box<dyn Error>> 
             .map(|(start, end)| format!("({start}, {end})"))
             .collect::<Vec<_>>()
             .join(", "),
+        def_spans.len(),
+        spans.len(),
+        spans.len(),
         include("cli-presentation.json"),
         cli_help,
         include("contract-fixtures.json"),

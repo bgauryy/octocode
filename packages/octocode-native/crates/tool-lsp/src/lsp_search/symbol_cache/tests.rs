@@ -327,7 +327,9 @@ fn a_file_in_a_dependency_tree_is_never_saved() {
 /// file the fingerprint covers.
 #[test]
 fn a_workspace_answer_naming_an_uncovered_file_is_not_saved() {
-    let covered = rustc_hash::FxHashSet::from_iter([PathBuf::from("/w/src/a.ts")]);
+    let covered = std::collections::HashSet::<PathBuf, foldhash::fast::FixedState>::from_iter([
+        PathBuf::from("/w/src/a.ts"),
+    ]);
     let symbol = |path: &str| json!({"name": "a", "kind": 12, "location": {"uri": format!("file://{path}")}});
     assert!(names_only(&json!([symbol("/w/src/a.ts")]), &covered));
     assert!(names_only(&Value::Null, &covered), "an empty answer");

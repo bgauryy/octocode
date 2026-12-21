@@ -214,6 +214,7 @@ fn publish_for_assertion(tool: &str, output: &Value) -> Value {
         ToolId::from_name(tool).expect("tool"),
         &crate::response::continuations::Scope {
             is_available: &|_| true,
+            materializes: true,
         },
         &mut |target, input, _| {
             SAVED_REQUESTS.with(|saved| {

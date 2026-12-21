@@ -101,7 +101,7 @@ impl<'a> Reader<'a> {
 /// Decodes and fully validates a snapshot: magic, version, directory and block digests, and
 /// every cross-reference, so queries can index without bounds panics.
 #[cfg(test)]
-pub(crate) fn decode(bytes: &[u8]) -> Result<(GraphTables, String), String> {
+pub(crate) fn decode(bytes: &[u8]) -> Result<(GraphTables, String), FormatError> {
     decode_with_cancel(
         bytes,
         &octocode_runtime_base::execution::cancel::NeverCancel,
@@ -114,7 +114,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<(GraphTables, String), String> {
 pub(crate) fn decode_with_cancel(
     bytes: &[u8],
     cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
-) -> Result<(GraphTables, String), String> {
+) -> Result<(GraphTables, String), FormatError> {
     decode_with(bytes, Scope::Full, cancel)
 }
 
@@ -123,7 +123,7 @@ pub(crate) fn decode_with_cancel(
 /// indexes are not decoded; all stored blocks are still verified, so a corrupt
 /// file is still rejected.
 #[cfg(test)]
-pub(crate) fn decode_files(bytes: &[u8]) -> Result<(GraphTables, String), String> {
+pub(crate) fn decode_files(bytes: &[u8]) -> Result<(GraphTables, String), FormatError> {
     decode_with(
         bytes,
         Scope::Files,
@@ -149,7 +149,7 @@ pub(super) fn decode_with(
     bytes: &[u8],
     scope: Scope,
     cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
-) -> Result<(GraphTables, String), String> {
+) -> Result<(GraphTables, String), FormatError> {
     cancel.check()?;
     if bytes.len() < HEADER_LEN || &bytes[..8] != MAGIC {
         return Err("not an octocode graph (bad magic); rebuild it with graphBuild".into());
@@ -159,7 +159,8 @@ pub(super) fn decode_with(
     if version != FORMAT_VERSION {
         return Err(format!(
             "graph format v{version} is not supported by this octocode (v{FORMAT_VERSION}); rebuild it with graphBuild"
-        ));
+        )
+        .into());
     }
     let section_count = header.fixed_u32()? as usize;
     if section_count > MAX_SECTIONS {
@@ -189,7 +190,7 @@ pub(super) fn decode_tables(
     sections: &Sections,
     scope: Scope,
     cancel: &dyn octocode_runtime_base::execution::cancel::CancellationCheck,
-) -> Result<GraphTables, String> {
+) -> Result<GraphTables, FormatError> {
     let mut tables = GraphTables::default();
     read_strings(&mut sections.get(b"STRS", "STRS")?, &mut tables, &LIMITS)?;
     // Records and lookup indexes reference only these strings; occurrence

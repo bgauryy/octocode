@@ -534,7 +534,9 @@ fn a_load_announced_past_the_open_settle_ends_at_the_deadline_with_its_row() {
         return;
     }
     let server = Loading::new("loadOnOpenPastTheSettle", "go", Duration::from_secs(1));
-    let deadline = Duration::from_secs(4);
+    // The deadline covers the server's start too, which takes seconds on a
+    // busy machine: it leaves the load room to be announced.
+    let deadline = Duration::from_secs(12);
     let started = std::time::Instant::now();
     let row = server.definition_within(Some(deadline));
     let waited = started.elapsed();

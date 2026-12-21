@@ -148,6 +148,31 @@ impl Printed {
         reply
     }
 
+    /// Frame a plain JSON reply without double-escaping `body` as a JSON string.
+    /// Returns `None` when the reply is text or carries optional metadata fields.
+    #[cfg(unix)]
+    pub(super) fn to_raw_line(&self, notices: &[String]) -> Option<Vec<u8>> {
+        if !self.json
+            || self.error_text.is_some()
+            || self.notes.is_some()
+            || self.continued.is_some()
+            || !notices.is_empty()
+            || self.body.is_empty()
+            || self.body.contains(['\n', '\r'])
+        {
+            return None;
+        }
+        let prefix = format!(
+            "{{\"exit\":{},\"json\":true,\"notices\":[],\"rawBody\":",
+            self.exit
+        );
+        let mut raw = Vec::with_capacity(prefix.len() + self.body.len() + 2);
+        raw.extend_from_slice(prefix.as_bytes());
+        raw.extend_from_slice(self.body.as_bytes());
+        raw.extend_from_slice(b"}\n");
+        Some(raw)
+    }
+
     /// A reply line read back; `None` when it is not one.
     #[cfg(unix)]
     pub(super) fn from_json(mut reply: Value) -> Option<Self> {
@@ -155,6 +180,10 @@ impl Printed {
             exit: u8::try_from(reply["exit"].as_u64()?).ok()?,
             body: match reply["body"].take() {
                 Value::String(body) => body,
+                Value::Null => match reply["rawBody"].take() {
+                    Value::Null => return None,
+                    raw => serde_json::to_string(&raw).ok()?,
+                },
                 _ => return None,
             },
             json: reply["json"].as_bool()?,

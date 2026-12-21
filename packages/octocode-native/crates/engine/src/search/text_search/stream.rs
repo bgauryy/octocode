@@ -633,7 +633,11 @@ pub(super) fn run<M: Matcher + Clone + Sync>(
     let next = Anchor {
         index: saturating_u32(from),
         after,
-        released: saturating_u32(commit.next),
+        // The final walk also releases entries after its last candidate,
+        // which a continuation inside that candidate can visit again.
+        released: anchor.released.max(saturating_u32(
+            commit.next.saturating_add(usize::from(ended)),
+        )),
     };
     if let Some(store) = opts.index_store.as_deref() {
         store.flush();

@@ -41,6 +41,11 @@ pub(super) struct Owned {
 }
 
 impl Owned {
+    /// The requests whose answers a store may link.
+    pub(super) fn requests(&self) -> impl Iterator<Item = &str> {
+        (self.sealed.answers.iter()).map(|answer| answer.request.as_str())
+    }
+
     /// Evidence already retained under `digest`: nothing to store again.
     pub(super) fn retained(digest: &str) -> Self {
         Self {
@@ -139,6 +144,23 @@ fn judged(evidence: &ProviderEvidence) -> (String, Arc<[bool]>) {
         },
     );
     (digest, kept)
+}
+
+impl super::Pending {
+    /// No one GitHub identity stands behind what the call observed, so its
+    /// continuations keep none of it: each runs its input again, under the
+    /// credential in use then. A saved page is no run: it holds what
+    /// `read_as` read, so it stays bound to that identity and opens for no
+    /// other.
+    pub(in crate::runtime::engine) fn disown_evidence(&mut self, read_as: Option<String>) {
+        let saves_page = (self.issued.values())
+            .any(|member| matches!(member.work, super::SavedWork::ResponsePage { .. }));
+        self.github_identity = read_as.filter(|_| saves_page);
+        self.evidence = None;
+        for member in self.issued.values_mut() {
+            member.evidence = None;
+        }
+    }
 }
 
 /// `evidence` split by [`gate_keeps`], and its content digest.

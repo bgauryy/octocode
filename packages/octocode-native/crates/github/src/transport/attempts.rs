@@ -1,7 +1,7 @@
 //! The attempts of one request: admission, send, redirects and retries.
 use reqwest::{
     StatusCode,
-    header::{ACCEPT, HeaderMap, LOCATION, USER_AGENT},
+    header::{ACCEPT, CONTENT_ENCODING, CONTENT_LENGTH, HeaderMap, LOCATION, USER_AGENT},
 };
 use std::{
     borrow::Cow,
@@ -125,6 +125,18 @@ impl<'a> Attempts<'a> {
                 self.follow_redirect(status, &headers)?;
                 continue;
             }
+            // The bounded reader decodes the wire body using Content-Encoding.
+            // Keep that header with the stream for both success and error bodies.
+            // A saved decoded body must not advertise its wire encoding or length.
+            if !matches!(self.spec.method, HttpMethod::Head)
+                && let reqwest::header::Entry::Occupied(entry) = headers.entry(CONTENT_ENCODING)
+            {
+                let (_, encodings) = entry.remove_entry_mult();
+                for encoding in encodings {
+                    response.headers_mut().append(CONTENT_ENCODING, encoding);
+                }
+                headers.remove(CONTENT_LENGTH);
+            }
             if status.is_success() {
                 let next = parse_next(&headers)?;
                 let body = read_bounded(response, self.context).await?;
@@ -228,7 +240,7 @@ impl<'a> Attempts<'a> {
             self.context
                 .waits
                 .timed(
-                    ClientWaitKind::RetryAfter,
+                    ClientWaitKind::Retry,
                     pause(
                         delay,
                         self.context.budget.deadline,
@@ -341,7 +353,7 @@ impl<'a> Attempts<'a> {
         self.context
             .waits
             .timed(
-                ClientWaitKind::RetryAfter,
+                ClientWaitKind::Retry,
                 pause(backoff.sleep, budget.deadline, &budget.cancellation),
             )
             .await?;

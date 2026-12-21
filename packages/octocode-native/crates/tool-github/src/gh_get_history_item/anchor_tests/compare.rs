@@ -245,6 +245,7 @@ async fn compare_file_filters_page_the_commits_apart() {
     .await;
     for filter in [
         json_fixture(r#"{"include": ["src/*.rs"]}"#),
+        json!({"pathRegex":"^src/.*[.]rs$"}),
         json_fixture(r#"{"matchString": ["new"]}"#),
     ] {
         let mut row =
@@ -279,6 +280,7 @@ async fn compare_file_filters_page_the_commits_apart() {
         assert!(page.get("page").is_none(), "{filter}: {out}");
         assert!(page.get("matchString").is_none(), "{filter}: {out}");
         assert_eq!(page.get("include"), filter.get("include"), "{out}");
+        assert_eq!(page.get("pathRegex"), filter.get("pathRegex"), "{out}");
         assert_eq!(
             (&page["baseRef"], &page["headRef"]),
             (&json!(BASE), &json!(HEAD))
@@ -287,7 +289,7 @@ async fn compare_file_filters_page_the_commits_apart() {
             !out["files"].to_string().contains("docs/b.md"),
             "{filter}: {out}"
         );
-        if filter.get("include").is_some() {
+        if filter.get("matchString").is_none() {
             continue;
         }
         // The page it names lists the first commits.
@@ -381,13 +383,10 @@ async fn compare_stats_state_the_summary_counts_beside_a_list() {
         row
     };
     let summary = read(&server, asked.clone()).await;
-    assert_eq!(
-        read_with_stats(&server, with(json!(["stats"]))).await,
-        summary
-    );
+    assert_eq!(read(&server, with(json!(["stats"]))).await, summary);
     let commits = read(&server, with(json!(["commits"]))).await;
     assert!(commits.get("changedFileCount").is_none(), "{commits}");
-    let stated = read_with_stats(&server, with(json!(["stats", "commits"]))).await;
+    let stated = read(&server, with(json!(["stats", "commits"]))).await;
     assert_eq!(stated["changedFileCount"], changed, "{stated}");
     assert_eq!(stated["commits"], commits["commits"], "{stated}");
     assert_eq!(stated["aheadBy"], 337, "{stated}");
@@ -399,7 +398,11 @@ async fn compare_stats_state_the_summary_counts_beside_a_list() {
         Some(changed),
         "{listed}"
     );
-    let file_read = read_with_stats(&server, with(json!(["stats", "files"]))).await;
+    let patches = read(&server, with(json!(["patches"]))).await;
+    let combined = read(&server, with(json!(["stats", "patches"]))).await;
+    assert_eq!(combined["changedFileCount"], changed, "{combined}");
+    assert_eq!(combined["files"], patches["files"], "{combined}");
+    let file_read = read(&server, with(json!(["stats", "files"]))).await;
     assert_eq!(file_read["changedFileCount"], changed, "{file_read}");
     let open = &file_read["next"]["commits"]["input"]["queries"][0];
     assert_eq!(open["sections"], json!(["commits"]), "{file_read}");
@@ -463,7 +466,11 @@ async fn compare_unpatched_file_read_survives_the_comparison_pages() {
             json_fixture(r#"["!tooLarge crates/flags/defs.rs"]"#),
             "{out}"
         );
-        let search = &out["next"]["searchUnpatchedFile"]["input"]["queries"][0];
+        let searches = &out["next"]["searchUnpatchedFile"]["input"]["queries"];
+        let search = &searches[0];
+        let mut expected_parent = search.clone();
+        expected_parent["ref"] = json!(MERGE_BASE);
+        assert_eq!(searches[1], expected_parent, "{out}");
         assert_eq!(
             *search,
             json!({"owner":"o","repo":"r","path":"crates/flags/defs.rs","ref":HEAD,
@@ -754,6 +761,26 @@ async fn compare_include_keeps_only_the_commits_touching_a_match() {
             .filter_map(|row| row.split_whitespace().next().map(str::to_owned))
             .collect::<Vec<_>>()
     };
+    let narrowed = read(
+        &server,
+        json!({"operation":"compare","owner":"o","repo":"r","baseRef":BASE,"headRef":HEAD,
+            "sections":["commits"],"pathRegex":"^lib/sub/"}),
+    )
+    .await;
+    assert_eq!(listed(&narrowed), [sha("c3")], "{narrowed}");
+    assert!(
+        narrowed["warnings"]
+            .to_string()
+            .contains("pathRegex kept 1 of 5 commits"),
+        "{narrowed}"
+    );
+    let all_paths = checks::related_call(&narrowed, "ghGetHistoryItem", |input| {
+        input["queries"][0].get("pathRegex").is_none()
+    });
+    assert_eq!(
+        all_paths["input"]["queries"][0]["sections"],
+        json!(["commits"])
+    );
     let kept = listed(&out);
     // The set commit-by-commit reads give, with the same scope.
     let mut by_commit = Vec::new();

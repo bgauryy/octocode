@@ -16,7 +16,7 @@
 
 use super::aliases::BareTarget;
 use super::linking::Linker;
-use super::paths::{dirname, dirs_above_within_repository};
+use super::paths::{below_root, dirname, dirs_above_within_repository, root_names};
 use foldhash::fast::FixedState;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -47,8 +47,9 @@ pub(super) struct PackageIndex {
     /// Every trailing run of a scanned Java directory's components: the package
     /// paths the scan may hold (`com/acme` for `src/main/java/com/acme`).
     java_packages: HashSet<String, FixedState>,
-    /// Scan root's components, nearest first, as a Java package path may spell them.
-    java_root_names: Vec<String>,
+    /// The scan root's named components, outermost first: a package path may
+    /// spell the root's tail (see `paths::below_root`).
+    root_names: Vec<String>,
     /// The directories above the scan root, up to the repository boundary.
     above_root: Vec<PathBuf>,
     /// Java package or class path → whether a file above the scan root spells it.
@@ -217,22 +218,17 @@ impl PackageIndex {
             ));
         }
         index.go_module_missing = has_go && index.go_modules.is_empty();
-        index.java_root_names = root
-            .components()
-            .rev()
-            .take(MAX_GO_MODULE_ANCESTORS)
-            .filter_map(|part| part.as_os_str().to_str().map(str::to_owned))
-            .collect();
+        index.root_names = root_names(root);
         if !index.java_by_name.is_empty() {
             // The scan root may itself be a package (`.../com/acme`).
-            let mut below = String::new();
-            for name in &index.java_root_names {
-                below = if below.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{name}/{below}")
-                };
-                index.java_packages.insert(below.clone());
+            let first = index
+                .root_names
+                .len()
+                .saturating_sub(MAX_GO_MODULE_ANCESTORS);
+            for start in first..index.root_names.len() {
+                index
+                    .java_packages
+                    .insert(index.root_names[start..].join("/"));
             }
         }
         index

@@ -59,7 +59,7 @@ async fn an_incomplete_last_page_offers_a_retry_not_a_terminal_limit() {
 }
 
 #[tokio::test]
-async fn cap_is_terminal_only_after_the_last_reachable_page() {
+async fn every_page_of_a_capped_search_states_the_cap() {
     use wiremock::MockServer;
 
     let server = MockServer::builder().start().await;
@@ -90,11 +90,9 @@ async fn cap_is_terminal_only_after_the_last_reachable_page() {
             json_fixture(r#"["providerResultCap"]"#),
             "{data}"
         );
-        assert_eq!(
-            data["terminalLimit"].as_bool().unwrap_or(false),
-            page == 20,
-            "{data}"
-        );
+        // The related call still reaches every match: the window is no end.
+        assert!(data.get("terminalLimit").is_none(), "{data}");
+        assert!(data["related"].is_array(), "{data}");
         assert_eq!(data["next"]["nextPage"].is_object(), page < 20, "{data}");
         // Every page states GitHub's full match count: a page can be read on
         // its own (the shared provider-limit rule of every GitHub search).
@@ -614,4 +612,62 @@ async fn the_last_page_of_an_issue_search_keeps_its_pagination() {
     assert_eq!(pagination["offset"], 50, "{data}");
     assert_eq!(pagination["total"], 61, "{data}");
     assert_eq!(pagination["hasMore"], false, "{data}");
+}
+
+/// A listing in date order goes on past GitHub's window from its last page's
+/// `related[]`. A reader plans the walk on the first page, so that page says
+/// so; the last page offers the call and is no dead end. Where no call goes
+/// on, the last page is one.
+#[tokio::test]
+async fn a_capped_listing_names_its_way_on_where_the_walk_starts() {
+    let server = wiremock::MockServer::builder().start().await;
+    octocode_test_support::mock_http::mount_search_index(
+        &server,
+        "/api/v3/search/issues",
+        (1..=1001)
+            .map(|number| {
+                json!({"number": number, "title": "Bug", "state": "open",
+                    "user": {"login": "dev"}, "created_at": "2026-03-02T10:00:00Z",
+                    "updated_at": "2026-03-02T10:00:00Z"})
+            })
+            .collect(),
+    )
+    .await;
+    let provider = one_shot_provider(&server);
+    let read = async |page: u64, filters: Value| {
+        let query = serde_json::from_value(json!({"operation": "issue", "owner": "o",
+            "repo": "r", "limit": 100, "page": page, "filters": filters}))
+        .expect("query");
+        execute(&provider, &query, &default_context(), &Passthrough)
+            .await
+            .expect("issue listing")
+    };
+    for page in [1, 2, 10] {
+        let data = read(page, json!({})).await;
+        let said = data["warnings"].to_string();
+        assert_eq!(said.contains("related[]"), page != 2, "page {page}: {data}");
+        assert!(data.get("terminalLimit").is_none(), "page {page}: {data}");
+        assert_eq!(
+            data["related"].is_array(),
+            page == 10,
+            "page {page}: {data}"
+        );
+    }
+    // The caller's own creation window leaves no date to go on from.
+    let bounded =
+        json!({"createdAt": {"from": "2026-01-01T00:00:00Z", "to": "2026-12-01T00:00:00Z"}});
+    for page in [1, 10] {
+        let data = read(page, bounded.clone()).await;
+        let narrows = data["related"].is_array();
+        assert_eq!(
+            data.get("terminalLimit").is_some(),
+            page == 10 && !narrows,
+            "page {page}: {data}"
+        );
+        assert_eq!(
+            data["warnings"].to_string().contains("related[]"),
+            narrows,
+            "page {page}: {data}"
+        );
+    }
 }

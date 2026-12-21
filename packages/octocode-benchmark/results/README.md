@@ -1,36 +1,138 @@
-# Results index
+# Headless Codex on 20 GitHub questions
 
-The version timeline of Octocode's benchmark and the index of recorded rounds for **`@octocodeai/octocode-mcp`**. New rounds follow [METHOD.md](../METHOD.md) and [TESTING_ENV.md](../TESTING_ENV.md).
+20 December 2026 · [Answers](answers.txt) · [Judge explanations](verdicts.txt) · [Scores](grades.csv) · [Per-answer metrics](agents.csv) · [Paired comparisons](paired.csv)
 
-## Version timeline
+**Octocode MCP used 9.3% more input after cache reads and 1.5% less output than gh CLI.** Astra came within 0.9% on input minus cache and scored higher for quality and depth. Sol used 14.3% more input after cache reads, finished faster at the median, tied on depth and scored slightly lower for quality. These trials do not establish a win on both models.
 
-Newest first.
+| Model | Access | Quality /10 | Depth /5 | Median | P95 | Failed actions |
+|---|---|---:|---:|---:|---:|---:|
+| Astra 6.3 | gh CLI | 9.575 | 4.750 | 37.05 s | 46.02 s | 1 / 131 |
+| Astra 6.3 | Octocode MCP | 9.850 | 4.800 | 37.45 s | 50.05 s | 1 / 67 |
+| Sol 6.2 | gh CLI | 9.975 | 4.850 | 38.67 s | 53.38 s | 9 / 157 |
+| Sol 6.2 | Octocode MCP | 9.925 | 4.850 | 36.74 s | 49.23 s | 6 / 87 |
 
-| Version | Date | Compared with | Round | Headline |
-|---|---|---|---|---|
-| **`@octocodeai/octocode-mcp` `20.4.0` (fixed tree) + `clasify` + browser tools** | `2026-12-16` | fixed v20 without them and `gh` CLI (answers reused) | **[30 GitHub questions, clasify and browser offered](rounds/20.4.0-2026-12-16/GITHUB-30-CLASIFY-BROWSER.md)** | **0 `clasify` and 0 browser calls in 40 sessions**, 10 of them told when to use them. **Quality unchanged:** 9.67 vs 9.70 (−0.03, interval includes zero). **Cost +24%:** $2.93 vs $2.36, the fixed prompt part 10,888 → 20,618 tokens. A scout run on the 15 largest reads cost 3.1× the characters the agent read (same scope 1.09×) |
-| **`@octocodeai/octocode-mcp` `20.4.0` (fixed tree)** | `2026-12-16` | pinned `20.4.0+02fdadc6`, `octocode-mcp@19.1.0` and `gh` CLI (answers reused) | **[30 GitHub questions, v20 only](rounds/20.4.0-2026-12-16/GITHUB-30-FIXED.md)** | Only v20 ran; two blind judges on every question. **Quality, no arm ahead:** fixed v20 9.63, pinned v20 9.43 (+0.20, interval includes zero), `gh` 9.72, v19 9.47. Q28 and Q20 gains trace to fixes O3 and O1; explicit citations 196 → 315, quoted code found 68% → 79%. Cost $2.36 vs $2.26 |
-| **`@octocodeai/octocode-mcp` `20.4.0`** | `2026-12-16` | `octocode-mcp@19.1.0` and `gh` CLI | **[30 GitHub questions](rounds/20.4.0-2026-12-16/GITHUB-30.md)** | One pass at `--effort high`, build `20.4.0+02fdadc6`. **Quality, no arm ahead:** `gh` 9.63, v19 9.57, v20 9.47 (every interval includes 0); depth v20 4.73 vs v19 4.40. **Cost:** `gh` **$1.88**, v20 $2.26, v19 $3.27. Q20 and likely Q28 traced to Octocode replies (unnumbered MCP lines; an empty search that claimed complete coverage); both fixed the same day. |
-| **`@octocodeai/octocode-mcp` `20.4.0`** | `2026-12-13` | Lean `gh` CLI | **[Seven GitHub tools and ten tasks](rounds/20.4.0-2026-12-13/GH-LEAN.md)** · [Blind pilot and projections](rounds/20.4.0-2026-12-13/AGENT-EFFICIENCY.md) | Manual live check. Both found the requested facts. Octocode shortened the commands, gh returned less text. |
-| **`@octocodeai/octocode-mcp` `20.4.0`** | `2026-12-12` | Itself before that day's fixes, `octocode-mcp@19.1.0` and `gh` CLI | **[30 GitHub questions](rounds/20.4.0-2026-12-12/GITHUB-30.md)** | One pass at `--effort high`. **v20 after the fixes against before:** quality 9.70 vs 9.63 (a tie), false statements 0 vs 2, cost $2.18 vs $2.22. **Morning, three arms judged together:** `gh` 9.73 at **$1.91**, v19 9.60 at $3.30, v20 9.60 at $2.22. 87% of v20's tokens are cache reads and 11% of its cost. |
-| **`@octocodeai/octocode-mcp` `20.4.0`** | `2026-12-12` | `octocode-mcp@19.1.0` and `gh` CLI, side by side | **[Comparison](rounds/20.4.0-2026-12-12/COMPARISON.md)** | 10 GitHub questions, one pass. **Quality about equal:** v20 9.0, v19 9.1, `gh` 9.1; v20 lost one question to both and beat v19 on one. **Cost:** v20 $0.46, v19 $0.56, `gh` **$0.38** (v20 0.82× v19, 1.23× `gh` per question). The model thought about 95% less than on `2026-12-10`, so costs of the two rounds are not comparable. Against the `2026-12-10` build: first-call prompt 23,277 → 21,564 tokens, 0 evidence lost over 325 replayed calls. |
-| **`@octocodeai/octocode-mcp` `20.4.0`** | `2026-12-10` | `octocode-mcp@19.1.0` and `gh` CLI, same host (Claude Code `2.1.341`) | **[Comparison](rounds/20.4.0-2026-12-10/COMPARISON.md)** · **[Scorecard](rounds/20.4.0-2026-12-10/SCORECARD.md)** | No arm won a question; v20 stated 0 wrong facts. **Quality, all three judged together (34):** v20 **9.71**, `gh` 9.69, v19 9.60; **all 68, v20 vs v19:** **9.85** vs 9.79. **30 GitHub:** `github` preset **$3.53** vs `gh` $3.73 and v19 $6.11; 142 model calls vs 173 and 188; 167 tool calls with 0 failed vs 327 with 11. **30 local:** **$1.69** vs v19 $5.99, 0 of 89 failed calls vs 53 of 271, 0.19 s median tool call vs 4.76 s. `gh` counts fewer total tokens (2.95M vs 3.49M) only through cheaper cache re-reads of its one-tool prefix; a second run vs the same `gh` answers gave 0.95× cost, 0.84× model calls, 0.52× tool calls. `clasify`: 0 calls when offered, 1 in 34 questions when instructed; quality tied. **Execution:** startup 599 → 106 ms as installed, memory at rest 80 → 27 MB, `lspSearch` references 1.6 → 0.6 s and 737 → 206 MB ([execution benchmark](rounds/20.4.0-2026-12-10/EXECUTION.md)). |
+Each row covers the same 20 questions. Scores average both judges. The 80 answers came from isolated sessions with normal cache reuse within each queue. The 80 judge sessions are separate. The CSV files label Octocode MCP as `v20`. The answer export strips trailing spaces. Judges saw the original replies.
 
-## Per-question baselines (tracked)
+## Token glossary
 
-| File | What it holds |
-|---|---|
-| [baselines/github30.md](baselines/github30.md) | Per-question GitHub score, model calls, tokens and cost for v20 (`github` preset), v20 (12 tools), `gh` CLI and v19, same host |
-| [baselines/local-core30.md](baselines/local-core30.md) | Per-question local score, model calls, failed calls, tokens and cost for v20 (12 tools) and v19, same host |
-| [baselines/release-notes-v18-v20.md](baselines/release-notes-v18-v20.md) | Tool rename map across major versions (`v18` / `v19` → `v20`) |
+| Metric | What it counts | Ledger field |
+|---|---|---|
+| Input | Every input token across all model requests, including cached context and tool replies | `input` |
+| Output | Tokens generated by the model, including tool calls and the final answer | `output` |
+| Cached | Input tokens read from the provider cache, already included in input | `cached` |
+| Total input minus cache | Input − cached, including setup and all follow-ups | `uncached` |
 
-The server's cost per tool call, v19 → v20, is in [V20.md](../../../docs/V20.md#cost-per-tool-call).
+| Model | Access | Input | Output | Cached | Total input minus cache |
+|---|---|---:|---:|---:|---:|
+| Astra 6.3 | gh CLI | 742,051 | 23,028 | 607,731 | 134,320 |
+| Astra 6.3 | Octocode MCP | 1,058,452 | 23,188 | 922,922 | 135,530 |
+| Sol 6.2 | gh CLI | 1,067,886 | 25,627 | 843,134 | 224,752 |
+| Sol 6.2 | Octocode MCP | 1,411,227 | 24,761 | 1,154,318 | 256,909 |
+| Both | gh CLI | 1,809,937 | 48,655 | 1,450,865 | 359,072 |
+| Both | Octocode MCP | 2,469,679 | 47,949 | 2,077,240 | 392,439 |
 
-## Rounds (tracked)
+MCP used 36.5% more input before accounting for cache reads. Its provider cache read share was 84.1%, compared with 80.2% on gh. After subtracting cached input, MCP was **1,210 higher on Astra (+0.9%)** and **32,157 higher on Sol (+14.3%)**. Output was 160 higher on Astra and 866 lower on Sol. All 403 [research requests](requests.csv) reconcile to their [answer totals](agents.csv). The ledger's `firstFresh` and `laterFresh` fields split input minus cache between the first request and the rest. Provider cache writes were zero.
 
-- **[`20.4.0` fixed tree with `clasify` and the browser tools offered (`2026-12-16`)](rounds/20.4.0-2026-12-16/GITHUB-30-CLASIFY-BROWSER.md)**: tool use, quality and cost when the two toolsets are listed or recommended, and a scout measurement on the largest reads.
-- **[`20.4.0` fixed tree on 30 GitHub questions, v20 only (`2026-12-16`)](rounds/20.4.0-2026-12-16/GITHUB-30-FIXED.md)**: the fixed build against the pinned build, `gh` and v19 (answers reused), two judges on every question, citation accuracy by script and a blinding check.
-- **[`20.4.0` on 30 GitHub questions against `v19.1.0` and `gh` CLI (`2026-12-16`)](rounds/20.4.0-2026-12-16/GITHUB-30.md)**: quality and cost of the three arms, the five widest gaps and their causes, the change from `2026-12-12`, the defects the round found, and its limits.
-- **[`20.4.0` on 30 GitHub questions, before and after its fixes (`2026-12-12`)](rounds/20.4.0-2026-12-12/GITHUB-30.md)**: quality, cost by token class for v20, v19 and `gh`, what the cached instructions and schemas cost, and the per-question table.
-- **[`20.4.0` against `v19.1.0` and `gh` CLI, 10 GitHub questions side by side (`2026-12-12`)](rounds/20.4.0-2026-12-12/COMPARISON.md)**: per-question quality and cost, what cost v20, why the result differs from `2026-12-10`, and the two v20 builds compared without a model.
-- **[`20.4.0` comparison against `v19.1.0` and `gh` CLI (`2026-12-10`)](rounds/20.4.0-2026-12-10/COMPARISON.md)**, **[execution benchmark](rounds/20.4.0-2026-12-10/EXECUTION.md)**, **[localSearch vs rg](rounds/20.4.0-2026-12-10/LOCALSEARCH-VS-RG.md)** and **[scorecard](rounds/20.4.0-2026-12-10/SCORECARD.md)**: answer quality, reliability, speed, tokens and cost, why `gh` counts fewer tokens, `clasify` rounds, the token-reduction candidate, server cost per call, and end-to-end checks.
+## Why the gap narrowed
+
+| Input minus cache | gh CLI | MCP | Difference | Relative to gh |
+|---|---:|---:|---:|---:|
+| [Original baseline](first-run/previous.csv) | 381,231 | 564,500 | +183,269 | +48.1% |
+| [Short startup guide](first-run/README.md) | 405,787 | 460,214 | +54,427 | +13.4% |
+| Targeted discovery, final run | 359,072 | 392,439 | +33,367 | +9.3% |
+
+Compared with the first run, MCP used 67,775 fewer input tokens after cache reads (−14.7%). The gh total fell by 46,715 (−11.5%). That narrowed the gap by 21,060.
+
+Relative to the original baseline, MCP consumed **172,061 fewer input tokens after cache reads (−30.5%)**. gh also used 22,159 fewer (−5.8%). Only the final two runs were executed for this investigation. They used separate process trees and cache directories. Changes in provider caching, live evidence, machine load and agent choices prevent attributing the full difference to code changes.
+
+| Input minus cache | Original gh | Original MCP | Final gh | Final MCP |
+|---|---:|---:|---:|---:|
+| First request | 179,010 | 91,545 | 172,792 | 93,014 |
+| Second request | 40,886 | 138,431 | 27,141 | 69,403 |
+| All later requests | 161,335 | 334,524 | 159,139 | 230,022 |
+
+Originally MCP saved 87,465 tokens on openings and spent 270,734 extra on follow-ups. Now MCP saves 79,778 tokens on openings and spends 113,145 extra on follow-ups. The remaining gap is **113,145 − 79,778 = 33,367**. Both sides had live provider caches. Opening cache reads occurred on 36/40 MCP and 25/40 gh sessions. Holding later use fixed and charging openings at their full input size would give MCP 568,311 vs gh 495,904. This sensitivity calculation cannot simulate a cold run.
+
+### What changed
+
+- Codex repeated the full 3,066-character server guide in each of seven tool descriptions. The first revision reduced the startup guide to 356 characters. The final guide takes 405 characters and explains how to filter the inventory by name and batch up to five queries. The full workflow and reply conventions remain available at `octocode://research/instructions`. A host that never reads this resource sees less recovery guidance.
+- The native tool array was 18,300 → 18,262 → 18,277 bytes. Every input schema was identical after excluding descriptions. The early [host probe](first-run/README.md) measured a 52.8% cut in the repeated catalog. The final change targeted what the agent **chooses to read**. [Visible lookup responses](discovery.csv) fell from 410,643 to 306,347 characters (−25.4%) between reruns, even though lookups increased from 54 to 62. These are whole responses to calls that reference `ALL_TOOLS`, which can include other work. They cannot be converted directly into model tokens.
+- Sol's second requests fell from 135,371 input tokens after cache reads to 75,989 and then 47,946. Astra's were 3,060 → 27,559 → 21,457. Sol saw the larger reduction between reruns. On Astra, input before subtracting cache **increased 7.2%** between reruns. More small lookups can replay more context.
+- The server distinguishes history fields by operation, explains how to omit unanswered bots, points to job logs for effective inputs and exposes `verificationUrl` for public npm revision evidence. It still validates each request. The human-thread filter remains optional so full discussions remain accessible.
+
+## Quality and evidence depth
+
+| Across 40 pairs | MCP higher | Tie | gh higher | MCP mean | gh mean |
+|---|---:|---:|---:|---:|---:|
+| Quality /10 | 3 | 34 | 3 | 9.8875 | 9.775 |
+| Depth /5 | 8 | 26 | 6 | 4.825 | 4.800 |
+
+Both judges awarded full marks for both dimensions to 29 MCP and 28 gh answers. They disagreed on quality for 5 answers and on depth for 10. With so many perfect scores, the benchmark has limited ability to distinguish strong answers. All per-model [paired intervals](paired.csv) include zero. The MCP means also fell from 9.975 quality and 4.900 depth in the [first run](first-run/README.md). The data cannot establish that spending fewer tokens preserved quality.
+
+- **Astra G04 accounts for the pooled quality lead.** MCP checked the job log and found the effective 365-day settings. gh relied on invalid 90-day declarations. Judges scored them 10 versus 4. Without this one pair, MCP trails by 0.038 points across the remaining 39. Astra G02 and Sol G13 each favored MCP by half a point.
+- **MCP lost three comparisons on quality.** Astra G07 omitted the scope of ordinary filter parameters. Sol G01 needed stronger evidence from an annotated tag to the commit. Sol G20 missed which duplicate declaration prevailed at the initial revision. Both models lost a point of evidence depth on G01.
+- **Time and tokens varied by question.** MCP was faster on 5 of 20 Astra answers and 11 of 20 Sol answers. It spent less input after cache reads on 7 Astra and 6 Sol answers. Pooled median time improved by 0.71 seconds while summed time rose by 15.65 seconds.
+
+Judge usage totaled 696,608 input, 24,935 output, 361,984 cached and 334,624 input minus cache. Sol's review of Astra G16 logged a model-cache JSON read error. It completed on the requested model without reconnecting. We retained the score.
+
+## Efficiency and errors
+
+| Across both models | gh CLI | MCP |
+|---|---:|---:|
+| Model requests | 176 | 227 |
+| Public tool actions | 288 | 154 |
+| Actions with errors | 10 | 7 |
+| Tool response bytes | 507,174 | 570,149 |
+| Time before first public action, summed | 245.2 s | 339.4 s |
+| Time in tool actions, summed | 109.8 s | 80.9 s |
+| Time to final reply, summed | 1,473.9 s | 1,489.6 s |
+| Median per answer | 37.77 s | 37.07 s |
+
+MCP took 46.5% fewer public actions but made 51 more model requests. Calling a tool more efficiently did not remove the model turns spent on discovery. A gh shell pipeline counts once, as does an MCP batch. Neither measure counts HTTP requests. Timing starts at launch and includes startup, model thinking, discovery and process shutdown. Concurrent action intervals count once. Machine load varied across both runs.
+
+| MCP tool | Answers /40 | Calls | Queries | Failed calls | Reply bytes |
+|---|---:|---:|---:|---:|---:|
+| ghGetHistoryItem | 33 | 59 | 83 | 1 | 267,853 |
+| ghGetFileContent | 29 | 59 | 155 | 4 | 247,009 |
+| ghSearchHistory | 18 | 24 | 49 | 1 | 46,941 |
+| artifactSearch | 8 | 8 | 10 | 0 | 6,540 |
+| ghStructure | 2 | 3 | 5 | 1 | 1,072 |
+| ghSearchCode | 1 | 1 | 2 | 0 | 734 |
+| ghSearchRepo | 0 | 0 | 0 | 0 | 0 |
+
+The agents freely chose their tools. The [first pass](first-run/tools.csv) exercised all seven. The last pass skipped repository search and barely exercised code search. Separately, an unscored live MCP repository search walked four pages of three results. The bank has too many named targets and too few genuine discovery tasks to compare search reliability.
+
+- **MCP failures.** Sol G09 requested PR fields on an issue and guessed a workflow path. G10 checked a missing distribution directory, file and ignore file. G19 probed a missing `go.work`. Astra G13 requested a PR body section for a commit. The raw count includes useful negative evidence. In the other direction, a successful batch can still leave work unread.
+- **gh failures.** Astra G11 looked up an issue as a PR. Sol G06 used an invalid search state. G09 hit a missing path and a malformed sed expression. G11 had a jq parse failure. G14 had two unsuccessful filters. G19 had malformed search syntax and two unsuccessful file checks. There were ten nonzero actions and seven actions with recognized error text, with some overlap.
+- **Sandbox.** Sol G20 had a zsh here-string temp-file denial within a zero-exit command. The agent obtained the evidence with later calls. After scoring we set `TMPPREFIX` inside the private temporary directory. The same shell operation then returned `pallets/click` with exit zero on each headless model. We replayed the diagnostic counter against saved events to flag that denial and two G11 shell glob errors. No answer, token count, exit code, timing or grade was replaced. There were no reported reconnects or rate limits.
+- **Coverage.** MCP reported 12 empty rows, 44 unmatched patterns, 60 warnings, 13 top-level continuations and zero cursor actions. Disclosures included omitted log formatting, filtered files and unread source ranges. None of the rows carried explicit partial, oversized or out-of-range signals. No exhaustive coverage claim follows from these counts. gh returned one empty successful action. See [action details](actions.csv) and [tool usage](tools.csv).
+
+## Where to spend the next optimization effort
+
+1. **Avoid redundant model turns.** Astra used 112 model requests vs 81 on gh. Test grouping compatible schema lookups with the first call. Measure all input and input minus cache separately. Selecting smaller descriptions on extra turns can increase replayed input.
+2. **Check fields before dispatch.** Sol G09 still mixed issue and PR fields. Astra G13 chose a non-commit section. Test operation-specific choices in the compact catalog, measuring the added schema cost against prevented errors. Keep strict runtime validation. Relative to gh, Sol G09, G20 and G19 account for 22,115 of the 33,367 excess input tokens after cache reads. G20 alone added 7,710 with no failed calls and the same number of model requests as gh. Its 38,534 reply bytes versus 25,184 on gh warrant a closer look at what source was needed.
+3. **Use patches and targeted tests together.** History-item and file reads account for 90.3% of MCP response bytes. Sol G15 omitted general PR comments in the final run. Its first item reply dropped from 18,108 to 4,897 characters while preserving review comments and commits. The earlier response contained 12,573 characters from two bots. Input minus cache on G15 fell from 27,512 to 15,499, below gh's 16,748 in the final run. Sol G11 fell from 31,545 to 19,395 but still exceeded gh's 15,914.
+4. **Keep evidence reachable.** The [line audit](overlap.csv) found 86 overlapping source lines, down from 310, and one exact span reread, down from 18. Another 158 source lines matched patch coordinates. These counts may overlap and exclude four unresolved reads and 50 unresolved patch records. Three successful history-item queries repeated verbatim. Deduplicate identical results in the host while preserving citations and pagination.
+
+## How to reproduce the comparison
+
+The [benchmark skill](../SKILL.md) and [headless launcher](../HARNESS.md) use [G01–G20](../README.md#questions) in order, one question at a time in each of four independent queues. The SHA-256 of the question files concatenated in ID order was `0eb6bab9d4c57393b2918a71884b2a789c6932a5912d34e11be1fb878c9c66c9`. There was one attempt per condition, with no harness throttling or priming of the four tool homes.
+
+Each answer ran headless through Codex 0.174.0 `exec --json`, with low effort on `gpt-6.3-astra` or `gpt-6.2-sol`. Each process got an empty workspace outside the checkout, separate Codex home and [shared instructions](../instructions/system.md) plus one access note. The [question prompt](../instructions/question.md) went to stdin. The launcher collected the final reply. It supplied no search plan. A spot check matched all four concurrent processes' instruction files byte for byte against the corresponding templates.
+
+- [gh](../instructions/cli.md) used gh 2.96.0, npm view for metadata and local text filters. MCP was disabled.
+- [MCP](../instructions/mcp.md) used the default seven GitHub and package tools over stdio with shell access disabled. The pinned macOS arm64 build was 20.4.0+e0ec3e60, SHA-256 `00bcc37c501f038cd319f9477488ee13246c9104680b58a489ddec87d3392952`. The [earlier comparison](first-run/README.md) used the same version label with a different hash. Use the hash to identify each build.
+- The [judges](../instructions/judge.md) received the question, [source checks](../answers.md) and two anonymous replies. Astra saw randomized X/Y order and Sol saw the reverse. Neither saw metrics, traces, tool labels or another judge's result. Answers sometimes identify their own source by mentioning a command. Judges had no research tools. Their scores measure agreement with the supplied evidence. They do not certify each citation.
+- Availability checks returned HTTP 200 for all 99 reference links. File checks used raw content URLs. This verifies availability only. We also checked the decisive [G04 job log](https://github.com/psf/requests/actions/runs/50557144195/job/155999009370) against the [pinned action](https://github.com/dessant/lock-threads/blob/89ae32b08ed1a541efecbab17912962a5e38981c/action.yml). The log warned about two unknown 90-day settings and showed effective thresholds of 365 days. Neither the settings nor job success proves any particular issue was locked.
+
+The [paired comparisons](paired.csv) resample 20 question IDs with replacement 10,000 times per model, seed 73. Changes are MCP minus gh in mean score points, median seconds or percent change of token totals. The 2.5th and 97.5th percentiles describe sensitivity to question mix. One pass cannot estimate variability across repeated sessions, machine load, GitHub data or provider cache conditions.
+
+### Verification
+
+The scored build passed the 20 local end-to-end cases, with 593 checks and zero failures or unverified checks. An earlier full gate run passed 17 of 18 stages, including Rust tests, cross-platform type checking, contract checks, lint and 2,190 core tests. The failing stage compared cold Rust hover diagnostics under load. A retest passed hover but timed out on a separate diagnostic while rust-analyzer indexed the standard library. The final run used unchanged checks and timeouts. We reran the core suite, lint and local end-to-end checks after the last guidance change. The full gate suite was not rerun on that final hash.
+
+### After scoring
+
+The G01 tag link formerly led to a [raw ref](https://api.github.com/repos/sindresorhus/p-limit/git/ref/tags/v7.3.3) whose SHA belongs to an annotated tag object. The new verification URL asks GitHub for the commit at the qualified tag. A live MCP call for [p-limit 7.3.3](https://api.github.com/repos/sindresorhus/p-limit/commits/refs%2Ftags%2Fv7.3.3) returned a link resolving to the same `4d4ec718` commit as the tool. Zod 3.25.76 still used [npm provenance](https://registry.npmjs.org/-/npm/v1/attestations/zod@3.25.76) when available. A tag alone does not establish what was published.
+
+The tag regression test failed before the change. All 791 package tests passed afterward and the local build succeeded (SHA-256 `0728736f1053db35f936193d41356952ca85fba1b8dd3cd74c6eede2e1b94385`). The 13 harness tests passed with the shell diagnostic fix. Neither fix was part of the scored build. There was no rescore.

@@ -1,7 +1,7 @@
 use super::admission::{AdmittedRows, invalid_input_error};
 use super::channel::{ChannelRun, OutputSettings};
 use super::page_replay::{Refusal, RefusalScope, page_replay_key, snapshot_expired};
-use super::{Channel, RuntimeError, ToolRuntime, runtime_execution_error};
+use super::{Channel, HostLifetime, RuntimeError, ToolRuntime, runtime_execution_error};
 use crate::runtime::row_indices::RowOrigin;
 use octocode_contract_types::ErrorCode;
 use octocode_engine::contain::{Contained, Phase};
@@ -155,7 +155,11 @@ impl ToolRuntime {
         mcp: bool,
     ) -> Result<Result<ToolOutcome, RuntimeError>, ExecutionError> {
         self.sync_cache_epoch();
-        let (mut input, mut repairs) = super::admission::checked::normalized_input(&tool, input);
+        let (mut input, mut repairs) = if self.lifetime == HostLifetime::OneCall {
+            contracts::normalized_input(&tool, input)
+        } else {
+            super::admission::checked::normalized_input(&tool, input)
+        };
         let id = match self.admit_tool(&tool, mcp) {
             Ok(id) => id,
             // A setting the call lacks is reported after its input: an

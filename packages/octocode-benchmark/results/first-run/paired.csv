@@ -1,0 +1,11 @@
+model,metric,change,low,high,mcpBetter,ties,ghBetter
+Astra,quality,0.275,-0.075,0.9,1,18,1
+Astra,depth,0.125,-0.1,0.4,5,12,3
+Astra,uncached,3.07702,-16.27237,25.536,8,0,12
+Astra,output,2.3541,-3.17946,8.55216,9,1,10
+Astra,wallMs,-1.959,-5.319,3.9495,8,1,11
+Sol,quality,0.075,0.0,0.2,2,18,0
+Sol,depth,0.125,-0.025,0.275,6,12,2
+Sol,uncached,19.14207,0.03744,42.04532,8,0,12
+Sol,output,1.46304,-5.91083,10.13612,13,0,7
+Sol,wallMs,-0.689,-9.8185,6.4,16,0,4

@@ -9,7 +9,7 @@ use crate::gh_get_history_item::axis::Axis;
 use crate::gh_get_history_item::body_match::keep_loaded;
 use crate::gh_get_history_item::gh_get_history_item_query;
 use crate::gh_get_history_item::pr_finish::pr_metadata;
-use crate::gh_get_history_item::pr_menu::pr_next_menu;
+use crate::gh_get_history_item::pr_menu::remove_key;
 use crate::gh_get_history_item::pr_sections::{
     CommentSection, shape_pr_comments, shape_pr_commits, shape_pr_reviews,
 };
@@ -25,36 +25,10 @@ use crate::gh_get_history_item::{HistoryItemRequest, Sections};
 use octocode_github::{ProviderError, RequestContext};
 use serde_json::{Map, Value, json};
 
-/// The read's own next steps. A summary offers the PR-read menu; an
-/// unfiltered first inventory page offers its review pick (and every patch
-/// on a small PR); a filtered inventory or a patch read is a targeted answer
-/// and keeps only its continuations.
-fn read_menu(
-    query: &HistoryItemRequest,
-    review: &[String],
-    raw: &Value,
-    focused: bool,
-    file_read: bool,
-) -> Option<Value> {
-    if !focused {
-        return Some(pr_next_menu(query, review, raw));
-    }
-    let first_inventory = file_read
-        && !query.sections().has(Section::Patches)
-        && !gh_get_history_item_query::later_page(query)
-        && !gh_get_history_item_query::has_file_filter(query);
-    if !first_inventory {
-        return None;
-    }
-    let next = pr_next_menu(query, review, raw);
-    Some(next).filter(|next| next.as_object().is_some_and(|next| !next.is_empty()))
-}
-
 /// A shaped pull-request row and what the response still needs from it.
 pub(in crate::gh_get_history_item) struct ShapedPr {
     pub(in crate::gh_get_history_item) row: Value,
     pub(in crate::gh_get_history_item) files: FileOutcome,
-    pub(in crate::gh_get_history_item) menu: Option<Value>,
     /// The code the page's anchored review comments discuss, ten ranges a read.
     pub(in crate::gh_get_history_item) comment_reads: Vec<Value>,
     /// What the row's pages leave to read beside its public pages.
@@ -66,6 +40,8 @@ pub(in crate::gh_get_history_item) struct ShapedPr {
     /// What the sections leave out by design (reviews folded into their
     /// inline comments), one disclosure each.
     pub(in crate::gh_get_history_item) notes: Vec<String>,
+    /// Provider gaps, distinct from comments deliberately excluded by a filter.
+    pub(in crate::gh_get_history_item) comment_gaps: Vec<String>,
 }
 
 /// `query` with the head files its `matchString` hunks widen from, read
@@ -115,7 +91,42 @@ pub(super) async fn shape_pr(
     let needle = plan.needle.as_deref();
     let mut body_drops = Vec::new();
     let humans = plan.humans;
-    let inline = keep_loaded(inline, needle, humans, "review comments", &mut body_drops);
+    let mut comment_gaps = Vec::new();
+    let mut incomplete = Sections::default();
+    for (loaded, key, section) in [
+        (&discussion, "comments", Section::Comments),
+        (&inline, "review_comments", Section::ReviewComments),
+    ] {
+        // Counts belong to raw provider entries, before any scope or text filter.
+        if let Some(loaded) = loaded
+            && loaded.state.exhausted
+            && let Some(total) = raw.get(key).and_then(Value::as_u64)
+        {
+            let listed = loaded.state.skipped.saturating_add(loaded.items.len());
+            if listed != octocode_engine::num::saturating_usize(total) {
+                incomplete = incomplete.with(section);
+                comment_gaps.push(format!(
+                    "GitHub listed {listed} {section} but reported {total}. Recheck the section before relying on its coverage."
+                ));
+            }
+        }
+    }
+    let provider_gaps = comment_gaps.len();
+    let inline = match (inline, gh_get_history_item_query::review_path(query)) {
+        (Some(loaded), Some(path)) => Some(super::super::body_match::review_threads(
+            loaded,
+            path,
+            source,
+            needle,
+            humans,
+            &mut comment_gaps,
+            &mut body_drops,
+        )?),
+        (loaded, _) => keep_loaded(loaded, needle, humans, "review comments", &mut body_drops),
+    };
+    if comment_gaps.len() > provider_gaps {
+        incomplete = incomplete.with(Section::ReviewComments);
+    }
     let discussion = keep_loaded(discussion, needle, humans, "comments", &mut body_drops);
     let reviews = keep_loaded(reviews, needle, humans, "reviews", &mut body_drops);
     let mut row = pr_metadata(&raw, query);
@@ -135,6 +146,13 @@ pub(super) async fn shape_pr(
     });
     let comment_reads =
         shape_comment_sections(&mut row, &mut pagination, inline, discussion, query);
+    for section in [Section::Comments, Section::ReviewComments] {
+        if incomplete.has(section)
+            && let Some(page) = pagination.get_mut(&section.to_string())
+        {
+            page["countScope"] = json!("partial");
+        }
+    }
     let mut review_bodies = BodyWindows::default();
     let mut notes = Vec::new();
     if let Some(loaded) = reviews {
@@ -151,10 +169,11 @@ pub(super) async fn shape_pr(
     review_bodies.attach(Axis::ReviewBody, &mut pagination);
     let mut commit_file_pages = Vec::new();
     if let Some(mut loaded) = commits {
+        let before = loaded.items.len();
+        let listed = loaded.state.skipped.saturating_add(before);
         if let Some(needle) =
             needle.filter(|_| !wants.has(Section::CommitFiles) && !wants.lists_files())
         {
-            let before = loaded.items.len();
             loaded.items.retain(|item| {
                 crate::gh_get_history_item::util::str_at(item, "/commit/message")
                     .is_some_and(|message| needle.matches(message))
@@ -174,7 +193,6 @@ pub(super) async fn shape_pr(
                 ));
             }
         }
-        let listed = loaded.state.skipped.saturating_add(loaded.items.len());
         let state = loaded.state;
         commit_file_pages = shape_pr_commits(
             source,
@@ -207,26 +225,17 @@ pub(super) async fn shape_pr(
             row["commitCount"] = raw["commits"].clone();
         }
     }
-    let focused = gh_get_history_item_query::has_sections(query)
-        || gh_get_history_item_query::later_page(query);
-    let menu = read_menu(
-        query,
-        &file_outcome.review,
-        &raw,
-        focused,
-        wants.lists_files(),
-    );
     if !pagination.is_empty() {
         row["sectionPagination"] = Value::Object(pagination);
     }
     Ok(ShapedPr {
         row,
         files: file_outcome,
-        menu,
         comment_reads,
         commit_file_pages,
         body_drops,
         notes,
+        comment_gaps,
     })
 }
 
@@ -253,7 +262,12 @@ fn shape_body(
     }
     let (view, full_chars) = super::super::body_match::matched_view(body, query);
     let (text, page) = paginate_text(&view, gh_get_history_item_query::char_offset(query), None);
+    // A filtered excerpt or a page can still need the stats preview.
+    if text == body {
+        remove_key(row, "bodyPreview");
+    }
     row["body"] = json!(text);
+    super::super::source::carry_body_note(raw, row);
     if let Some(full) = full_chars {
         row["fullBodyChars"] = json!(full);
     }

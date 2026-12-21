@@ -9,6 +9,7 @@
 //! does not re-expand and re-check them. The types the crates below this one
 //! name are defined in `octocode-contract-base`; the generated file re-exports
 //! them.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 #![allow(
     dead_code,
     clippy::all,

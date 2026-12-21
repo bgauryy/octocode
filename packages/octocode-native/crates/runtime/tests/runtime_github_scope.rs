@@ -199,8 +199,8 @@ async fn pull_request_graphql_fallback_is_observable_and_equivalent() {
     runtime.close().await;
 }
 
-/// More closing references than one read lists: the set says it is
-/// bounded and the fix it names is a candidate.
+/// More linked pull requests than GitHub serves: the ones it served are
+/// named, none as the closer, and the read says others are missing.
 #[tokio::test]
 async fn issue_closing_references_past_the_read_limit_are_disclosed() {
     let server = MockServer::builder().start().await;
@@ -251,11 +251,11 @@ async fn issue_closing_references_past_the_read_limit_are_disclosed() {
     .await
     .expect("issue read");
     let data = row_data(&outcome);
-    assert_eq!(
-        data["issues"][0]["closedBy"].as_array().map(Vec::len),
-        Some(25),
-        "{data}"
-    );
+    assert!(data["issues"][0].get("closedBy").is_none(), "{data}");
+    let warned = data["warnings"].to_string();
+    for number in 101..=125 {
+        assert!(warned.contains(&format!("#{number} ")), "{data}");
+    }
     // A partial page states it once: partialReasons or a floor countScope, no isPartial.
     assert!(data.get("isPartial").is_none(), "{data}");
     assert!(
@@ -271,12 +271,7 @@ async fn issue_closing_references_past_the_read_limit_are_disclosed() {
         json_fixture(r#"["closingReferenceLimit"]"#),
         "{data}"
     );
-    assert!(
-        data["warnings"][0]
-            .as_str()
-            .is_some_and(|w| w.contains("25 of 31")),
-        "{data}"
-    );
+    assert!(warned.contains("25 of 31"), "{data}");
     let calls = data["related"].as_array().into_iter().flatten().chain(
         data["next"]
             .as_object()

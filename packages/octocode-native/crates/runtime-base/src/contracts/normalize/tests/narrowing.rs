@@ -237,7 +237,11 @@ fn idle(tool: ToolId, row: &Value, field: &str) -> bool {
             row["operation"] == "diagnostic" && ["locals", "maxDepth"].contains(&field)
         }
         ToolId::GhGetHistoryItem => {
+            let implicit = sections().next().is_none()
+                && ((row["operation"] == "pullRequest" && row.get("reviewPath").is_some())
+                    || (row["operation"] == "issue" && row.get("matchString").is_some()));
             field == "bots"
+                && !implicit
                 && !sections().any(|section| {
                     ["comments", "reviewComments", "reviews"]
                         .iter()

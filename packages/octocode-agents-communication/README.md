@@ -6,12 +6,16 @@ One Node.js runtime and local SQLite database (built-in `node:sqlite`) provide p
 
 ```mermaid
 flowchart LR
-  I[Run the CLI] --> B[Bind each agent]
-  B --> P[Discover peers]
+  I[Bind each agent] --> P[Discover peers]
   P --> S[Send a request]
-  S --> H[Recipient handles it]
-  H --> C[Complete with reply]
-  C --> A[Sender reads and acknowledges]
+  S --> R{Any recipients?}
+  R -->|No| P
+  R -->|Yes| H[Inspect evidence]
+  H --> D{Finished?}
+  D -->|No| U[Keep pending and ask if blocked]
+  U --> H
+  D -->|Yes| C[Complete with outcome and reply]
+  C --> A[Sender verifies and acknowledges]
 ```
 
 Each agent keeps its own identity and worktree path; all participants share one database file. Linked worktrees share a repository scope (Git's common directory); independent clones and unrelated workspaces stay separate.
@@ -21,7 +25,8 @@ Each agent keeps its own identity and worktree path; all participants share one 
 | Need | Commands and behavior |
 | --- | --- |
 | Identify collaborators | `join`, `binding`, `peers`, `set_status`, `heartbeat`, `resume`, `leave`: keep a separate live identity for each agent. |
-| Exchange messages and replies | `send_message`, `inbox`, `inbox wait`, `complete`: correlate the final answer and acknowledge handled work. |
+| Exchange messages and replies | Use `send_message`, `inbox`, `inbox wait` and `complete` to correlate replies and acknowledge handled work. |
+| Find a blocker or correction | [Choose a communication flow](docs/COMMUNICATION_FLOWS.md) and read whole messages by optional part intent. |
 | Reach a group | `subscribe` and topic messages, or `send_message` to `"*"`: recipients are snapshotted at send time; later joiners receive no old fanout. |
 | Coordinate edits | `lock`, `lock_many`, `renew`, `unlock`, `locks`, `check_paths`, `check_write`: reserve files or trees, queue conflicts, and check ownership. |
 | Share larger evidence | `share_document`, `read_document`, `context`: publish immutable documents and discover relevant notes. |
@@ -77,26 +82,26 @@ comm peers
 
 Repeat both blocks in the second session with `"name":"api-reviewer"`. The helpers are POSIX shell; for Windows and for reusing a host-supplied binding, see [installation](docs/INSTALLATION.md#reuse-or-create-the-binding). Confirm both sessions appear in `peers`.
 
-In `coordinator`, send a message containing text parts. Set `replyRequired` when you expect a correlated request outcome:
+In `coordinator`, ask one peer for a specific result. Set `replyRequired` when you need an answer.
 
 ```sh
-agent send_message '{"to":"api-reviewer","parts":[{"text":"Review src/api.ts for compatibility. Return a list of risks with evidence."}],"replyRequired":true,"reasoning":"Resolve API compatibility before handoff","key":"api-review-1","contextId":"api-review"}'
+agent send_message '{"to":"api-reviewer","parts":[{"text":"Compare exported names in src/api.ts with HEAD. Report removals and cite the diff. Do not edit."}],"replyRequired":true,"reasoning":"Check API compatibility","key":"api-review-1","contextId":"api-review"}'
 ```
 
-In the recipient, read pending mail using its own binding:
+Check the receipt before waiting. If `recipients` is zero or `recipientOffline` is true, follow the [delivery guidance](docs/WORKFLOW.md#topics-and-shared-evidence). In `api-reviewer`, read pending mail.
 
 ```sh
 agent inbox '{"after":0}'
 ```
 
-After doing the requested work, use its message `id` and complete with an explicit outcome and reply parts:
+After checking the diff, replace `RECEIVED_MESSAGE_ID` with the numeric inbox `id` and the sample finding with your own.
 
 ```sh
-agent complete '{"message":RECEIVED_MESSAGE_ID,"outcome":"completed","reply":[{"text":"The response shape is compatible. Evidence: src/api.ts:42; exports are unchanged."}]}'
+agent complete '{"message":RECEIVED_MESSAGE_ID,"outcome":"completed","reply":[{"text":"No names were removed. Only the body of parse changed at src/api.ts:42. Runtime behavior remains untested."}]}'
 ```
 
 `complete` stores the reply and acknowledges the request in one transaction.
-In `coordinator`, read and acknowledge the answer without another reply:
+In `coordinator`, match `replyTo` to the original message ID. Verify the evidence and acknowledge the answer silently.
 
 ```sh
 agent inbox '{"after":0}'
@@ -175,7 +180,7 @@ Native attachment targets an existing host session and creates no worker or perm
 | Codex | App-server tool-output delivery or post-tool hooks | Native active/idle turn; hooks do not wake | No bundled guard |
 | Grok Build | ACP leader socket or post-tool hooks | Native socket; hooks do not wake | No bundled guard |
 | Pi | Inbox extension and durable host receipts | At idle for action mail | `editing` profile |
-| OpenCode | Loopback server API | Action uses `prompt_async` | Optional write/edit plugin |
+| OpenCode | Loopback server API | Action uses `resume:true` on v2 or `prompt_async` on the original API | Optional write/edit plugin |
 | Cursor | Post-tool hooks | No | No bundled guard |
 | Antigravity | Pre-invocation hooks (`injectSteps`) | No | Optional `write_file`/`edit_file` guard |
 | Octocode coding agent | Native post-tool hooks and MCP | No | No bundled guard |
@@ -201,6 +206,7 @@ Leases are advisory and worktree-local; edit guards cover only their documented 
 | [Node SDK](docs/SDK.md) | Embed the public MCP, CLI or host adapter exports |
 | [Command reference](docs/COMMANDS.md) | Find every command and validated input example |
 | [Workflow details](docs/WORKFLOW.md) | Check message examples, idempotency keys, TTLs, and topics |
+| [Communication flows](docs/COMMUNICATION_FLOWS.md) | Choose among 24 scenarios and 15 intent labels. Follow a review through clarification and completion. |
 | [Record queries](docs/RECORDS.md) | Distinguish IDs and query typed records |
 | [Host setup](docs/HOST_SETUP.md) | Configure lifecycle owners, tool profiles, and messaging hooks |
 | [Host hooks](docs/HOST_HOOKS.md) | Integrate event payloads, context budgets, and generations |
@@ -222,4 +228,13 @@ yarn workspace @octocodeai/octocode-agents-communication verify
 
 `build` bundles the runtime into `dist/` with its type declarations; `lint` checks the generated catalog types and runs oxlint; `typecheck` checks `src/` and `tests/`; `verify` runs lint, typecheck and the Node regression tests; `node skills-dev/octocode-dev/scripts/dev.mjs docs:verify` checks this package's Markdown links and anchors. Checks cover the local platform only. To try an unpublished npm tarball: `npx -y --package /absolute/package.tgz octocode-agents-communication /cli --help`.
 
-The packed package and real Pi, Claude and Codex workers are checked by hand: [operations](docs/OPERATIONS.md#verify-concurrent-native-workers).
+Verification measures four concurrent MCP pairs and checks persisted messages and acknowledgements. For larger runs after building, start in this package directory. The first command runs all [24 flows](docs/COMMUNICATION_FLOWS.md) with eight three-agent teams sharing one database. The second measures repeated request and reply retries.
+
+```sh
+node ../../scripts/test-tmp.mjs node tests/quality/flows.ts --teams 8 --rounds 32 --report ../../.octocode/tmp/flows.json
+node ../../scripts/test-tmp.mjs node tests/quality/stress.ts --pairs 24 --rounds 420 --report ../../.octocode/tmp/handoffs.json
+```
+
+Use a new report filename for each run. Both runners check database integrity and count every delivery and acknowledgment. The flow report gives per-scenario timings, including reconnect time for recovery. With `stress.ts`, pass a previous report with `--baseline` to compare the same platform, architecture, Node version and workload. Set `--max-p95-ms` to enforce a round-trip latency budget. See `COMMUNICATION_REVIEW.md` in the checkout for measurements, CI coverage and the optional local model tests.
+
+For manual checks of the packed package and native workers, see [operations](docs/OPERATIONS.md#verify-concurrent-native-workers).

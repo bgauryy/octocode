@@ -231,3 +231,37 @@ fn a_streamed_list_read_names_its_unmatched_entries_on_its_first_page() {
         assert!(named(&later).is_empty(), "{:?}", later.warnings);
     }
 }
+
+/// Repeating page one is a new request. Reuse its verified hit lines only
+/// while the pass is current, and still honor a request to bypass caches.
+#[test]
+fn repeated_first_page_uses_a_verified_match_scan() {
+    let bytes = source('r');
+    let file = temp(&bytes);
+    octocode_engine::stamp::settle_written_so_far();
+    let read = || fetch(&file, &matching("needle"), Some(1_500));
+    let first = read();
+    assert!(next_page(&first).is_some());
+    let before = source_bytes_read();
+    let again = read();
+    let read_bytes = source_bytes_read() - before;
+    assert_eq!(
+        serde_json::to_value(&first).expect("first"),
+        serde_json::to_value(&again).expect("repeat")
+    );
+    assert!(
+        read_bytes < bytes.len(),
+        "repeat read {read_bytes} bytes for {} bytes of source",
+        bytes.len()
+    );
+
+    let before = source_bytes_read();
+    let uncached = octocode_io::memo::with_cache_bypass(true, read);
+    assert!(source_bytes_read() - before >= bytes.len());
+    assert_eq!(uncached.content, first.content);
+
+    std::fs::write(file.path(), b"nothing to find\n").expect("rewrite");
+    let changed = read();
+    assert_eq!(changed.selected_match_count, Some(0));
+    assert!(next_page(&changed).is_none());
+}

@@ -13,7 +13,7 @@ mod line_plan;
 
 pub(super) use empty_scope::{
     empty_hints, empty_scope, file_scope, owner_exists, path_mode_given_code,
-    qualifier_keyword_hints, unsearched_ref,
+    qualifier_keyword_hints, scope_leads, unsearched_ref,
 };
 pub(super) use hit_commits::{
     index_commits, line_commit, plan_lines, requested_ref, row_repo, verify_at_ref,

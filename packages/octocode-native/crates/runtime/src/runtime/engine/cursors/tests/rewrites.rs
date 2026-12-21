@@ -112,6 +112,65 @@ fn evidence_observed_again_is_retained_once() {
     assert_eq!(registry.evidence.disk_writes(), written + 1);
 }
 
+/// A call no one GitHub identity stands behind still issues its work: the
+/// handle opens, owns no answer a GitHub identity read, and is bound to none,
+/// even where an earlier output issued it with both.
+#[test]
+fn disowned_evidence_is_neither_stored_nor_replayed() {
+    let dir = tempfile::tempdir().expect("dir");
+    let registry = persistent(dir.path());
+    let token = issue_with_evidence(&registry, evidence(r#"{"items":[1]}"#));
+    let written = registry.evidence.disk_writes();
+    let mut pending = registry.pending([6; 32], Some("user".into()));
+    pending.own_evidence(ToolId::GhSearchRepo, evidence(r#"{"items":[2]}"#));
+    let again = pending.insert(
+        ToolId::GhSearchRepo,
+        json!({"keywords": ["x"]}),
+        SavedWork::ToolResume { index: Some(0) },
+    );
+    assert_eq!(again, token);
+    pending.disown_evidence(Some("user".into()));
+    registry.retain(pending, &context()).expect("retained");
+    assert_eq!(registry.evidence.disk_writes(), written);
+    let opened = registry
+        .open(ToolId::GhSearchRepo, &token, [6; 32])
+        .expect("opens");
+    assert_eq!(opened.github_identity(), None);
+    assert_eq!(opened.member().input, json!({"keywords": ["x"]}));
+    assert!(registry.evidence(&opened).is_none());
+}
+
+/// A saved page holds what one identity read. When that identity is no longer
+/// the call's by the time the page's handle is kept, the handle still names
+/// it, so no other identity opens the page.
+#[test]
+fn a_disowned_saved_page_stays_bound_to_the_identity_that_read_it() {
+    let dir = tempfile::tempdir().expect("dir");
+    let registry = persistent(dir.path());
+    let mut pending = registry.pending([6; 32], None);
+    let token = pending.insert(
+        ToolId::GhSearchRepo,
+        json!({"keywords": ["x"]}),
+        SavedWork::ResponsePage {
+            shape: Box::default(),
+            cursor: Cursor {
+                key: [2; 32],
+                digest: [3; 32],
+                length: 600,
+                offset: 1,
+            },
+            index: None,
+            rows: None,
+        },
+    );
+    pending.disown_evidence(Some("user".into()));
+    registry.retain(pending, &context()).expect("retained");
+    let opened = registry
+        .open(ToolId::GhSearchRepo, &token, [6; 32])
+        .expect("opens");
+    assert_eq!(opened.github_identity(), Some("user"));
+}
+
 /// Rows whose walks a reply hoists into one handle leave nothing naming their
 /// own handles: the output retains the one handle it names.
 #[test]

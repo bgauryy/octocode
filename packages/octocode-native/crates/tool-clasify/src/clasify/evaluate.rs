@@ -260,6 +260,7 @@ impl Prepared {
                 self.questions.len(),
             ),
             window: Some(evaluator.request_window(row.long_context == Some(true))),
+            basis: Some(evaluator.plan_basis(row.model.as_deref(), row.long_context)),
         }
     }
 }
@@ -611,6 +612,7 @@ pub(super) fn resources_plan(
         units: 0,
         tokens: 0,
         window: Some(evaluator.request_window(row.long_context == Some(true))),
+        basis: Some(evaluator.plan_basis(row.model.as_deref(), row.long_context)),
     };
     let mut add = |one: super::admission::Plan| {
         plan.first = plan.first.saturating_add(one.first);

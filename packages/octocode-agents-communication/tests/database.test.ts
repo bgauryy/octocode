@@ -229,6 +229,33 @@ test('transactions are explicit: commit, rollback on any throw, no nesting, no a
   db.close();
 });
 
+test('writer contention retries acquisition only and preserves the connection timeout', t => {
+  const db = database.openDatabase(join(tempWorkspace(t, 'contention-'), 'mail.sqlite'), false, true);
+  t.after(() => db.close());
+  db.exec('PRAGMA busy_timeout=1379');
+  const exec = db.exec.bind(db);
+  const busy = Object.assign(new Error('database is locked'), { code: 'ERR_SQLITE_ERROR', errcode: 5 });
+  let attempts = 0, calls = 0;
+  db.exec = sql => {
+    if (sql === 'BEGIN IMMEDIATE' && ++attempts === 1) throw busy;
+    exec(sql);
+  };
+  assert.throws(() => database.transaction(db, () => {
+    calls++;
+    assert.equal(db.value('PRAGMA busy_timeout'), 1379);
+    throw busy;
+  }), error => error === busy);
+  assert.equal(attempts, 2);
+  assert.equal(calls, 1);
+  assert.equal(db.inTransaction, false);
+  assert.equal(db.value('PRAGMA busy_timeout'), 1379);
+  db.exec('PRAGMA busy_timeout=0');
+  attempts = 0;
+  assert.throws(() => database.transaction(db, () => assert.fail()), error => error === busy);
+  assert.equal(attempts, 1);
+  assert.equal(db.value('PRAGMA busy_timeout'), 0);
+});
+
 test('a second writer waits on the busy timeout instead of failing at once', async t => {
   const workspace = tempWorkspace(t, 'database-', { real: true });
   const file = join(workspace, 'busy.sqlite');

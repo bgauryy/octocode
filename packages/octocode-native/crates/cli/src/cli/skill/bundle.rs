@@ -2,19 +2,43 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
+    sync::{LazyLock, OnceLock},
 };
 
 #[derive(Debug)]
 pub(super) struct EmbeddedFile {
     pub path: &'static str,
-    pub bytes: &'static [u8],
+    pub blob_index: usize,
+    pub raw_len: u64,
     pub executable: bool,
+}
+
+impl EmbeddedFile {
+    pub(super) fn inflate(&self) -> io::Result<Vec<u8>> {
+        let Some(&compressed) = BLOBS.get(self.blob_index) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "embedded skill blob index out of bounds",
+            ));
+        };
+        let capacity = usize::try_from(self.raw_len).unwrap_or(0);
+        let mut out = Vec::with_capacity(capacity);
+        let mut decoder = flate2::read::DeflateDecoder::new(compressed);
+        io::Read::read_to_end(&mut decoder, &mut out)?;
+        if u64::try_from(out.len()).ok() != Some(self.raw_len) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "embedded skill blob inflated length mismatch",
+            ));
+        }
+        Ok(out)
+    }
 }
 
 #[derive(Debug)]
 pub(super) struct EmbeddedSkill {
     pub name: &'static str,
-    pub instructions: &'static str,
+    pub instructions_blob: usize,
     /// Decoded from the one-line JSON string in the frontmatter when the bundle is generated.
     pub description: &'static str,
     pub files: &'static [EmbeddedFile],
@@ -22,9 +46,29 @@ pub(super) struct EmbeddedSkill {
 
 include!(concat!(env!("OUT_DIR"), "/skills.rs"));
 
+static INSTRUCTIONS_CACHE: LazyLock<Vec<OnceLock<String>>> =
+    LazyLock::new(|| (0..BLOBS.len()).map(|_| OnceLock::new()).collect());
+
+fn inflate_blob_utf8(blob_index: usize) -> String {
+    let Some(&compressed) = BLOBS.get(blob_index) else {
+        return String::new();
+    };
+    let mut out = Vec::new();
+    let mut decoder = flate2::read::DeflateDecoder::new(compressed);
+    if io::Read::read_to_end(&mut decoder, &mut out).is_err() {
+        return String::new();
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+
 impl EmbeddedSkill {
     pub(super) fn text(&self) -> &'static str {
-        self.instructions
+        INSTRUCTIONS_CACHE
+            .get(self.instructions_blob)
+            .map_or("", |slot| {
+                slot.get_or_init(|| inflate_blob_utf8(self.instructions_blob))
+                    .as_str()
+            })
     }
 
     pub(super) fn matches(&self, destination: &Path) -> bool {
@@ -89,7 +133,7 @@ impl EmbeddedSkill {
         )?;
         let mut expected = BTreeMap::new();
         for file in self.files {
-            expected.insert(file.path.to_owned(), file.bytes.len() as u64);
+            expected.insert(file.path.to_owned(), file.raw_len);
             if !freshness {
                 let mut parent = Path::new(file.path).parent();
                 while let Some(path) = parent.filter(|path| !path.as_os_str().is_empty()) {
@@ -102,12 +146,18 @@ impl EmbeddedSkill {
             return Ok(false);
         }
         for file in self.files {
-            if octocode_io::read::read_file_limited(
-                destination.join(file.path),
-                file.bytes.len() as u64,
-            )?
-            .as_deref()
-                != Some(file.bytes)
+            let path = destination.join(file.path);
+            let meta = if freshness {
+                fs::metadata(&path)?
+            } else {
+                fs::symlink_metadata(&path)?
+            };
+            if meta.len() != file.raw_len {
+                return Ok(false);
+            }
+            let expected_bytes = file.inflate()?;
+            if octocode_io::read::read_file_limited(&path, file.raw_len)?.as_deref()
+                != Some(expected_bytes.as_slice())
             {
                 return Ok(false);
             }
@@ -122,9 +172,10 @@ impl EmbeddedSkill {
                 path.parent()
                     .ok_or_else(|| io::Error::other("file has no parent"))?,
             )?;
+            let bytes = file.inflate()?;
             octocode_io::atomic::write_atomic_mode(
                 &path,
-                file.bytes,
+                &bytes,
                 if file.executable { 0o700 } else { 0o600 },
                 false,
             )?;

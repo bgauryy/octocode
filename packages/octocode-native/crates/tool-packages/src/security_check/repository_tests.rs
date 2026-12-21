@@ -481,7 +481,21 @@ async fn a_repository_summary_counts_and_links_and_details_lists() {
             .is_some_and(|answer| answer.contains("published repository advisories")),
         "{summary}"
     );
-    assert!(summary.get("related").is_none(), "{summary}");
+    // It links only the advisories whose one fixed version it cannot state.
+    let unfixed = brief
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|row| !row.contains(" fixedIn="))
+        .filter_map(|row| row.split(' ').next())
+        .collect::<Vec<_>>();
+    assert!(!unfixed.is_empty(), "{summary}");
+    let read = summary["related"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|call| call["input"]["queries"][0]["id"].as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(read, unfixed, "{summary}");
     octocode_runtime_base::test_support::assert_row_contract(ToolId::SecurityCheck, &summary);
     // Cautions and a source that did not answer stay in the summary.
     let archived = Double::repo(RepoRead::Found(RepoFacts {

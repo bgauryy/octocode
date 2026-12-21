@@ -9,6 +9,7 @@ pub(super) fn diagnostics(g: &Graph, filter: Option<&str>) -> Page {
     let rows =
         g.t.diagnostics
             .iter()
+            .filter(|diag| g.key_in_scope(g.t.str(diag.file)))
             .filter(|diag| {
                 filter.is_none_or(|f| g.t.str(diag.code) == f || g.t.str(diag.file).starts_with(f))
             })
@@ -96,6 +97,7 @@ pub(super) fn stale(g: &Graph, paths: &PathPolicy) -> (Map<String, Value>, Page)
     let rows = freshness
         .changes
         .into_iter()
+        .filter(|change| g.key_in_scope(&change.file))
         .map(|change| {
             let mut row = json!({"path": change.file, "status": change.status});
             if change.config {
@@ -107,7 +109,12 @@ pub(super) fn stale(g: &Graph, paths: &PathPolicy) -> (Map<String, Value>, Page)
     let mut extra = Map::new();
     let analysis_current = super::super::analysis_current(&g.manifest);
     extra.insert("analysisCurrent".into(), json!(analysis_current));
-    extra.insert("checked".into(), json!(g.t.digests.len()));
+    let checked =
+        g.t.digests
+            .iter()
+            .filter(|(file, _)| g.key_in_scope(g.t.str(*file)))
+            .count();
+    extra.insert("checked".into(), json!(checked));
     let fresh = rows.is_empty() && analysis_current;
     extra.insert("fresh".into(), json!(fresh));
     if !fresh && let Some(call) = reingest_call(&g.manifest) {

@@ -264,3 +264,62 @@ impl TypingBindings {
         false
     }
 }
+
+/// The names a module lists in `__all__` (`= [..]`, `= (..)`, `+= [..]`
+/// among its top-level statements), or `None` when it never assigns one.
+/// Only literal strings count: a computed entry names nothing.
+fn dunder_all(root: Node<'_>, content: &str) -> Option<Vec<String>> {
+    let mut listed: Option<Vec<String>> = None;
+    let mut cursor = root.walk();
+    for statement in root.named_children(&mut cursor) {
+        if kind_of(statement) != "expression_statement" {
+            continue;
+        }
+        let Some(assignment) = statement.named_child(0) else {
+            continue;
+        };
+        let augmented = match kind_of(assignment) {
+            "assignment" => false,
+            "augmented_assignment" => true,
+            _ => continue,
+        };
+        let is_all = assignment
+            .child_by_field_name("left")
+            .and_then(|left| node_text(left, content))
+            == Some("__all__");
+        let Some(list) = assignment
+            .child_by_field_name("right")
+            .filter(|right| is_all && matches!(kind_of(*right), "list" | "tuple"))
+        else {
+            continue;
+        };
+        let names = listed.get_or_insert_with(Vec::new);
+        if !augmented {
+            names.clear();
+        }
+        let mut items = list.walk();
+        for item in list.named_children(&mut items) {
+            if kind_of(item) == "string" {
+                let mut parts = item.walk();
+                names.extend(
+                    item.named_children(&mut parts)
+                        .filter(|part| kind_of(*part) == "string_content")
+                        .filter_map(|part| node_text(part, content))
+                        .map(str::to_owned),
+                );
+            }
+        }
+    }
+    listed
+}
+
+/// A module's `__all__` decides which of its top-level names are exported:
+/// a listed name is (even with a leading underscore), an unlisted one is not.
+pub(super) fn apply_dunder_all(root: Node<'_>, content: &str, acc: &mut GraphAccumulator) {
+    let Some(listed) = dunder_all(root, content) else {
+        return;
+    };
+    for declaration in acc.declarations.iter_mut().filter(|d| d.parent.is_none()) {
+        declaration.exported = listed.contains(&declaration.name);
+    }
+}

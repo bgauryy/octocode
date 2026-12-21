@@ -154,6 +154,11 @@ impl Global {
         }
     }
 
+    /// GitHub lists the package under the name asked.
+    pub(super) fn lists_name(&self) -> bool {
+        !self.rows.is_empty()
+    }
+
     /// Merges each of GitHub's records that is the twin of an OSV record into
     /// `results`, and keeps the ids of the rest.
     pub(super) fn merge(&mut self, results: &mut Vec<SourceResult>) {

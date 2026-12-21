@@ -224,29 +224,28 @@ fn c_preprocessor_recovery_keeps_sibling_statements_linked() {
 
 // ── Assembly ────────────────────────────────────────────────────────────────
 
-/// Known limit, pinned: assembly is its own link family, so a C call to a
-/// symbol an assembly file defines stays unresolved rather than guessed.
+/// Assembly shares the C family's linkage: a C prototype stands for the
+/// `.globl` label an assembly file defines, and a label no directive
+/// exports is never a target.
 #[test]
-fn c_calls_to_assembly_symbols_stay_unlinked() {
+fn c_calls_reach_exported_assembly_labels_through_their_prototype() {
     let temp = fixture(&[
         (
             "simd/jsimd_neon.S",
-            ".text\n.globl jsimd_idct_neon\njsimd_idct_neon:\n    ret\n",
+            ".text\n.globl jsimd_idct_neon\njsimd_idct_neon:\n    ret\nlocal_neon:\n    ret\n",
         ),
         (
             "simd/jsimd.c",
-            "void jsimd_idct_neon(void);\nvoid jsimd_idct(void) { jsimd_idct_neon(); }\n",
+            "void jsimd_idct_neon(void);\nvoid local_neon(void);\nvoid jsimd_idct(void) { jsimd_idct_neon(); local_neon(); }\n",
         ),
     ]);
     let root = ingested(&temp);
-    let callees = ask_with(root, "callees", Some("simd/jsimd.c#jsimd_idct"), |o| {
-        o.confidence = Some("low".into());
-    });
-    let ids = result_ids(&callees);
-    assert!(
-        ids.iter().all(|id| !id.starts_with("simd/jsimd_neon.S")),
-        "{callees}"
-    );
+    let ids = callees(root, "simd/jsimd.c#jsimd_idct")
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|id| id.starts_with("simd/jsimd_neon.S"))
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["simd/jsimd_neon.S#jsimd_idct_neon"]);
 }
 
 // ── Disabled preprocessor branches ──────────────────────────────────────────
@@ -338,4 +337,62 @@ fn rust_macro_invocations_stay_apart_from_functions_beside_c_macros() {
     assert_eq!(callers(root, "src/lib.rs#format"), Vec::<String>::new());
     assert_eq!(callers(root, "src/lib.rs#twice"), ["src/lib.rs#twice_fn"]);
     assert_eq!(callers(root, "src/adlist.h#twice"), Vec::<String>::new());
+}
+
+/// A scan rooted inside the include root (`.../include/cute`) resolves an
+/// include that spells the header from that root (`cute/tensor.hpp`); one
+/// that names no file under the scan stays unresolved.
+#[test]
+fn c_includes_resolve_when_the_scan_root_lies_inside_the_include_root() {
+    let temp = fixture(&[
+        (
+            "include/cute/tensor.hpp",
+            "#pragma once\nint make_tensor(int n);\n",
+        ),
+        (
+            "include/cute/algorithm/copy.hpp",
+            "#pragma once\n#include <cute/tensor.hpp>\n#include <cute/missing.hpp>\ninline int copy(int n) { return make_tensor(n); }\n",
+        ),
+    ]);
+    let root = temp.0.as_path();
+    assert_eq!(
+        ingest(root, &root.join("include/cute")).value.get("error"),
+        None
+    );
+    let deps = super::imports::scoped_file_deps(
+        root,
+        Some("include/cute"),
+        "include/cute/algorithm/copy.hpp",
+    )
+    .into_iter()
+    .map(|(target, _, _)| target)
+    .collect::<Vec<_>>();
+    assert_eq!(deps, ["include/cute/tensor.hpp"]);
+}
+
+/// Assembly: `.globl`/`.global` labels are the symbols other files link; a
+/// `bl`/`call`/`jmp` to one reaches it from the label the call sits under,
+/// a label no directive exports stays in its file, and `.include` of an
+/// assembly file is an import edge (`.inc` is no assembly extension: LLVM and
+/// PHP use it too).
+#[test]
+fn assembly_calls_link_global_labels_across_files() {
+    let temp = fixture(&[
+        ("a.s", ".globl greet\ngreet:\n  ret\nhidden:\n  ret\n"),
+        ("macros.s", ".set VALUE, 1\n"),
+        ("other.s", "hidden:\n  ret\n"),
+        (
+            "main.s",
+            ".globl main\nmain:\n  bl greet\n  call greet\n  bl hidden\n  jmp done\ndone:\n  ret\n.include \"macros.s\"\n",
+        ),
+    ]);
+    let root = ingested(&temp);
+    assert_eq!(
+        callees(root, "main.s#main"),
+        [to("a.s#greet", "same-package"), to("main.s#done", "local")]
+    );
+    let deps = ask_with(root, "deps", Some("main.s"), |o| {
+        o.edges = vec!["imports".into()];
+    });
+    assert_eq!(files(&deps), ["macros.s"], "{deps}");
 }

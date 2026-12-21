@@ -23,7 +23,9 @@ mod compact;
 mod importer_recovery;
 mod nodes;
 mod outcome;
+mod own_calls;
 mod public;
+mod reference_uses;
 mod request;
 
 pub(super) use bfs::Walk;

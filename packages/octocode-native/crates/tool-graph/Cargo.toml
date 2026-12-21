@@ -31,7 +31,6 @@ serde_json = { workspace = true }
 toml = { workspace = true }
 memchr = { workspace = true }
 foldhash = { workspace = true }
-rustc-hash = { workspace = true }
 simdutf8 = { workspace = true }
 getrandom = { workspace = true }
 hex = { workspace = true }

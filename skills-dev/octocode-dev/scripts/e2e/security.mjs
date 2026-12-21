@@ -4,6 +4,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { fixtureBinary } from './workers.mjs';
 import { data, environment, mcpSession } from './harness.mjs';
 
 const exec = promisify(execFile);
@@ -23,6 +24,7 @@ export const securityCases = [
           return [name, dir];
         })
       );
+      const { bin, drain } = fixtureBinary(run.bin, dirs.tmp);
       const received = [];
       let forceSplit = false;
       let forceFailure = false;
@@ -75,7 +77,7 @@ export const securityCases = [
       const cli = async args => {
         try {
           return (
-            await exec(run.bin, args, {
+            await exec(bin, args, {
               env,
               cwd: dirs.work,
               maxBuffer: 16 << 20,
@@ -87,7 +89,7 @@ export const securityCases = [
           throw error;
         }
       };
-      const session = await mcpSession(run.bin, { env, cwd: dirs.work });
+      const session = await mcpSession(bin, { env, cwd: dirs.work });
       const call = async (tool, input, label, verify) => {
         for (const channel of ['MCP', 'CLI']) {
           // A deliberate size refusal teaches a model-specific window bound.
@@ -232,7 +234,7 @@ export const securityCases = [
 
         // The input gate screens the whole block before classification adds
         // line markers or splits it into provider requests.
-        const keyBody = 'MIIEpQIBAAKCAQEA' + 'X'.repeat(48);
+        const keyBody = `MIIEpQIBAAKCAQEA${'X'.repeat(48)}`;
         const privateText = [
           'visible-control\n'.repeat(300),
           '-----BEGIN RSA PRIVATE KEY-----',
@@ -553,10 +555,10 @@ export const securityCases = [
           readable,
           `export const token = "paginationCursor123";\nexport const key = "${TOKEN}";\n`
         );
-        for (const [tool, query] of [
+        for (const [tool, query] of /** @type {const} */ ([
           ['localFetch', { path: readable }],
           ['localSearch', { rgCommand: `rg export '${readable}'` }],
-        ]) {
+        ])) {
           await call(
             tool,
             { queries: [query] },
@@ -618,9 +620,12 @@ export const securityCases = [
         }
       } finally {
         await session.close();
-        await cli(['cache', 'clear', '--json']);
-        await new Promise(resolve => server.close(resolve));
-        fs.rmSync(root, { recursive: true, force: true });
+        try {
+          await drain();
+        } finally {
+          await new Promise(resolve => server.close(resolve));
+          fs.rmSync(root, { recursive: true, force: true });
+        }
       }
     },
   ],

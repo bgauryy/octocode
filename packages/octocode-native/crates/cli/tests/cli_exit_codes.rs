@@ -33,13 +33,74 @@ fn first_data(output: &Output) -> Value {
 }
 
 fn assert_exit(output: &Output, expected: i32) {
-    assert_eq!(
-        output.status.code(),
-        Some(expected),
-        "{}{}",
+    assert_eq!(output.status.code(), Some(expected), "{}", ended(output));
+}
+
+/// How a run ended and what it said. `code()` is `None` when a signal ended
+/// the process, so the signal is named rather than left as `None`.
+fn ended(output: &Output) -> String {
+    format!(
+        "{}\nstdout: {}\nstderr: {}",
+        status(output.status),
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
-    );
+    )
+}
+
+fn status(status: std::process::ExitStatus) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        if let Some(signal) = status.signal() {
+            let core = if status.core_dumped() {
+                ", core dumped"
+            } else {
+                ""
+            };
+            return format!("killed by signal {signal} ({}){core}", signal_name(signal));
+        }
+    }
+    status.to_string()
+}
+
+#[cfg(unix)]
+fn signal_name(signal: i32) -> &'static str {
+    [
+        (libc::SIGHUP, "SIGHUP"),
+        (libc::SIGINT, "SIGINT"),
+        (libc::SIGQUIT, "SIGQUIT"),
+        (libc::SIGILL, "SIGILL"),
+        (libc::SIGTRAP, "SIGTRAP"),
+        (libc::SIGABRT, "SIGABRT"),
+        (libc::SIGBUS, "SIGBUS"),
+        (libc::SIGFPE, "SIGFPE"),
+        (libc::SIGKILL, "SIGKILL"),
+        (libc::SIGUSR1, "SIGUSR1"),
+        (libc::SIGSEGV, "SIGSEGV"),
+        (libc::SIGUSR2, "SIGUSR2"),
+        (libc::SIGPIPE, "SIGPIPE"),
+        (libc::SIGALRM, "SIGALRM"),
+        (libc::SIGTERM, "SIGTERM"),
+        (libc::SIGSYS, "SIGSYS"),
+        (libc::SIGXCPU, "SIGXCPU"),
+        (libc::SIGXFSZ, "SIGXFSZ"),
+    ]
+    .into_iter()
+    .find_map(|(number, name)| (number == signal).then_some(name))
+    .unwrap_or("unnamed")
+}
+
+/// A run a signal ended names that signal, where `code()` says only `None`.
+#[cfg(unix)]
+#[test]
+fn a_run_a_signal_ended_names_the_signal() {
+    let output = Command::new("/bin/sh")
+        .args(["-c", "kill -KILL $$"])
+        .output()
+        .expect("run sh");
+    assert_eq!(output.status.code(), None);
+    let named = format!("killed by signal {} (SIGKILL)", libc::SIGKILL);
+    assert!(ended(&output).starts_with(&named), "{}", ended(&output));
 }
 
 fn search(path: &str, pattern: &str) -> Value {
@@ -136,7 +197,7 @@ fn local_rows_exit_by_outcome() {
             output.status.code(),
             Some(expected),
             "{tool} {input}: {}",
-            String::from_utf8_lossy(&output.stdout)
+            ended(&output)
         );
     }
 }
@@ -191,7 +252,7 @@ fn root_help_states_the_batch_exit_rule_the_cli_applies() {
             output.status.code(),
             Some(expected),
             "{tool} {input}: {}",
-            String::from_utf8_lossy(&output.stdout)
+            ended(&output)
         );
     }
 }

@@ -30,6 +30,8 @@ use serde_json::Value;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ValidationMode {
     Input,
+    /// Input whose query items have already been validated individually.
+    Envelope,
     Output,
     /// Output validation of a schema that declares no defaults: nothing is
     /// ever written, so union branches and `not` probes check the value
@@ -192,7 +194,7 @@ fn validate_schema_with_ref_depth(
     {
         return Ok(());
     }
-    if mode == ValidationMode::Input
+    if matches!(mode, ValidationMode::Input | ValidationMode::Envelope)
         && let Some(mutable) = value.as_mut()
     {
         normalize_integer(schema, mutable);
@@ -205,6 +207,12 @@ fn validate_schema_with_ref_depth(
             .and_then(|reference| reference.strip_prefix('#'))
             .and_then(|pointer| {
                 definition(root, pointer).or_else(|| {
+                    if let Some(name) = pointer
+                        .strip_prefix("/$defs/")
+                        .filter(|name| !name.contains(['/', '~']))
+                    {
+                        return super::super::contract_def(name);
+                    }
                     super::super::parsed_contract()
                         .ok()
                         .and_then(|contract| definition(contract, pointer))

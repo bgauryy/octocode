@@ -226,9 +226,13 @@ export async function run(
   } finally {
     if (marks)
       await cdp
-        .send('Runtime.evaluate', {
-          expression: "document.getElementById('__octo_marks')?.remove()",
-        })
+        .send(
+          'Runtime.evaluate',
+          { expression: "document.getElementById('__octo_marks')?.remove()" },
+          undefined,
+          // Cleanup: a bounded capture's session still writes it after its bound, without waiting.
+          { cleanup: true }
+        )
         .catch(() => {});
     const manifest = {
       mode: selector ? 'element' : full ? 'full' : 'viewport',

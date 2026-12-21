@@ -4,13 +4,9 @@
 // contract; this entry is zero-dependency (Node builtins only). The `./schema`
 // subpath re-exports `@octocodeai/octocode-core`.
 
-import {
-  CONFIG_FIELDS,
-  DEFAULT_CONFIG_VALUE,
-} from './config/contract.generated.js';
-
 export { CONFIG_FIELDS, ENV_TOKEN_VARS } from './config/contract.generated.js';
 export type { RuntimeSurface } from './config/contract.generated.js';
+export { DEFAULT_CONFIG, configFieldEnvName } from './config/helpers.js';
 export { getOctocodeHome } from './home.js';
 export {
   loadOctocodeEnv,
@@ -30,15 +26,3 @@ export type {
 } from './keys.js';
 export { API_KEYS, TOOL_PRESETS } from './config/contract.generated.js';
 export type { ApiKeySpec } from './config/contract.generated.js';
-
-/** Every setting's generated default (the native resolver's base layer). */
-export const DEFAULT_CONFIG = Object.freeze(DEFAULT_CONFIG_VALUE);
-
-/**
- * The env var bound to a config field (e.g. `classification.api`), or
- * `undefined` for an unknown path or an env-less field.
- */
-export function configFieldEnvName(fieldPath: string): string | undefined {
-  return CONFIG_FIELDS.find(candidate => candidate.path === fieldPath)?.env
-    ?.name;
-}

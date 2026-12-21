@@ -2,7 +2,11 @@
 // flag (browser, new tab, id, URL, type, first page), the target inventory and the first navigation.
 import { join } from 'path';
 import type { Session } from './cdp-connection.mjs';
-import type { CdpProtocolSchema } from './cdp-types.mjs';
+import type {
+  CdpEvaluateResult,
+  CdpMethodReturns,
+  CdpProtocolSchema,
+} from './cdp-types.mjs';
 import type { StealthSession } from './stealth-session.mjs';
 import { cdpHttp, cdpRequest } from './engine-io.mjs';
 import { errorMessage } from './error-message.mjs';
@@ -28,6 +32,11 @@ import {
 } from './session-meta.mjs';
 import { DEFAULT_PORT } from './session-registry.mjs';
 import { navigationEvents } from './navigation-events.mjs';
+import {
+  answerBy,
+  noteSpentBeforeCapture,
+  runStart,
+} from './cdp-checks/live-har-wait.mjs';
 
 /** A /json target row; the runner attaches to its webSocketDebuggerUrl. */
 type ChromeTarget = {
@@ -546,48 +555,133 @@ export async function listTargets(
   log(JSON.stringify(targetsContinuation(file, rows.length)));
 }
 
-async function loadOrTimeout(cdp: Session, url: string, log: Log) {
-  await cdp.send('Page.setLifecycleEventsEnabled', { enabled: true });
+/** The longest wait for the load of a URL the runner navigates a new tab to (within any bound). */
+const NEW_TAB_LOAD_MS = 15000;
+
+/**
+ * One call of the runner's own work on a tab it opened, answered no later than `deadline` (the
+ * run's readiness bound: the recipe's bound from the run's start; none: as long as the connection
+ * waits). Undefined when no answer came by then: `report` names the call (`code`), the time it had,
+ * the bound by name and what is not confirmed, the session records it as what spent that bound
+ * (`purpose`), and the run goes on. The capture's own bound is not this one when the recipe has a
+ * window: it adds the window, so the capture may still have time (its rows say how much).
+ */
+async function boundedCall(
+  cdp: Session,
+  deadline: number | undefined,
+  method: string,
+  params: object,
+  {
+    code,
+    missing,
+    purpose,
+    report,
+  }: { code: string; missing: string; purpose: string; report: Log }
+) {
+  const sentAt = Date.now();
+  const reply = await answerBy(cdp, deadline, method, params);
+  if (reply.answered) return reply.result;
+  noteSpentBeforeCapture(cdp, method, purpose);
+  // Only a deadline leaves a call without its answer (answerBy waits as long as the connection
+  // without one): the run's readiness bound, counted from the run's start.
+  const readiness = `the run's readiness bound (${deadline! - runStart(cdp)} ms from the run's start)`;
+  report(
+    `[FINDING] ${code} method=${method} waitedMs=${Date.now() - sentAt} reason=${reply.waitedMs ? `no answer within ${readiness}` : `not sent: ${readiness} was spent before it`}: ${missing}, and the run went on (the capture's bound adds the recipe's window, if any, to it)`
+  );
+  return undefined;
+}
+
+/** Why a navigation of a new tab is not confirmed when one of its calls gets no answer in time. */
+const navigationUnconfirmed = (url: string, log: Log) => ({
+  code: 'NEW_TAB_NAVIGATION_UNCONFIRMED',
+  missing: `the new tab was not confirmed navigated to ${url}`,
+  purpose: "the new tab's navigation",
+  report: log,
+});
+
+/** Navigates the tab and waits for its load; undefined when a call got no answer by `deadline`. */
+async function loadOrTimeout(
+  cdp: Session,
+  url: string,
+  log: Log,
+  deadline: number | undefined
+) {
+  const unconfirmed = navigationUnconfirmed(url, log);
+  if (
+    !(await boundedCall(
+      cdp,
+      deadline,
+      'Page.setLifecycleEventsEnabled',
+      { enabled: true },
+      unconfirmed
+    ))
+  )
+    return undefined;
   const events = navigationEvents(cdp, 'load');
   try {
-    const navigation = await cdp.send('Page.navigate', { url });
+    const navigation = (await boundedCall(
+      cdp,
+      deadline,
+      'Page.navigate',
+      { url },
+      unconfirmed
+    )) as CdpMethodReturns['Page.navigate'] | undefined;
+    if (!navigation) return undefined;
     if (navigation.errorText)
       throw new Error(`Navigation failed: ${navigation.errorText}`);
-    const completed = await events.wait(navigation, 15000);
+    // Within the run's readiness bound, when it has one.
+    const loadMs =
+      deadline === undefined
+        ? NEW_TAB_LOAD_MS
+        : Math.max(0, Math.min(NEW_TAB_LOAD_MS, deadline - Date.now()));
+    const completed = await events.wait(navigation, loadMs);
     if (!completed)
       log(
-        '[FINDING] PAGE_LOAD_TIMEOUT load event not observed within 15000ms; page may still be rendering'
+        `[FINDING] PAGE_LOAD_TIMEOUT load event not observed within ${loadMs}ms${loadMs < NEW_TAB_LOAD_MS ? " (the run's readiness bound)" : ''}; page may still be rendering`
       );
+    return navigation;
   } finally {
     events.dispose();
   }
 }
 
-/** Navigates the attached tab and waits up to 15s for load; returns the URL it reached. */
+/**
+ * Navigates the attached tab and waits up to 15 s, never past `deadline` (the run's readiness
+ * bound), for its load; returns the URL it reached, or undefined when a call got no answer by
+ * `deadline` (the reply names it).
+ */
 export async function navigateTab(
   cdp: Session,
   url: string,
-  log: Log
-): Promise<string> {
-  await cdp.send('Page.enable');
-  await loadOrTimeout(cdp, url, log);
-  const location = await cdp.send('Runtime.evaluate', {
-    expression: 'location.href',
-    returnByValue: true,
-  });
-  return typeof location.result?.value === 'string' && location.result.value
-    ? location.result.value
-    : url;
+  log: Log,
+  deadline?: number
+): Promise<string | undefined> {
+  const unconfirmed = navigationUnconfirmed(url, log);
+  if (!(await boundedCall(cdp, deadline, 'Page.enable', {}, unconfirmed)))
+    return undefined;
+  if (!(await loadOrTimeout(cdp, url, log, deadline))) return undefined;
+  const location = await boundedCall(
+    cdp,
+    deadline,
+    'Runtime.evaluate',
+    { expression: 'location.href', returnByValue: true },
+    unconfirmed
+  );
+  if (!location) return undefined;
+  const { result } = location as CdpEvaluateResult;
+  return typeof result?.value === 'string' && result.value ? result.value : url;
 }
 
 /**
  * Loads the URL a new tab was opened without: stealth setup first when enabled, so the first
- * document load already runs under the overrides, then the navigation. Returns the URL reached.
+ * document load already runs under the overrides, then the navigation, which waits no later than
+ * `deadline` (the run's readiness bound). Returns the URL reached; undefined when none was
+ * confirmed.
  */
 export async function stealthThenNavigate(
   cdp: StealthSession,
   pendingNavigate: string | null,
-  { log, note }: { log: Log; note: Log }
+  { log, note, deadline }: { log: Log; note: Log; deadline?: number }
 ): Promise<string | undefined> {
   if (stealthEnabled())
     await applyMandatoryStealth(cdp, {
@@ -595,23 +689,47 @@ export async function stealthThenNavigate(
     });
   if (!pendingNavigate) return undefined;
   note(`[CDP_RUNNER] Navigating to ${pendingNavigate}`);
-  return navigateTab(cdp, pendingNavigate, log);
+  return navigateTab(cdp, pendingNavigate, log, deadline);
 }
 
-// A tab opened on about: or data: is usable once its document has loaded.
-export async function confirmTabLoaded(cdp: Session, note: Log) {
-  await cdp
-    .send(
-      'Runtime.evaluate',
-      {
-        expression:
-          "document.readyState === 'complete' || new Promise(resolve => addEventListener('load', resolve, { once: true }))",
-        awaitPromise: true,
-      },
-      undefined,
-      { timeoutMs: 15000 }
+/**
+ * A tab opened on about: or data: is usable once its document has loaded. The check waits no
+ * later than `deadline`, the run's readiness bound when its recipe sets one (a capture's
+ * *_TIMEOUT_MS, counted from this check), else as long as the connection waits for any answer (the
+ * runner's --timeout). When no answer came by then, or it failed, `report` gets one finding naming
+ * the call and the time it had, and the run goes on.
+ */
+export async function confirmTabLoaded(
+  cdp: Session,
+  report: Log,
+  deadline?: number
+) {
+  const sentAt = Date.now();
+  await boundedCall(
+    cdp,
+    deadline,
+    'Runtime.evaluate',
+    {
+      expression:
+        "document.readyState === 'complete' || new Promise(resolve => addEventListener('load', resolve, { once: true }))",
+      awaitPromise: true,
+    },
+    {
+      code: 'NEW_TAB_LOAD_UNCONFIRMED',
+      missing: "the new tab's document was not confirmed loaded",
+      purpose: "the new tab's readiness check",
+      report,
+    }
+  ).catch((error: unknown) =>
+    report(
+      `[FINDING] NEW_TAB_LOAD_UNCONFIRMED method=Runtime.evaluate waitedMs=${Date.now() - sentAt} reason=${errorMessage(error)}: the new tab's document was not confirmed loaded, and the run went on`
     )
-    .catch((error: unknown) =>
-      note(`[CDP_RUNNER] New tab load not confirmed: ${errorMessage(error)}`)
-    );
+  );
 }
+
+/**
+ * The reply's note for a tab this call opened and kept open (the default, keepTab): which tab it
+ * is and how to reach or close it.
+ */
+export const keptTabNote = (id: string) =>
+  `[NOTE] new tab ${id} kept open (keepTab, the default): reach it with connection.target "${id}"; connection.closeTab: true closes the tab a call opens when the call ends`;

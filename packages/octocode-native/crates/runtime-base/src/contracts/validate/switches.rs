@@ -188,7 +188,13 @@ fn candidates(
                 })
                 .collect();
         }
-        tried.extend(sets);
+        // Distinct forms may be selected by the same change. Validate it
+        // once and keep the contract's order in the suggested repairs.
+        for set in sets {
+            if !tried.contains(&set) {
+                tried.push(set);
+            }
+        }
     }
     tried
 }

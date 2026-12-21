@@ -1,5 +1,5 @@
 //! File identity, source-read guidance, and identical evidence at multiple paths.
-use super::super::leads::{unsearched_ref_clone, unsearched_ref_read};
+use super::super::leads::unsearched_ref_clone;
 use super::*;
 use octocode_test_support::json_fixture;
 
@@ -231,13 +231,12 @@ fn shaped_files_retain_repository_and_commit_identity() {
 }
 
 #[test]
-fn unsearched_ref_guidance_distinguishes_named_files_and_scopes() {
+fn unsearched_ref_guidance_distinguishes_indexed_and_other_refs() {
     let query: GhSearchCodeQuery = serde_json::from_value(json_fixture(
         r#"{"owner": "o", "repo": "r", "keywords": ["x"], "ref": "dev"}"#,
     ))
     .expect("query");
-    // The empty row's one fact is the ref the index did not cover; a
-    // named file at that ref is read there.
+    // Name the requested revision the index did not cover.
     assert_eq!(
         empty_hints(&query, None),
         [
@@ -253,17 +252,6 @@ fn unsearched_ref_guidance_distinguishes_named_files_and_scopes() {
     );
     assert!(empty_hints(&query, Some("dev")).is_empty());
     assert_eq!(unsearched_ref(&query, Some("dev")), None);
-    assert!(unsearched_ref_read(&query).is_none());
-    let mut named = query.clone();
-    named.name_contains = Some("Cargo.toml".parse().expect("filename"));
-    named.path = Some("crates/x".parse().expect("path"));
-    let read = unsearched_ref_read(&named).expect("read at the ref");
-    assert_eq!(read["tool"], "ghGetFileContent", "{read}");
-    assert_eq!(
-        read["input"]["queries"][0]["path"], "crates/x/Cargo.toml",
-        "{read}"
-    );
-    assert_eq!(read["input"]["queries"][0]["ref"], "dev", "{read}");
     let plain: GhSearchCodeQuery =
         serde_json::from_value(json_fixture(r#"{"owner": "o", "keywords": ["x"]}"#))
             .expect("query");

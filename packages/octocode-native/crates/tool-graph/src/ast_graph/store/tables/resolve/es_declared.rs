@@ -208,6 +208,8 @@ impl Linker<'_> {
             term_binding: false,
             self_template: None,
             value_qualifier: false,
+            arguments: None,
+            scoped: false,
         };
         // A type the file neither declares nor imports is not a same-named
         // declaration a name match picks (`unique-name`, `same-package`,

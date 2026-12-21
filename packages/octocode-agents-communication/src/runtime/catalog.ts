@@ -194,8 +194,18 @@ export function command<N extends CommandName>(name: N, value: unknown): Command
   const input = isObject(value) ? value : undefined;
   if (name === 'record' && input && writableRecordTypes().includes(input.type) && 'data' in input) validation.validate(asObject(recordType(String(input.type)).dataSchema, 'record dataSchema'), input.data);
   if (name === 'send_message' && input && 'replyTo' in input) throw new ValidationError('Replies use complete {message, outcome, reply} only. For progress send parts with to and contextId; omit replyTo.');
-  if (name === 'send_message' && input && ('to' in input) === ('topic' in input)) throw new ValidationError('Supply exactly one recipient: to or topic');
-  if (name === 'complete' && input && 'reasoning' in input && !('reply' in input)) throw new ValidationError('Invalid complete: to handle without replying, omit reasoning and use message or messages only. Do not add a reply merely to satisfy validation; handled informational messages need no reply.');
+  if (name === 'inbox' && input && 'after' in input && 'message' in input) throw new ValidationError('Choose after for a continuation or message for a specific ID. For a first filtered read supply only intent.');
+  if (name === 'send_message' && input && ('to' in input) === ('topic' in input)) throw new ValidationError('Supply exactly one recipient. For a named peer keep to, parts and reasoning. Omit topic. To finish an existing request use complete with message, outcome and reply.');
+  if (name === 'complete' && input && 'contextId' in input) {
+    throw new ValidationError('Invalid complete: omit contextId. Replies inherit it from the original message. To acknowledge a handled notice silently, keep only message (one ID) or messages (multiple IDs). A finished reply-required request needs message, outcome and reply.');
+  }
+  if (name === 'complete' && input && 'message' in input && 'messages' in input) {
+    throw new ValidationError('Invalid complete: never combine message and messages. For handled notices omit outcome, reply and reasoning. Use exactly {"message":5} for one notice or {"messages":[5,6]} for several. Replace example IDs with actual message IDs. A finished reply-required request needs message, outcome and reply together. Leave unfinished requests pending.');
+  }
+  if (name === 'complete' && input && 'reasoning' in input && !('reply' in input)) {
+    if ('outcome' in input) throw new ValidationError('Invalid complete: reasoning cannot replace the answer. For a finished request use message, outcome, reply together. Put the result in reply as [{"text":"Result for the requester"}]. For a notice omit both outcome and reasoning.');
+    throw new ValidationError('Invalid complete: to handle without replying, omit reasoning and use message or messages only. Do not add a reply merely to satisfy validation; handled informational messages need no reply.');
+  }
   if (name === 'complete' && input && ('outcome' in input || 'reply' in input) && ('messages' in input || !('reply' in input && 'outcome' in input && 'message' in input))) throw new ValidationError('Invalid complete: a request answer needs one message, its outcome and reply: {message, outcome, reply}. Complete FYIs with message or messages and no outcome; leave unfinished work pending.');
   const item = find(name);
   if (name === 'record' && input) {
@@ -230,7 +240,24 @@ export function selectedTools(selection?: string | null): Dump['tools'] {
 export function toolCommand(name: string, value: unknown, selection?: string | null): CommandCall {
   const tool = selectedTools(selection).find(candidate => candidate.name === name);
   if (!tool) throw new ValidationError(`Unknown tool: ${name}`);
-  validateToolEnvelope(tool.inputSchema, value);
+  try {
+    validateToolEnvelope(tool.inputSchema, value);
+  } catch (error) {
+    if (!(error instanceof ValidationError) || !isObject(value)) throw error;
+    // Diagnose the arguments too, but only for a selected operation. Never dispatch repaired input.
+    const hint = `${error.message}. Use {type,input} without a tool name. Omit caller or copy binding.caller exactly.`;
+    const { type, input } = value;
+    if (typeof type === 'string' && isObject(input)) {
+      try {
+        validateToolEnvelope(tool.inputSchema, { type, input });
+        command(operationFor(name, type), input);
+      } catch (cause) {
+        if (!(cause instanceof ValidationError)) throw cause;
+        if (cause.message !== error.message) throw new ValidationError(`${hint} ${cause.message}`);
+      }
+    }
+    throw new ValidationError(hint);
+  }
   const input = asObject(value, 'tool arguments');
   return command(operationFor(name, input.type), variantInput(input));
 }

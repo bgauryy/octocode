@@ -545,3 +545,37 @@ fn memory_storage_strips_materialize_from_the_ghstructure_view() {
     let other = tool_view(&m, "ghGetFileContent", Some("query"), None).unwrap();
     assert!(other.to_string().len() > 100);
 }
+
+/// `--view full` with a tool prints the tool's query, variants and output
+/// views together; `flow` and `routing` describe the whole surface and are a
+/// usage error beside a tool.
+#[test]
+fn a_tools_full_view_holds_its_three_views_and_catalog_views_refuse_a_tool() {
+    let m = machine(&[]);
+    let full = tool_view(&m, "localSearch", Some("full"), None).expect("full view");
+    assert_eq!(full["tool"], "localSearch");
+    for key in ["title", "summary", "availability"] {
+        assert!(!full[key].is_null(), "{key}: {full}");
+    }
+    for view in ["query", "variants", "output"] {
+        assert_eq!(
+            full["views"][view],
+            tool_view(&m, "localSearch", Some(view), None).expect("view"),
+            "{view}"
+        );
+    }
+    let text = super::text::tool(&m, "localSearch", Some("full"), None).expect("text");
+    assert!(
+        text.contains("output fields:") && text.contains("Forms ("),
+        "{text}"
+    );
+    for view in ["flow", "routing"] {
+        let error = tool_view(&m, "localSearch", Some(view), None).expect_err("usage error");
+        assert_ne!(error.exit, 0);
+        assert!(
+            error.message.contains("without a tool name"),
+            "{}",
+            error.message
+        );
+    }
+}

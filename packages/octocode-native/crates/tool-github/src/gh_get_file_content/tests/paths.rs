@@ -133,30 +133,59 @@ async fn a_path_wrong_only_in_case_is_read_in_its_own() {
     );
 }
 
-/// Where that file cannot be read either, the failure keeps the one
-/// case-corrected `read` lead.
+/// A failed read of the one corrected spelling should not be suggested again.
 #[tokio::test]
-async fn a_case_corrected_read_that_fails_stays_a_lead() {
+async fn a_missing_path_that_still_fails_after_correction_lists_the_parent() {
     let server = MockServer::builder().start().await;
     mount_wrong_case(&server).await;
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/commits/release"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(sha))
+        .expect(1)
+        .mount(&server)
+        .await;
     let provider = mock_provider(&server, RetryPolicy::default());
     let Err(failure) = run_default(
         &provider,
-        json_fixture(r#"{"owner": "a", "repo": "b", "path": "src/Lib.rs"}"#),
+        json!({"owner":"a","repo":"b","path":"src/Lib.rs","ref":"release"}),
     )
     .await
     else {
         panic!("a missing path is a failure")
     };
     let next = failure.calls.expect("recovery leads");
+    assert!(next.get("read").is_none(), "{next}");
+    assert_eq!(next["viewTree"]["input"]["queries"][0]["path"], "src");
+    assert_eq!(next["viewTree"]["input"]["queries"][0]["ref"], sha);
+    assert!(failure.message.contains("release"), "{}", failure.message);
+    assert!(failure.message.contains("src/Lib.rs"));
+    assert!(failure.message.contains("src/lib.rs"));
+}
+
+#[tokio::test]
+async fn a_missing_path_with_a_case_match_keeps_the_permission_failure() {
+    let server = MockServer::builder().start().await;
+    mount_wrong_case(&server).await;
+    mount_json(
+        &server,
+        "/api/v3/repos/a/b/contents/src%2Flib.rs",
+        403,
+        json!({"message":"Resource not accessible by personal access token"}),
+    )
+    .await;
+    let provider = crate::gh_shared::test_support::one_shot_provider(&server);
+    let failure = run_default(
+        &provider,
+        json!({"owner":"a","repo":"b","path":"src/Lib.rs"}),
+    )
+    .await
+    .expect_err("denied corrected file");
     assert_eq!(
-        next["read"]["input"]["queries"][0]["path"], "src/lib.rs",
-        "{next}"
+        failure.error.kind,
+        octocode_github::ProviderErrorKind::Permission
     );
-    assert_eq!(
-        failure.hints,
-        vec!["Only the path's case differs.".to_owned()]
-    );
+    assert!(failure.calls.is_none());
 }
 
 /// A submodule path leads to the submodule's repository on the
@@ -344,11 +373,11 @@ fn a_failed_read_takes_the_shared_provider_hint() {
     }
 }
 
-/// A whole listing entry given as the path leads once to the read of the
-/// entry's own path, and the one hint says what the entry is.
+/// A whole listing entry is corrected once. If its file still cannot be
+/// read, the parent listing is the repair.
 #[tokio::test]
-async fn a_listing_entry_given_as_a_path_leads_once_to_the_read_of_its_path() {
-    use octocode_tools_shared::root_read::{entry_text, listing_entry_note};
+async fn a_listing_entry_that_fails_after_correction_lists_the_parent() {
+    use octocode_tools_shared::root_read::entry_text;
     let server = MockServer::builder().start().await;
     let sha = "0123456789abcdef0123456789abcdef01234567";
     Mock::given(method("GET"))
@@ -390,10 +419,11 @@ async fn a_listing_entry_given_as_a_path_leads_once_to_the_read_of_its_path() {
         "{next}"
     );
     assert_eq!(
-        next["read"]["input"]["queries"][0]["path"], "src/lib.rs",
+        next["viewTree"]["input"]["queries"][0]["path"], "src",
         "{next}"
     );
-    assert_eq!(failure.hints, vec![listing_entry_note("src/lib.rs")]);
+    assert!(failure.message.contains("src/lib.rs"));
+    assert_eq!(failure.hints, vec![errors::LISTED_NOT_READ_HINT.to_owned()]);
 }
 
 #[tokio::test]

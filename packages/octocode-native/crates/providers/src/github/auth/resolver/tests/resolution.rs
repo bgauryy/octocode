@@ -75,7 +75,7 @@ async fn request_credentials_resolve_afresh_for_each_host_and_call() {
         .await
         .unwrap();
     assert_eq!(backend.calls().len(), 8, "hosts resolve separately");
-    auth.reject("github.com", None);
+    auth.reject("github.com", None, "Bad credentials");
     auth.resolve_with("github.com", AuthMode::Request, &budget(), &backend)
         .await
         .unwrap();
@@ -158,7 +158,12 @@ async fn rejected_environment_token_fails_before_a_request_or_ambient_fallback()
         .await
         .unwrap()
         .unwrap();
-    auth.reject_shared(&first_call, "github.com", Some(&selected.credential));
+    auth.reject_shared(
+        &first_call,
+        "github.com",
+        Some(&selected.credential),
+        "Bad credentials",
+    );
 
     // Both another row and a new tool call must report authentication before
     // issuing provider requests or borrowing another account's credential.
@@ -167,7 +172,11 @@ async fn rejected_environment_token_fails_before_a_request_or_ambient_fallback()
         let result = auth
             .resolve_shared_with(call, "github.com", &budget(), &backend)
             .await;
-        assert!(matches!(result, Err(error) if error.kind == ProviderErrorKind::Authentication));
+        let error = result.err().expect("refused");
+        assert_eq!(error.kind, ProviderErrorKind::Authentication);
+        // The token is not sent again, so this call repeats GitHub's reason.
+        assert_eq!(error.status, Some(401));
+        assert!(error.message.starts_with("Bad credentials"), "{error:?}");
         let identity = auth
             .identity_shared_with(call, "github.com", &budget(), &backend)
             .await;
@@ -233,6 +242,10 @@ async fn every_anonymous_call_tells_the_agent_how_to_add_a_token() {
         );
         assert_eq!(said[0].matches("auth login").count(), 1, "{}", said[0]);
         assert!(said[0].contains("GITHUB_TOKEN"), "{}", said[0]);
+        // What anonymous access lacks, all of it: a caller plans by this.
+        for lacking in ["code search", "job logs", "alerts"] {
+            assert!(said[0].contains(lacking), "{lacking}: {}", said[0]);
+        }
         assert!(
             said[0].contains(crate::github::GITHUB_TOKEN_GUIDE),
             "{}",

@@ -257,7 +257,7 @@ fn alert_columns_never_guess_missing_values() {
 }
 
 #[test]
-fn projection_query_skips_batches_and_does_not_copy_unneeded_fields() {
+fn projection_query_keeps_only_fields_needed_for_eligible_reads() {
     let input = json!({"queries":[{"owner":"org","repo":"repo","path":"x","view":"content","matchString":["a"],"contextLines":{"before":1,"after":0}}],"mainGoal":"irrelevant"});
     let kept = super::projection_query("ghGetFileContent", &input);
     assert!(kept.get("mainGoal").is_none());
@@ -270,5 +270,252 @@ fn projection_query_skips_batches_and_does_not_copy_unneeded_fields() {
     );
     for value in [json!({"cursor":"opaque"}), json!({"queries":[{},{}]})] {
         assert_eq!(super::projection_query("localFetch", &value), Value::Null);
+    }
+}
+
+#[test]
+fn sparse_batch_matches_each_selector_by_index_and_preserves_the_envelope() {
+    for tool in [ToolId::LocalFetch, ToolId::GhGetFileContent] {
+        let content = "[hits]\n1-12:λ\n--\n2:--\r\n--\n12:λ\n";
+        let reply = json!({"results":[
+            {"index":1,"data":{"content":content}},
+            {"index":0,"data":{"content":content,"totalLines":12,"warnings":["kept"]}},
+            {"index":2,"status":"empty","data":{"content":"", "related":[]}}
+        ],"shared":{"data":{"commitSha":"abc"}}});
+        for other in [
+            json!({"ranges":[{"startLine":1,"endLine":12}]}),
+            json!({"matchString":["λ"],"view":"symbols"}),
+            json!({"matchString":["λ"],"readProgress":{"unit":"lines","offset":8}}),
+            json!({"matchString":["λ"],"block":true}),
+            json!({"matchString":["λ"],"contextLines":{"before":1,"after":0}}),
+        ] {
+            let request = json!({"queries":[
+                {"path":"file","matchString":["secret pattern"],"view":"content","contextLines":{"before":0,"after":0}},
+                other,
+                {"matchString":["missing"]}
+            ]});
+            let query = super::projection_query(tool.as_str(), &request);
+            assert!(!query.to_string().contains("secret pattern"));
+            let mut actual = reply.clone();
+            super::reshape(tool, &mut actual, &query);
+            let mut expected = reply.clone();
+            let row = &mut expected["results"][1]["data"];
+            row.as_object_mut().unwrap().shift_remove("content");
+            if tool == ToolId::GhGetFileContent {
+                row["hits"] = json!("2:--\r\n12:λ\n");
+                row["scopes"] = json!("1-12:λ");
+            } else {
+                row["hits"] = json!("[hits]\n1-12:λ\n--\n2:--\r\n12:λ\n");
+            }
+            assert_eq!(actual, expected);
+            assert!(actual.to_string().len() < reply.to_string().len());
+        }
+    }
+}
+
+#[test]
+fn sparse_batch_requires_a_complete_unambiguous_mapping() {
+    let input = json!({"queries":[{"matchString":["a"]},{"matchString":["b"]}]});
+    let data = json!({"content":"1:a\n--\n8:b\n"});
+    let reply = json!({"results":[{"index":0,"data":data},{"index":1,"data":data}]});
+    for tool in [ToolId::LocalFetch, ToolId::GhGetFileContent] {
+        let kept = super::projection_query(tool.as_str(), &input);
+        let unchanged = |mut actual: Value, query: &Value| {
+            let original = actual.clone();
+            super::reshape(tool, &mut actual, query);
+            assert_eq!(actual, original);
+        };
+        for index in [json!(0), json!(-1), json!(2), json!("1"), Value::Null] {
+            let mut v = reply.clone();
+            v["results"][1]["index"] = index;
+            unchanged(v, &kept);
+        }
+        unchanged(packet(data.clone()), &kept);
+        for key in [
+            "redacted",
+            "maskedSpans",
+            "scopes",
+            "partialReasons",
+            "pagination",
+            "coverage",
+            "next",
+            "isPartial",
+            "terminalLimit",
+            "rowPart",
+            "continuesLine",
+            "contentView",
+            "minified",
+        ] {
+            let mut v = reply.clone();
+            for row in v["results"].as_array_mut().unwrap() {
+                row["data"][key] = json!(true);
+            }
+            unchanged(v, &kept);
+        }
+        for guard in [
+            json!({"next":{"input":{"cursor":"opaque"}}}),
+            json!({"shared":{"status":"partial"}}),
+            json!({"shared":{"data":{"redacted":true}}}),
+            json!({"shared":{"data":{"coverage":{}}}}),
+        ] {
+            let mut v = reply.clone();
+            v.as_object_mut()
+                .unwrap()
+                .extend(guard.as_object().unwrap().clone());
+            unchanged(v, &kept);
+        }
+        let mut cursor = input.clone();
+        cursor["cursor"] = json!("opaque");
+        unchanged(
+            reply.clone(),
+            &super::projection_query(tool.as_str(), &cursor),
+        );
+        let bound = octocode_runtime_base::contracts::batch_limit(tool).unwrap();
+        let over = json!({"queries":vec![input["queries"][0].clone();bound+1]});
+        assert_eq!(super::projection_query(tool.as_str(), &over), Value::Null);
+    }
+}
+
+#[test]
+fn compact_repeated_records_without_relabeling_other_arrays() {
+    for (tool, field, record) in [
+        (
+            ToolId::GhGetHistoryItem,
+            "jobs",
+            json!({"jobId":2,"name":"λ","status":"completed","conclusion":null,"steps":["1 success"]}),
+        ),
+        (
+            ToolId::GhGetHistoryItem,
+            "files",
+            json!({"path":"x","change":"M +1","patch":"@@\n3 +foo"}),
+        ),
+    ] {
+        let original =
+            json!({"index":1,"data":{(field):vec![record.clone();5],"warnings":["keep"]}});
+        let mut reply = json!({"results":[{"index":0,"status":"empty"},original],"next":{"input":{"cursor":"opaque"}}});
+        let before = reply.to_string().len();
+        reshape(tool, &mut reply);
+        let table = &reply["results"][1]["data"][field];
+        let columns = table["columns"].as_array().unwrap();
+        for row in table["rows"].as_array().unwrap() {
+            let mut rebuilt: serde_json::Map<_, _> = columns
+                .iter()
+                .zip(row.as_array().unwrap())
+                .map(|(k, v)| (k.as_str().unwrap().to_string(), v.clone()))
+                .collect();
+            if let Some(shared) = table["shared"].as_object() {
+                assert!(shared.keys().all(|key| !rebuilt.contains_key(key)));
+                rebuilt.extend(shared.clone());
+            }
+            assert_eq!(Value::Object(rebuilt), record);
+        }
+        assert_eq!(table["rows"].as_array().unwrap().len(), 5);
+        assert_eq!(reply["results"][1]["data"]["warnings"], json!(["keep"]));
+        assert_eq!(reply["results"][0]["status"], "empty");
+        assert_eq!(reply["next"]["input"]["cursor"], "opaque");
+        assert!(reply.to_string().len() < before);
+    }
+}
+
+#[test]
+fn compact_repeated_records_only_where_safe_and_smaller() {
+    let job = json!({"jobId":1,"name":"build","status":"running"});
+    for rows in [
+        json!([job]),
+        json!([job,job,job,{"name":"middle"}]),
+        json!([job,job,job,{"jobId":1,"name":"build","status":"failed","next":{"log":{"tool":"t"}}}]),
+    ] {
+        let data = json!({"jobs":rows});
+        let mut reply = packet(data.clone());
+        reshape(ToolId::GhGetHistoryItem, &mut reply);
+        assert_eq!(reply["data"], data);
+    }
+    let rows = json!([{"url":"x","type":"A"},{"url":"y","type":null},{"url":"z"},{"url":"x","type":"A"},{"url":"r","type":"B"},{"url":"s","type":"A"}]);
+    let data = json!({"advisories":[{"references":rows}],"nested":{"references":rows}});
+    let mut reply = packet(data.clone());
+    reshape(ToolId::SecurityCheck, &mut reply);
+    assert_eq!(
+        reply["data"]["advisories"][0]["references"],
+        json!({"columns":["url","type"],"rows":[["x","A"],["y",null],["z"],["x","A"],["r","B"],["s","A"]]})
+    );
+    assert_eq!(reply["data"]["nested"], data["nested"]);
+}
+
+#[test]
+fn compact_repeated_records_also_in_indexed_path_and_title_batches() {
+    for (tool, data, small) in [
+        (
+            ToolId::GhSearchCode,
+            json!({"files":[{"path":"α"},{"path":"β"}]}),
+            json!({"paths":["α","β"]}),
+        ),
+        (
+            ToolId::GhSearchHistory,
+            json!({"issues":["1 - -: x","2 - -: y"]}),
+            json!({"issueTitles":["1: x","2: y"]}),
+        ),
+    ] {
+        let mut v = json!({"results":[{"index":0,"data":data},{"index":1,"data":data}],"shared":{"data":{"owner":"org"}}});
+        reshape(tool, &mut v);
+        assert_eq!(
+            v,
+            json!({"results":[{"index":0,"data":small},{"index":1,"data":small}],"shared":{"data":{"owner":"org"}}})
+        );
+    }
+}
+
+#[test]
+fn compact_repeated_records_share_only_unanimous_labels_and_skip_marginal_headers() {
+    let list = json!({"references":vec![json!({"type":"WEB","url":"λ"});8]});
+    let mut reply = packet(json!({"advisories":[list]}));
+    reshape(ToolId::SecurityCheck, &mut reply);
+    let table = &reply["data"]["advisories"][0]["references"];
+    assert_eq!(table["shared"], json!({"type":"WEB"}));
+    assert_eq!(table["columns"], json!(["url"]));
+    assert_eq!(table["rows"], json!(vec![json!(["λ"]); 8]));
+    let small = json!({"files":vec![json!({"path":"f","change":"M","patch":"+x"});2]});
+    let mut reply = packet(small.clone());
+    reshape(ToolId::GhGetHistoryItem, &mut reply);
+    assert_eq!(reply["data"], small);
+}
+
+#[test]
+fn page_repetition_is_scoped_to_the_originating_tool() {
+    let hits = (1..32)
+        .map(|n| format!("{n}:a long repeated match (col 3)"))
+        .collect::<Vec<_>>();
+    let label = "a single question that applies to both captured resources";
+    let data = json!({
+        "files":[{"path":"f","matches":hits}],
+        "workflowRuns":["1 date actor success event=pull_request: a","2 date actor success event=pull_request: b","3 date actor success event=pull_request: c"],
+        "workflows":{"ci.yml":"ci"},
+        "preview":{"selection":{
+            "resources":{"first":{"tool":"localFetch"},"second":{"tool":"localFetch"}},
+            "captured":{"first":{"question":label,"context":"A","content":{"units":{"a":"X"}}},"second":{"question":label,"context":"B","content":{"units":{"b":"Y"}}}}
+        }}
+    });
+    for tool in ToolId::ALL {
+        let mut response = packet(data.clone());
+        reshape(tool, &mut response);
+        let out = &response["data"];
+        let search = matches!(
+            tool,
+            ToolId::LocalSearch | ToolId::StructureSearch | ToolId::LspSearch
+        );
+        assert_eq!(
+            out["files"][0].get("matchGroups").is_some(),
+            search,
+            "{tool:?}"
+        );
+        assert_eq!(
+            out.get("event").is_some(),
+            tool == ToolId::GhSearchHistory,
+            "{tool:?}"
+        );
+        assert_eq!(
+            out["preview"]["selection"].get("shared").is_some(),
+            tool == ToolId::Clasify,
+            "{tool:?}"
+        );
     }
 }

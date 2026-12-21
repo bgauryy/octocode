@@ -32,6 +32,10 @@ fn dimensions_reject_unknown_truncated_zero_and_excessive_headers() {
         dimensions(&header(1568, 1568)).unwrap(),
         ("png", 1568, 1568)
     );
+    let jpeg = [
+        0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x01, 0x2c, 0x01, 0x90, 0x01, 0x01, 0x11, 0x00,
+    ];
+    assert_eq!(dimensions(&jpeg).unwrap(), ("jpeg", 400, 300));
 }
 
 #[test]

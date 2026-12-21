@@ -1,10 +1,15 @@
 use super::*;
 
 fn rows(source: &str, regions: &[Region], indent: Indent) -> Vec<(usize, String)> {
-    lay_out(source, regions, indent, crate::minify::grammars::SEPARATORS)
-        .into_iter()
-        .map(|kept| (kept.line, kept.text))
-        .collect()
+    let mut rows = Vec::new();
+    lay_out(
+        source,
+        regions,
+        indent,
+        crate::minify::grammars::SEPARATORS,
+        |line, text| rows.push((line, text.to_owned())),
+    );
+    rows
 }
 
 #[test]
@@ -59,7 +64,7 @@ fn a_literal_keeps_its_bytes_and_ends_its_rows_in_a_newline() {
 fn no_compact_row_of_a_crlf_source_holds_a_carriage_return() {
     let source = "// @ts-check\r\n/**\r\n * @type {string}\r\n */\r\nconst t = `a  \r\n\r\n b`;  /* gone */\r\nlet u  =  1;\r\n";
     let view = crate::minify::apply::apply_content_view_minification(source, "m.js");
-    assert_eq!(view.whitespace_only, None);
+    assert_eq!(view.fallback, None);
     let text: String = view.lines.iter().map(|kept| kept.text.as_str()).collect();
     for kept in [
         "// @ts-check",
@@ -104,21 +109,27 @@ fn indentation_stays_only_where_it_is_syntax() {
 }
 
 #[test]
-fn without_a_grammar_only_blank_lines_and_trailing_whitespace_go() {
-    let kept: Vec<(usize, String)> = whitespace_only("  a  =  1  # c \r\n\n \n\tb")
-        .into_iter()
-        .map(|kept| (kept.line, kept.text))
-        .collect();
-    assert_eq!(
-        kept,
-        [(1, "  a  =  1  # c\n".to_owned()), (4, "\tb".to_owned())]
-    );
+fn unsupported_literals_rebuild_the_source_byte_for_byte() {
+    for (path, source) in [
+        ("input.sh", "cat <<EOS\n hello   \n\n \t\nEOS\n"),
+        ("input.sql", "SELECT $$\n hello   \n\n \t\n$$;"),
+        ("input.unknown", "\r\n  a \t\r\n\n\n"),
+    ] {
+        let view = crate::minify::apply::apply_content_view_minification(source, path);
+        let rebuilt: String = view.lines.into_iter().map(|kept| kept.text).collect();
+        assert_eq!(rebuilt, source, "{path}");
+    }
 }
 
 #[test]
 fn as_is_rebuilds_the_source_byte_for_byte() {
     for source in ["a  \r\n\r\n  b\t\r\n", "\n\n", "no final newline  ", ""] {
-        let rebuilt: String = as_is(source).into_iter().map(|kept| kept.text).collect();
+        let rebuilt: String =
+            crate::minify::apply::apply_content_view_minification(source, "doc.md")
+                .lines
+                .into_iter()
+                .map(|kept| kept.text)
+                .collect();
         assert_eq!(rebuilt, source);
     }
 }

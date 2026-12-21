@@ -1,8 +1,8 @@
 use super::super::ValidationIssue;
 use super::super::answers::check;
-use super::super::sample::{placeholder, sample, schemas_at};
-use super::named_repository;
-use super::row_terms::{Rejected, in_row_terms, nearest_form};
+use super::super::sample::{is_empty_holder, placeholder, sample, schemas_at};
+use super::repaired_reference;
+use super::row_terms::{Rejected, in_row_terms, nearest_form, with_meant_values, with_own_globs};
 use super::vocabulary::{authored_row_fields, owning_row_fields};
 use serde_json::Value;
 
@@ -21,7 +21,6 @@ pub(super) const EXAMPLE: &str = "Example: ";
 /// causes; empty for a name that is no tool, and left out where a misplaced
 /// request field or a refused value (`security.*`) is the whole repair.
 pub(super) fn call_reference(tool_name: &str, rejected: Option<&Rejected<'_>>) -> Vec<String> {
-    let _ = named_repository;
     if tool_name == "clasify"
         && let Some(rejected) = rejected
         && rejected.faulted.iter().any(|field| field == "questions")
@@ -35,6 +34,13 @@ pub(super) fn call_reference(tool_name: &str, rejected: Option<&Rejected<'_>>) -
         return question_example(rejected.row, questions)
             .into_iter()
             .collect();
+    }
+    // A value or a field the messages say the meaning of is repaired first:
+    // the rest of the row is judged as what it meant.
+    if let Some(request) = rejected.and_then(|rejected| {
+        with_meant_values(tool_name, rejected).or_else(|| with_own_globs(tool_name, rejected))
+    }) {
+        return repaired_reference(tool_name, &request);
     }
     // Fields another form admits are that form's: the row runs under it,
     // every field it asked kept, rather than stripped of them.
@@ -63,9 +69,26 @@ pub(super) fn call_reference(tool_name: &str, rejected: Option<&Rejected<'_>>) -
             let Some(form) = form else {
                 return Vec::new();
             };
-            in_row_terms(tool_name, form, rejected)
+            let Some(example) = in_row_terms(tool_name, form, rejected) else {
+                return Vec::new();
+            };
+            example
         }
     };
+    // An empty candidate selected from a malformed list may itself disappear
+    // during normalization. Do not present omission as the caller's repair.
+    if rejected.is_some_and(|rejected| {
+        rejected.faulted.iter().any(|field| {
+            example.get(field).is_none()
+                && rejected
+                    .row
+                    .get(field)
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| items.iter().any(is_empty_holder))
+        })
+    }) {
+        return Vec::new();
+    }
     // A required value the row never sent is shown only as a visible
     // placeholder (`placeholder`) or a literal its schema names. A literal
     // the row's other fields leave open (several of them stand) would read
@@ -93,7 +116,12 @@ pub(super) fn call_reference(tool_name: &str, rejected: Option<&Rejected<'_>>) -
     if rejected.is_some_and(|rejected| !rejected.holds_mistyped(&example)) {
         return Vec::new();
     }
-    if row.is_some_and(|row| loses_a_filter(row, &example) || loses_its_command(tool_name, row)) {
+    if rejected.is_some_and(|rejected| {
+        // Omitting an unrecognized operation would run the default.
+        rejected.row.contains_key("operation") && example.get("operation").is_none()
+            || loses_a_filter(tool_name, rejected, &example)
+            || loses_its_command(tool_name, rejected.row)
+    }) {
         return Vec::new();
     }
     // A sample question in a form may illustrate its shape, but cannot
@@ -119,10 +147,30 @@ pub(super) fn call_reference(tool_name: &str, rejected: Option<&Rejected<'_>>) -
     )]
 }
 
-/// Whether `example` holds no filter for one `row` sent, under its name or as
-/// the flag its value names (`state: "merged"` as `isMerged: true`): without it
-/// the example would answer another question.
-fn loses_a_filter(row: &serde_json::Map<String, Value>, example: &Value) -> bool {
+/// Whether `example` leaves out a filter the row sent: it would answer with
+/// what the row ruled out. A filter is a row field that is one
+/// (`field_effects::filters`), a member of another row field sent beside it
+/// (`stars` of `filters`), or a member of `filters`, held under its name or as
+/// the flag its value names (`state: "merged"` as `isMerged: true`). A tool
+/// whose search is one text holds it there.
+fn loses_a_filter(tool_name: &str, rejected: &Rejected<'_>, example: &Value) -> bool {
+    let row = rejected.row;
+    let Some(tool) = crate::id::ToolId::from_name(tool_name) else {
+        return false;
+    };
+    let as_text = crate::contracts::text_query::field(tool)
+        .is_some_and(|text| example.get(text).is_some() && example.get(text) != row.get(text));
+    let declared = authored_row_fields(tool_name);
+    let dropped = rejected.faulted.iter().any(|field| {
+        row.contains_key(field)
+            && example.get(field).is_none()
+            && (crate::contracts::field_effects::filters(tool, field)
+                || !declared.contains(field)
+                    && !owning_row_fields(tool_name, &declared, field).is_empty())
+    });
+    if dropped && !as_text {
+        return true;
+    }
     let none = serde_json::Map::new();
     let sent = row.get(FILTERS).and_then(Value::as_object).unwrap_or(&none);
     let shown = example[FILTERS].as_object().unwrap_or(&none);
@@ -143,11 +191,14 @@ fn loses_its_command(tool_name: &str, row: &serde_json::Map<String, Value>) -> b
         return false;
     };
     let field = text_query::field(tool).filter(|field| *field == rg_command::FIELD);
-    field
-        .and_then(|field| row.get(field)?.as_str())
-        .is_some_and(|command| {
-            rg_command::decode(command).is_err() && text_query::meant_text(tool, row).is_none()
-        })
+    field.is_some_and(|field| {
+        !row.is_empty()
+            && row
+                .get(field)
+                .and_then(Value::as_str)
+                .is_none_or(|command| rg_command::decode(command).is_err())
+            && text_query::meant_text(tool, row).is_none()
+    })
 }
 
 /// The line naming a required field the row never sent whose value `example`
@@ -306,15 +357,7 @@ fn with_missing_fields(tool_name: &str, rejected: &Rejected<'_>) -> Option<Value
     let contract = crate::contracts::tool_contract(tool).ok()?;
     let schema = crate::contracts::resolve_ref(&contract["querySchema"], &Value::Null);
     let defs = &schema["$defs"];
-    let state = crate::contracts::state_fields(tool);
-    let mut shown = rejected
-        .row
-        .iter()
-        .filter(|(field, _)| {
-            !crate::contracts::BRIEF_FIELDS.contains(&field.as_str()) && !state.contains(*field)
-        })
-        .map(|(field, value)| (field.clone(), value.clone()))
-        .collect::<serde_json::Map<_, _>>();
+    let mut shown = rejected.without_call_fields(tool_name);
     for field in &rejected.missing {
         let value = schemas_at(schema, defs, std::slice::from_ref(field))
             .into_iter()
@@ -350,17 +393,8 @@ fn relocated_row(tool_name: &str, rejected: &Rejected<'_>) -> Option<Value> {
     if rejected.faults.is_empty() {
         return None;
     }
-    let tool = crate::id::ToolId::from_name(tool_name)?;
-    let state = crate::contracts::state_fields(tool);
     let row_fields = authored_row_fields(tool_name);
-    let mut shown = rejected
-        .row
-        .iter()
-        .filter(|(field, _)| {
-            !crate::contracts::BRIEF_FIELDS.contains(&field.as_str()) && !state.contains(*field)
-        })
-        .map(|(field, value)| (field.clone(), value.clone()))
-        .collect::<serde_json::Map<_, _>>();
+    let mut shown = rejected.without_call_fields(tool_name);
     let mut owned: Vec<(&str, serde_json::Map<String, Value>)> = Vec::new();
     for fault in &rejected.faults {
         let [field] = fault.as_slice() else {
@@ -401,20 +435,12 @@ fn relocated_row(tool_name: &str, rejected: &Rejected<'_>) -> Option<Value> {
 /// issues refuse (`Rejected::switch`), its brief and page position aside.
 /// A field the switched form refuses (an issue search's `sort` under a
 /// commit search) is left out while that leaves fewer issues; the fields the
-/// switch is for always stay. `None` when no one switch admits them or the
-/// switched row stays refused.
+/// switch is for and the filters always stay. `None` when no one switch admits
+/// them or the switched row stays refused.
 fn switched_row(tool_name: &str, rejected: &Rejected<'_>) -> Option<Value> {
     let switch = rejected.switch?;
     let tool = crate::id::ToolId::from_name(tool_name)?;
-    let state = crate::contracts::state_fields(tool);
-    let mut shown = rejected
-        .row
-        .iter()
-        .filter(|(field, _)| {
-            !crate::contracts::BRIEF_FIELDS.contains(&field.as_str()) && !state.contains(*field)
-        })
-        .map(|(field, value)| (field.clone(), value.clone()))
-        .collect::<serde_json::Map<_, _>>();
+    let mut shown = rejected.without_call_fields(tool_name);
     for (selector, literal) in switch {
         shown.insert(selector.clone(), literal.clone());
     }
@@ -427,7 +453,11 @@ fn switched_row(tool_name: &str, rejected: &Rejected<'_>) -> Option<Value> {
     while left > 0 {
         let (fewer, count) = shown
             .keys()
-            .filter(|field| !switch.contains_key(*field) && !rejected.faulted.contains(*field))
+            .filter(|field| {
+                !switch.contains_key(*field)
+                    && !rejected.faulted.contains(*field)
+                    && !crate::contracts::field_effects::filters(tool, field)
+            })
             .find_map(|field| {
                 let mut without = shown.clone();
                 without.shift_remove(field);
@@ -621,6 +651,8 @@ pub(super) fn without_faults(value: &Value, faults: &[&[String]]) -> Vec<Value> 
         }
         candidates.push(shown);
     }
+    // What a removed key leaves empty asks nothing.
+    candidates.retain(|shown| !is_empty_holder(shown) || is_empty_holder(value));
     candidates
 }
 

@@ -4,9 +4,8 @@
 
 use super::anchor::Position;
 use super::failure::{
-    ALIAS_RECOVERY_FAILED, IMPORTER_REQUEST_FAILED, LspFailure, RequestFailures,
-    mark_diagnostics_unpublished, no_answer, partial_with_related_rerun, quoted_paths, shown_paths,
-    text_search_lead,
+    IMPORTER_REQUEST_FAILED, LspFailure, RequestFailures, mark_diagnostics_unpublished, no_answer,
+    partial_with_related_rerun, quoted_paths, shown_paths, text_search_lead,
 };
 use super::heritage;
 use super::importers::{self, Importers, WindowRequest};
@@ -16,7 +15,7 @@ use super::locations::{
 };
 use super::recovery::{
     AliasSearch, get_counted_locations, get_locations, get_spelled_locations, recover_aliases,
-    resolve_definition_chain, snippet_identity,
+    recover_other_builds, resolve_definition_chain, snippet_identity,
 };
 use super::render::uri_to_path;
 use super::render::{into_items, items};

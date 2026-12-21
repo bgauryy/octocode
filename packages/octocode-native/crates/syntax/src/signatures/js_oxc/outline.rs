@@ -170,7 +170,9 @@ fn flatten_symbols(
             _ => Vec::new(),
         };
         declarations.push(GraphFactDeclaration {
-            arity: None,
+            arity: symbol
+                .arity
+                .filter(|_| super::arity::is_typescript(file_path)),
             id: id.clone(),
             name: symbol.name.clone(),
             kind: symbol_kind_name(symbol.kind).to_owned(),
@@ -188,7 +190,7 @@ fn flatten_symbols(
             parent: parent.map(str::to_string),
             owner: None,
             doc_line: None,
-            prototype: false,
+            prototype: symbol.bodiless && super::arity::is_typescript(file_path),
             return_type: None,
             try_type: None,
             return_elements: Vec::new(),

@@ -4,18 +4,21 @@
 //! itself states none.
 //!
 //! The server's `references` and incoming calls of a concrete method can
-//! list the calls of the interface or abstract methods it implements. What a
+//! list the calls of the interface or abstract methods it implements, and
+//! those of every other implementation (tsserver's override family). What a
 //! site targets is the server's definition at the site: when that is not
 //! the anchor and the declarations parse of its file shows an interface or
 //! trait member, or a member declared `abstract` or `virtual`, the site
-//! dispatches through it. Every site of the answer is asked once, before the
-//! page is cut: the marks change no row, order or page, and no later page
-//! asks the server again (each answer is kept in the response scope). A
-//! server that answers requests concurrently is asked about several files'
-//! sites at once, a batch of files open at a time; answers keep site order.
-//! A site whose document cannot be opened, or whose definition fails or
-//! names nothing, is left unmarked and counted in a warning, never failing
-//! the row.
+//! dispatches through it; when it is another concrete method, the site is
+//! no use of the anchor and is left out of the answer. Every site of the
+//! answer is asked once, before the page is cut: the marks change no row,
+//! order or page, and no later page asks the server again (each answer is
+//! kept in the response scope). A server that answers requests concurrently
+//! is asked about several files' sites at once, a batch of files open at a
+//! time. Asking ends halfway to the call's deadline. A site not asked by
+//! then, whose document cannot be opened, or whose definition fails or
+//! names nothing, stays listed, unmarked and counted in a warning, never
+//! failing the row.
 use super::failure::LspFailure;
 use super::recovery::get_locations;
 use super::render::uri_to_path;
@@ -56,20 +59,46 @@ pub(super) struct Site {
     pub(super) character: u32,
 }
 
-/// What resolving the sites of a page asks the server with, and the
+/// What resolving the sites of an answer asks the server with, and the
 /// declarations a site that calls the anchor itself goes to.
 pub(super) struct Dispatch<'a> {
     client: &'a NativeLspClient,
     snippet_policy: &'a SnippetReadPolicy,
     cancel: &'a dyn CancellationCheck,
     anchors: Vec<Place>,
+    /// The anchors' own declarations, as their files' parses list them.
+    members: Vec<Member>,
 }
 
-/// The `through` of each site asked, in order, and how many sites the
-/// server could not say the target of.
-pub(super) struct Resolved {
-    pub(super) through: Vec<Option<Value>>,
-    pub(super) unresolved: usize,
+/// What the server's definition at a site says it uses.
+#[derive(Clone, Debug)]
+enum Target {
+    /// The anchor, or a declaration that cannot be told from it.
+    Anchor,
+    /// The interface or abstract method, as a row's `through` names it.
+    Through(Value),
+    /// Another concrete method, declared there.
+    Another(Place),
+}
+
+/// What each site of an answer targets. A site the server named no target
+/// for is not among them.
+#[derive(Debug, Default)]
+pub(super) struct Targets(HashMap<Site, Target>);
+
+impl Targets {
+    /// The concrete method other than the anchor that `site` uses.
+    pub(super) fn another(&self, site: &Site) -> Option<&Place> {
+        match self.0.get(site) {
+            Some(Target::Another(place)) => Some(place),
+            _ => None,
+        }
+    }
+
+    /// Add the targets another part of the answer resolved.
+    pub(super) fn extend(&mut self, more: Self) {
+        self.0.extend(more.0);
+    }
 }
 
 impl<'a> Dispatch<'a> {
@@ -87,29 +116,32 @@ impl<'a> Dispatch<'a> {
         anchors: Vec<Place>,
     ) -> Result<Option<Self>, LspFailure> {
         let mut parses = Parses::default();
-        let mut concrete = false;
+        let mut members = Vec::new();
         for anchor in &anchors {
             if let Some(member) = parses.member_at(sources, cancel, anchor).await?
                 && member.kind == "method"
                 && member.line == anchor.line
                 && !member.dispatched
             {
-                concrete = true;
+                members.push(member);
             }
         }
-        Ok(concrete.then_some(Self {
+        Ok((!members.is_empty()).then_some(Self {
             client,
             snippet_policy,
             cancel,
             anchors,
+            members,
         }))
     }
 
-    /// Each of `sites` resolved (see the module docs), each distinct site
-    /// asked once. Nothing fails the row: a site whose request fails is left
-    /// unmarked and counted, and once the request is cancelled no further
-    /// site is asked.
-    pub(super) async fn resolve(&self, sources: &mut SourceCache<'_>, sites: &[Site]) -> Resolved {
+    /// What each of `sites` targets (see the module docs), each distinct
+    /// site asked once. Nothing fails the row: a site whose request fails
+    /// has no target, and once the request is cancelled, or half of what
+    /// it had left is spent, no further site is asked.
+    pub(super) async fn resolve(&self, sources: &mut SourceCache<'_>, sites: &[Site]) -> Targets {
+        let until = octocode_runtime_base::execution::cancel::halfway(self.cancel);
+        let spent = || until.is_some_and(|until| std::time::Instant::now() >= until);
         // The distinct sites by file, files in first-seen order.
         let mut seen: HashSet<&Site> = HashSet::new();
         let mut files: Vec<(&str, Vec<&Site>)> = Vec::new();
@@ -133,10 +165,10 @@ impl<'a> Dispatch<'a> {
             1
         };
         let mut parses = Parses::default();
-        let mut found: HashMap<&Site, Option<Option<Value>>> = HashMap::new();
+        let mut found = Targets::default();
         let mut cancelled = false;
         for batch in files.chunks(width) {
-            if cancelled {
+            if cancelled || spent() {
                 break;
             }
             let mut asked = Vec::new();
@@ -154,7 +186,15 @@ impl<'a> Dispatch<'a> {
                 break;
             }
             let mut answers = stream::iter(asked)
-                .map(|site| async move { (site, self.definition(site).await) })
+                .map(|site| async move {
+                    // Read when the request is due, not when it is queued.
+                    let answer = if spent() {
+                        Ok(None)
+                    } else {
+                        self.definition(site).await
+                    };
+                    (site, answer)
+                })
                 .buffered(width);
             let mut defined = Vec::new();
             while let Some((site, answer)) = answers.next().await {
@@ -167,35 +207,19 @@ impl<'a> Dispatch<'a> {
                 }
             }
             drop(answers);
-            for (site, targets) in defined {
-                let through = match targets {
-                    Some(targets) => match self.dispatched(sources, &mut parses, &targets).await {
-                        Ok(through) => Some(through),
-                        Err(_) => {
-                            cancelled = true;
-                            None
-                        }
-                    },
-                    None => None,
+            for (site, defined) in defined {
+                let Some(defined) = defined else {
+                    continue;
                 };
-                found.insert(site, through);
-            }
-        }
-        let mut through = Vec::with_capacity(sites.len());
-        let mut unresolved = 0;
-        for site in sites {
-            match found.get(site).cloned().flatten() {
-                Some(found) => through.push(found),
-                None => {
-                    unresolved += 1;
-                    through.push(None);
+                match self.target(sources, &mut parses, &defined).await {
+                    Ok(target) => {
+                        found.0.insert(site.clone(), target);
+                    }
+                    Err(_) => cancelled = true,
                 }
             }
         }
-        Resolved {
-            through,
-            unresolved,
-        }
+        found
     }
 
     /// Open `path` on the server, which answers at a position of a document
@@ -234,15 +258,15 @@ impl<'a> Dispatch<'a> {
         }
     }
 
-    /// The declaration a site whose definition is `found` dispatches
-    /// through: `None` when it targets the anchor or a declaration that
-    /// dispatches nothing. Only cancellation fails.
-    async fn dispatched(
+    /// What a site whose definition is `found` uses: another method only
+    /// when every place it names is one ([`Member::is_another`]). Only
+    /// cancellation fails.
+    async fn target(
         &self,
         sources: &mut SourceCache<'_>,
         parses: &mut Parses,
         found: &[LspCodeSnippet],
-    ) -> Result<Option<Value>, LspFailure> {
+    ) -> Result<Target, LspFailure> {
         let direct = found.iter().any(|target| {
             let path = canonical(&uri_to_path(&target.uri));
             self.anchors.iter().any(|anchor| {
@@ -251,21 +275,29 @@ impl<'a> Dispatch<'a> {
             })
         });
         if direct {
-            return Ok(None);
+            return Ok(Target::Anchor);
         }
+        let mut another = None;
+        let mut all = true;
         for target in found {
             let place = Place::of_uri(&target.uri, target.range.start.line);
-            if let Some(member) = parses.member_at(sources, self.cancel, &place).await?
-                && member.dispatched
-            {
-                return Ok(Some(json!({
+            let Some(member) = parses.member_at(sources, self.cancel, &place).await? else {
+                all = false;
+                continue;
+            };
+            if member.dispatched {
+                return Ok(Target::Through(json!({
                     "symbolName": member.name,
                     "line": member.line + 1,
                     "path": place.path,
                 })));
             }
+            all &= self.members.iter().all(|anchor| member.is_another(anchor));
+            another.get_or_insert(place);
         }
-        Ok(None)
+        Ok(another
+            .filter(|_| all)
+            .map_or(Target::Anchor, Target::Another))
     }
 }
 
@@ -309,6 +341,7 @@ pub(super) async fn anchor_binding(
 
 /// The callable a declarations parse lists at a place.
 struct Member {
+    place: Place,
     name: String,
     kind: String,
     /// Zero-based name line.
@@ -316,6 +349,40 @@ struct Member {
     /// Declared in an interface or trait, or `abstract` or `virtual`: a
     /// call of it dispatches to an implementation.
     dispatched: bool,
+    /// The type (or object) that declares it: its id, unique to its file,
+    /// and name.
+    holder: Option<(String, String)>,
+}
+
+impl Member {
+    /// Whether this concrete member is another method than `anchor`, not a
+    /// second declaration of it: named on the place's own line, by the
+    /// anchor's name, in another type. Overloads share their type, and a
+    /// language that writes a method's declaration apart from its body
+    /// ([`declared_apart`]) names one type in two places. A member whose
+    /// type the parse does not show is not known to be another.
+    fn is_another(&self, anchor: &Self) -> bool {
+        let (Some((id, name)), Some((anchor_id, anchor_name))) = (&self.holder, &anchor.holder)
+        else {
+            return false;
+        };
+        self.line == self.place.line
+            && self.name == anchor.name
+            && id != anchor_id
+            && !(name == anchor_name
+                && (declared_apart(&self.place.path) || declared_apart(&anchor.place.path)))
+    }
+}
+
+/// Whether `path` may hold one part of a method whose other part is
+/// elsewhere: a header or source of the C family, a declaration or stub
+/// file (`.d.ts`, `.pyi`), or a C# partial type.
+fn declared_apart(path: &str) -> bool {
+    let path = std::path::Path::new(path);
+    super::build_output::is_declaration_file(path)
+        || path.extension().is_some_and(|extension| extension == "pyi")
+        || octocode_lsp::config::detect_language_id(&path.to_string_lossy())
+            .is_some_and(|id| id == "csharp" || octocode_lsp::family::is_c_family(Some(&id)))
 }
 
 /// The declarations parses one resolution reads, each file once.
@@ -425,6 +492,8 @@ impl Parses {
         });
         let written = header_says(&source.content, declaration, &DISPATCHING_WORDS);
         Ok(Some(Member {
+            place: place.clone(),
+            holder: holder.map(|holder| (holder.id.clone(), holder.name.clone())),
             name: declaration.name.clone(),
             kind: declaration.kind.clone(),
             line: declaration.selection_range.start.line,
@@ -433,94 +502,99 @@ impl Parses {
     }
 }
 
-/// The warning of a page whose `unresolved` sites the server named no
-/// target for: their `through` is unknown, not absent.
+/// The warning of a page whose `unresolved` sites have no known target:
+/// the server named none, or the call had no time left to ask.
 pub(super) fn unresolved_warning(unresolved: usize) -> Option<String> {
     (unresolved > 0).then(|| {
         format!(
-            "The server named no target for {}: whether {} through an interface or abstract method is unknown.",
-            octocode_engine::text::counted(
-                u64::try_from(unresolved).unwrap_or(u64::MAX),
-                "site",
-                "sites"
-            ),
-            if unresolved == 1 { "it calls" } else { "they call" },
+            "What {} is unknown: {} may go through an interface or abstract method, or to another method of this name.",
+            if unresolved == 1 {
+                "1 site calls".to_owned()
+            } else {
+                format!("{unresolved} sites call")
+            },
+            if unresolved == 1 { "it" } else { "they" },
         )
     })
 }
 
 /// The zero-based site of a location row (LSP `uri` and `range`).
 fn location_site(row: &Value) -> Option<Site> {
+    raw_site(row.get("uri")?.as_str()?, row.get("range")?)
+}
+
+/// The zero-based site an LSP `range` starts at in the file `uri` names.
+pub(super) fn raw_site(uri: &str, range: &Value) -> Option<Site> {
     let point = |field: &str| {
-        row.pointer(&format!("/range/start/{field}"))
+        range
+            .pointer(&format!("/start/{field}"))
             .and_then(Value::as_u64)
             .and_then(|value| u32::try_from(value).ok())
     };
     Some(Site {
-        path: canonical(&uri_to_path(row.get("uri")?.as_str()?)),
+        path: canonical(&uri_to_path(uri)),
         line: point("line")?,
         character: point("character")?,
     })
 }
 
-/// Mark each call or reference of a location `page` (internal rows: LSP
+/// The site a location `row` uses the anchor at: a call or another
+/// reference. The declarations and imports an answer lists call nothing.
+pub(super) fn used_site(row: &Value) -> Option<Site> {
+    matches!(row["role"].as_str(), Some("call" | "reference"))
+        .then(|| location_site(row))
+        .flatten()
+}
+
+/// Mark each call or reference of the location `rows` (internal: LSP
 /// `uri`, `range`, `role`) with the declaration it reaches the anchor
-/// through; the declarations and imports it lists call nothing. Returns how
-/// many sites went unresolved.
-pub(super) async fn mark_locations(
-    page: &mut [Value],
-    dispatch: &Dispatch<'_>,
-    sources: &mut SourceCache<'_>,
-) -> usize {
-    let asked = page
-        .iter()
-        .enumerate()
-        .filter(|(_, row)| matches!(row["role"].as_str(), Some("call" | "reference")))
-        .filter_map(|(index, row)| Some((index, location_site(row)?)))
-        .collect::<Vec<_>>();
-    let sites = asked
-        .iter()
-        .map(|(_, site)| site.clone())
-        .collect::<Vec<_>>();
-    let resolved = dispatch.resolve(sources, &sites).await;
-    for ((index, _), through) in asked.iter().zip(resolved.through) {
-        if let (Some(through), Some(row)) = (through, page[*index].as_object_mut()) {
-            row.insert("through".into(), through);
+/// through. Returns how many have no known target.
+pub(super) fn mark_locations(rows: &mut [Value], targets: &Targets) -> usize {
+    let mut unresolved = 0;
+    for row in rows {
+        let Some(site) = used_site(row) else {
+            continue;
+        };
+        match (targets.0.get(&site), row.as_object_mut()) {
+            (Some(Target::Through(through)), Some(row)) => {
+                row.insert("through".into(), through.clone());
+            }
+            (Some(_), _) => {}
+            (None, _) => unresolved += 1,
         }
     }
-    resolved.unresolved
+    unresolved
 }
 
 /// Mark each call site of a page of incoming call edges (`row.matches`:
 /// `from` nodes and their one-based `fromRanges`) that reaches the anchor
 /// through another declaration. Only level-1 edges call the anchor; a page
 /// that is not all call edges is served as it is and left alone. Returns
-/// how many sites went unresolved.
-pub(super) async fn mark_call_sites(
-    row: &mut Value,
-    dispatch: &Dispatch<'_>,
-    sources: &mut SourceCache<'_>,
-) -> usize {
+/// how many sites have no known target.
+pub(super) fn mark_call_sites(row: &mut Value, targets: &Targets) -> usize {
     let Some(items) = row.get_mut("matches").and_then(Value::as_array_mut) else {
         return 0;
     };
     if items.iter().any(|item| !item["from"].is_object()) {
         return 0;
     }
-    let mut asked = Vec::new();
-    for (item_index, item) in items.iter().enumerate() {
+    let mut unresolved = 0;
+    for item in items {
         if item["level"].as_u64().is_some_and(|level| level > 1) {
             continue;
         }
-        let Some(path) = item.pointer("/from/path").and_then(Value::as_str) else {
+        let Some(path) = item
+            .pointer("/from/path")
+            .and_then(Value::as_str)
+            .map(canonical)
+        else {
             continue;
         };
-        let path = canonical(path);
-        for (range_index, range) in item["fromRanges"]
-            .as_array()
+        for range in item
+            .get_mut("fromRanges")
+            .and_then(Value::as_array_mut)
             .into_iter()
             .flatten()
-            .enumerate()
         {
             let one_based = |field: &str| {
                 range
@@ -529,38 +603,32 @@ pub(super) async fn mark_call_sites(
                     .and_then(|value| value.checked_sub(1))
                     .and_then(|value| u32::try_from(value).ok())
             };
-            if let (Some(line), Some(character)) = (one_based("line"), one_based("column")) {
-                asked.push((
-                    (item_index, range_index),
-                    Site {
-                        path: path.clone(),
-                        line,
-                        character,
-                    },
-                ));
+            let (Some(line), Some(character)) = (one_based("line"), one_based("column")) else {
+                continue;
+            };
+            let site = Site {
+                path: path.clone(),
+                line,
+                character,
+            };
+            match (targets.0.get(&site), range.as_object_mut()) {
+                (Some(Target::Through(through)), Some(range)) => {
+                    range.insert("through".into(), through.clone());
+                }
+                (Some(_), _) => {}
+                (None, _) => unresolved += 1,
             }
         }
     }
-    let sites = asked
-        .iter()
-        .map(|(_, site)| site.clone())
-        .collect::<Vec<_>>();
-    let resolved = dispatch.resolve(sources, &sites).await;
-    for (((item_index, range_index), _), through) in asked.iter().zip(resolved.through) {
-        if let Some(through) = through
-            && let Some(range) = items[*item_index]
-                .get_mut("fromRanges")
-                .and_then(|ranges| ranges.get_mut(*range_index))
-                .and_then(Value::as_object_mut)
-        {
-            range.insert("through".into(), through);
-        }
-    }
-    resolved.unresolved
+    unresolved
 }
 
 mod implements;
-pub(super) use implements::{declares, disclose_undispatched, implemented_members};
+mod overridden;
+pub(super) use implements::{
+    answers_for_family, declares, disclose_undispatched, implemented_members,
+};
+pub(super) use overridden::{Overridden, disclose_overridden};
 
 #[cfg(test)]
 mod tests;

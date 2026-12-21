@@ -2,8 +2,9 @@
 // `silent(method, params, sessionId)` names, which it never answers (as a hung renderer does). Like
 // the real connection, a call sent with `timeoutMs` fails with a CDP timeout when no answer came by
 // then: a silent call always, an answered one when Chrome takes `latencyMs` (default 0) or longer.
-// Loading the page optionally starts a shared worker (`sharedWorker`) and throws one exception in a
-// script with a source map (`exception`). As in Chrome, a script is announced (scriptParsed) while
+// Loading the page optionally starts a shared worker (`sharedWorker`; attaching to it announces its
+// session first, as Chrome does) and throws one exception in a script with a source map
+// (`exception`). As in Chrome, a script is announced (scriptParsed) while
 // Debugger is on, and Debugger.enable replays the scripts of the document the tab holds. Before
 // the check the tab holds a blank document, or (`reload`) the page loaded earlier, whose script
 // the new load parses again under a new id, or (`previous`) another document with OLD_SCRIPT
@@ -17,6 +18,16 @@
 // loaded (during the capture's window). `answers(method, params)` gives a call's answer (undefined:
 // the page's own); every call, answered there or not, is held, closed on and listed the same way.
 // Each entry of `calls` records when it was sent (`at`).
+// `lateWorker` plays a dedicated worker that was still attaching when the page's auto-attach was
+// turned off: Chrome delivers it, paused (waitingForDebugger), as that call is written. Given as
+// `(method, params, sessionId) => boolean`, the worker attaches as that call is written instead.
+// `pausedWorkerAfterMs` plays a dedicated worker the page starts that long after the run's start:
+// Chrome delivers it paused (waitingForDebugger) to the root session. The session then stamps that
+// start as `runStartedAt`, as the runner does, so the check's bound and the worker count from one
+// instant.
+// `fetches` lists requests the loaded page makes: while Fetch is on, Chrome pauses each one
+// (Fetch.requestPaused, patterns not matched: as with a catch-all pattern) before it is sent, so
+// a recipe's fixture answers it (Fetch.fulfillRequest) or lets it through (Fetch.continueRequest).
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,6 +37,9 @@ export const SCRIPT = `${PAGE}app.js`;
 export const SHARED = `${PAGE}shared.js`;
 export const OLD_SCRIPT = `${PAGE}old.js`;
 const WORKER = 'SHARED-WORKER-TARGET';
+const WORKER_SESSION = 'SHARED-WORKER-SESSION';
+export const LATE_WORKER_SESSION = 'LATE-WORKER-SESSION';
+export const PAUSED_WORKER_SESSION = 'PAUSED-WORKER-SESSION';
 
 /**
  * The page session; `sent` lists every method in the order it was sent, `calls` each call with its
@@ -45,6 +59,9 @@ export function session(
     closeAfterLoad = false,
     closeReason = 'Session closed',
     answers = () => undefined,
+    lateWorker = false,
+    pausedWorkerAfterMs,
+    fetches = [],
   } = {}
 ) {
   const handlers = new Map();
@@ -116,6 +133,8 @@ export function session(
     ...(reload ? [script('s1', SCRIPT, 'app.js.map')] : []),
   ];
   let debuggerOn = false;
+  let fetchOn = false;
+  let lateDelivered = false;
   const load = () => {
     emit('Network.requestWillBeSent', {
       requestId: 'doc',
@@ -151,6 +170,15 @@ export function session(
         : [];
     if (debuggerOn)
       for (const parsed of live) emit('Debugger.scriptParsed', parsed);
+    if (fetchOn)
+      fetches.forEach((url, index) =>
+        emit('Fetch.requestPaused', {
+          requestId: `fetch-${index}`,
+          frameId: 'main',
+          resourceType: 'Fetch',
+          request: { url, method: 'GET' },
+        })
+      );
     if (exception)
       emit('Runtime.exceptionThrown', {
         timestamp: Date.now(),
@@ -171,7 +199,23 @@ export function session(
     if (fireLoad) emit('Page.loadEventFired', {});
     if (closeAfterLoad) setImmediate(close);
   };
+  const runStartedAt =
+    pausedWorkerAfterMs === undefined ? undefined : Date.now();
+  if (runStartedAt !== undefined)
+    setTimeout(() => {
+      if (closedAt !== undefined) return;
+      emit('Target.attachedToTarget', {
+        sessionId: PAUSED_WORKER_SESSION,
+        targetInfo: {
+          targetId: 'PAUSED-WORKER-TARGET',
+          type: 'worker',
+          url: `${PAGE}paused-worker.js`,
+        },
+        waitingForDebugger: true,
+      });
+    }, pausedWorkerAfterMs).unref();
   return {
+    ...(runStartedAt !== undefined && { runStartedAt }),
     outputDir,
     sent,
     calls,
@@ -195,6 +239,26 @@ export function session(
         close();
         return reply;
       }
+      if (
+        !lateDelivered &&
+        (typeof lateWorker === 'function'
+          ? lateWorker(method, params, sessionId)
+          : lateWorker &&
+            method === 'Target.setAutoAttach' &&
+            params.autoAttach === false &&
+            !sessionId)
+      ) {
+        lateDelivered = true;
+        emit('Target.attachedToTarget', {
+          sessionId: LATE_WORKER_SESSION,
+          targetInfo: {
+            targetId: 'LATE-WORKER-TARGET',
+            type: 'worker',
+            url: `${PAGE}late-worker.js`,
+          },
+          waitingForDebugger: true,
+        });
+      }
       const silenced = silent(method, params, sessionId);
       if (timeoutMs !== undefined && (silenced || latencyMs >= timeoutMs))
         return hang(method, timeoutMs);
@@ -206,11 +270,25 @@ export function session(
         setImmediate(load);
         return { frameId: 'main' };
       }
+      if (
+        method === 'Target.attachToTarget' &&
+        sharedWorker &&
+        params.targetId === WORKER
+      ) {
+        emit('Target.attachedToTarget', {
+          sessionId: WORKER_SESSION,
+          targetInfo: { targetId: WORKER, type: 'shared_worker', url: SHARED },
+          waitingForDebugger: false,
+        });
+        return { sessionId: WORKER_SESSION };
+      }
       if (method === 'Debugger.enable' && !debuggerOn) {
         debuggerOn = true;
         for (const parsed of live) emit('Debugger.scriptParsed', parsed);
       }
       if (method === 'Debugger.disable') debuggerOn = false;
+      if (method === 'Fetch.enable') fetchOn = true;
+      if (method === 'Fetch.disable') fetchOn = false;
       if (method === 'Network.loadNetworkResource' && params.frameId === 'old')
         return hang(method);
       return {};
@@ -225,19 +303,22 @@ export function session(
  */
 export function devCheckSession(outputDir, options, saved) {
   const readyState = options?.load === false ? 'interactive' : 'complete';
+  const page = (method, params) => {
+    if (method === 'Page.captureScreenshot')
+      return { data: Buffer.from('png').toString('base64') };
+    if (method !== 'Runtime.evaluate') return undefined;
+    const expression = String(params?.expression);
+    if (expression === 'document.readyState')
+      return { result: { value: readyState } };
+    if (expression.includes('location.href'))
+      return { result: { value: { url: PAGE, title: 'app' } } };
+    return undefined;
+  };
   const cdp = session(outputDir, {
     ...options,
-    answers: (method, params) => {
-      if (method === 'Page.captureScreenshot')
-        return { data: Buffer.from('png').toString('base64') };
-      if (method !== 'Runtime.evaluate') return undefined;
-      const expression = String(params?.expression);
-      if (expression === 'document.readyState')
-        return { result: { value: readyState } };
-      if (expression.includes('location.href'))
-        return { result: { value: { url: PAGE, title: 'app' } } };
-      return undefined;
-    },
+    // Answers the caller gives (`options.answers`) come after the page's own.
+    answers: (method, params) =>
+      page(method, params) ?? options?.answers?.(method, params),
   });
   cdp.saveArtifact = (name, data) => {
     const file = join(outputDir, name);

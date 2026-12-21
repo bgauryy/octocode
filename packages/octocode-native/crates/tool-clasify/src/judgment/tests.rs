@@ -86,7 +86,9 @@ async fn a_long_context_retry_is_disclosed_with_its_billed_tokens() {
                 .keys()
                 .map(|id| (id.clone(), json_fixture(r#"{"type": "noul", "noul": 0.8}"#)))
                 .collect::<serde_json::Map<String, Value>>();
-            ResponseTemplate::new(200).set_body_json(json!({"model":"jev-resolved",
+            ResponseTemplate::new(200)
+                .insert_header("x-request-id", "req_retry")
+                .set_body_json(json!({"model":"jev-resolved",
                 "answers":answers,"usage":{"input_tokens":123_456,"output_tokens":2}}))
         })
         .mount(&server)
@@ -98,22 +100,26 @@ async fn a_long_context_retry_is_disclosed_with_its_billed_tokens() {
     let questions = vec![json_fixture(
         r#"{"type": "noul", "instructions": "Evidence?"}"#,
     )];
+    let input = EvaluationInput {
+        state: &state,
+        questions: &questions,
+        assets: None,
+        long_context: LongContext::OnRefusal,
+        companions: 0,
+        cap: None,
+    };
     let judged = evaluator
-        .evaluate_prepared(
-            EvaluationInput {
-                state: &state,
-                questions: &questions,
-                assets: None,
-                long_context: LongContext::OnRefusal,
-                companions: 0,
-                cap: None,
-            },
+        .evaluate_once(
+            &super::shared::Evaluations::default(),
+            input,
             None,
             &budget,
             &gate,
         )
         .await
+        .0
         .expect("answered in the long window");
+    assert_eq!(judged.request_ids, ["req_retry"]);
     assert_eq!(judged.provider_calls, 2, "the refusal and the retry");
     assert_eq!(
         judged.long_context_retry,
@@ -134,6 +140,25 @@ async fn a_long_context_retry_is_disclosed_with_its_billed_tokens() {
     ] {
         assert!(notice.contains(part), "{part}: {notice}");
     }
+
+    // Reusing the answer incurs neither the refusal nor its retry.
+    let reused = evaluator
+        .evaluate_once(
+            &super::shared::Evaluations::default(),
+            input,
+            None,
+            &budget,
+            &gate,
+        )
+        .await
+        .0
+        .expect("the original answer");
+    assert!(reused.reused_after.is_some());
+    assert_eq!(reused.provider_calls, 0);
+    assert!(reused.request_ids.is_empty());
+    let mut usage = super::stats::ClassificationUsage::default();
+    usage.add(&Ok(reused));
+    assert!(usage.long_context_notice().is_none());
 }
 
 /// A text group the default window refuses, with `longContext` omitted, is

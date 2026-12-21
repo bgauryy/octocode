@@ -204,15 +204,26 @@ async fn maxrequests_bounds_the_whole_walk_and_each_page_states_the_walks_reques
         walked += data["usage"]["calls"].as_u64().unwrap();
         assert_eq!(data["usage"]["walkCalls"], walked, "{page:#}");
         assert_eq!(provider_calls(&server).await as u64, walked, "{page:#}");
-        // The page that spends the budget says its next sends nothing.
-        let spent = data["warnings"].to_string().contains("sends nothing");
-        assert_eq!(spent, walked >= budget, "{page:#}");
+        // Once spent, the walk stops on the paid page. Only explicit
+        // confirmation can raise the cap and start another provider call.
+        assert_eq!(
+            data["next"]["confirm"].is_object(),
+            walked == budget,
+            "{page:#}"
+        );
+        if walked == budget {
+            assert!(crate::support::next_input(&page).is_none(), "{page:#}");
+            break;
+        }
         let next = crate::support::next_input(&page).expect("next page");
         page = follow(&runtime, &format!("budget-{pages}"), next).await;
     }
-    // The page past the budget sends nothing and offers the walk's confirm.
+    assert_eq!(walked, budget, "{page:#}");
     let data = &page["results"][0]["data"];
-    assert_eq!(data["errorCode"], "classificationOverBudget", "{page:#}");
+    assert!(
+        data["warnings"].to_string().contains("next.confirm"),
+        "{page:#}"
+    );
     assert_eq!(provider_calls(&server).await as u64, walked, "{page:#}");
     assert_eq!(data["usage"]["walkCalls"], walked, "{page:#}");
     let confirm = data["next"]["confirm"]["input"].clone();

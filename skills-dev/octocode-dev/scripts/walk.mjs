@@ -37,14 +37,15 @@ Prints {ok, tool, pages, replyChars, rows, partial, rowErrors, violations}:
     outputContractViolation
                       a row our own output contract refused and withheld: its evidence, and all behind it, is lost
     rowLost           a row that had answered failed on a later page: the rest of its evidence never came
-    badContinuation   next without input, or a rowPart.text/continues pointer that names nothing
+    badContinuation   invalid display cursor, or a rowPart.text/continues pointer that names nothing
     partOrder         a row part is missing, repeated or out of order
     unfinishedRow     the walk ended inside a row's parts
     contextDisagrees  a repeated field of a row's parts changed between parts
     repeatedEvidence  an item appears twice in one rebuilt collection
     paginationGap, paginationOverlap, totalChanged, paginationShort
                       a row's text-window pages (data.pagination offset/length) skip, repeat, restate a
-                      different total, or stop short of it without a partial disclosure
+                      different total, or stop short of it without a partial disclosure. A disclosed match
+                      window can skip bytes outside it when a related read offers the same full line.
     missingIndex, unexpectedIndex   a query index with no row, or a row for no query
   --max-pages N  stop after N pages (default: none; repeats end the walk)
   --out <file>   also write the rebuilt reply {tool, input, results} (one entry per slice) to <file>
@@ -82,6 +83,14 @@ export function cliRunner({ bin } = {}) {
 }
 
 const isRecord = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+/** Automatic display walks never take a branch, change tools or submit a new query. */
+export function isDisplayNext(tool, next) {
+  return next?.tool === tool && isRecord(next.input) &&
+    Object.keys(next.input).length === 1 &&
+    typeof next.input.cursor === 'string' && next.input.cursor.length > 0;
+}
+
 const escapePointer = key => String(key).replaceAll('~', '~0').replaceAll('/', '~1');
 const pointerSteps = pointer => pointer.split('/').slice(1).map(key => key.replaceAll('~1', '/').replaceAll('~0', '~'));
 
@@ -334,15 +343,18 @@ export function walk({ tool, input, run, schema, maxPages }) {
       break;
     }
     seenPages.set(digest, pages);
-    if (!reply.results.length && reply.next) flag('noProgress', pages, 'a reply with a next carries no result row');
+    if (!reply.results.length && reply.next) {
+      flag('noProgress', pages, 'a reply with a next carries no result row');
+      break;
+    }
     for (const row of reply.results) {
       add(isRecord(reply.shared?.data) && isRecord(row.data) ? { ...row, data: withShared(reply.shared.data, row.data) } : row, pages);
     }
     if (reply.next == null) call = null;
-    else if (!isRecord(reply.next) || reply.next.input === undefined) {
-      flag('badContinuation', pages, `top-level next has no input: ${JSON.stringify(reply.next)}`);
+    else if (!isDisplayNext(tool, reply.next)) {
+      flag('badContinuation', pages, `expected a cursor for ${tool}`);
       call = null;
-    } else call = { tool: reply.next.tool ?? call.tool, input: reply.next.input };
+    } else call = { tool, input: reply.next.input };
   }
 
   for (const [index, { part, of }] of open) if (part < of) flag('unfinishedRow', pages, `the walk ended after part ${part} of ${of}`, { index });
@@ -374,7 +386,7 @@ export function walk({ tool, input, run, schema, maxPages }) {
         if (slice > 0) flag('rowLost', on[0], `the row answered on page ${list[0].pages[0]}, then failed: ${data.errorCode ?? 'error'}: ${data.error}`, { index });
       }
     });
-    checkWindows(list, index, flag);
+    checkWindows(list, index, flag, tool, { ...input, ...input?.queries?.[index] });
     const openedAt = list[0].openedAt;
     rows.push({ index, slices: list.length, parts: list.reduce((sum, item) => sum + item.parts, 0), ...(openedAt && { openedAt }), collections });
   }
@@ -394,21 +406,48 @@ export function walk({ tool, input, run, schema, maxPages }) {
   };
 }
 
-/** A row's text-window slices (data.pagination with offset and length) must tile [0, total) in order. */
-function checkWindows(list, index, flag) {
-  const windows = list.map(({ row, pages }) => ({ pagination: row.data?.pagination, page: pages.at(-1), partial: partialOf(row.data) }));
+// A long-line match can return just the requested windows. Only the
+// disclosed, same-source full-line read makes adjacent byte gaps optional.
+function matchWindow(tool, query, data) {
+  if (!['localFetch', 'ghGetFileContent'].includes(tool) || !query.path || !query.matchString?.length ||
+      data?.pagination?.unit !== 'bytes' || !data.warnings?.length) return false;
+  return data.related?.some(call => {
+    const read = call.input?.queries?.[0];
+    const range = read?.ranges?.[0];
+    return call.tool === tool && read?.view === 'content' && read.path === query.path &&
+      ['owner', 'repo', 'ref'].every(key => query[key] === undefined || read[key] === query[key]) &&
+      read.ranges?.length === 1 && range?.startLine > 0 && range.startLine === range.endLine &&
+      (data.continuesLine === undefined || range.startLine === data.continuesLine);
+  });
+}
+
+/** Ordinary text windows must tile the requested span in order. */
+function checkWindows(list, index, flag, tool, query) {
+  const windows = list.map(({ row, pages }) => ({
+    pagination: row.data?.pagination, page: pages.at(-1), partial: partialOf(row.data),
+    line: row.data?.continuesLine, matchEnd: matchWindow(tool, query, row.data),
+  }));
   const totals = new Set(windows.map(({ pagination }) => pagination?.total).filter(Number.isSafeInteger));
   if (totals.size > 1) flag('totalChanged', windows.at(-1).page, `pagination.total took ${[...totals].join(', ')}`, { index });
   const text = windows.filter(({ pagination }) => typeof pagination?.unit === 'string' && Number.isSafeInteger(pagination.offset) && Number.isSafeInteger(pagination.length));
+  // A window may span several pages. Its full-line read is emitted on
+  // the last one. Only the two outer boundaries can omit bytes.
+  for (let i = 0; i < text.length; i += 1) {
+    if (!text[i].matchEnd) continue;
+    let start = i;
+    while (start > 0 && text[i].line !== undefined && text[start - 1].line === text[i].line &&
+           text[start - 1].pagination.unit === 'bytes' && !text[start - 1].matchEnd) start -= 1;
+    text[start].matchStart = true;
+  }
   for (let i = 1; i < text.length; i += 1) {
     const before = text[i - 1].pagination;
     const now = text[i].pagination;
     const end = before.offset + before.length;
-    if (now.offset > end) flag('paginationGap', text[i].page, `${now.unit} ${end}–${now.offset} are on no page`, { index });
+    if (now.offset > end && !text[i - 1].matchEnd && !text[i].matchStart) flag('paginationGap', text[i].page, `${now.unit} ${end}–${now.offset} are on no page`, { index });
     if (now.offset < end) flag('paginationOverlap', text[i].page, `${now.unit} ${now.offset}–${end} arrive twice`, { index });
   }
   const last = text.at(-1);
-  if (last && totals.size === 1 && !last.partial) {
+  if (last && totals.size === 1 && !last.partial && !last.matchEnd) {
     const [total] = totals;
     const end = last.pagination.offset + last.pagination.length;
     if (end < total) flag('paginationShort', last.page, `the last page ends at ${end} of ${total} ${last.pagination.unit} without a partial disclosure`, { index });

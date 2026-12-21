@@ -1,5 +1,4 @@
-//! A batch of source reads shares one response window (one automatic page
-//! per query when the call names no `responseChars`): each row's page, as it
+//! A batch of source reads shares one response window: each row's page, as it
 //! renders (the line gutter and JSON escapes included), fits the row's share,
 //! so the response fits the window without a row split or an oversized page,
 //! and walking the batch reads every row exactly as a walk of that row alone.
@@ -9,11 +8,9 @@
 //! calls than its rows read one by one.
 use super::walk;
 use crate::support::Workspace;
-use octocode_runtime_base::response::page_model::automatic_page;
 use serde_json::{Value, json};
 
-/// The response window each query of a call without `responseChars` brings
-/// (`page_model::automatic_page`).
+/// The response window shared by all queries.
 const WINDOW: usize = octocode_runtime_base::id::DEFAULT_RESPONSE_CHARS;
 /// The response chars around the `data` of `rows` result rows: the envelope
 /// and each row's `{"index":…,"data":…}` wrapper
@@ -92,10 +89,9 @@ async fn the_rows_of_a_read_batch_fit_the_window_they_share_and_read_as_alone() 
         // (`response::read_share::row_window`), and a row that finishes
         // under it leaves the rest to the rows still reading: together they
         // fit the room the envelope leaves. The rows still reading continue
-        // in one call, which reads them all again, under one automatic page
-        // each.
+        // in one call, which again shares one response window.
         let rows_here = page["results"].as_array().map_or(0, Vec::len);
-        let window = automatic_page(WINDOW, rows_here);
+        let window = WINDOW;
         assert!(
             utf16(page) <= window,
             "page {at} renders {} chars over the {window}-char window",

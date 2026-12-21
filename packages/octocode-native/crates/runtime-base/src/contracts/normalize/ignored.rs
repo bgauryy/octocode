@@ -37,18 +37,12 @@ type Ignored = (
 
 /// A field its operation takes where the row reads nothing it applies to, so
 /// the answer is the same without it: a read with no `matchString` has no
-/// match to give context, an engine or a case; a list of paths shows no hit
-/// text; a snippet is one source, walked by nothing.
+/// match to give an engine or a case. Keep contextLines for validation:
+/// unlike a matcher setting it asks for a window, and dropping it can turn
+/// a targeted read into the whole file or patch.
 pub(super) const IGNORED: &[Ignored] = &[
-    (ToolId::LocalFetch, "contextLines", NEEDS_MATCH, lacks_match),
     (ToolId::LocalFetch, "regexEngine", NEEDS_MATCH, lacks_match),
     (ToolId::LocalFetch, "caseMode", NEEDS_MATCH, lacks_match),
-    (
-        ToolId::GhGetFileContent,
-        "contextLines",
-        NEEDS_MATCH,
-        lacks_match,
-    ),
     (
         ToolId::GhGetFileContent,
         "regexEngine",
@@ -58,12 +52,6 @@ pub(super) const IGNORED: &[Ignored] = &[
     (
         ToolId::GhGetFileContent,
         "caseMode",
-        NEEDS_MATCH,
-        lacks_match,
-    ),
-    (
-        ToolId::GhGetHistoryItem,
-        "contextLines",
         NEEDS_MATCH,
         lacks_match,
     ),
@@ -212,8 +200,9 @@ fn is_diagnostic(row: &Map<String, Value>) -> bool {
     row.get("operation").and_then(Value::as_str) == Some("diagnostic")
 }
 
-/// A `pullRequest` or `issue` row whose read loads no discussion section. An
-/// issue's `matchString` with no section named searches its comments.
+/// A `pullRequest` or `issue` row whose read loads no discussion section.
+/// Without explicit sections, `reviewPath` loads inline review comments on
+/// a pull request and `matchString` loads comments on an issue.
 fn without_discussion(row: &Map<String, Value>) -> bool {
     let operation = row.get("operation").and_then(Value::as_str);
     if !matches!(operation, Some("pullRequest" | "issue")) {
@@ -227,7 +216,8 @@ fn without_discussion(row: &Map<String, Value>) -> bool {
             )
         }),
         Some(Value::Array(_)) | None => {
-            !(operation == Some("issue") && row.contains_key("matchString"))
+            !(operation == Some("issue") && row.contains_key("matchString")
+                || operation == Some("pullRequest") && row.contains_key("reviewPath"))
         }
         // A value validation refuses names no section to judge by.
         Some(_) => false,

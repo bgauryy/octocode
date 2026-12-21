@@ -158,13 +158,6 @@ pub struct SearchFile {
     /// order.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub sorted_at: Option<SortedAt>,
-    /// JSON and TOML files: each hit line's key path (`matchKeys`).
-    #[serde(
-        rename = "matchKeys",
-        skip_serializing_if = "Vec::is_empty",
-        serialize_with = "octocode_tools_shared::match_keys::serialize_map"
-    )]
-    pub match_keys: Vec<(usize, String)>,
     /// The declarations around the shown hits and the ones they declare,
     /// each once; a hit names them by index, so hits in one function do not
     /// each repeat it.
@@ -172,6 +165,13 @@ pub struct SearchFile {
     pub declarations: Vec<Enclosing>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub matches: Option<Vec<SearchMatch>>,
+    /// JSON and TOML files: each hit line's key path (`matchKeys`).
+    #[serde(
+        rename = "matchKeys",
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "octocode_tools_shared::match_keys::serialize_map"
+    )]
+    pub match_keys: Vec<(usize, String)>,
     #[serde(rename = "matchCount", skip_serializing_if = "Option::is_none")]
     pub total_occurrences: Option<u32>,
     #[serde(rename = "matchedLineCount", skip_serializing_if = "Option::is_none")]

@@ -51,12 +51,16 @@ pub fn format_input_error(tool_name: &str, error: &ContractValidationError, sent
     // A request that mixes the form a field holds alone (`cursor`) with
     // queries is answered by that rule first: its rows' issues matter only
     // to a new request.
-    if let Some(at) = issues
+    let mixed = issues
         .iter()
-        .position(|issue| mixed_with_whole_request(tool_name, issue).is_some())
-    {
+        .position(|issue| mixed_with_whole_request(tool_name, issue).is_some());
+    if let Some(at) = mixed {
         issues[..=at].rotate_right(1);
     }
+    // An empty queries list beside a cursor may fail as an unknown field
+    // instead of a mixed union. Neither repair should start a fresh call.
+    let resumed = mixed.is_some()
+        || whole_request_field(tool_name).is_some_and(|field| sent.get(field).is_some());
     if let Some(at) = sent_value_lead(&issues) {
         issues[..=at].rotate_right(1);
     }
@@ -115,7 +119,7 @@ pub fn format_input_error(tool_name: &str, error: &ContractValidationError, sent
             {
                 return format!("{path}: {}; {forms}.", issue.message);
             }
-            let message = match required_guidance(issue) {
+            let message = match required_guidance(tool_name, issue) {
                 Some(guidance) => format!("{} ({guidance})", issue.message),
                 None => match picked_by(tool_name, issue, sent) {
                     Some(fields) => format!("{} ({} needs it)", issue.message, fields.join(", ")),
@@ -135,34 +139,107 @@ pub fn format_input_error(tool_name: &str, error: &ContractValidationError, sent
         .into_iter()
         .filter(|line| said.insert(line.clone()))
         .collect::<Vec<_>>();
-    // A request field sent inside a row, or a refused value, has one repair,
-    // stated whole: a fresh example beside it would point away from it.
-    let reference = if !misplaced.is_empty() || value_refused || needs_input {
+    // A request field sent inside a row, a refused value, or a resumed call
+    // mixed with queries has one repair, stated whole: a fresh example beside it would point away from it.
+    let reference = if !misplaced.is_empty() || value_refused || needs_input || resumed {
         Vec::new()
     } else if let Some(issue) = merged_state {
         merged_state_example(tool_name, sent, issue)
             .into_iter()
             .collect()
+    } else if let Some(examples) = mixed_row_examples(tool_name, error, sent) {
+        examples
     } else {
         match renamed {
-            None => moved_items_example(tool_name, error, sent).map_or_else(
-                || call_reference(tool_name, sent_row(error, sent).as_ref()),
-                |example| vec![example],
-            ),
+            None => reader_view_example(tool_name, error, sent)
+                .or_else(|| moved_items_example(tool_name, error, sent))
+                .or_else(|| flat_text_example(tool_name, sent))
+                .map_or_else(
+                    || call_reference(tool_name, sent_row(error, sent).as_ref()),
+                    |example| vec![example],
+                ),
             // A value that does not carry over to the field meant: an
             // example without the field would run something else.
             Some(Renamed { request: None, .. }) => Vec::new(),
             Some(Renamed {
                 request: Some(request),
                 ..
-            }) => match check(tool_name, &request) {
-                Ok(()) => vec![format!("{EXAMPLE}{request}")],
-                // What else the row gets wrong, in the renamed row's terms.
-                Err(rest) => call_reference(tool_name, sent_row(&rest, &request).as_ref()),
-            },
+            }) => repaired_reference(tool_name, &request),
         }
     };
     issues_error(details, reference)
+}
+
+/// A reader uses a view for the choice localSearch calls minify. Keep the
+/// caller's selection in the example and never replace an explicit view.
+fn reader_view_example(
+    tool: &str,
+    error: &ContractValidationError,
+    sent: &Value,
+) -> Option<String> {
+    if !matches!(tool, "ghGetFileContent" | "localFetch") {
+        return None;
+    }
+    let mut row = sent_row(error, sent)?.without_call_fields(tool);
+    if row.contains_key("view") {
+        return None;
+    }
+    let compact = row.shift_remove("minify")?.as_bool()?;
+    let view = if compact { "compact" } else { "content" };
+    row.insert("view".to_owned(), Value::from(view));
+    let request = serde_json::json!({ "queries": [row] });
+    check(tool, &request).ok()?;
+    Some(format!("{EXAMPLE}{request}"))
+}
+
+/// When a row mixes two valid forms, show each separately. Dropping
+/// either set of fields can change the question (commit message vs path).
+fn mixed_row_examples(
+    tool: &str,
+    error: &ContractValidationError,
+    sent: &Value,
+) -> Option<Vec<String>> {
+    let issue = error.issues.iter().find(|issue| !issue.is_note())?;
+    if issue.rule_id != "schema.union-mixed" || issue.path.len() != 2 {
+        return None;
+    }
+    let rejected = sent_row(error, sent)?;
+    issue.schema.as_ref()?["forms"]
+        .as_array()?
+        .iter()
+        .rev()
+        .map(|excluded| {
+            let mut row = rejected.without_call_fields(tool);
+            for field in excluded.as_array()? {
+                row.shift_remove(field.as_str()?)?;
+            }
+            let request = serde_json::json!({ "queries": [row] });
+            check(tool, &request).ok()?;
+            Some(format!("{EXAMPLE}{request}"))
+        })
+        .collect()
+}
+
+/// The reference of a call whose first fault `request` repairs: that request
+/// where it runs, else what repairs the rest of it, in its own terms.
+fn repaired_reference(tool_name: &str, request: &Value) -> Vec<String> {
+    match check(tool_name, request) {
+        Ok(()) => vec![format!("{EXAMPLE}{request}")],
+        Err(rest) => call_reference(tool_name, sent_row(&rest, request).as_ref()),
+    }
+}
+
+/// A search sent as one flat object instead of `queries` (`{"pattern":…,
+/// "path":…}`), for a tool that takes its query as one text, shown as the
+/// request that states it: built from the caller's own fields
+/// (`text_query::meant_text`). `None` for any other request.
+fn flat_text_example(tool_name: &str, sent: &Value) -> Option<String> {
+    let tool = crate::id::ToolId::from_name(tool_name)?;
+    let field = crate::contracts::text_query::field(tool)?;
+    let text = crate::contracts::text_query::meant_text(tool, sent.as_object()?)?;
+    let request = serde_json::json!({ "queries": [{ field: text }] });
+    check(tool_name, &request).ok()?;
+    Some(format!("{EXAMPLE}{request}"))
 }
 
 /// Items a list field refuses that another field of the same form takes in
@@ -405,7 +482,12 @@ fn renamed_row(tool_name: &str, error: &ContractValidationError, sent: &Value) -
                 }),
             };
             let next = (!translated(field, &meant))
-                .then(|| readings(tool_name, &place, &value))
+                .then(|| {
+                    let read = readings(tool_name, &place, &value);
+                    let repaired =
+                        read_by(tool_name, &place, &value, super::repair::repaired_value);
+                    read.into_iter().chain(repaired)
+                })
                 .into_iter()
                 .flatten()
                 .filter_map(|reading| renamed_at(&shown, &at, field, (&meant, reading)))
@@ -446,21 +528,33 @@ fn renamed_at(row: &Value, at: &str, field: &str, (meant, value): (&str, Value))
 /// is, then in the one typed reading each schema of the field gives.
 fn readings(tool_name: &str, place: &[String], sent: &Value) -> Vec<Value> {
     let mut readings = vec![sent.clone()];
-    let Some(tool) = crate::id::ToolId::from_name(tool_name)
-        .and_then(|id| crate::contracts::tool_contract(id).ok())
-    else {
-        return readings;
-    };
-    let schema = super::super::resolve_ref(&tool["querySchema"], &Value::Null);
-    let defs = &schema["$defs"];
-    for schema in schemas_at(schema, defs, place) {
-        if let Some(read) = super::repair::lenient_value(schema, defs, sent)
-            && !readings.contains(&read)
-        {
+    for read in read_by(tool_name, place, sent, super::repair::lenient_value) {
+        if !readings.contains(&read) {
             readings.push(read);
         }
     }
     readings
+}
+
+/// What `read` makes of `sent` by each schema of the field at `place` of a row
+/// of `tool_name`.
+fn read_by(
+    tool_name: &str,
+    place: &[String],
+    sent: &Value,
+    read: fn(&Value, &Value, &Value) -> Option<Value>,
+) -> Vec<Value> {
+    let Some(tool) = crate::id::ToolId::from_name(tool_name)
+        .and_then(|id| crate::contracts::tool_contract(id).ok())
+    else {
+        return Vec::new();
+    };
+    let schema = super::super::resolve_ref(&tool["querySchema"], &Value::Null);
+    let defs = &schema["$defs"];
+    schemas_at(schema, defs, place)
+        .into_iter()
+        .filter_map(|schema| read(schema, defs, sent))
+        .collect()
 }
 
 /// Whether the field at `place` of a row of `tool_name` takes `sent`, as it is
@@ -692,9 +786,20 @@ fn issues_error(mut details: Vec<String>, reference: Vec<String>) -> Value {
 /// field: <name>` as MCP renders the core message, and after a value outside
 /// the field's range (`Number is outside the allowed range`), where the
 /// writer needs the same help finding the value.
-fn required_guidance(issue: &ValidationIssue) -> Option<&str> {
+fn required_guidance<'a>(tool_name: &str, issue: &'a ValidationIssue) -> Option<&'a str> {
     if !matches!(issue.rule_id.as_str(), "schema.required" | "schema.range") {
         return None;
     }
-    issue.schema.as_ref()?.get("x-requiredMessage")?.as_str()
+    let core = issue
+        .schema
+        .as_ref()
+        .and_then(|schema| schema.get("x-requiredMessage")?.as_str());
+    // An item number cannot be shown in an example (any number reads as a
+    // real one): the message says where to find it.
+    core.or_else(|| {
+        (tool_name == "ghGetHistoryItem"
+            && issue.rule_id == "schema.required"
+            && issue.path.last().is_some_and(|field| field == "number"))
+        .then_some("PR or issue number; find one with ghSearchHistory")
+    })
 }

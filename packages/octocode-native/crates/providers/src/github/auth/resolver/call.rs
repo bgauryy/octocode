@@ -115,8 +115,9 @@ impl Authentication {
         call: &CallSelection,
         host: &str,
         credential: Option<&ResolvedCredential>,
+        said: &str,
     ) {
-        self.reject(host, credential);
+        self.reject(host, credential, said);
         call.forget();
     }
 }

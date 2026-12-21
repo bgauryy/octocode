@@ -100,6 +100,54 @@ fn detailed_file_search_explains_prefilter_and_unsupported_files() {
     assert!(result.files.iter().any(|file| file.status == "unsupported"));
 }
 
+#[cfg(unix)]
+#[test]
+fn unsupported_files_are_decided_by_extension_before_any_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = TmpDir::new();
+    fs::write(root.join("a.ts"), "target(value);\n").expect("write a");
+    for name in ["note.txt", "data.json", "readme.md"] {
+        fs::write(root.join(name), "nothing here\n").expect("write unsupported");
+    }
+    let sealed = root.join("sealed.json");
+    fs::write(&sealed, "nothing here\n").expect("write sealed");
+    fs::set_permissions(&sealed, fs::Permissions::from_mode(0o000)).expect("seal");
+
+    let result = search_files_detailed(StructuralSearchFilesOptions {
+        path: root.to_string_lossy().to_string(),
+        pattern: Some("target($X)".to_owned()),
+        rule: None,
+        include: None,
+        default_exclude_dir: None,
+        exclude: None,
+        ignore: octocode_engine::types::IgnorePolicy::default(),
+        max_depth: None,
+        max_files: Some(10),
+        skip_files: None,
+        max_file_bytes: None,
+        global_ignore: Default::default(),
+        kept: None,
+    })
+    .expect("detailed file search");
+    fs::set_permissions(&sealed, fs::Permissions::from_mode(0o644)).expect("unseal");
+
+    assert_eq!(result.skipped_unsupported, 4);
+    assert_eq!(result.skipped_by_pre_filter, 0);
+    assert!(
+        result
+            .files
+            .iter()
+            .all(|file| file.status != "skippedByPreFilter")
+    );
+    assert!(
+        result
+            .files
+            .iter()
+            .filter(|file| file.status == "unsupported")
+            .all(|file| file.source_sha256.is_none())
+    );
+}
+
 // ── single-content size cap (defense-in-depth on the public entry points) ──
 //
 // The file walker bounds content at `max_file_bytes`; the single-content

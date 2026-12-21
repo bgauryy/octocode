@@ -5,6 +5,8 @@
     reason = "fixtures for tests, compiled only for them (`test`, `test-support`): a broken fixture fails its test at once"
 )]
 
+pub mod blocks;
+
 /// The view a localFetch or ghGetFileContent lead `row` reads, decoded
 /// through the tool's generated query type: an omitted `view` is the one
 /// the default minify setting states on it, as the call that runs the row

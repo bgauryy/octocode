@@ -285,7 +285,7 @@ fn file_error_names_the_missing_ref_for_explicit_branches() {
         Some("Branch, tag, or SHA not found for a/b: \"no-such-branch\"")
     );
 
-    // Without an explicit ref the existing not-found shaping is unchanged.
+    // A generic 404 identifies neither a missing ref nor a verified parent.
     let error = ProviderError {
         kind: ProviderErrorKind::NotFound,
         message: "Not Found".into(),
@@ -302,7 +302,7 @@ fn file_error_names_the_missing_ref_for_explicit_branches() {
     );
     assert_eq!(
         result.data["error"].as_str(),
-        Some("Repository, resource, or path not found")
+        Some("Not found (parent unverified) in a/b: src/lib.rs")
     );
 }
 

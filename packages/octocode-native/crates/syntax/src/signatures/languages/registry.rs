@@ -23,9 +23,9 @@ const HERITAGE_FACTS: GrammarFactCapabilities = GrammarFactCapabilities {
 #[cfg(feature = "tree-sitter-asm")]
 const LABEL_FACTS: GrammarFactCapabilities = GrammarFactCapabilities {
     declarations: true,
-    calls: false,
-    imports: false,
-    exports: false,
+    calls: true,
+    imports: true,
+    exports: true,
     heritage: false,
 };
 

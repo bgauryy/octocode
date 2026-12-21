@@ -472,3 +472,44 @@ fn an_empty_match_says_its_lead_walks_everything_the_causes_hide() {
     assert!(!flags.is_empty(), "{out}");
     assert!(warnings.contains(&format!("({flags})")), "{flags}: {out}");
 }
+
+/// An empty page's tree lead opens the line a reader compares the pattern
+/// with: the place the page's own note names, else the line of code that
+/// spells the most of the pattern, never a comment that names it first.
+#[test]
+fn an_empty_match_leads_to_the_tree_of_the_line_its_note_names() {
+    let root = Fixture::new();
+    root.write(
+        "a.rs",
+        "/// Runs `take` on a `Pool`, as `Pool::take` says.
+// take(1) is how to take.
+pub struct Pool;
+impl Pool {
+    pub fn take(&self, n: u32) -> u32 { n }
+}
+fn caller(pool: &Pool) -> u32 {
+    pool.take(3)
+}
+",
+    );
+    let line = |row: Value| {
+        let out = run(&root.0, row);
+        assert_eq!(out["status"], "empty", "{out}");
+        let (_, call) = leads(&out)
+            .into_iter()
+            .find(|(_, call)| call["queries"][0]["operation"] == "syntaxTree")
+            .unwrap_or_else(|| panic!("a tree: {out}"));
+        (call["queries"][0]["line"].as_u64(), out)
+    };
+    for path in [root.0.clone(), root.0.join("a.rs")] {
+        let query =
+            |pattern: &str| json!({"operation":"match","path":path,"rule":{"pattern":pattern}});
+        // The note counts the call with a receiver, at line 8.
+        let (tree, out) = line(query("take($A)"));
+        assert_eq!(tree, Some(8), "{out}");
+        assert!(out["hints"].to_string().contains('8'), "{out}");
+        // No longer spelling: the first line of code that spells it.
+        let (tree, out) = line(query("take($A, $B)"));
+        assert_eq!(tree, Some(5), "{out}");
+    }
+}

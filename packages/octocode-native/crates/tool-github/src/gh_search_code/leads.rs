@@ -8,10 +8,18 @@ use octocode_contract_types::{
 };
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::broaden::{Broaden, broaden};
+use octocode_runtime_base::response::continuations::one_of;
 use octocode_runtime_base::response::result::{Continuation, fresh_query_row, query_row};
 use octocode_tools_shared::leads::gh_file_read::{Target, Terms, match_read, plain_read};
 use serde_json::{Value, json};
 use std::num::NonZeroU64;
+
+fn context(query: &GhSearchCodeQuery) -> Option<(i64, i64)> {
+    query
+        .context_lines
+        .as_ref()
+        .map(|lines| (lines.before, lines.after))
+}
 
 /// Read source keyword lines when the provider result could not be resolved
 /// to a locally scanned blob. A resolved blob lists every hit, or some of
@@ -32,7 +40,7 @@ pub(super) fn hits_read(
             .then_some(sha)
             .or_else(|| requested_ref(query)),
     };
-    match_read(&target, keyword_terms(query)?, Some((0, 0)), false)
+    match_read(&target, keyword_terms(query)?, context(query), false)
 }
 
 /// The read of the hit lines a cut row left unlisted ([`Unlisted`]): its
@@ -46,21 +54,7 @@ pub(super) fn unlisted_read(
     sha: &str,
     unlisted: &Unlisted,
 ) -> Option<GhGetFileContentQuery> {
-    let path = row.get("path")?.as_str()?;
-    let (owner, repo) = row_repo(query, row)?;
-    let target = Target {
-        owner,
-        repo,
-        path,
-        reference: (!sha.is_empty())
-            .then_some(sha)
-            .or_else(|| requested_ref(query)),
-    };
-    let context = query
-        .context_lines
-        .as_ref()
-        .map(|lines| (lines.before, lines.after));
-    let mut read = match_read(&target, keyword_terms(query)?, context, false)?;
+    let mut read = hits_read(query, row, sha)?;
     let GhGetFileContentQuery::ContentMatchString(matched) = &mut read else {
         return None;
     };
@@ -89,7 +83,7 @@ pub(super) fn file_check_read(
         path,
         reference: Some(commit),
     };
-    let read = match_read(&target, keyword_terms(query)?, None, false)?;
+    let read = match_read(&target, keyword_terms(query)?, context(query), false)?;
     serde_json::to_value(read).ok()
 }
 
@@ -108,7 +102,8 @@ pub(super) fn held_terms_read(
         reference: Some(commit),
     };
     let terms = literal_terms(held.iter().map(String::as_str))?;
-    Some(Continuation::related_query(match_read(&target, terms, None, false)?).build())
+    let read = match_read(&target, terms, context(query), false)?;
+    Some(Continuation::related_query(read).build())
 }
 
 /// The reads of the long lines a row lists windows of (`lines`, ascending),
@@ -217,6 +212,13 @@ fn literal_terms<'a>(terms: impl Iterator<Item = &'a str>) -> Option<Terms> {
 /// reads it for the keywords instead, since the index may not hold it (its
 /// text when the search matched file contents).
 pub(super) fn file_scope_read(query: &GhSearchCodeQuery, file: &str) -> Option<Value> {
+    if super::filters::PathFilters::of(query)
+        .ok()?
+        .leaves_out(file)
+        .is_some()
+    {
+        return None;
+    }
     let target = Target {
         owner: query.owner.as_str(),
         repo: query.repo.as_deref()?,
@@ -230,7 +232,7 @@ pub(super) fn file_scope_read(query: &GhSearchCodeQuery, file: &str) -> Option<V
         .flatten();
     // No keyword is a plain read of the file's start.
     let read = match terms {
-        Some(terms) => match_read(&target, terms, None, false)?,
+        Some(terms) => match_read(&target, terms, context(query), false)?,
         None => plain_read(&target)?,
     };
     Some(Continuation::related_query(read).build())
@@ -243,8 +245,8 @@ pub(super) fn file_scope_read(query: &GhSearchCodeQuery, file: &str) -> Option<V
 /// `exclude` and `testCode` (both tools read them by one rule, relative to
 /// the listed path), and with no `include` the names it asked for
 /// ([`name_globs`]), which list at every depth. A file's parent is listed as
-/// it is: the file's own read checks the file. A listing the filters would
-/// make invalid (a name past a glob's length) lists the folder as it is.
+/// it is: the file's own read checks the file. If generated names exceed
+/// the listing contract, keep all filters the caller explicitly supplied.
 pub(super) fn scope_listing(
     query: &GhSearchCodeQuery,
     folder: &str,
@@ -260,8 +262,10 @@ pub(super) fn scope_listing(
     if let Some(reference) = requested_ref(query) {
         listing["ref"] = json!(reference);
     }
-    let plain = listing.clone();
     if searched {
+        if let Some(pattern) = &query.path_regex {
+            listing["pathRegex"] = json!(pattern);
+        }
         let include = if query.include.is_empty() {
             name_globs(query)
         } else {
@@ -284,17 +288,24 @@ pub(super) fn scope_listing(
         )
         .is_ok()
     };
-    let row = if valid(&listing) { listing } else { plain };
-    Some(Continuation::related(ToolId::GhStructure, row).build())
+    if !valid(&listing) {
+        if !searched || !query.include.is_empty() {
+            return None;
+        }
+        listing.as_object_mut()?.remove("include")?;
+        if !valid(&listing) {
+            return None;
+        }
+    }
+    Some(Continuation::related(ToolId::GhStructure, listing).build())
 }
 
 /// The file names a row asked for, as `include` globs that match at any
 /// depth: its `nameContains` and, for a search of paths alone, each keyword
 /// that names a path (not code), each a substring, each with every
-/// extension the row names. Globs are ORed, so a listing of several names
-/// lists each one's files. Empty when the row names none: extensions alone
-/// name no file, and a content search is checked by reading the files its
-/// scope lists.
+/// extension the row names. Extensions alone list files of those types
+/// at any depth. Globs are ORed, so a listing of several names lists each
+/// one's files.
 fn name_globs(query: &GhSearchCodeQuery) -> Vec<String> {
     let paths_alone = !query
         .match_in
@@ -327,14 +338,17 @@ fn name_globs(query: &GhSearchCodeQuery) -> Vec<String> {
             names.push(glob);
         }
     }
-    let extensions: Vec<String> = query
-        .extensions
-        .iter()
-        .map(|extension| octocode_engine::search::glob::literal(extension.as_str()))
-        .collect();
-    if extensions.is_empty() {
+    if query.extensions.is_empty() {
         return names;
     }
+    if names.is_empty() {
+        names.push("*".into());
+    }
+    let extensions: Vec<_> = query
+        .extensions
+        .iter()
+        .map(|extension| extension_glob(extension.as_str()))
+        .collect();
     names
         .iter()
         .flat_map(|name| {
@@ -345,27 +359,17 @@ fn name_globs(query: &GhSearchCodeQuery) -> Vec<String> {
         .collect()
 }
 
-/// The read of a file the index did not search at the requested ref: the
-/// query's `path` and `filename` name one file of a repo-scoped search.
-pub(super) fn unsearched_ref_read(query: &GhSearchCodeQuery) -> Option<Value> {
-    let reference = requested_ref(query)?;
-    let repo = query.repo.as_deref()?;
-    let file = query.name_contains.as_deref()?;
-    let path = match query
-        .path
-        .as_deref()
-        .map(|path| path.as_str().trim_matches('/'))
-    {
-        Some(dir) if !dir.is_empty() => format!("{dir}/{file}"),
-        _ => file.to_owned(),
-    };
-    let target = Target {
-        owner: query.owner.as_str(),
-        repo: repo.as_str(),
-        path: &path,
-        reference: Some(reference),
-    };
-    Some(Continuation::related_query(plain_read(&target)?).build())
+/// GitHub checks extensions without case while tree globs match exact case.
+fn extension_glob(extension: &str) -> String {
+    let mut glob = String::new();
+    for ch in octocode_engine::search::glob::literal(extension).chars() {
+        if ch.is_ascii_alphabetic() {
+            glob.extend(['[', ch.to_ascii_lowercase(), ch.to_ascii_uppercase(), ']']);
+        } else {
+            glob.push(ch);
+        }
+    }
+    glob
 }
 
 /// Path-bounded shallow/sparse clone lead at an unsearched non-default `ref`
@@ -376,20 +380,89 @@ pub(super) fn unsearched_ref_clone(
     reference_override: Option<&str>,
 ) -> Option<Value> {
     let reference = reference_override.or_else(|| requested_ref(query))?;
-    let repo = query.repo.as_deref()?;
-    let dir = query
+    let dir = scope_path(query)?;
+    clone_of(query, Some(reference), Some(dir))
+}
+
+/// The row's `path` as a repository path, when it names one below the root.
+fn scope_path(query: &GhSearchCodeQuery) -> Option<&str> {
+    query
         .path
         .as_deref()
         .map(|path| path.as_str().trim_matches('/'))
-        .filter(|path| !path.is_empty())?;
-    let raw = json!({
+        .filter(|path| !path.is_empty())
+}
+
+/// The clone of the row's repository at `reference` (`None`: its default
+/// branch), holding `dir` (`None`: the whole tree).
+fn clone_of(
+    query: &GhSearchCodeQuery,
+    reference: Option<&str>,
+    dir: Option<&str>,
+) -> Option<Value> {
+    let mut raw = json!({
         "owner": query.owner.as_str(),
-        "repo": repo,
-        "ref": reference,
-        "paths": [dir],
+        "repo": query.repo.as_deref()?,
     });
+    if let Some(reference) = reference {
+        raw["ref"] = json!(reference);
+    }
+    if let Some(dir) = dir {
+        raw["paths"] = json!([dir]);
+    }
     let clone = octocode_runtime_base::response::result::wire_query::<GhCloneRepoQuery>(raw)?;
     Some(Continuation::related_query(clone).build())
+}
+
+/// What follows the clone of a refused search's files: the field its reply
+/// returns them at.
+const SEARCH_CLONE_HINT: &str = "A public repository needs no token here: run the related call, then search its `path` with localSearch.";
+
+/// What follows the listing that writes a refused search's files.
+const SEARCH_WRITTEN_HINT: &str = "A public repository needs no token here: run the related call, then search its `location.path` with localSearch.";
+
+/// What follows the listing of the files a refused search covered.
+const READ_LISTED_HINT: &str = "A public repository needs no token here: run the related call, then read likely files with ghGetFileContent and `matchString`. Searching again with a narrower `path` shortens the list.";
+
+/// The listing is the whole answer of a refused search of paths.
+const LISTED_PATHS_HINT: &str =
+    "A public repository needs no token here: the related call lists the matching paths.";
+
+/// The ways to the files of a search GitHub refused for want of a token, at
+/// the row's ref and path, best first; `None` without a `repo`. A reply
+/// offers the first its host can run ([`one_of`]): git serves a public
+/// repository anonymously, so the clone comes first (two or three requests
+/// however many files it holds), then the listing that writes the files, for
+/// a server that reads files but clones none, then the listing alone, for
+/// one that reads none. Each reaches every level: the searched text may be
+/// at any. A search of paths is answered by its listing.
+pub(super) fn without_token(query: &GhSearchCodeQuery) -> Option<Value> {
+    query.repo.as_ref()?;
+    // The path itself, whatever its name looks like: a file was read before
+    // the search, and a listing asked for one offers its read.
+    let listing = scope_listing(query, scope_path(query).unwrap_or_default(), true)?;
+    let mut row = listing["input"]["queries"][0].clone();
+    let mut written = row.clone();
+    written["materialize"] = json!(true);
+    if row.get("include").is_none() {
+        // A listing with a name filter takes every level; a plain one, one.
+        row["include"] = json!(["*"]);
+    }
+    let listed = |row: Value| Continuation::related(ToolId::GhStructure, row).build();
+    if !query
+        .match_in
+        .contains(&GhSearchCodeQueryMatchInItem::Content)
+    {
+        let paths = one_of(listed(row), ToolId::GhStructure, LISTED_PATHS_HINT);
+        return Some(json!({ "viewTree": paths }));
+    }
+    let mut calls = json!({});
+    if let Some(clone) = clone_of(query, requested_ref(query), scope_path(query)) {
+        calls["cloneRepo"] = one_of(clone, ToolId::LocalSearch, SEARCH_CLONE_HINT);
+    }
+    calls["writeTree"] = one_of(listed(written), ToolId::LocalSearch, SEARCH_WRITTEN_HINT);
+    calls["viewTree"] = one_of(listed(row), ToolId::GhGetFileContent, READ_LISTED_HINT);
+    Some(calls)
 }
 
 /// Keywords are ANDed literals, so an item holding a standalone `OR` ran as

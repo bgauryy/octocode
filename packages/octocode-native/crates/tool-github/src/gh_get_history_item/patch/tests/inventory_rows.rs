@@ -1,4 +1,4 @@
-//! File inventory: compact grouped rows, file filters, page sizes and review selection.
+//! File inventory: compact grouped rows, file filters, and page sizes.
 use super::*;
 use octocode_test_support::json_fixture;
 
@@ -201,83 +201,6 @@ fn inventory_page_size_fills_the_response_page() {
     assert_eq!(pagination["files"]["hasMore"], false);
 }
 
-/// The review pick names every source file by churn within
-/// one budget, skipping tests, docs and lockfiles.
-#[test]
-fn review_selection_packs_source_files_by_churn() {
-    let f = |name: &str, changed: u64| json!({"filename":name,"additions":changed,"deletions":0});
-    let files = vec![
-        f(".changeset/x.md", 8),
-        f("pydantic/json_schema.py", 40),
-        f("tests/test_counter.py", 400),
-        f("pydantic/_known_annotated_metadata.py", 12),
-        f("pydantic/fields.py", 90),
-        f("uv.lock", 900),
-        f("pyproject.toml", 2),
-        f("docs/img/diagram.png", 0),
-    ];
-    assert_eq!(
-        review_selection(&files, 15_000),
-        [
-            "pydantic/fields.py",
-            "pydantic/json_schema.py",
-            "pydantic/_known_annotated_metadata.py",
-            "pyproject.toml"
-        ]
-    );
-    // A tight budget names only the files whose patches fit whole: a lead
-    // says how to read more, and every other patch stays one plain
-    // `sections: ["patches"]` read away.
-    // The most-changed file leads whatever its size.
-    assert_eq!(
-        review_selection(&files, 2_000),
-        ["pydantic/fields.py", "pydantic/json_schema.py"]
-    );
-    assert_eq!(review_selection(&files, 100), ["pydantic/fields.py"]);
-    assert!(review_selection(&[f("tests/a_test.py", 3)], 15_000).is_empty());
-    // Tests named by their language's convention stay out of the review
-    // pick wherever they live.
-    let polyglot = vec![
-        f("pkg/cmd/discussion/client/client_test.go", 3_842),
-        f("pkg/cmd/discussion/create/create.go", 120),
-        f("src/test/java/com/acme/WidgetTest.java", 300),
-        f("src/main/java/com/acme/Latest.java", 10),
-        f("spec/models/user_spec.rb", 80),
-        f("app/test_api.py", 60),
-    ];
-    assert_eq!(
-        review_selection(&polyglot, 15_000),
-        [
-            "pkg/cmd/discussion/create/create.go",
-            "src/main/java/com/acme/Latest.java"
-        ]
-    );
-}
-
-/// Example programs show a change in use, as tests show it checked: the
-/// pick leads with the changed library source, never an example's larger
-/// diff (axum#1882: examples/testing/src/main.rs +203 -189 led the pick
-/// over axum-core/src/body.rs +63 -83).
-#[test]
-fn review_selection_leads_with_source_over_larger_example_diffs() {
-    let f = |name: &str, changed: u64| json!({"filename":name,"additions":changed,"deletions":0});
-    let files = vec![
-        f("examples/testing/src/main.rs", 392),
-        f("example/demo/main.go", 300),
-        f("axum-core/src/body.rs", 146),
-        f("axum/src/serve.rs", 106),
-    ];
-    let pick = review_selection(&files, 15_000);
-    assert_eq!(
-        pick.first().map(String::as_str),
-        Some("axum-core/src/body.rs")
-    );
-    assert!(
-        pick.iter().all(|path| !path.starts_with("example")),
-        "{pick:?}"
-    );
-}
-
 /// The one include rule (`include_globs::tests::RULE`) over changed-file
 /// paths from the repository root; a rename is kept by either of its paths.
 #[test]
@@ -329,17 +252,4 @@ fn a_folder_glob_keeps_the_changed_files_below_it() {
             "{glob} on {path}"
         );
     }
-}
-
-/// The review pick names every qualifying file its `include` lead can
-/// carry: the contract's `include` bound, not a fixed count of its own.
-#[test]
-fn review_selection_names_every_file_the_include_bound_admits() {
-    let max =
-        octocode_runtime_base::contracts::query_limits::gh_get_history_item::INCLUDE_MAX_ITEMS;
-    let files = (0..max + 20)
-        .map(|n| json!({"filename": format!("src/f{n:03}.rs"), "additions": 1, "deletions": 0}))
-        .collect::<Vec<_>>();
-    assert_eq!(review_selection(&files[..40], 1_000_000).len(), 40);
-    assert_eq!(review_selection(&files, 1_000_000).len(), max);
 }

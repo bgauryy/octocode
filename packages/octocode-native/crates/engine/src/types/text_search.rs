@@ -30,8 +30,8 @@ pub struct TextSearchMatch {
     /// SHA-256 of the trimmed complete value for stable duplicate ranking.
     pub value_digest: [u8; 32],
     /// [`DECLARATION_RANK`] when the hit is the name a declaration
-    /// introduces, else `0`; read it by [`Self::is_declaration`]. `None`
-    /// for only-matching spans.
+    /// introduces, else `0`. `None` for only-matching spans. Packed
+    /// continuation scans do not keep it: decoded rows have `None`.
     pub rank: Option<u32>,
     /// The byte of its line `value` starts at, when `value` is a window of a
     /// line too long for a row ([`RowWindow`]): the text around the hits it
@@ -46,11 +46,6 @@ const _: () = assert!(std::mem::size_of::<TextSearchMatch>() <= 128);
 pub const DECLARATION_RANK: u32 = 3;
 
 impl TextSearchMatch {
-    /// Whether the hit is the name a declaration introduces.
-    pub fn is_declaration(&self) -> bool {
-        self.rank == Some(DECLARATION_RANK)
-    }
-
     /// The identity digest of a match value (see `value_digest`): SHA-256 of
     /// the value trimmed of surrounding whitespace. Every producer of a row
     /// and every verifier that restates one uses this rule.

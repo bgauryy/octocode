@@ -154,3 +154,40 @@ fn large_single_input_within_process_budget_bypasses_memo_without_evicting_small
         "small cached entry must survive oversized bypass"
     );
 }
+
+#[test]
+fn cache_bypass_skips_remembered_memo_lookup_and_insert() {
+    static MEMO: Remembered<usize> = Remembered::new();
+    let runs = Cell::new(0);
+    let input = json!({"queries": [{"path": "src/lib.rs"}]});
+    let scope = "checked-tests-cache-bypass";
+    octocode_io::memo::with_cache_bypass(true, || {
+        for expected in 1..=2 {
+            let value = MEMO.get_or(
+                scope,
+                &input,
+                || {
+                    runs.set(runs.get() + 1);
+                    17
+                },
+                |_| 8,
+            );
+            assert_eq!(value, 17);
+            assert_eq!(runs.get(), expected);
+        }
+    });
+    // Nothing was inserted while bypassed, so the first normal call computes once.
+    assert_eq!(
+        MEMO.get_or(
+            scope,
+            &input,
+            || {
+                runs.set(runs.get() + 1);
+                17
+            },
+            |_| 8,
+        ),
+        17
+    );
+    assert_eq!(runs.get(), 3);
+}

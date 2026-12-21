@@ -45,7 +45,7 @@ pub(super) async fn compare(
     // filter (`include`, `fileStatus`) or a `matchString`
     // asks about files: it answers with its file page, and pages the
     // commits apart, from their first page, by `next.commits` or
-    // `sections: ["commits"]`. `include` also scopes those commits: a page
+    // `sections: ["commits"]`. Path filtering also scopes those commits: a page
     // keeps the ones that change a matching path ([`touching`]). A patch
     // window continues one file page's patches only.
     // `stats` names no list: alone it is the summary; beside one list, the
@@ -58,6 +58,7 @@ pub(super) async fn compare(
     let wants_commits = !window && named && sections.has(Section::Commits);
     let wants_files = files_asked || sections.lists_files();
     let stats = sections.has(Section::Stats) && first_page(query);
+    let scope = FileScope::from_query(query).map_err(|message| validation(&message))?;
     let Comparison {
         mut raw,
         total,
@@ -65,8 +66,11 @@ pub(super) async fn compare(
         base_sha,
         head_sha,
     } = read_comparison(provider, source, query, context, wants_commits).await?;
-    let scoped = if wants_commits {
-        touching::keep_touching(source, query, &mut raw, context).await?
+    let scoped = if wants_commits
+        && let Some(scope) = &scope
+        && let Some(filters) = gh_get_history_item_query::path_filter_name(query)
+    {
+        Some(touching::keep_touching(source, query, &mut raw, scope, filters, context).await?)
     } else {
         None
     };
@@ -86,12 +90,9 @@ pub(super) async fn compare(
     // Whether the read's file scope keeps a tree-derived row (no line
     // counts or patch): only then is the tree source the reader's concern.
     let tree_listed = match tree_files.as_deref() {
-        Some(extra) if !extra.is_empty() => {
-            let scope = FileScope::from_query(query).map_err(|message| validation(&message))?;
-            extra
-                .iter()
-                .any(|file| scope.as_ref().is_none_or(|scope| scope.matches(file)))
-        }
+        Some(extra) if !extra.is_empty() => extra
+            .iter()
+            .any(|file| scope.as_ref().is_none_or(|scope| scope.matches(file))),
         _ => false,
     };
     if let Some(extra) = tree_files.filter(|extra| !extra.is_empty())
@@ -134,8 +135,10 @@ pub(super) async fn compare(
                 listed_files.take(),
                 merge_base,
                 &pinned,
+                scope.as_ref(),
                 file_limit,
-            )?)
+                stats,
+            ))
         } else {
             None
         };
@@ -224,11 +227,11 @@ pub(super) async fn compare(
             commits.as_ref(),
         ));
         leads.extend(side_reads);
-        // The commits `include` left out stay one call away.
+        // The commits the path filters left out stay one call away.
         if scoped.is_some_and(|scoped| scoped.left_out() > 0) {
             leads.push((
                 "withoutInclude".to_owned(),
-                touching::without_include(&pinned),
+                touching::without_path_filters(&pinned),
             ));
         }
         // A literal that emptied the file page answers with its recovery alone.
@@ -331,7 +334,15 @@ async fn read_comparison(
             Ok((raw, more)) if ends_at(&raw, &commit) => {
                 (format!("{base}...{commit}"), (raw, more), commit)
             }
-            Err(error) if error.is_cancelled_or_timed_out() => return Err(error),
+            // Unrelated histories stay so at the commit; GitHub's sentence
+            // names the two refs as they were asked.
+            Err(error)
+                if error.is_cancelled_or_timed_out()
+                    || error.reason
+                        == Some(octocode_github::ProviderErrorReason::UnrelatedHistories) =>
+            {
+                return Err(error);
+            }
             _ => {
                 let (refs, read) = read(format!("{base}...{commit}")).await;
                 (refs, read?, commit)

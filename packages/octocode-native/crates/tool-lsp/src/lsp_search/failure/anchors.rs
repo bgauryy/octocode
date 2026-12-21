@@ -46,7 +46,6 @@ pub(in super::super) fn path_failure(
         "status": "error",
         "errorCode": failure.code,
         "error": failure.message,
-        "lsp": { "serverAvailable": false },
     });
     let requested = lsp_search_query::path(query)
         .map(uri_to_path)
@@ -79,7 +78,6 @@ pub(in super::super) fn directory_anchor(
         "status": "error",
         "errorCode": ErrorCode::NotAFile,
         "error": format!("{name} is a directory, not a file."),
-        "lsp": { "serverAvailable": false },
     });
     match lsp_search_query::symbol_name(query).filter(|symbol| !symbol.trim().is_empty()) {
         Some(symbol) => {

@@ -387,7 +387,7 @@ impl GitHubServices {
                         read.same_ref(target) && ahead.spoke_for(group, path, commit)
                     })
                 };
-            let commits = warm
+            let mut commits = warm
                 .files
                 .iter()
                 .filter(|(target, _)| !unanswered(target))
@@ -401,6 +401,25 @@ impl GitHubServices {
                     (!paths.is_empty()).then_some((target, paths, commit))
                 })
                 .collect::<Vec<_>>();
+            if self.persistent && ahead.refused.is_none() {
+                for (target, paths, commit) in &mut commits {
+                    let group = octocode_github::FilesAtCommit {
+                        owner: &target.owner,
+                        repo: &target.repo,
+                        commit,
+                        paths,
+                    };
+                    let reused = gh_structure::materialize::reuse_snapshot(
+                        &self.home,
+                        &self.provider,
+                        &group,
+                        request,
+                        &warm.memo,
+                    )
+                    .await;
+                    paths.retain(|path| !reused.contains(path));
+                }
+            }
             let groups = commits
                 .iter()
                 .map(|(target, paths, commit)| octocode_github::FilesAtCommit {

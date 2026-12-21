@@ -67,10 +67,7 @@ pub(super) fn assess_and_save(
     // `maxRequests`, which its admission fits, else the provider's windows
     // ([`RequestCap::implicit`]).
     let room = dispatcher.evaluator().retry_room();
-    let held = match session.max_requests {
-        Some(max) => super::super::admission::within(max, plan, room),
-        None => super::super::admission::own_ceiling(plan, room),
-    };
+    let held = held_to(session, plan, room);
     let cap = held
         .cap
         .unwrap_or_else(|| RequestCap::implicit(plan.at_most, room));
@@ -113,6 +110,10 @@ pub(super) fn assess_and_save(
         super::super::reply::past_ceiling(usage.calls, usage.requests_ceiling.unwrap_or(u64::MAX))
     {
         octocode_runtime_base::response::paging::push_warnings(&mut output, [notice]);
+    }
+    if remaining > 0 {
+        let note = billed_next_note(session, usage.calls, admitted.len(), remaining);
+        octocode_runtime_base::response::paging::push_warnings(&mut output, [note]);
     }
     if deferred > 0 {
         octocode_runtime_base::response::paging::push_warnings(
@@ -207,6 +208,55 @@ pub(super) fn assess_and_save(
         ));
     }
     Ok(Outcome { output })
+}
+
+/// What running a page's `next` costs: the next page of sections is judged,
+/// so it bills as this one did; a row's `maxRequests` holds each page and so
+/// bounds no walk.
+fn billed_next_note(session: &Session, calls: u64, judged: usize, remaining: usize) -> String {
+    let counted = |count: usize| {
+        octocode_engine::text::counted(
+            u64::try_from(count).unwrap_or(u64::MAX),
+            "section",
+            "sections",
+        )
+    };
+    let remain = if remaining == 1 { "remains" } else { "remain" };
+    let held = match session.max_requests {
+        Some(max) => format!(" {}.", super::page_bound(max)),
+        None => String::new(),
+    };
+    format!(
+        "{} judges the next page of sections and bills again: this page took {} for {}; {} {remain}.{held} Stop when the answer is decided, or narrow resources.",
+        super::super::units::WALK_NEXT,
+        octocode_engine::text::counted(calls, "judge request", "judge requests"),
+        counted(judged),
+        counted(remaining),
+    )
+}
+
+/// A page of `plan` under what bounds it: the row's `maxRequests`, else the
+/// provider's own windows, with `room` shared transient retries.
+fn held_to(
+    session: &Session,
+    plan: super::super::admission::Plan,
+    room: u64,
+) -> super::super::admission::Admitted {
+    match session.max_requests {
+        Some(max) => super::super::admission::within(max, plan, room),
+        None => super::super::admission::own_ceiling(plan, room),
+    }
+}
+
+/// How many sections the first page of a fresh plan judges, and its price.
+pub(super) fn first_batch(
+    session: &Session,
+    budget: &Budget,
+    dispatcher: &dyn SourceReader,
+) -> (usize, super::super::reply::Price) {
+    let (admitted, _, _, plan, _) = admit_units(session, budget, false, dispatcher);
+    let room = dispatcher.evaluator().retry_room();
+    (admitted.len(), held_to(session, plan, room).price)
 }
 
 /// One admitted section's evaluation: the state it is sent as alone (scoped
@@ -458,6 +508,7 @@ fn packed_plan(
         units: built.len(),
         tokens: 0,
         window: None,
+        basis: None,
     };
     for group in groups(built) {
         let units = sent(built, &group);

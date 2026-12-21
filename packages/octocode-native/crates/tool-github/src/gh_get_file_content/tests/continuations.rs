@@ -163,14 +163,17 @@ async fn a_github_row_that_fits_its_window_as_published_arrives_whole() {
     assert_eq!(walked, body);
 }
 
-/// A minified read of a comment-only range is empty because the view
+/// A minified read of ordinary comments is empty because the view
 /// removed every line, not because the coordinates are wrong: it says so
 /// and leads to the same read as is at the read commit.
 #[tokio::test]
 async fn a_minified_comment_range_leads_to_the_read_as_is() {
     let server = MockServer::builder().start().await;
     let sha = "0123456789abcdef0123456789abcdef01234567";
-    let source = format!("//! doc one\n//! doc two\n{}", "pub fn f() {}\n".repeat(20));
+    let source = format!(
+        "// incidental one\n// incidental two\n/// # Safety\n/// Use only with a valid pointer.\n{}",
+        "pub fn f() {}\n".repeat(20)
+    );
     mount_json(
         &server,
         "/api/v3/repos/a/b/contents/src%2Flib.rs",
@@ -221,4 +224,20 @@ async fn a_minified_comment_range_leads_to_the_read_as_is() {
     );
     assert_eq!(row["ref"], sha, "{data}");
     assert!(data["next"].get("findCode").is_none(), "{data}");
+
+    // Rust documentation shares the same commit and source. Keep its text
+    // even when adjacent implementation comments disappear.
+    let docs = run_default(
+        &provider,
+        serde_json::json!({"owner":"a","repo":"b","path":"src/lib.rs","ref":sha,
+            "view":"compact","ranges":[{"startLine": 1, "endLine": 4}]}),
+    )
+    .await
+    .unwrap_or_else(|failure| panic!("{}", failure.message));
+    assert_eq!(
+        docs.data["content"],
+        octocode_runtime_base::response::numbered::fixture_rows(
+            "3\t/// # Safety\n4\t/// Use only with a valid pointer.\n"
+        ),
+    );
 }

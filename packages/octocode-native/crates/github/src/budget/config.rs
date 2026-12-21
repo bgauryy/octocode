@@ -69,6 +69,13 @@ impl Group {
             .any(|group| group.quota_paced() && group.bucket() == bucket)
     }
 
+    /// Whether `bucket`'s live remaining count is mirrored across processes:
+    /// quota-paced groups and `graphql`, whose reported balance gates optional
+    /// batches ([`super::KeyState::graphql_covers`]).
+    pub(super) fn shares_bucket(bucket: &str) -> bool {
+        Self::paces_bucket(bucket) || bucket == GitHubResource::Graphql.bucket()
+    }
+
     /// The quota a quota-paced bucket is assumed to hold until a response
     /// reports its real one, which replaces the assumption from the first
     /// answer on. GitHub documents 10 requests a minute for the code search

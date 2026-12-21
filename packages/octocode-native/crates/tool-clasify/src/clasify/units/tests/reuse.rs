@@ -49,8 +49,7 @@ fn a_units_row_that_reused_an_answer_warns_and_a_fresh_one_does_not() {
     assert_eq!(reused["usage"]["calls"], 0, "{reused}");
 }
 
-/// A reuse notice counts evaluations, one provider request's answers each,
-/// never the answers it held: a packed request reused whole is one.
+/// A reuse notice counts evaluations. A packed request reused whole is one.
 #[test]
 fn a_reuse_notice_counts_evaluations_not_answers() {
     for count in [1_u64, 3] {

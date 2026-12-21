@@ -47,10 +47,12 @@ import {
   confirmBrowser,
   confirmTabLoaded,
   heldSelection,
+  keptTabNote,
   listTargets,
   selectionVia,
   stealthThenNavigate,
 } from './cdp-runner-targets.mjs';
+import { recipeBound } from './cdp-checks/live-har-wait.mjs';
 
 propagateOctocodeEnv({ cwd: process.cwd(), trusted: true });
 
@@ -281,7 +283,6 @@ async function main() {
     );
     if (visualGroup) await installOctocodeTabUx(cdp, visualGroup);
   }
-  if (openedTabId) await confirmTabLoaded(cdp, line => console.error(line));
 
   const outputDir = ENV_OUTPUT_DIR || createRunDir(OCTOCODE_OUTPUT_BASE, PORT);
   const runLogFile = join(sessionMetaDir, 'run-history.json');
@@ -376,7 +377,7 @@ async function main() {
       console.error(
         `[CDP_RUNNER] Tab ${openedTabId} ${closed ? 'closed' : 'already gone'}`
       );
-    }
+    } else if (openedTabId) console.log(keptTabNote(openedTabId));
   });
 
   // A run that cannot start: record why, release the tab and exit 1.
@@ -398,7 +399,7 @@ async function main() {
       `Script not found: ${scriptPath}`
     );
 
-  let mod: { run?: unknown };
+  let mod: { run?: unknown; bound?: unknown };
   try {
     mod = await import(pathToFileURL(scriptPath).href);
   } catch (e) {
@@ -413,10 +414,24 @@ async function main() {
     return;
   }
 
+  // A recipe that bounds its run (a capture's *_TIMEOUT_MS) bounds the runner's own work on the
+  // tab it opened too: the run's work on the page starts here, with the readiness check, so that
+  // check and the navigation wait no later than the bound counted from here, and the recipe counts
+  // its bound from here as well (one bound for the whole run on the page). The runner's startup
+  // before it (process, Chrome probe, connection, recipe import) is no wait on the page; its
+  // Chrome calls are bounded by --timeout.
+  const runStartedAt = Date.now();
+  const runBound = recipeBound(mod);
+  const deadline = runBound === undefined ? undefined : runStartedAt + runBound;
+  Object.assign(cdp, { runStartedAt });
+  // Its finding goes to stdout, where the reply reads findings.
+  if (openedTabId)
+    await confirmTabLoaded(cdp, line => console.log(line), deadline);
   try {
     const currentUrl = await stealthThenNavigate(cdp, pendingNavigate, {
       log: line => console.log(line),
       note: line => console.error(line),
+      deadline,
     });
     if (currentUrl) {
       cdp.targetInfo = { ...cdp.targetInfo, url: currentUrl };

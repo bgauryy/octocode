@@ -227,6 +227,13 @@ function formatContext(mode: string, event: string, content: string): CommandRes
   return { hookSpecificOutput: { hookEventName: event === 'sessionstart' ? 'SessionStart' : event === 'posttooluse' ? 'PostToolUse' : 'PostToolUseFailure', additionalContext: content } };
 }
 
+/** Native starts can reset model context without changing the session ID. An explicit generation takes priority. */
+function restoresContext(mode: string, event: string, input: JsonObject): boolean {
+  return event === 'sessionstart' && (mode === 'claude' || mode === 'codex')
+    && !('context_generation' in input)
+    && (input.source === 'compact' || input.source === 'clear' || input.source === 'resume');
+}
+
 /** The read-only fast path: the event output when nothing needs writing, else null. */
 function idleHostOutput(store: DeliveryStore, mode: string, host: string, event: string, input: JsonObject): CommandResults['host-hook'] | null {
   const identities = store.hostIdentities(mode, host);
@@ -240,6 +247,7 @@ function idleHostOutput(store: DeliveryStore, mode: string, host: string, event:
   if (!hookDelivers(store, identity, mode)) return {};
   if (presenceOnly(mode, event)) return mode === 'cursor' && event === 'beforesubmitprompt' ? { continue: true } : {};
   if (event === 'sessionstart' && mode === 'grok') return {};
+  if (restoresContext(mode, event, input)) return null;
   const generation = ('context_generation' in input ? input.context_generation : 'session') as string;
   catalog.text({ id: generation }, 'id');
   if (!hasContext(store, identity, generation)) return null;
@@ -391,8 +399,9 @@ async function write(store: DeliveryStore, runtime: HookRuntime, mode: string, h
   const resolvedGiven = resolves(given);
   if (resolvedGiven !== null) cwd = resolvedGiven;
   const limit = mode === 'codex' ? CODEX_CONTEXT_LIMIT : HOST_CONTEXT_LIMIT;
-  let binding = first ? identityContext(store, identity, cwd) : '';
-  const peers = store.peerContext(identity, 'host', generation);
+  const restore = restoresContext(mode, event, input);
+  let binding = first || restore ? identityContext(store, identity, cwd) : '';
+  const peers = store.peerContext(identity, 'host', generation, restore);
   if (peers) binding = [binding, peers].filter(Boolean).join('\n');
   if (Buffer.byteLength(binding) > limit) throw new ValidationError('Binding metadata exceeds host context budget; use raw CLI inbox recovery');
   if (event === 'sessionstart') return output(formatContext(mode, event, binding));

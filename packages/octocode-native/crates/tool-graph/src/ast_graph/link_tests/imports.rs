@@ -756,7 +756,18 @@ fn import_witnesses_and_diagnostics_state_their_load() {
 
 /// `(target, via, edgeLine)` of every file `file` imports.
 fn file_deps(root: &Path, file: &str) -> Vec<(String, String, u64)> {
-    let deps = ask(root, "deps", Some(file));
+    scoped_file_deps(root, None, file)
+}
+
+/// `file_deps` of the snapshot of a scan rooted at `scope` (under `root`).
+pub(super) fn scoped_file_deps(
+    root: &Path,
+    scope: Option<&str>,
+    file: &str,
+) -> Vec<(String, String, u64)> {
+    let deps = ask_with(root, "deps", Some(file), |o| {
+        o.path = scope.map(str::to_owned);
+    });
     let mut rows = crate::ast_graph::test_support::stated_rows(&deps)
         .into_iter()
         .filter(|row| row["kind"] == "file")
@@ -844,5 +855,39 @@ fn a_scala_wildcard_import_of_a_repo_package_depends_on_what_it_uses() {
             "namespace-use".to_owned(),
             3
         )]
+    );
+}
+
+/// A scan rooted below the include root (`include/lib` of `#include
+/// <lib/a.h>`) still links angle includes that name the root's own directory:
+/// the leading `lib/` is the scan root. A header two roots both spell stays
+/// unlinked.
+#[test]
+fn a_c_include_naming_the_scan_root_directory_links_under_that_root() {
+    let temp = fixture(&[
+        ("include/lib/a.h", "#pragma once\nint a(void);\n"),
+        ("include/lib/sub/b.h", "#pragma once\nint b(void);\n"),
+        ("include/lib/sub/dup.h", "#pragma once\n"),
+        ("include/lib/other/dup.h", "#pragma once\n"),
+        (
+            "include/lib/c.h",
+            "#pragma once\n#include <lib/a.h>\n#include <lib/sub/b.h>\n#include <lib/dup.h>\n#include <lib/missing.h>\n",
+        ),
+    ]);
+    let root = temp.0.as_path();
+    assert_eq!(
+        ingest(root, &root.join("include/lib")).value.get("error"),
+        None
+    );
+    let targets = scoped_file_deps(root, Some("include/lib"), "include/lib/c.h")
+        .into_iter()
+        .map(|(target, via, _)| (target, via))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        targets,
+        [
+            ("include/lib/a.h".to_owned(), "c-include".to_owned()),
+            ("include/lib/sub/b.h".to_owned(), "c-include".to_owned()),
+        ]
     );
 }

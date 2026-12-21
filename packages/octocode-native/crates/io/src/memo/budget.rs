@@ -51,6 +51,20 @@ pub struct MemoryBudget {
     sweeper: OnceLock<Sweeper>,
 }
 
+/// A point-in-time split of what a [`MemoryBudget`] has charged. The two byte
+/// fields never overlap: `retained_cache_bytes + pinned_or_reserved_bytes` is
+/// [`MemoryBudget::used`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BudgetAccounting {
+    /// The most bytes the budget holds.
+    pub limit_bytes: usize,
+    /// Memo entries and idle [`SharedCharge`]s: eviction can free them.
+    pub retained_cache_bytes: usize,
+    /// Live [`Reservation`]s and pinned [`SharedCharge`]s: no eviction frees
+    /// them.
+    pub pinned_or_reserved_bytes: usize,
+}
+
 /// What the sweeping thread sleeps on. Its lock is never held while entering
 /// a memo, and a memo notes a deadline only after releasing its own.
 struct Sweeper {
@@ -102,6 +116,18 @@ impl MemoryBudget {
     /// [`PinnedShared`] borrowers.
     pub fn reserved(&self) -> usize {
         self.reserved.load(Ordering::Acquire)
+    }
+
+    /// The two kinds of credit now charged, in separate fields: evictable
+    /// retained cache bytes and non-evictable pinned or reserved bytes.
+    pub fn accounting(&self) -> BudgetAccounting {
+        let reserved = self.reserved();
+        let used = self.used();
+        BudgetAccounting {
+            limit_bytes: self.limit(),
+            retained_cache_bytes: used.saturating_sub(reserved),
+            pinned_or_reserved_bytes: reserved,
+        }
     }
 
     /// Drop every entry of every live memo built on it. Callers must quiesce
@@ -457,6 +483,50 @@ impl Drop for SharedCharge {
             }
             self.budget.release(self.bytes);
         }
+    }
+}
+
+/// A value that owns the budget credit of its allocation. Shared as
+/// `Arc<Charged<T>>`, the credit lives until the last owner drops, on any
+/// thread and also while unwinding.
+pub struct Charged<T> {
+    value: T,
+    charge: SharedCharge,
+}
+
+impl<T> Charged<T> {
+    /// Own `value` together with the credit that accounts for it.
+    pub fn new(value: T, charge: SharedCharge) -> Self {
+        Self { value, charge }
+    }
+
+    /// Reserve `bytes` against `budget` (evicting idle entries) and own
+    /// `value` with that credit; `None` when the bytes cannot fit.
+    pub fn reserve(budget: &'static MemoryBudget, bytes: usize, value: T) -> Option<Self> {
+        budget
+            .reserve_shared(bytes)
+            .map(|charge| Self::new(value, charge))
+    }
+
+    /// The credit this value owns.
+    pub fn charge(&self) -> &SharedCharge {
+        &self.charge
+    }
+}
+
+impl<T> std::ops::Deref for Charged<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T> std::fmt::Debug for Charged<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Charged")
+            .field("charge", &self.charge)
+            .finish_non_exhaustive()
     }
 }
 

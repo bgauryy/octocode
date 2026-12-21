@@ -190,12 +190,14 @@ pub async fn run_with<S: ContentScan + Clone + Send + Sync + 'static>(
     if let Some((path, said)) = found
         .as_ref()
         .and_then(|found| errors::one_spelling(&at, found))
-        && !withholds(&path)
         && let Ok(query) = octocode_runtime_base::response::result::edited_query(
             query,
             &serde_json::json!({"path": path, "ref": at.reference}),
         )
     {
+        if withholds(&path) {
+            return Ok(Err(path));
+        }
         match execute_with(
             provider,
             &query,
@@ -213,23 +215,17 @@ pub async fn run_with<S: ContentScan + Clone + Send + Sync + 'static>(
                 octocode_runtime_base::response::paging::push_warnings(&mut read.data, [said]);
                 return Ok(Ok(read));
             }
-            // A quota or execution stop on the actual file supersedes the
-            // spelling miss. Keep the provider's retry and cancellation facts.
-            Err(error)
-                if error.kind == octocode_github::ProviderErrorKind::RateLimited
-                    || error.is_cancelled_or_timed_out() =>
-            {
-                return Err(errors::failure(error, &query, commit, None));
+            Ok(Err(target)) => return Ok(Err(target)),
+            // This is the file the tree actually names. Its failure supersedes
+            // the spelling miss. A second 404 leads to its parent, never the
+            // corrected read we have already tried.
+            Err(error) => {
+                let failure = errors::failure(error, &query, commit, found);
+                return Err(at.failed_correction(&path, asked.as_deref(), failure));
             }
-            _ => {}
         }
     }
-    let named = found.is_some();
-    let mut failure = errors::failure(error, query, commit, found);
-    // The message names the ref as asked; the leads pin its commit.
-    if named {
-        failure.message = at.not_found_message(asked.as_deref());
-    }
+    let failure = errors::failure(error, query, commit, found);
     Err(crate::gh_shared::with_read_recovery(
         provider,
         failure,

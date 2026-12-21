@@ -1,94 +1,31 @@
-//! A `ranges` read of a pinned remote source that stops inside a declaration
-//! names that declaration and every line of it the read left out, wherever
-//! the read starts: at its head, inside it, or in an earlier declaration.
-//! The related read returns exactly those lines, and its own reply, which
-//! reaches the declaration's last line, discloses nothing more: following
-//! the reads rebuilds each declaration once.
+//! A `ranges` read of a pinned remote source that leaves part of a
+//! declaration it touches unread names that declaration and those lines,
+//! wherever the read sits: from its head, inside it, to its last line,
+//! across declarations, or around a nested one. Saved reads
+//! (`next.readSpans`, continued work) return exactly those lines and
+//! disclose nothing again, so following every read a row offers ends and
+//! shows each line once.
 use super::*;
+use crate::test_support::blocks::{self, Shapes, Span, Walked, lines_of, runs};
+use std::collections::BTreeSet;
 
-/// A TypeScript source of named declarations with their spans (name line
-/// through closing line).
-struct Blocks {
-    text: String,
-    choose: LineRange,
-    second: LineRange,
-    holder: LineRange,
-    first: LineRange,
-    other: LineRange,
-}
+/// A row window that holds every read here on one page.
+const WHOLE: usize = 50_000;
 
-fn declaration(lines: &mut Vec<String>, indent: &str, head: &str) -> LineRange {
-    let start = lines.len() + 1;
-    lines.push(format!("{indent}{head} {{"));
-    for step in 0..12 {
-        lines.push(format!("{indent}  step({step});"));
-    }
-    lines.push(format!("{indent}  return {start};"));
-    lines.push(format!("{indent}}}"));
-    LineRange {
-        start,
-        end: lines.len(),
-    }
-}
+/// Reads one walk takes at most: the first, the remainders it offers, and
+/// their pages.
+const WALK_READS: usize = 64;
 
-fn blocks() -> Blocks {
-    let mut lines = vec!["declare function step(n: number): void;".to_owned()];
-    let choose = declaration(&mut lines, "", "function choose(): number");
-    let second = declaration(&mut lines, "", "function second(): number");
-    let class_start = lines.len() + 1;
-    lines.push("class Holder {".to_owned());
-    let first = declaration(&mut lines, "  ", "first(): number");
-    let other = declaration(&mut lines, "  ", "other(): number");
-    lines.push("}".to_owned());
-    let holder = LineRange {
-        start: class_start,
-        end: lines.len(),
-    };
-    lines.push("const tail = 0;".to_owned());
-    Blocks {
-        text: lines.iter().map(|line| format!("{line}\n")).collect(),
-        choose,
-        second,
-        holder,
-        first,
-        other,
-    }
-}
-
-fn read(text: &str, view: &str, ranges: &[LineRange], window: usize) -> LocalFetchResult {
+fn read_query(view: &str, ranges: &[Span]) -> LocalFetchQuery {
     let ranges: Vec<_> = ranges
         .iter()
-        .map(|range| json!({"startLine": range.start, "endLine": range.end}))
+        .map(|&(start, end)| json!({"startLine": start, "endLine": end}))
         .collect();
-    fetch_window(
-        text,
-        &query(json!({"view": view, "ranges": ranges})),
-        window,
-    )
+    query(json!({"view": view, "ranges": ranges}))
 }
 
-fn lines_of<'a>(
-    ranges: impl IntoIterator<Item = &'a LineRange>,
-) -> std::collections::BTreeSet<usize> {
-    ranges
-        .into_iter()
-        .flat_map(|range| range.start..=range.end)
-        .collect()
-}
-
-/// Consecutive runs of `lines`.
-fn runs(lines: &std::collections::BTreeSet<usize>) -> Vec<LineRange> {
-    let mut runs: Vec<LineRange> = Vec::new();
-    for &line in lines {
-        match runs.last_mut() {
-            Some(run) if run.end + 1 == line => run.end = line,
-            _ => runs.push(LineRange {
-                start: line,
-                end: line,
-            }),
-        }
-    }
-    runs
+fn shown(result: &LocalFetchResult) -> BTreeSet<usize> {
+    lines_of(result.source_line_ranges.iter().map(|r| (r.start, r.end)))
 }
 
 fn block_warnings(result: &LocalFetchResult) -> Vec<&String> {
@@ -99,174 +36,94 @@ fn block_warnings(result: &LocalFetchResult) -> Vec<&String> {
         .collect()
 }
 
-fn related(result: &LocalFetchResult) -> Option<&LocalFetchQuery> {
-    result
-        .next
-        .as_ref()
-        .and_then(|next| next.read.as_ref())
-        .map(|read| &read.query)
+/// Every read a row offers: its page walk, its saved remainders and a
+/// related read.
+fn offered(result: &LocalFetchResult) -> Vec<LocalFetchQuery> {
+    let Some(next) = &result.next else {
+        return vec![];
+    };
+    next.continue_window
+        .iter()
+        .chain(&next.read)
+        .chain(&next.read_spans)
+        .map(|call| call.query.clone())
+        .collect()
 }
 
-/// Reads `ranges` whole and checks that exactly `cut` is disclosed: one
-/// warning per declaration naming its span, and a related read of the
-/// declarations' lines the read left out, which in turn discloses nothing
-/// and repeats no line the first read showed.
-fn assert_discloses(blocks: &Blocks, ranges: &[LineRange], cut: &[&LineRange]) {
-    let first = read(&blocks.text, "content", ranges, 50_000);
-    let case = format!("{ranges:?}");
-    assert!(
-        first
-            .next
-            .as_ref()
-            .is_none_or(|next| next.continue_window.is_none()),
-        "{case}: one page"
+/// Reads `q`, then every read its replies offer, to their end: the first
+/// reply and the lines each later read showed.
+fn walk(
+    text: &str,
+    q: &LocalFetchQuery,
+    window: usize,
+) -> (LocalFetchResult, Vec<BTreeSet<usize>>) {
+    let first = fetch_window(text, q, window);
+    assert!(first.error.is_none(), "{first:?}");
+    let mut pending = offered(&first);
+    let mut later = Vec::new();
+    while let Some(next) = pending.pop() {
+        assert!(later.len() < WALK_READS, "the walk never ends: {next:?}");
+        let page = fetch_window(text, &next, window);
+        assert!(page.error.is_none(), "{page:?}");
+        later.push(shown(&page));
+        pending.extend(offered(&page));
+    }
+    (first, later)
+}
+
+/// The declarations the reader recognizes in `text` (name line through last
+/// line, several lines each).
+fn parsed(text: &str) -> Vec<Span> {
+    let document =
+        crate::declarations::file_document(text, "/fixture/app.ts").expect("a parsed document");
+    let mut spans: Vec<Span> = document
+        .declarations
+        .iter()
+        .map(|d| {
+            (
+                d.selection_range.start.line as usize + 1,
+                d.range.end.line as usize + 1,
+            )
+        })
+        .filter(|&(start, end)| end > start)
+        .collect();
+    spans.sort_unstable();
+    spans
+}
+
+/// The 17 retest reads: each names the declarations it leaves partly
+/// unread, and following its reads returns their unread lines once, then
+/// ends; a read to a declaration's last line, across two declarations or
+/// around a nested one too.
+#[test]
+fn every_rated_read_discloses_the_declarations_it_leaves_partly_unread() {
+    let shapes = Shapes::new();
+    assert_eq!(
+        parsed(&shapes.text),
+        shapes.spans(),
+        "the fixture parses as written"
     );
-    let warnings = block_warnings(&first);
-    assert_eq!(warnings.len(), cut.len(), "{case}: {:?}", first.warnings);
-    for block in cut {
-        let named = format!("Block {}-{}.", block.start, block.end);
-        assert!(
-            warnings.iter().any(|warning| warning.starts_with(&named)),
-            "{case}: {named} in {warnings:?}"
+    let cases = shapes.cases();
+    assert_eq!(cases.len(), 17);
+    for case in &cases {
+        let (first, later) = walk(&shapes.text, &read_query("content", &case.ranges), WHOLE);
+        shapes.check(
+            case,
+            &Walked {
+                first: &shown(&first),
+                warnings: &first.warnings,
+                later: &later,
+            },
         );
     }
-    let shown = lines_of(&first.source_line_ranges);
-    let unread: std::collections::BTreeSet<usize> = lines_of(cut.iter().copied())
-        .difference(&shown)
-        .copied()
-        .collect();
-    let Some(rest) = related(&first) else {
-        assert!(cut.is_empty(), "{case}: no related read of {cut:?}");
-        return;
-    };
-    assert_eq!(
-        local_fetch_query::line_ranges(rest),
-        runs(&unread),
-        "{case}"
-    );
-    let second = fetch_window(&blocks.text, rest, 50_000);
-    let again = lines_of(&second.source_line_ranges);
-    assert_eq!(
-        again, unread,
-        "{case}: the related read returns the unread lines"
-    );
-    assert!(shown.is_disjoint(&again), "{case}: no line twice");
-    assert!(
-        block_warnings(&second).is_empty() && related(&second).is_none(),
-        "{case}: the related read ends the chain: {:?}",
-        second.warnings
-    );
 }
 
+/// Every range up to a dozen lines over the shapes, and every range over a
+/// source of two nesting levels: the walk of each ends, names what it
+/// leaves partly unread, and reads each line once.
 #[test]
-fn a_range_anywhere_in_a_declaration_discloses_its_unread_lines() {
-    let b = blocks();
-    let at = |start: usize, end: usize| LineRange { start, end };
-    let (choose, second, first, other) = (&b.choose, &b.second, &b.first, &b.other);
-    // From its head, from inside it, and up to just before its last line.
-    assert_discloses(&b, &[at(choose.start, choose.start + 3)], &[choose]);
-    assert_discloses(&b, &[at(choose.start + 4, choose.start + 7)], &[choose]);
-    assert_discloses(&b, &[at(choose.start + 4, choose.end - 1)], &[choose]);
-    // Several ranges inside one declaration.
-    assert_discloses(
-        &b,
-        &[
-            at(choose.start + 2, choose.start + 4),
-            at(choose.start + 7, choose.start + 9),
-        ],
-        &[choose],
-    );
-    // A range from one declaration into the next: the one it stops inside.
-    assert_discloses(&b, &[at(choose.start + 4, second.start + 3)], &[second]);
-    // Inside a method: the method, not the class around it.
-    assert_discloses(&b, &[at(first.start + 2, first.start + 5)], &[first]);
-    assert_discloses(&b, &[at(first.start + 5, other.start + 3)], &[other]);
-    // From the class head: the class it entered.
-    assert_discloses(&b, &[at(b.holder.start, first.start + 2)], &[&b.holder]);
-    // Two ranges in two declarations.
-    assert_discloses(
-        &b,
-        &[
-            at(choose.start + 4, choose.start + 6),
-            at(second.start + 4, second.start + 6),
-        ],
-        &[choose, second],
-    );
-}
-
-/// A read that reaches a declaration's last line discloses nothing for it:
-/// that is the shape of the related read of a cut, so disclosing it would
-/// send a reader back to the lines it came from.
-#[test]
-fn a_read_through_a_declarations_last_line_discloses_nothing() {
-    let b = blocks();
-    let at = |start: usize, end: usize| LineRange { start, end };
-    for ranges in [
-        vec![b.choose.clone()],
-        vec![at(b.choose.start + 4, b.choose.end)],
-        vec![at(b.choose.start + 4, b.second.end)],
-        vec![at(b.first.start + 4, b.first.end)],
-    ] {
-        assert_discloses(&b, &ranges, &[]);
-    }
-}
-
-/// A compact read of part of a declaration offers the exact read of the
-/// declaration and its selection; a paged read offers only the lines
-/// outside its selection, which its own pages read.
-#[test]
-fn compact_and_paged_reads_inside_a_declaration_offer_what_they_cannot_reach() {
-    let b = blocks();
-    let inside = [LineRange {
-        start: b.choose.start + 4,
-        end: b.choose.start + 7,
-    }];
-    let compact = read(&b.text, "compact", &inside, 50_000);
-    let named = format!("Block {}-{}.", b.choose.start, b.choose.end);
-    assert!(
-        block_warnings(&compact)
-            .iter()
-            .any(|warning| warning.starts_with(&named)),
-        "{:?}",
-        compact.warnings
-    );
-    let exact = related(&compact).expect("the exact read");
-    assert_eq!(
-        local_fetch_query::line_ranges(exact),
-        std::slice::from_ref(&b.choose)
-    );
-
-    let wide = [LineRange {
-        start: b.choose.start + 2,
-        end: b.choose.end - 1,
-    }];
-    let paged = read(&b.text, "content", &wide, 120);
-    assert!(
-        paged.pagination.as_ref().is_some_and(|page| page.has_more),
-        "{paged:?}"
-    );
-    assert!(
-        block_warnings(&paged)
-            .iter()
-            .any(|warning| warning.starts_with(&named)),
-        "{:?}",
-        paged.warnings
-    );
-    let outside = related(&paged).expect("the lines outside the selection");
-    let selected = lines_of(&wide);
-    let expected: std::collections::BTreeSet<usize> = lines_of([&b.choose])
-        .difference(&selected)
-        .copied()
-        .collect();
-    assert_eq!(local_fetch_query::line_ranges(outside), runs(&expected));
-}
-
-/// Every single range over a source with nested declarations: each related
-/// read returns only lines its read did not show, and following them ends
-/// within the nesting depth, never coming back to an earlier read.
-#[test]
-fn following_the_related_reads_of_any_range_ends() {
-    let text = [
+fn following_the_reads_of_any_range_ends_and_reads_each_line_once() {
+    let nested = [
         "declare function step(n: number): void;",
         "function outer(): number {",
         "  step(0);",
@@ -292,30 +149,160 @@ fn following_the_related_reads_of_any_range_ends() {
     ]
     .map(|line| format!("{line}\n"))
     .concat();
-    let total = text.lines().count();
-    // Two levels of declarations: a read, then at most one per level.
-    let depth = 3;
-    let mut offered = 0;
-    for start in 1..=total {
-        for end in start..=total {
-            let mut q = query(json!({"view": "content",
-                "ranges": [{"startLine": start, "endLine": end}]}));
-            let mut seen = vec![];
-            for step in 0.. {
-                assert!(step < depth, "{start}-{end}: {seen:?}");
-                let result = fetch_window(&text, &q, 50_000);
-                let Some(next) = related(&result).cloned() else {
-                    break;
-                };
-                let shown = lines_of(&result.source_line_ranges);
-                let asked = lines_of(&local_fetch_query::line_ranges(&next));
-                assert!(shown.is_disjoint(&asked), "{start}-{end}: {next:?}");
-                assert!(!seen.contains(&next), "{start}-{end}: {seen:?}");
-                seen.push(next.clone());
-                offered += 1;
-                q = next;
+    let shapes = Shapes::new().text;
+    let mut offered_any = 0;
+    for (text, longest) in [(nested.as_str(), usize::MAX), (shapes.as_str(), 12)] {
+        let total = text.lines().count();
+        let declared = parsed(text);
+        for start in 1..=total {
+            for end in start..=total.min(start.saturating_add(longest)) {
+                let (first, later) = walk(text, &read_query("content", &[(start, end)]), WHOLE);
+                offered_any += later.len();
+                blocks::check_walk(
+                    &format!("{start}-{end}"),
+                    &declared,
+                    &[(start, end)],
+                    &Walked {
+                        first: &shown(&first),
+                        warnings: &first.warnings,
+                        later: &later,
+                    },
+                );
             }
         }
     }
-    assert!(offered > 0, "the outline cuts some range");
+    assert!(
+        offered_any > 0,
+        "some range leaves a declaration partly unread"
+    );
+}
+
+/// A remainder is saved work: it carries its read position, so its own
+/// reply names nothing again, and it offers no read of a line its first
+/// read showed.
+#[test]
+fn a_remainder_is_continued_work_that_discloses_nothing() {
+    let shapes = Shapes::new();
+    let process = shapes.span("process");
+    let first = fetch_window(
+        &shapes.text,
+        &read_query("content", &[(process.0 + 15, process.1)]),
+        WHOLE,
+    );
+    let next = first.next.as_ref().expect("a remainder");
+    assert!(next.read.is_none(), "no related read: {next:?}");
+    let [remainder] = next.read_spans.as_slice() else {
+        panic!("one remainder: {:?}", next.read_spans);
+    };
+    assert!(local_fetch_query::read_progress(&remainder.query).is_some());
+    let wire = serde_json::to_value(remainder).expect("call");
+    assert_eq!(wire["kind"], "continue", "{wire}");
+    let rest = fetch_window(&shapes.text, &remainder.query, WHOLE);
+    assert_eq!(
+        runs(&shown(&rest)),
+        vec![(process.0, process.0 + 14)],
+        "the unread head"
+    );
+    assert!(block_warnings(&rest).is_empty(), "{:?}", rest.warnings);
+    assert!(offered(&rest).is_empty(), "{:?}", rest.next);
+}
+
+/// A compact read of part of a declaration offers the exact read of the
+/// declaration and its selection; a paged read offers only the lines
+/// outside its selection, which its own pages read.
+#[test]
+fn compact_and_paged_reads_inside_a_declaration_offer_what_they_cannot_reach() {
+    let shapes = Shapes::new();
+    let process = shapes.span("process");
+    let named = format!("Block {}-{}.", process.0, process.1);
+    let inside = [(process.0 + 4, process.0 + 7)];
+    let compact = fetch_window(&shapes.text, &read_query("compact", &inside), WHOLE);
+    assert!(
+        block_warnings(&compact)
+            .iter()
+            .any(|warning| warning.starts_with(&named)),
+        "{:?}",
+        compact.warnings
+    );
+    let exact: Vec<Span> = compact
+        .next
+        .as_ref()
+        .map(|next| &next.read_spans)
+        .into_iter()
+        .flatten()
+        .flat_map(|read| local_fetch_query::line_ranges(&read.query))
+        .map(|range| (range.start, range.end))
+        .collect();
+    assert_eq!(exact, vec![process], "the exact read of the declaration");
+
+    let wide = [(process.0 + 2, process.1 - 1)];
+    let (paged, later) = walk(&shapes.text, &read_query("content", &wide), 120);
+    assert!(
+        paged.pagination.as_ref().is_some_and(|page| page.has_more),
+        "{paged:?}"
+    );
+    assert!(
+        block_warnings(&paged)
+            .iter()
+            .any(|warning| warning.starts_with(&named)),
+        "{:?}",
+        paged.warnings
+    );
+    let outside: Vec<Span> = paged
+        .next
+        .as_ref()
+        .map(|next| &next.read_spans)
+        .into_iter()
+        .flatten()
+        .flat_map(|read| local_fetch_query::line_ranges(&read.query))
+        .map(|range| (range.start, range.end))
+        .collect();
+    assert_eq!(
+        outside,
+        vec![(process.0, process.0 + 1), (process.1, process.1)],
+        "the lines outside the selection"
+    );
+    let mut seen = shown(&paged);
+    for page in &later {
+        assert!(seen.is_disjoint(page), "a line read twice");
+        seen.extend(page.iter().copied());
+    }
+    assert_eq!(
+        seen,
+        lines_of([process]),
+        "the pages and the remainder read the declaration once"
+    );
+}
+
+/// More unread runs than one read's `ranges` hold are offered as several
+/// saved reads (`readSpans`, `readSpans2`, …), none over the limit, that
+/// together read each unread line once.
+#[test]
+fn a_remainder_of_many_runs_splits_into_reads_the_contract_holds() {
+    use octocode_runtime_base::contracts::query_limits::local_fetch::RANGES_MAX_ITEMS;
+    let body = RANGES_MAX_ITEMS * 2 + 4;
+    let mut lines = vec!["declare function step(n: number): void;".to_owned()];
+    lines.push("function long(): number {".to_owned());
+    lines.extend((0..body).map(|step| format!("  step({step});")));
+    lines.push("  return 0;".to_owned());
+    lines.push("}".to_owned());
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    let span = (2, lines.len());
+    // Every other body line, so each range leaves a run on both sides.
+    let ranges: Vec<Span> = (0..RANGES_MAX_ITEMS)
+        .map(|n| (span.0 + 2 + 2 * n, span.0 + 2 + 2 * n))
+        .collect();
+    let first = fetch_window(&text, &read_query("content", &ranges), WHOLE);
+    let reads = &first.next.as_ref().expect("remainders").read_spans;
+    assert!(reads.len() > 1, "{reads:?}");
+    let mut seen = shown(&first);
+    for read in reads {
+        assert!(local_fetch_query::line_ranges(&read.query).len() <= RANGES_MAX_ITEMS);
+        let rest = fetch_window(&text, &read.query, WHOLE);
+        let page = shown(&rest);
+        assert!(seen.is_disjoint(&page), "a line read twice");
+        seen.extend(page);
+        assert!(offered(&rest).is_empty(), "{:?}", rest.next);
+    }
+    assert_eq!(seen, lines_of([span]), "the declaration, each line once");
 }

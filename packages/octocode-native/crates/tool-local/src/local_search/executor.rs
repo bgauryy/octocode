@@ -210,12 +210,32 @@ pub(super) fn page_of(
         )?
     };
     cancel.check().map_err(ToolError::cancelled)?;
+    // A resumed scan can carry the decoding notes of the entire walk.
+    // Only name a decoded file on the page that opens its first row.
+    let stats = &mut view.parsed.stats;
+    if stats.not_utf8_files.is_some() || stats.utf8_bom_files.is_some() {
+        let opened = view
+            .parsed
+            .files
+            .iter()
+            .zip(&view.facts)
+            .filter(|(_, facts)| facts.start == 0)
+            .map(|(file, _)| output_root.join(&file.path))
+            .collect::<std::collections::HashSet<_>>();
+        for files in [&mut stats.not_utf8_files, &mut stats.utf8_bom_files]
+            .into_iter()
+            .flatten()
+        {
+            files.retain(|path| opened.contains(&output_root.join(path)));
+        }
+    }
     let rows = annotate_rows(
         &scope,
         &view.layout,
         (std::mem::take(&mut view.parsed.files), &view.facts),
         &shaped.redacted,
         shaped.outlines,
+        shaped.keys,
     );
     let page = Page {
         root,
@@ -243,7 +263,7 @@ pub(super) fn page_of(
             .workspace_relative(&absolute)
             .unwrap_or_else(|| absolute.to_string_lossy().into_owned());
     }
-    super::leads::add_window_reads(&mut result, local_search_query::context(query));
+    super::leads::add_window_reads(&mut result, query, paths, root);
     result.source_snapshot = Some(scan.identity);
     Ok(result)
 }
@@ -272,6 +292,7 @@ fn refuse_binary_target(
 
 /// A cut page whose shown values are verified.
 pub(super) struct Shaped {
+    keys: super::enclosing::KeyPaths,
     pub(super) packed: Option<super::packed::Encoded>,
     /// The page cut, as its own small scan.
     pub(super) view: PageView,
@@ -377,7 +398,8 @@ pub(super) fn shape_page(
         files: std::mem::take(&mut window),
         stats: parsed.stats.clone(),
     };
-    let (mut layout, outlines) = cut_window(scope, &mut window, page_budget, &walking, learned)?;
+    let (mut layout, outlines, keys) =
+        cut_window(scope, &mut window, page_budget, &walking, learned)?;
     // Where the walk goes on after this page, from the cut as made.
     let mut walk = stream.and_then(|facts| {
         let cut = walk_cut(facts, &window.files, &layout.shown, layout.list);
@@ -427,6 +449,7 @@ pub(super) fn shape_page(
         walk.count(facts.carried.counted, &view.parsed.stats);
     }
     Ok(Shaped {
+        keys,
         packed,
         view,
         redacted,
@@ -468,13 +491,13 @@ fn cut_window(
     page_budget: usize,
     walking: &Walking,
     learned: &super::manifest::Learned,
-) -> Result<(Layout, CutOutlines), ToolError> {
+) -> Result<(Layout, CutOutlines, super::enclosing::KeyPaths), ToolError> {
     let mut cut = CutOutlines::default();
     let mut outline = |files: &[(usize, &octocode_engine::types::TextSearchFile)]| {
         outline_for_cut(scope, files, &mut cut)
     };
     let mut pricing = NamePricing::new(learned.prices.by_index(&window.files), &mut outline);
-    let layout = Layout::cut(
+    let mut layout = Layout::cut(
         scope.query,
         scope.paths,
         scope.output_root,
@@ -482,6 +505,10 @@ fn cut_window(
         page_budget,
         (&mut pricing, walking),
     )?;
+    let keys = super::enclosing::KeyPaths::of(scope, &window.files, &layout)?;
+    if !keys.is_empty() {
+        layout.fit_keys(scope, &window.files, page_budget, walking, &pricing, &keys)?;
+    }
     let mut priced = pricing.priced;
     priced.retain(|index, _| {
         walking.totals.get(*index).is_none_or(|total| {
@@ -492,7 +519,7 @@ fn cut_window(
         })
     });
     learned.prices.learn(&window.files, priced);
-    Ok((layout, cut))
+    Ok((layout, cut, keys))
 }
 
 /// The page `layout` cut from `window` as its view, every shown value
@@ -569,7 +596,8 @@ fn shape_stored_page(
         ended,
         totals: ranks.iter().map(|(_, total)| *total as usize).collect(),
     };
-    let (mut layout, outlines) = cut_window(scope, &mut window, page_budget, &walking, learned)?;
+    let (mut layout, outlines, keys) =
+        cut_window(scope, &mut window, page_budget, &walking, learned)?;
     layout.placed(offset, total_rows);
     let ((view, outlines), redacted) = verify_window(
         scope,
@@ -583,6 +611,7 @@ fn shape_stored_page(
         outlines,
     )?;
     Ok(Shaped {
+        keys,
         packed: None,
         view,
         redacted,

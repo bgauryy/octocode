@@ -157,7 +157,7 @@ pub(super) fn ranked(
     let mut found = Vec::new();
     for id in g.t.node_ids() {
         check(cancel)?;
-        if kind.is_some_and(|kind| g.t.nodes[id as usize].kind != kind) {
+        if kind.is_some_and(|kind| g.t.nodes[id as usize].kind != kind) || !g.in_scope(id) {
             continue;
         }
         let name = g.t.str(g.t.nodes[id as usize].name).to_lowercase();

@@ -3,30 +3,9 @@ use super::pr_menu::*;
 use super::{HistoryItemRequest, ItemOperation, Sections};
 use crate::gh_get_history_item::gh_get_history_item_query;
 use crate::gh_get_history_item::sections::Section;
-use octocode_contract_types::GhGetHistoryItemQuery;
 use octocode_runtime_base::id::ToolId;
 use octocode_runtime_base::response::result::Continuation;
 use serde_json::{Value, json};
-
-/// The `include` globs that name exactly each of `paths` in a
-/// selected-patch read of `target` ([`crate::include_globs::exact`]): the
-/// ones its query contract admits (a file GitHub reported without a usable
-/// name, such as an empty one, is left out). A lead never carries a call its
-/// own tool would refuse.
-pub(super) fn includable(target: &Value, paths: &[String]) -> Vec<String> {
-    paths
-        .iter()
-        .filter(|path| !path.is_empty())
-        .map(|path| crate::include_globs::exact(path))
-        .filter(|glob| {
-            let probe = super::util::merge(
-                target.clone(),
-                json!({"include": [glob], "sections": ["patches"]}),
-            );
-            serde_json::from_value::<GhGetHistoryItemQuery>(probe).is_ok()
-        })
-        .collect()
-}
 
 /// The patch continuation of a pull-request page: the same query (file
 /// page, filters, selection) at the page-stream cursor, narrowed to the

@@ -236,3 +236,22 @@ fn a_streamed_clipped_private_key_body_stays_redacted_across_windows() {
     }
     panic!("redacted windows must terminate");
 }
+
+#[test]
+fn auto_view_of_a_streamed_source_is_exact_and_redacted() {
+    let fixture = Fixture::new();
+    let row = "    call('SECRET'); // preserve comments in streamed windows\n";
+    let lines = SmallSafe.limits().whole_source / row.len() + 1;
+    fixture.write("large.js", row.repeat(lines));
+    let path = fixture.0.join("large.js");
+    let query = qj(
+        &path,
+        json_fixture(r#"{"view":"auto","ranges":[{"startLine":1,"endLine":8}]}"#),
+    );
+    let result = checked_streamed_page(&query, &Paths(fixture.0.clone()));
+    assert!(result.view.is_none(), "{result:?}");
+    assert_eq!(
+        result.content,
+        Some(row.replace("SECRET", "[REDACTED]").repeat(8))
+    );
+}

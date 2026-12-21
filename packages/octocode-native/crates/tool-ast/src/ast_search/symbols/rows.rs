@@ -224,7 +224,7 @@ pub(super) fn compact_declarations(
     };
     // Names and lines cannot distinguish a class from its same-line constructor,
     // or two same-named impl blocks. Keep the exact parent only where necessary.
-    let ambiguous_parents: rustc_hash::FxHashSet<usize> = raw
+    let ambiguous_parents: std::collections::HashSet<usize, foldhash::fast::FixedState> = raw
         .iter()
         .filter_map(|d| parent_of(d))
         .filter(|&index| {

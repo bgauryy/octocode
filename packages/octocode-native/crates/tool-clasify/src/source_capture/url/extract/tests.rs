@@ -1,6 +1,6 @@
 use super::dom::{Data, Dom, Node};
+use super::entities::NAMED_ENTITIES;
 use super::*;
-use html5ever::{LocalName, Namespace, QualName};
 
 const GUIDE: &str = r#"<!doctype html><html><head><title>Guide</title>
 <style>body{color:red}</style><script>var hidden = "script text";</script></head>
@@ -146,7 +146,7 @@ fn deep_nesting_does_not_recurse() {
             parent: Some(id - 1),
             children: vec![id + 1],
             data: Data::Element {
-                name: QualName::new(None, Namespace::from(""), LocalName::from(name)),
+                name: name.into(),
                 attrs: Vec::new(),
                 contents: None,
             },
@@ -200,4 +200,86 @@ fn plain_text_normalizes_line_endings_and_ends_with_a_newline() {
     assert_eq!(plain("a\r\nb\rc").unwrap(), "a\nb\nc\n");
     assert_eq!(plain("a\n").unwrap(), "a\n");
     assert_eq!(plain(" \n\t"), Err(Failure::Empty { scripted: false }));
+}
+
+#[test]
+fn rawtext_script_does_not_create_elements_or_anchors() {
+    let page = r#"<p>before</p><script>var s = "</p><h2 id='fake'>bad</h2>"; if (a < b && c > d) {}</script><p>after</p>"#;
+    assert_eq!(html(page, None).unwrap(), "before\nafter\n");
+    assert_eq!(html(page, Some("fake")), Err(Failure::MissingAnchor));
+}
+
+#[test]
+fn template_contents_are_isolated_from_tree_queries() {
+    let page = r#"<template><script>var x = 1;</script><h2 id="inside-template">Hidden</h2></template><p>   </p>"#;
+    assert_eq!(html(page, None), Err(Failure::Empty { scripted: false }));
+    assert_eq!(
+        html(page, Some("inside-template")),
+        Err(Failure::MissingAnchor)
+    );
+}
+
+#[test]
+fn multi_cell_table_implicitly_opens_rows_and_closes_cells() {
+    let page = "<table><td>a<td>b<tr><th>c<th>d</table>";
+    assert_eq!(html(page, None).unwrap(), "a | b\nc | d\n");
+}
+
+#[test]
+fn character_references_decode_in_text_and_attributes() {
+    let page = r#"<h2 id="sec&amp;1">A &mdash; B &copy; &#128;&#146;&#150;&#151; &#x1F4A9; &#65; &Auml;&uuml; &amp &nbsp;x</h2><p>link</p><a id="q&copy=1">ok</a>"#;
+    let rendered = html(page, Some("sec&1")).unwrap();
+    assert_eq!(
+        rendered,
+        "## A \u{2014} B \u{00A9} \u{20AC}\u{2019}\u{2013}\u{2014} \u{1F4A9} A \u{00C4}\u{00FC} & \u{00A0}x\nlink\nok\n"
+    );
+    // In attributes, legacy semicolon-less `&copy` followed by `=` must NOT decode.
+    assert_eq!(html(page, Some("q&copy=1")).unwrap(), "ok\n");
+}
+
+#[test]
+fn malformed_and_unterminated_markup_at_eof_does_not_panic() {
+    assert_eq!(
+        html("<p><3 hearts</p><div attr=\"unclosed", None).unwrap(),
+        "<3 hearts\n"
+    );
+    assert_eq!(
+        html("<p>ok</p><!-- unclosed comment", None).unwrap(),
+        "ok\n"
+    );
+    assert_eq!(
+        html("<!--><!---><p>after empty comments</p>", None).unwrap(),
+        "after empty comments\n"
+    );
+    assert_eq!(
+        html(
+            "<html><body><![CDATA[><p>Article body</p><math><mtext><![CDATA[x < y]]></mtext></math></body></html>",
+            None
+        )
+        .unwrap(),
+        "Article body\nx < y\n"
+    );
+}
+
+#[test]
+fn named_entities_table_is_strictly_sorted() {
+    for pair in NAMED_ENTITIES.windows(2) {
+        assert!(
+            pair[0].0 < pair[1].0,
+            "NAMED_ENTITIES not sorted: {} >= {}",
+            pair[0].0,
+            pair[1].0
+        );
+    }
+}
+
+#[test]
+fn implicit_closures_preserve_sibling_text() {
+    let source = "<p>alpha<p>beta<ul><li>gamma<li>delta</ul><table><tr><td>epsilon<td>zeta</table>";
+    let text = html(source, None).expect("public text");
+    let mut tail = text.as_str();
+    for token in ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"] {
+        assert_eq!(text.matches(token).count(), 1, "{text}");
+        tail = tail.split_once(token).expect("document order").1;
+    }
 }

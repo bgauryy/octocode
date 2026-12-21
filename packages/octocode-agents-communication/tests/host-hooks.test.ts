@@ -298,6 +298,26 @@ test('competing native attachments select one identity across different vendor l
 });
 
 for (const vendor of ['claude', 'codex']) {
+  test(`${vendor}: a native context reset restores the binding and peers without replaying mail`, t => {
+    const f = fixture(t, vendor);
+    const sender = f.cli('join', { vendor: 'raw', name: 'sender' });
+    const start = f.hook('SessionStart', { source: 'startup' }).hookSpecificOutput.additionalContext;
+    const recipient = f.cli('peers').items.find((peer: JsonRecord) => peer.vendor === vendor);
+    assert.ok(start.includes(recipient.id) && start.includes(sender.id));
+    const sent = f.cli('send_message', { to: recipient.id, parts: [{ text: 'once only' }] }, sender.id);
+    assert.match(f.hook('PostToolUse').hookSpecificOutput.additionalContext, /once only/);
+    assert.deepEqual(f.hook('SessionStart', { source: 'startup' }), {});
+    for (const source of ['compact', 'compact', 'clear', 'resume']) {
+      const context = f.hook('SessionStart', { source }).hookSpecificOutput?.additionalContext;
+      assert.equal(context, start, `Restore identity and directory on ${source}`);
+      assert.deepEqual(f.hook('PostToolUse'), {});
+    }
+    const explicit = { source: 'compact', context_generation: 'explicit' };
+    assert.equal(f.hook('SessionStart', explicit).hookSpecificOutput.additionalContext, start);
+    assert.deepEqual(f.hook('SessionStart', explicit), {});
+    assert.equal(f.cli('inbox', {}, recipient.id).items[0].id, sent.id);
+  });
+
   test(`${vendor}: child hooks cannot consume or retire the parent's identity`, t => {
     const f = fixture(t, vendor);
     f.hook('SessionStart');

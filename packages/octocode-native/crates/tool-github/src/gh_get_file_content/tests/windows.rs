@@ -444,7 +444,11 @@ async fn partial_declaration_reads_offer_only_the_missing_lines_at_the_same_comm
                 && warnings.contains(if disjoint { "431-449" } else { "431-519" }),
             "{warnings}"
         );
-        let next = file.calls.expect("tail")["read"]["input"]["queries"][0].clone();
+        // Saved continued work: its replay names nothing again.
+        let calls = file.calls.expect("tail");
+        assert_eq!(calls["readSpans"]["kind"], "continue", "{calls}");
+        let next = calls["readSpans"]["input"]["queries"][0].clone();
+        assert!(next["readProgress"].is_object(), "{next}");
         assert_eq!(next["ranges"], expected);
         assert_eq!(next["ref"], sha);
         assert_eq!(next["view"], "content");
@@ -457,7 +461,7 @@ async fn partial_declaration_reads_offer_only_the_missing_lines_at_the_same_comm
     let result = read(&provider, compact).await.file;
     assert!(result.content.content.as_deref().unwrap().contains("409"));
     assert!(result.content.warnings.join(" ").contains("431-519"));
-    let exact = result.calls.expect("exact")["read"]["input"]["queries"][0].clone();
+    let exact = result.calls.expect("exact")["readSpans"]["input"]["queries"][0].clone();
     assert_eq!(exact["view"], "content");
     assert_eq!(exact["ref"], sha);
     let exact = read(&provider, exact).await.file;
@@ -498,7 +502,7 @@ async fn partial_declaration_reads_offer_only_the_missing_lines_at_the_same_comm
         .file;
     let calls = first.calls.unwrap();
     let page = calls["nextPage"]["input"]["queries"][0].clone();
-    let tail = calls["read"]["input"]["queries"][0].clone();
+    let tail = calls["readSpans"]["input"]["queries"][0].clone();
     assert_eq!(tail["ranges"], json!([{"startLine":501,"endLine":519}]));
     assert_eq!(tail["ref"], sha);
     let rest = read(&provider, page).await.file;
@@ -521,7 +525,7 @@ async fn partial_declaration_reads_offer_only_the_missing_lines_at_the_same_comm
         first.content.warnings
     );
     let calls = first.calls.unwrap();
-    assert!(calls.get("read").is_none());
+    assert!(calls.get("read").is_none() && calls.get("readSpans").is_none());
     let page = calls["nextPage"]["input"]["queries"][0].clone();
     assert_eq!(page["ref"], sha);
     let rest = read(&provider, page).await.file;
@@ -583,9 +587,87 @@ async fn a_later_page_declaration_still_offers_its_unselected_tail() {
             first.content.warnings.join(" ").contains("501-519"),
             "{view}"
         );
-        let tail = &calls["read"]["input"]["queries"][0];
+        let tail = &calls["readSpans"]["input"]["queries"][0];
         assert_eq!(tail["ref"], sha);
         assert_eq!(tail["view"], "content");
         assert_eq!(tail["ranges"], json!([{"startLine":501,"endLine":519}]));
     }
+}
+
+#[tokio::test]
+async fn auto_pins_the_source_and_walks_the_selected_view_once() {
+    let server = MockServer::builder().start().await;
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let lines = 350;
+    let body: String = (1..=lines)
+        .map(|i| format!("const value_{i} = compute({i}); // explanatory comment for {i}\n"))
+        .collect();
+    Mock::given(method("GET"))
+        .and(path("/api/v3/repos/a/b/contents/logic.js"))
+        .and(query_param("ref", sha))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"type":"file","encoding":"base64","content":STANDARD.encode(&body)}),
+        ))
+        .mount(&server)
+        .await;
+    let provider = mock_provider(&server, RetryPolicy::default());
+    octocode_test_support::mock_http::list_in_trees(&server, "a", "b", "logic.js").await;
+    let mut query = json!({"owner":"a","repo":"b","path":"logic.js","ref":sha,"view":"auto"});
+    let mut small = query.clone();
+    small["ranges"] = json!([{"startLine":1,"endLine":3}]);
+    let exact = read(&provider, small).await.file;
+    assert_eq!(exact.commit_sha, sha);
+    assert_eq!(exact.content.view, None);
+    assert_eq!(
+        exact.content.content.as_deref(),
+        Some(
+            body.split_inclusive('\n')
+                .take(3)
+                .collect::<String>()
+                .as_str()
+        )
+    );
+
+    query["ranges"] = json!([{"startLine":1,"endLine":lines}]);
+    let mut pages = 0;
+    let mut seen = Vec::new();
+    loop {
+        let request = serde_json::from_value(query).expect("pinned query");
+        let file = execute_default_regex(&provider, &request, &default_context(), Some(5_000))
+            .await
+            .expect("page")
+            .file;
+        pages += 1;
+        assert_eq!(file.commit_sha, sha);
+        assert_eq!(
+            file.content.view,
+            Some(octocode_contract_types::ReadView::Compact)
+        );
+        let text = file.content.content.expect("compact source");
+        assert!(!text.contains("explanatory comment"));
+        for row in text.lines() {
+            let (number, _, _) =
+                octocode_runtime_base::response::numbered::span_row(row).expect("source row");
+            seen.push(number);
+        }
+        assert!(pages <= seen.len() && seen.len() <= lines);
+        let Some(next) = file.calls.as_ref().and_then(|calls| calls.get("nextPage")) else {
+            break;
+        };
+        query = next["input"]["queries"][0].clone();
+        assert_eq!(query["path"], "logic.js");
+        assert_eq!(query["ref"], sha);
+        assert_eq!(query["view"], "compact");
+    }
+    assert!(pages > 1);
+    assert_eq!(
+        seen,
+        (1..=u64::try_from(lines).unwrap()).collect::<Vec<_>>()
+    );
+    let requests = server.received_requests().await.expect("requests");
+    let reads = requests
+        .iter()
+        .filter(|r| r.url.path().ends_with("/contents/logic.js"))
+        .count();
+    assert_eq!(reads, pages + 1, "one acquisition per query");
 }

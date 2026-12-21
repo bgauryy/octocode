@@ -66,7 +66,12 @@ pub(super) fn validate_array(
     if let Err(error) = check_size(schema, ("minItems", "maxItems"), len, path) {
         issues.extend(error.issues);
     }
-    if let Some(items) = schema.get("items") {
+    // Keep batch bounds and array-wide rules. Rechecking individual
+    // queries here would turn one invalid row into an envelope failure,
+    // including when the query array came through a shared reference.
+    if let Some(items) = schema.get("items")
+        && !(mode == ValidationMode::Envelope && path.as_slice() == ["queries"])
+    {
         let mut handle_item = |index: usize, item: ValueSlot<'_>| -> bool {
             path.push(index.to_string());
             let result = validate_with_mode(root, items, item, path, mode);

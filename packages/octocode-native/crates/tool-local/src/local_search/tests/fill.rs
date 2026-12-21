@@ -434,6 +434,68 @@ fn a_minified_row_is_its_line_without_indentation_or_names() {
     }
 }
 
+/// A document's hits state the key path of their line, which is most of
+/// what they take: a page is cut with it, so it holds its hits, every key
+/// path of their lines and nothing past its budget, whatever the rows are.
+/// Cut without it, a page outgrows its reply and its hits and key paths
+/// arrive in different ones.
+#[test]
+fn pages_of_a_document_hold_their_hits_with_their_key_paths() {
+    const PACKAGES: usize = 400;
+    let root = tempfile::tempdir().expect("fixture");
+    let package = |index: usize| format!("node_modules/@scope/a-package-with-a-name-{index:04}");
+    let body = (0..PACKAGES)
+        .map(|index| {
+            format!(
+                "    \"{}\": {{\n      \"version\": \"1.0.{index}\",\n      \"license\": \"MIT\"\n    }}{}\n",
+                package(index),
+                if index + 1 < PACKAGES { "," } else { "" }
+            )
+        })
+        .collect::<String>();
+    fs::write(
+        root.path().join("lock.json"),
+        format!("{{\n  \"packages\": {{\n{body}  }}\n}}\n"),
+    )
+    .expect("document");
+    let window = 8_000;
+    let budget = crate::local_search::executor::plain_entry_budget(window);
+    for shape in [
+        serde_json::json!({}),
+        serde_json::json!({"contextLines": {"before": 3, "after": 3}}),
+        serde_json::json!({"view": "matchOnly"}),
+    ] {
+        let mut query = serde_json::json!({"path": root.path(), "matchString": ["\"license\""]});
+        for (key, value) in shape.as_object().expect("fields") {
+            query[key] = value.clone();
+        }
+        let (walk, pages) = walk_search(root.path(), query, Some(window));
+        assert_eq!(walk.rows.len(), PACKAGES, "{shape}: every hit once");
+        assert!(pages.len() > 1, "{shape}: {} pages", pages.len());
+        let mut keyed = 0usize;
+        for (at, page) in pages.iter().enumerate() {
+            let used = items(page);
+            assert!(used <= budget, "{shape} page {}: {used} > {budget}", at + 1);
+            for file in published_files(page) {
+                let keys = file["matchKeys"].as_object().expect("key paths");
+                assert!(
+                    keys.values()
+                        .all(|key| key.as_str().is_some_and(|key| key.ends_with(".license"))),
+                    "{file}"
+                );
+                keyed += keys.len();
+                let place = |name: &str| {
+                    file.as_object()
+                        .and_then(|fields| fields.keys().position(|key| key == name))
+                        .expect("the field")
+                };
+                assert!(place("matches") < place("matchKeys"), "hits first: {file}");
+            }
+        }
+        assert_eq!(keyed, PACKAGES, "{shape}: each key path once");
+    }
+}
+
 /// Context windows of nearby hits share lines, and the reply shows each
 /// line once (one numbered block per run of lines): a page cut charges a
 /// hit only the lines its window adds, so every page but the last holds

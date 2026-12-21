@@ -137,6 +137,9 @@ pub async fn run(
         }
         _ => None,
     };
+    // Sent without a credential: what GitHub refuses is the missing token.
+    let no_token =
+        context.is_some_and(|context| crate::gh_shared::failure::lacks_token(&error, context));
     Err({
         let repo = query.repo.as_deref().map(std::string::String::as_str);
         let mut failure = with_search_repair(
@@ -149,6 +152,9 @@ pub async fn run(
         );
         if failure.error.kind == octocode_github::ProviderErrorKind::RateLimited {
             failure = with_file_read(failure, query, withholds);
+        }
+        if no_token {
+            failure = without_token(failure, query);
         }
         if let Some((last, reachable)) = window {
             // Stated in the query's `limit`: each merged search's own page
@@ -198,6 +204,27 @@ pub async fn run(
         }
     })
 }
+
+/// The row of a search GitHub refused because the call had no token. The
+/// reply's `warnings` already tell the user how to add one (the credential
+/// resolver says it on every anonymous call), so the row says only what that
+/// warning cannot: the call that reaches the same files without a token, with
+/// its next step ([`leads::without_token`]), or that naming a `repo` would
+/// offer one.
+fn without_token(mut failure: GhFailure, query: &GhSearchCodeQuery) -> GhFailure {
+    failure.message = "GitHub code search needs a token; this call ran without one.".to_owned();
+    failure.calls = leads::without_token(query).map(Box::new);
+    failure.hints = if failure.calls.is_some() {
+        Vec::new()
+    } else {
+        vec![WITHOUT_TOKEN_OWNER_HINT.to_owned()]
+    };
+    failure
+}
+
+/// An owner-wide search refused for want of a token names no repository to
+/// reach another way, and a server may have no other way to one.
+const WITHOUT_TOKEN_OWNER_HINT: &str = "Name one `repo`: the reply then offers a call that reads a public one without a token, if this server has one.";
 
 /// A search the code-search quota refused whose `path` names one file (its
 /// scope passes [`code_output::file_scope`]) also leads to reading that file for the same
@@ -401,6 +428,8 @@ async fn one_search(
     // Rows an earlier part of this page showed are ranked with the rest, so
     // the rest keeps the page's order, and listed once.
     items.retain(|row| !data.was_shown(row));
+    // Recovery reads verify the requested revision, never the index's HEAD.
+    let recovery_pin = pinned.filter(|_| items.is_empty()).map(str::to_owned);
     let mut value = json!({});
     let plan = code_output::plan_lines(
         provider,
@@ -551,10 +580,33 @@ async fn one_search(
     if data.fetched == 0 && data.incomplete && query.repo.is_none() {
         code_output::owner_exists(&query.owner, &provider.transport, context).await?;
     }
-    if data.fetched == 0 && !past_end {
+    let filtered_empty = shown_files == 0 && !more && data.left_out.total() > 0;
+    if !past_end && (data.fetched == 0 || filtered_empty) {
         match data.read.as_ref() {
+            Some(read) if filtered_empty => {
+                output.data["coverage"] = json!({
+                    "state":"complete",
+                    "reason":format!("Path filters excluded {} at {}", read.path, read.commit),
+                });
+            }
             Some(read) => empty::read_file(query, read, &mut output),
-            None => empty::page(provider, query, context, checked, &mut output).await?,
+            None => {
+                let source = if data.fetched == 0 {
+                    empty::IndexMiss::NoCandidates(checked)
+                } else {
+                    empty::IndexMiss::Filtered
+                };
+                empty::page(
+                    provider,
+                    query,
+                    context,
+                    source,
+                    recovery_pin.as_deref(),
+                    withholds,
+                    &mut output,
+                )
+                .await?;
+            }
         }
     }
     // A page read from the file its path names used no index.

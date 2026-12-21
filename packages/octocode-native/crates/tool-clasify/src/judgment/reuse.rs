@@ -2,155 +2,139 @@
 //!
 //! An answer is reused only for the same [`Identity`]: the hash of the exact
 //! provider request (evidence, every question, prompt, resolved model, assets)
-//! and the long-context window. A different evidence, model or prompt is a
-//! different identity and reaches the provider. Only a successful answer the
-//! provider billed is kept, so a reuse never hides a failure and a reused
-//! answer is never kept again as a fresh one.
+//! together with the context window, required question count and grouping
+//! mode. Only successful billed evaluations enter the cache. Failures and
+//! reused answers never replace a fresh result.
 //!
-//! The store is bounded in entries and in answer bytes; the oldest answer is
+//! Each store is bounded by entry count and weight. The oldest answer is
 //! dropped first. A reuse is disclosed to the caller ([`Judged::reuse_notice`])
 //! and billed nothing: its provider calls are zero.
-use super::shared::Identity;
-use super::{Judged, QuestionOutcomes};
+use super::Judged;
+use super::shared::{Identity, Mode};
+use octocode_engine::json_size;
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-/// Most answers kept per evaluator.
+#[cfg(test)]
+mod tests;
+
+/// Independent bounds keep a large scan of packed units from expelling
+/// ordinary answers. Charge at least the retained heap and the wire size.
 const MAX_ENTRIES: usize = 256;
-/// Most answer bytes (serialized) kept per evaluator.
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 
-struct Entry<T> {
-    value: T,
+struct Entry {
+    value: Arc<Judged>,
     bytes: usize,
     kept_at: Instant,
 }
 
-/// A bounded, oldest-first store of finished answers by identity.
-struct Store<T> {
-    entries: HashMap<Identity, Entry<T>>,
+#[derive(Default)]
+struct Store {
+    entries: HashMap<Identity, Entry>,
     order: VecDeque<Identity>,
     bytes: usize,
 }
 
-impl<T> Default for Store<T> {
-    fn default() -> Self {
-        Self {
-            entries: HashMap::new(),
-            order: VecDeque::new(),
-            bytes: 0,
+/// Account for both copies of the key, the entry and its owned payload.
+/// No JSON strings are rendered. Reject large trees before walking them
+/// again for escaped wire size.
+fn weight(judged: &Judged) -> Option<usize> {
+    let mut heap = size_of::<(Identity, Identity, Entry, Judged)>()
+        + size_of_val(judged.answers.as_slice())
+        + size_of_val(judged.request_ids.as_slice())
+        + judged.model.len();
+    for id in &judged.request_ids {
+        heap = heap.saturating_add(id.len());
+    }
+    let mut wire = judged.model.len();
+    for answer in &judged.answers {
+        heap = heap.saturating_add(json_size::heap_bytes(answer));
+        if heap > MAX_BYTES {
+            return None;
+        }
+        wire = wire.checked_add(json_size::bytes(answer)?)?;
+        if wire > MAX_BYTES {
+            return None;
         }
     }
-}
-
-impl<T: Clone> Store<T> {
-    fn get(&self, identity: &Identity) -> Option<(T, Duration)> {
-        let entry = self.entries.get(identity)?;
-        Some((entry.value.clone(), entry.kept_at.elapsed()))
-    }
-
-    fn put(&mut self, identity: Identity, value: T, bytes: usize) {
-        if bytes > MAX_BYTES || self.entries.contains_key(&identity) {
-            return;
-        }
-        while self.entries.len() >= MAX_ENTRIES || self.bytes + bytes > MAX_BYTES {
-            let Some(oldest) = self.order.pop_front() else {
-                break;
-            };
-            if let Some(dropped) = self.entries.remove(&oldest) {
-                self.bytes -= dropped.bytes;
-            }
-        }
-        self.bytes += bytes;
-        self.order.push_back(identity);
-        self.entries.insert(
-            identity,
-            Entry {
-                value,
-                bytes,
-                kept_at: Instant::now(),
-            },
-        );
-    }
-}
-
-fn judged_bytes(judged: &Judged) -> usize {
-    judged
-        .answers
-        .iter()
-        .map(|answer| answer.to_string().len())
-        .sum::<usize>()
-        + judged.model.len()
+    (heap <= MAX_BYTES).then_some(heap.max(wire))
 }
 
 #[derive(Default)]
 struct Inner {
-    singles: Store<Judged>,
-    groups: Store<QuestionOutcomes>,
+    singles: Store,
+    groups: Store,
 }
 
-/// The finished evaluations of one evaluator, shared by its clones.
+impl Inner {
+    fn store(&mut self, mode: Mode) -> &mut Store {
+        match mode {
+            Mode::Single => &mut self.singles,
+            Mode::Packed => &mut self.groups,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Reuse {
     inner: Mutex<Inner>,
 }
 
-impl Reuse {
-    fn inner(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The kept answer for `identity`, unbilled and marked reused.
-    pub(super) fn single(&self, identity: &Identity) -> Option<Judged> {
-        let (mut judged, age) = self.inner().singles.get(identity)?;
-        mark(&mut judged, age);
-        Some(judged)
-    }
-
-    /// Keep a billed answer; a reused or unbilled one is not kept again.
-    pub(super) fn keep_single(&self, identity: Identity, judged: &Judged) {
-        if judged.provider_calls == 0 || judged.reused_after.is_some() {
-            return;
-        }
-        self.inner()
-            .singles
-            .put(identity, judged.clone(), judged_bytes(judged));
-    }
-
-    pub(super) fn group(&self, identity: &Identity) -> Option<QuestionOutcomes> {
-        let (mut outcomes, age) = self.inner().groups.get(identity)?;
-        if let Ok(judged) = &mut outcomes.complete {
-            mark(judged, age);
-        }
-        Some(outcomes)
-    }
-
-    /// Keep a packed request's outcomes when every answer was billed and valid.
-    pub(super) fn keep_group(&self, identity: Identity, outcomes: &QuestionOutcomes) {
-        let Ok(judged) = &outcomes.complete else {
-            return;
-        };
-        if judged.provider_calls == 0
-            || judged.reused_after.is_some()
-            || outcomes.answers.iter().any(Result::is_err)
-        {
-            return;
-        }
-        self.inner()
-            .groups
-            .put(identity, outcomes.clone(), judged_bytes(judged));
+impl super::Evaluator {
+    pub fn clear_reused_answers(&self) {
+        let old = std::mem::take(&mut *self.reuse.lock());
+        drop(old);
     }
 }
 
-/// A reused answer bills nothing: no calls and no tokens, so every sum over
-/// askers stays what the provider billed.
-fn mark(judged: &mut Judged, age: Duration) {
-    judged.provider_calls = 0;
-    judged.known_usage_calls = 0;
-    judged.input_tokens = 0;
-    judged.output_tokens = 0;
-    judged.reused_after = Some(age);
+impl Reuse {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn get(&self, mode: Mode, identity: &Identity) -> Option<(Arc<Judged>, Duration)> {
+        let mut inner = self.lock();
+        let entry = inner.store(mode).entries.get(identity)?;
+        Some((Arc::clone(&entry.value), entry.kept_at.elapsed()))
+    }
+
+    pub(super) fn keep(&self, mode: Mode, identity: Identity, value: &Arc<Judged>) {
+        if value.provider_calls == 0 || value.reused_after.is_some() {
+            return;
+        }
+        let Some(bytes) = weight(value) else {
+            return;
+        };
+        // Release evicted JSON after unlocking, even if another request
+        // has already released the last other reference.
+        let mut retired = Vec::new();
+        let mut inner = self.lock();
+        let store = inner.store(mode);
+        if store.entries.contains_key(&identity) {
+            return;
+        }
+        while store.entries.len() >= MAX_ENTRIES || store.bytes + bytes > MAX_BYTES {
+            let Some(first) = store.order.pop_front() else {
+                break;
+            };
+            if let Some(dropped) = store.entries.remove(&first) {
+                store.bytes -= dropped.bytes;
+                retired.push(dropped.value);
+            }
+        }
+        store.bytes += bytes;
+        store.order.push_back(identity);
+        store.entries.insert(
+            identity,
+            Entry {
+                value: Arc::clone(value),
+                bytes,
+                kept_at: Instant::now(),
+            },
+        );
+    }
 }
 
 /// What a row says of the answers it reused: how many, and how long ago the
@@ -165,13 +149,12 @@ pub(crate) fn notice_of(ages: impl IntoIterator<Item = Duration>) -> Option<Stri
 }
 
 /// The notice for `count` reused evaluations, the oldest made `oldest_secs`
-/// ago. One evaluation is one provider request's answers, however many
-/// units and questions it answered, so the count is of evaluations.
+/// ago. A single evaluation can cover several questions or need retries.
 pub(crate) fn notice(count: u64, oldest_secs: u64) -> Option<String> {
     (count > 0).then(|| {
         let what = octocode_engine::text::counted(count, "evaluation", "evaluations");
         format!(
-            "The answers of {what} (one provider request each) were reused from identical evaluations made up to {oldest_secs} s earlier (same evidence, questions, prompt and model): no provider request was made and nothing was billed for them."
+            "Answers reused for {what} from up to {oldest_secs} s ago (same evidence, questions, prompt and model). No new request or charge for them."
         )
     })
 }

@@ -1,16 +1,15 @@
 import { writeFileSync } from 'fs';
 import { join } from 'path';
 import type { Session } from '../cdp-connection.mjs';
-import { closedAt, errorMessage } from '../error-message.mjs';
+import { capturedFailure, closedAt, errorMessage } from '../error-message.mjs';
 import { observeTargetEvents, within } from '../target-events.mjs';
 import {
   captureBound,
   captureGaps,
   captureSetup,
-  capturedFailure,
   noGaps,
   printCaptureGaps,
-  stopCapture,
+  runStart,
   windowSettled,
 } from './live-har-wait.mjs';
 import { captureSubscriptions } from './capture-subscriptions.mjs';
@@ -146,11 +145,15 @@ function fulfillFixture(cdp: Session, on: Session['on']) {
   );
 }
 
+/** The run's bound beyond the window (BODY_TIMEOUT_MS): the runner's work on a tab it opened shares it. */
+export const bound = () => captureBound('BODY_TIMEOUT_MS');
+
 export async function run(cdp: Session) {
   const waitMs = LIVE_URL ? WAIT_MS : 1500;
   // Chrome's answers beyond the window (setup, bodies, worker audits, cleanup) wait no later than this.
-  const boundMs = captureBound('BODY_TIMEOUT_MS');
-  const deadline = Date.now() + waitMs + boundMs;
+  const boundMs = bound();
+  // Counted from the run's start: the runner's work on a tab it opened is within it too.
+  const deadline = runStart(cdp) + waitMs + boundMs;
   // A setup call unanswered at the bound spends it: the rest is not sent and the window skipped.
   const setup = captureSetup(cdp, deadline);
   let ran = false;
@@ -167,7 +170,7 @@ export async function run(cdp: Session) {
   const subscriptions = captureSubscriptions(cdp);
   const on = subscriptions.on;
   let targetEvents: Awaited<ReturnType<typeof observeTargetEvents>> | undefined;
-  let gaps = noGaps();
+  let sources = noGaps();
   try {
     if (!LIVE_URL) fulfillFixture(setup.session('fixture'), on);
     on(
@@ -279,7 +282,7 @@ export async function run(cdp: Session) {
         undefined,
         setup.bound
       );
-      setup.adopt(targetEvents.unanswered());
+      setup.observe(targetEvents);
     }
     const html = `<script>fetch('${API_URL}').then(r=>r.json()).then(j=>document.body.textContent=JSON.stringify(j)).catch(e=>document.body.textContent=e.message)</script>`;
     const navigation = await setup.send<{ errorText?: string }>(
@@ -299,13 +302,14 @@ export async function run(cdp: Session) {
     setup.begin('stop');
     try {
       // Shared workers are checked against their own resource timing while still attached.
-      if (targetEvents)
-        gaps = await captureGaps(targetEvents, sessionId =>
+      if (targetEvents) {
+        sources = await captureGaps(targetEvents, sessionId =>
           [...redirects, ...records.values()]
             .filter(record => record.sessionId === sessionId)
             .map(record => record.url)
         );
-      if (targetEvents) gaps = await stopCapture(targetEvents, gaps);
+        await targetEvents.stop();
+      }
     } finally {
       subscriptions.dispose();
       // A body still unread at the bound is named on its entry, not waited for.
@@ -318,9 +322,11 @@ export async function run(cdp: Session) {
           error:
             'Network.getResponseBody had no answer when the capture reached its bound',
         });
-      gaps = setup.gaps(gaps);
     }
   }
+  // Read as the reply is written (after the wait for bodies): every row up to now, the
+  // observation's included.
+  const gaps = setup.gaps(sources);
   const entries = [...redirects, ...records.values()].map(r =>
     harEntry(r, bodies.get(r) || {})
   );

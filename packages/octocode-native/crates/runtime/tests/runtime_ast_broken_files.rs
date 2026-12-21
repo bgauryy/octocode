@@ -221,3 +221,97 @@ async fn match_and_syntax_tree_keep_their_results_and_name_the_broken_file() {
         runtime.close().await;
     }
 }
+
+/// The declarations of a reply, and the files its diagnostics name, as rows
+/// a walk counts.
+fn symbols_and_named_files(output: &Value) -> Vec<String> {
+    fn symbols(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::Object(fields) => {
+                for (key, field) in fields {
+                    if key == "symbols" {
+                        out.extend(
+                            field
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .map(|row| format!("declares {row}")),
+                        );
+                    } else {
+                        symbols(field, out);
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| symbols(item, out)),
+            _ => {}
+        }
+    }
+    let data = &output["results"][0]["data"];
+    let mut rows = Vec::new();
+    symbols(&data["files"], &mut rows);
+    for note in data["diagnostics"].as_array().into_iter().flatten() {
+        for file in note["files"].as_array().into_iter().flatten() {
+            rows.push(format!("broken {}", file["path"]));
+        }
+    }
+    rows
+}
+
+/// A folder whose broken files outgrow a reply: over the whole walk each
+/// declaration and each broken file is stated once, the rows come first,
+/// and every reply says the outline is partial.
+#[tokio::test]
+async fn a_folder_of_broken_files_names_each_once_after_its_declarations() {
+    const FILES: usize = 250;
+    let workspace = Workspace::new();
+    for file in 0..FILES {
+        workspace.write(
+            &format!("src/module_with_a_long_name_{file:03}.rs"),
+            format!(
+                "pub fn declared_{file}_one(value: u32) -> u32 {{ value }}\npub fn declared_{file}_two() {{}}\nfn broken( {{\n let x =\n"
+            ),
+        );
+    }
+    let runtime = workspace.runtime(&[]);
+    let seed = json!({"queries":[{"operation":"symbols","path":"src"}]});
+    let replies = std::cell::RefCell::new(Vec::new());
+    // The walk fails on a row a second reply states again.
+    let walk = support::walk(
+        &runtime,
+        "structureSearch",
+        support::envelope(seed),
+        |reply| {
+            replies.borrow_mut().push(reply.clone());
+            symbols_and_named_files(reply)
+        },
+    )
+    .await;
+    let count = |kind: &str| walk.rows.iter().filter(|row| row.starts_with(kind)).count();
+    assert_eq!(count("broken "), FILES, "every broken file");
+    assert!(count("declares ") >= 2 * FILES, "{}", count("declares "));
+    let replies = replies.into_inner();
+    let declares = |reply: &Value| {
+        symbols_and_named_files(reply)
+            .first()
+            .is_some_and(|row| row.starts_with("declares "))
+    };
+    assert!(
+        declares(&replies[0]),
+        "the first reply holds declarations: {}",
+        replies[0]
+    );
+    for reply in &replies {
+        let data = &reply["results"][0]["data"];
+        assert!(data["partialReasons"].is_array(), "{reply}");
+        let place = |key: &str| {
+            data.as_object()
+                .and_then(|fields| fields.keys().position(|name| name == key))
+        };
+        if let (Some(files), Some(notes)) = (place("files"), place("diagnostics"))
+            && declares(reply)
+        {
+            assert!(files < notes, "the rows before the list: {reply}");
+        }
+    }
+    runtime.close().await;
+}

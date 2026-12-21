@@ -14,6 +14,13 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 
 /// Largest body we accept from a server. Checked before the body is allocated.
 pub(super) const MAX_CONTENT_LENGTH: usize = 64 * 1024 * 1024;
+/// Initial per-frame body allocation cap so a peer declaring a multi-megabyte
+/// `Content-Length` and trickling bytes cannot force an immediate 64 MiB
+/// allocation or zero-fill up front.
+const INITIAL_BODY_CAPACITY: usize = 64 * 1024;
+/// Fixed header prefix reserved in [`encode_frame`] (`"Content-Length: "` (16)
+/// + up to 20 decimal digits for `usize::MAX` + `"\r\n\r\n"` (4) = 40 bytes).
+const ENCODE_HEADER_PREFIX: usize = 40;
 /// A body at least this long is parsed on a blocking worker, not on the
 /// connection's reader task, whose thread then serves other tasks.
 /// Measured (2026-12-10, Apple arm64): a `spawn_blocking` round trip costs a
@@ -71,11 +78,20 @@ where
             "LSP response exceeded maximum JSON-RPC frame size: {content_length} bytes"
         )));
     }
-    let mut body = vec![0u8; content_length];
-    reader
-        .read_exact(&mut body)
-        .await
-        .map_err(|error| FrameError(format!("LSP connection closed mid-frame: {error}")))?;
+    let mut body = Vec::with_capacity(content_length.min(INITIAL_BODY_CAPACITY));
+    let limit = u64::try_from(content_length).unwrap_or(u64::MAX);
+    let mut limited = (&mut *reader).take(limit);
+    while body.len() < content_length {
+        let read = limited
+            .read_buf(&mut body)
+            .await
+            .map_err(|error| FrameError(format!("LSP connection closed mid-frame: {error}")))?;
+        if read == 0 {
+            return Err(FrameError(
+                "LSP connection closed mid-frame: early eof".to_owned(),
+            ));
+        }
+    }
     Ok(Frame::Body(body))
 }
 
@@ -89,8 +105,9 @@ where
 {
     let mut content_length = None;
     let mut header_bytes = 0usize;
+    let mut line = String::with_capacity(64);
     loop {
-        let mut line = String::new();
+        line.clear();
         // `take` caps how many bytes `read_line` may pull for one line.
         let bytes = (&mut *reader)
             .take(MAX_HEADER_LINE_BYTES)
@@ -139,15 +156,26 @@ where
     }
 }
 
-/// Serializes `message` once into a complete frame (header and body in one
-/// buffer), ready for a single `write_all`.
+/// Serializes `message` once into a single contiguous frame buffer (header
+/// and body in one allocation), ready for a single `write_all`.
 pub(super) fn encode_frame(message: &Value) -> Result<Vec<u8>> {
-    let body = serde_json::to_vec(message)
+    use std::io::Write;
+
+    let mut frame = Vec::with_capacity(ENCODE_HEADER_PREFIX + 128);
+    frame.resize(ENCODE_HEADER_PREFIX, 0);
+    serde_json::to_writer(&mut frame, message)
         .map_err(|error| Error::new(format!("Serialize JSON-RPC failed: {error}")))?;
-    let header = format!("Content-Length: {}\r\n\r\n", body.len());
-    let mut frame = Vec::with_capacity(header.len() + body.len());
-    frame.extend_from_slice(header.as_bytes());
-    frame.extend_from_slice(&body);
+    let body_len = frame.len() - ENCODE_HEADER_PREFIX;
+
+    let mut header_buf = [0u8; ENCODE_HEADER_PREFIX];
+    let mut cursor = std::io::Cursor::new(&mut header_buf[..]);
+    write!(cursor, "Content-Length: {body_len}\r\n\r\n")
+        .map_err(|error| Error::new(format!("Format JSON-RPC header failed: {error}")))?;
+    let header_len = usize::try_from(cursor.position()).unwrap_or(ENCODE_HEADER_PREFIX);
+
+    let start = ENCODE_HEADER_PREFIX - header_len;
+    frame[start..ENCODE_HEADER_PREFIX].copy_from_slice(&header_buf[..header_len]);
+    frame.drain(..start);
     Ok(frame)
 }
 

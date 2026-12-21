@@ -133,14 +133,8 @@ async fn patch_rows_in_one_call_share_one_budget() {
             "row {index} reads on at its own offset"
         );
     }
-    // One budget: both windows together fit the call's automatic page (one
-    // page per query, `page_model::automatic_page`), where a whole window
-    // each would not.
-    let page = u64::try_from(octocode_runtime_base::response::page_model::automatic_page(
-        octocode_runtime_base::id::DEFAULT_RESPONSE_CHARS,
-        2,
-    ))
-    .expect("page");
+    // Both patch windows together fit a single response page.
+    let page = u64::try_from(octocode_runtime_base::id::DEFAULT_RESPONSE_CHARS).expect("page");
     assert!(taken <= page, "{taken} patch chars on a {page}-char page");
     runtime.close().await;
 }

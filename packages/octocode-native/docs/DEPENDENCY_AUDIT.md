@@ -14,7 +14,6 @@ The grammar-free primitives: no Tree-sitter grammar or oxc parser links here (th
 | `memchr`, `simdutf8` | Byte, newline, and SIMD UTF-8 validation across text search, source admission, and trigram indexing |
 | `crc32fast`, `zerocopy` | The trigram index's on-disk frame (`search/trigram_index/codec.rs`) |
 | `foldhash` | Non-cryptographic internal hashing across text search, line spans, and trigram sets |
-| `imagesize` | The PNG/JPEG sniff of a judgeable image (`text/image.rs`) |
 | `rayon` | Bounded parallel file scans |
 | `regex` | General matching and pre-validation of Rust-regex patterns |
 | `regex-syntax` | Parsing regular-expression ASTs for search query planning |
@@ -67,7 +66,7 @@ It depends on no Octocode crate, so other projects can use it. Keep it that way.
 |---|---|
 | `serde`, `serde_json` | Contracts, configuration, and output |
 | `memchr`, `simdutf8` | Byte and SIMD UTF-8 scans in contract validation, path policy, cache frames, and sanitization |
-| `regex`, `regress` | Native patterns; `regress` runs the contract's ECMAScript patterns during validation |
+| `regex` | Native patterns and linear-time ECMAScript contract pattern validation |
 | `url` | Endpoint and URI validation |
 | `base64`, `hex` | Encodings, snapshots, and receipts |
 | `sha1` | Git blob ids of the files a local row reads lines from, so each file's `worktree` state is compared with its commit by hash, no blob read (`response/checkout/objects.rs`) |
@@ -123,7 +122,7 @@ It depends on no Octocode crate, so other projects can use it. Keep it that way.
 |---|---|
 | `ignore` | Gitignore-aware walks for `structureSearch` code shape |
 | `memchr` | Byte scans over source text |
-| `foldhash`, `rustc-hash` | Non-cryptographic internal sets and maps in AST matching |
+| `foldhash` | Non-cryptographic internal sets and maps in AST matching |
 | `regex` | Native patterns |
 | `serde`, `serde_json` | Payloads, manifests, and output |
 | `tempfile` (development) | Filesystem fixtures |
@@ -138,10 +137,9 @@ It depends on no Octocode crate, so other projects can use it. Keep it that way.
 | `bytes`, `futures-util`, `reqwest` | Bounded HTTP and streamed responses of URL captures (`source_capture/url/fetch.rs`) and batched judgments (`judgment`) |
 | `secrecy` | Classification provider credentials (`judgment`) |
 | `base64`, `hex` | Encodings and digests |
-| `crc32fast`, `imagesize`, `zune-jpeg`, `zune-png` | Dimensions of captured PNG and JPEG images, and padding small images for the classification provider |
+| `crc32fast`, `zune-jpeg`, `zune-png` | Padding and re-encoding small PNG and JPEG images for the classification provider |
 | `encoding_rs` | Decoding the charset a captured page declares |
 | `flate2` | Zlib compression for padded classification PNGs (`source_capture/assets/fit.rs`) |
-| `html5ever` | Text extraction from captured URL sources |
 | `serde`, `serde_json` | Payloads, manifests, and output |
 | `tokio` | Asynchronous capture I/O |
 | `url` | URL parsing and validation |
@@ -157,7 +155,7 @@ It depends on no Octocode crate, so other projects can use it. Keep it that way.
 | `flate2` | DEFLATE compression for graph blocks and checkpoints |
 | `getrandom`, `hex` | Encodings, digests, and random nonces |
 | `memchr`, `simdutf8` | Byte scans and SIMD UTF-8 validation over graph blocks and source text |
-| `foldhash`, `rustc-hash` | Non-cryptographic internal maps and sets across graph building and queries |
+| `foldhash` | Non-cryptographic internal maps and sets across graph building and queries |
 | `serde`, `serde_json`, `toml` | Payloads, manifests, and output |
 | `tempfile` (development) | Filesystem fixtures |
 | `octocode-contract-types`, `octocode-engine`, `octocode-syntax`, `octocode-security`, `octocode-lsp`, `octocode-io`, `octocode-runtime-base`, `octocode-tools-shared` | Internal crates; the parse engines with their default grammars |
@@ -169,7 +167,7 @@ It depends on no Octocode crate, so other projects can use it. Keep it that way.
 |---|---|
 | `flate2` | DEFLATE compression for packed `localSearch` page streams (`local_search/packed.rs`) |
 | `compact_str` | Inline short strings (`<= 24` B) for `Declaration` and saved outline kinds (`local_search/enclosing`) |
-| `foldhash`, `rustc-hash` | Non-cryptographic internal maps and sets across `localSearch` and `structureSearch` |
+| `foldhash` | Non-cryptographic internal maps and sets across `localSearch` and `structureSearch` |
 | `hex` | Encodings, digests, and random nonces |
 | `memchr`, `simdutf8` | Byte scans and SIMD UTF-8 validation across `localSearch` and `large_source` |
 | `regex` | Native patterns |
@@ -185,7 +183,7 @@ It depends on no Octocode crate, so other projects can use it. Keep it that way.
 |---|---|
 | `futures-util`, `reqwest` | Bounded HTTP and streamed responses |
 | `ignore` | Gitignore-aware walks for `lspSearch` |
-| `foldhash`, `rustc-hash` | Non-cryptographic internal maps and covered-file sets (`lsp_search/scope`) |
+| `foldhash` | Non-cryptographic internal maps and covered-file sets (`lsp_search/scope`) |
 | `hex` | Encodings, digests, and random nonces |
 | `memchr`, `simdutf8` | Byte scans and SIMD UTF-8 word scans (`lsp_search/words.rs`) |
 | `regex` | Native patterns |
@@ -268,19 +266,17 @@ It depends on no Octocode crate, so other projects can use it. Keep it that way.
 
 - `octocode-github`: GitHub transport (`reqwest`, `bytes`, `futures-util`, `tokio`), `url`, `base64` (file contents), `sha1` (Git blob OID verification), `sha2`/`hex` (cache keys), `secrecy`, payload serialization (`serde`, `serde_json`), `octocode-io` (HTTP client policy and bounded memo), and the contract types it reports (`octocode-contract-base`: error codes and client waits). Configuration stays in the runtime base; credential discovery and keyrings are `octocode-providers`. Development: `flate2`, `tempfile`, `wiremock`, and `octocode-test-support` (the shared wiremock mounts, `mock_http`).
 - `octocode-contract-base`: the `serde` derives of the generated wire types the crates below `octocode-contract-types` name.
-- `octocode-contract-types`: the generated wire types' `serde`/`serde_json` derives, `regress` (their ECMAScript patterns), and `octocode-contract-base`, whose types it re-exports.
-- `octocode-io`: optional `reqwest` client policy, `http` and `hyper-util` behind its `http` feature (URI and system-proxy resolution, enabled only by network crates so local tool crates link no HTTP stack), `bytes`, `futures-util`, `secrecy`, `tokio-util`, `foldhash` and `parking_lot` (the shared bounded memo and its budget), `getrandom`, `hex`, `libc` (Unix), and `tokio`. Development: `flate2`, `tempfile`, and `wiremock`.
-- `octocode-lsp`: `indexmap` with `foldhash` for the pool's bounded least-recently-used start backoffs (no LRU crate), `rustc-hash`, `simdutf8`, and `hex` for JSON-RPC framing, workspace maps, and digests; `tokio`, `serde`/`serde_json`, `toml`, `globset`, `ignore`, `url`, `which`, `libc` (Unix), `windows-sys` (Windows), `tree-sitter`, and internal crates (`octocode-io`, `octocode-engine`, `octocode-syntax`, `octocode-security`) for the language-server client, its process pool, transport and workspace discovery. Development: `tempfile`.
+- `octocode-contract-types` re-exports `octocode-contract-base`. Its generated types use `serde` and `serde_json`. The generator converts ECMAScript schema patterns to `regex` syntax for linear-time validation.
+- `octocode-io`: optional `reqwest` client policy, `flate2` (streaming `zlib-rs` gzip body decoding), `http` and `hyper-util` behind its `http` feature (URI and system-proxy resolution, enabled only by network crates so local tool crates link no HTTP stack), `bytes`, `futures-util`, `secrecy`, `tokio-util`, `foldhash` and `parking_lot` (the shared bounded memo and its budget), `getrandom`, `hex`, `libc` (Unix), and `tokio`. Development: `flate2`, `tempfile`, and `wiremock`.
+- `octocode-lsp`: `indexmap` with `foldhash` for the pool's bounded least-recently-used start backoffs (no LRU crate), workspace maps, `simdutf8`, and `hex` for JSON-RPC framing and digests; `tokio`, `serde`/`serde_json`, `toml`, `globset`, `ignore`, `url`, `which`, `libc` (Unix), `windows-sys` (Windows), `tree-sitter`, and internal crates (`octocode-io`, `octocode-engine`, `octocode-syntax`, `octocode-security`) for the language-server client, its process pool, transport and workspace discovery. Development: `tempfile`.
 - `octocode-cli` (the `octocode-mcp` binary):
-  - `clap` for arguments; `tokio` for the async runtime (a current-thread reactor; tool work runs on its blocking pool).
-  - `flate2`, `zip`, `reqwest`, `futures-util` and `url` for managed language-server downloads and installs.
-  - `hyper`, `hyper-util`, `http-body-util`, `bytes`, `tokio-util`, `getrandom`, `base64` and `subtle` for the private loopback server of `octocode-mcp config view`: one-time tokens, compared in constant time.
-  - `rmcp` (`server`, `transport-io`) for `octocode-mcp mcp`, the stdio MCP server: protocol framing and both protocol eras; tool listing and execution stay in this crate and the runtime.
-  - `serde`, `serde_json` and `toml` for MCP client configs and skill bundles.
-  - `tempfile` to stage a skill install beside its destination, so a failed replace rolls back.
+  - `clap` (without `color` defaults) for arguments; `tokio` for the async runtime (a current-thread reactor; tool work runs on its blocking pool) and the native NDJSON stdio MCP server (`octocode-mcp mcp`, serving both protocol eras without an external MCP SDK).
+  - `flate2`, `crc32fast`, `reqwest`, `futures-util` and `url` for managed language-server downloads, streaming ZIP/gzip extraction, and DEFLATE skill bundle decompression.
+  - `hyper`, `hyper-util`, `http-body-util`, `bytes`, `tokio-util`, `getrandom`, `base64` and `subtle` for the private loopback server of `octocode-mcp config view` and private temporary staging directories: one-time tokens, compared in constant time.
+  - `serde`, `serde_json` and `toml` for MCP client configs, MCP JSON-RPC wire payloads, and skill bundles.
   - `junction` (Windows) for skill directory links; `libc` (Unix) for the warm server: detaching its session, its owner check, and file timestamps; `mimalloc` on every target so multi-threaded rayon/tokio allocations avoid system allocator lock contention (and glibc's per-thread arenas holding freed memory); `libmimalloc-sys` (`extended`) for the same allocator's C entry points: `tree-sitter`'s parse trees, queries and parser stacks allocate through it (`tree-sitter`, a direct dependency for `set_allocator` at startup), and `mi_collect` returns its free pages to the system when the engine releases memory.
   - Internal crates: `octocode-native`, `octocode-runtime-base`, `octocode-providers`, `octocode-github`, `octocode-lsp`, `octocode-engine`, `octocode-security`, `octocode-io`, and `octocode-contract-types`.
-  - Development: `wiremock` and `octocode-test-support`.
+  - Development: `tempfile`, `wiremock` and `octocode-test-support`.
 
 ## Footprint interpretation
 

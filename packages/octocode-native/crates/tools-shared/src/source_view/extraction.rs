@@ -265,8 +265,8 @@ fn ranges_extract(
     // a compact view's rows are no source lines).
     let requested_lines: Vec<usize> = if block
         && !matches!(
-            local_fetch_query::view(q),
-            octocode_contract_types::ReadView::Compact
+            local_fetch_query::requested_view(q),
+            Some(octocode_contract_types::ReadView::Compact)
         ) {
         merge_ranges(kept.clone())
             .iter()
@@ -319,6 +319,14 @@ pub(super) fn merge_ranges(ranges: Vec<LineRange>) -> Vec<LineRange> {
         .into_iter()
         .map(|(start, end)| LineRange { start, end })
         .collect()
+}
+
+/// Whether the merged windows cover a declaration from its first line
+/// through its last, without a gap.
+pub(super) fn covers(windows: &[LineRange], start: usize, end: usize) -> bool {
+    windows
+        .get(windows.partition_point(|window| window.end < start))
+        .is_some_and(|window| window.start <= start && end <= window.end)
 }
 
 /// The text of `windows` (sorted, disjoint), with one omission marker

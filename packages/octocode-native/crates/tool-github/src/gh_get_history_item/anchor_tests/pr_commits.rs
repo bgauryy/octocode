@@ -100,6 +100,63 @@ fn listed_shas(data: &Value) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn pr_commit_coverage_uses_the_list_before_message_filtering() {
+    let commits = [
+        commit_raw(HEAD, "Fix parser"),
+        commit_raw(BASE, "Add tests"),
+    ];
+    for missing in [false, true] {
+        let server = MockServer::builder().start().await;
+        let total = commits.len() + usize::from(missing);
+        mount_json(
+            &server,
+            "/api/v3/repos/o/r/pulls/1",
+            200,
+            json!({"number":1,"title":"t","state":"open","user":{"login":"ada"},
+                "head":{"sha":HEAD},"base":{"sha":BASE},"commits":total,"changed_files":0}),
+        )
+        .await;
+        mount_json(
+            &server,
+            "/api/v3/repos/o/r/pulls/1/commits",
+            200,
+            json!(commits),
+        )
+        .await;
+        for (term, kept) in [("parser", 1), ("absent", 0)] {
+            let out = read(
+                &server,
+                json!({"operation":"pullRequest","owner":"o","repo":"r","number":1,
+                    "sections":["commits"],"matchString":[term]}),
+            )
+            .await;
+            let row = &out["pullRequests"][0];
+            assert_eq!(
+                row["commits"].as_array().expect("commits").len(),
+                kept,
+                "{out}"
+            );
+            assert_eq!(row["terminalLimit"] == true, missing, "{out}");
+            assert_eq!(
+                row["partialReasons"]
+                    .to_string()
+                    .contains("providerCommitListLimit"),
+                missing,
+                "{out}"
+            );
+            assert!(
+                out["warnings"].to_string().contains(&format!(
+                    "matchString dropped {} of {} commits",
+                    commits.len() - kept,
+                    commits.len()
+                )),
+                "{out}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn pull_request_commits_are_headline_rows() {
     let server = MockServer::builder().start().await;
     long_pull_request(&server, 3).await;

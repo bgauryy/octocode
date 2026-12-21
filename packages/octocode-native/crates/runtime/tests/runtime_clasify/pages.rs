@@ -98,3 +98,105 @@ async fn clasify_pages_complete_answers_once_and_replays_without_inference() {
     assert_eq!(sent(&server).await.len(), 3);
     runtime.close().await;
 }
+
+/// The summary map can finish before the sections it describes. Later parts
+/// must still validate and replay without sending the evaluation again.
+#[tokio::test]
+async fn evaluation_pages_deliver_every_question_and_range_once() {
+    use std::collections::BTreeSet;
+    let workspace = Workspace::new();
+    workspace.write(
+        "many.ts",
+        (0..70)
+            .map(|i| format!("export const cache{i} = new Map();\n"))
+            .collect::<String>(),
+    );
+    let lines = (1..=64).step_by(3).collect::<BTreeSet<u64>>();
+    let ranges = lines
+        .iter()
+        .map(|line| json!({"startLine":line,"endLine":line}))
+        .collect::<Vec<_>>();
+    let source = json!({"tool":"localFetch","query":{"path":"many.ts","ranges":ranges}});
+    let questions = (0..9)
+        .map(|i| {
+            (
+                format!("check{i}"),
+                json!({"type":"noul","instructions":format!("Does it include cache{i}?")}),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>();
+    let expected = questions.keys().cloned().collect::<BTreeSet<_>>();
+    for grouped in [false, true] {
+        let server = provider(1..).await;
+        let runtime = clasify_runtime(&workspace, &server, &[]);
+        let mut row = json!({"operation":"evaluate","questions":questions});
+        if grouped {
+            row["resources"] = json!({"file":source});
+        } else {
+            row["source"] = source.clone();
+        }
+        let mut input = json!({"queries":[row],"responseChars":900});
+        let mut cursors = BTreeSet::new();
+        let mut answers = BTreeSet::new();
+        let mut sections = std::collections::BTreeMap::<u64, BTreeSet<String>>::new();
+        let mut initial = None;
+        loop {
+            let out = runtime
+                .run("range-pages".into(), "clasify".into(), input)
+                .await
+                .expect("evaluate");
+            let page = out.structured_content;
+            let requests = sent(&server).await.len();
+            let first = *initial.get_or_insert(requests);
+            let result = &page["results"][0]["data"];
+            let data = if grouped {
+                &result["resources"]["file"]
+            } else {
+                result
+            };
+            for key in data["answers"]
+                .as_object()
+                .unwrap_or_else(|| panic!("missing answers: {page:?}"))
+                .keys()
+            {
+                assert!(answers.insert(key.clone()), "duplicate question {key}");
+            }
+            for section in data["sections"].as_array().into_iter().flatten() {
+                let (start, end, keys) = if section.is_string() {
+                    let (start, end, cells) = super::part_line(section);
+                    (start, end, cells.into_keys().collect::<Vec<_>>())
+                } else {
+                    let span = &section["target"]["lines"];
+                    (
+                        span["startLine"].as_u64().unwrap(),
+                        span["endLine"].as_u64().unwrap(),
+                        section["answers"]
+                            .as_object()
+                            .expect("section answers")
+                            .keys()
+                            .cloned()
+                            .collect(),
+                    )
+                };
+                assert_eq!(start, end);
+                for key in keys {
+                    assert!(
+                        sections.entry(start).or_default().insert(key),
+                        "duplicate cell on line {start}"
+                    );
+                }
+            }
+            assert_eq!(requests, first);
+            let Some(next) = page.pointer("/next/input") else {
+                break;
+            };
+            assert!(cursors.insert(next.to_string()));
+            input = next.clone();
+        }
+        assert!(!cursors.is_empty());
+        assert_eq!(answers, expected);
+        assert_eq!(sections.keys().copied().collect::<BTreeSet<_>>(), lines);
+        assert!(sections.values().all(|keys| keys == &expected));
+        runtime.close().await;
+    }
+}

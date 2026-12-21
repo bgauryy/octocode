@@ -70,3 +70,55 @@ pub fn dirs_above_within_repository(root: &std::path::Path) -> Vec<std::path::Pa
     }
     dirs
 }
+
+/// The named components of `root`, outermost first.
+pub fn root_names(root: &Path) -> Vec<String> {
+    root.components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The in-root path of the package-root-relative `rel` when a scan root lies
+/// inside the package path: `rel` leads with the root's trailing directory
+/// names (`cute/config.hpp`, `com/acme/B.java`, `cats/data` under a scan of
+/// `.../cute`, `.../com/acme`, `.../cats`). The longest such tail wins; `""`
+/// names the root itself. `names` is [`root_names`].
+pub fn below_root(names: &[String], rel: &str) -> Option<String> {
+    (0..names.len()).find_map(|start| {
+        let tail = names[start..].join("/");
+        match rel.strip_prefix(&tail)? {
+            "" => Some(String::new()),
+            rest => rest.strip_prefix('/').map(str::to_owned),
+        }
+    })
+}
+
+#[cfg(test)]
+mod root_prefix_tests {
+    use super::*;
+
+    fn names(path: &str) -> Vec<String> {
+        root_names(Path::new(path))
+    }
+
+    #[test]
+    fn below_root_strips_the_longest_tail_of_the_scan_root() {
+        let root = names("/r/repo/include/cute");
+        assert_eq!(
+            below_root(&root, "cute/tensor.hpp").as_deref(),
+            Some("tensor.hpp")
+        );
+        assert_eq!(
+            below_root(&root, "include/cute/a/b.hpp").as_deref(),
+            Some("a/b.hpp")
+        );
+        // The root itself, and a path that only shares a name's prefix.
+        assert_eq!(below_root(&root, "cute").as_deref(), Some(""));
+        assert_eq!(below_root(&root, "cutex/a.hpp"), None);
+        assert_eq!(below_root(&root, "other/a.hpp"), None);
+        assert_eq!(below_root(&[], "a.hpp"), None);
+    }
+}

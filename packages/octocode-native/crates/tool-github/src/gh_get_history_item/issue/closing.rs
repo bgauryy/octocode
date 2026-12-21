@@ -1,8 +1,14 @@
-//! What closed an issue: the pull requests GitHub links as closing it, the
-//! commit whose push closed it, each close and reopen, and the fix read
-//! they lead to.
+//! What closed an issue: the pull request or commit GitHub names as the
+//! closer of its last close, each close and reopen, the pull requests linked
+//! to it, and the fix read they lead to.
+//!
+//! A link is a declaration, not a cause: GitHub lists a pull request that
+//! says it fixes the issue whether or not it did (vitejs/vite#23670 was
+//! closed by hand as a duplicate minutes before its linked one merged), so
+//! only the close event names the closer.
 use crate::gh_get_history_item::HistoryItemRequest;
 use crate::gh_get_history_item::gh_get_history_item_query;
+use crate::gh_get_history_item::graphql::actor_login;
 use crate::gh_get_history_item::util::str_at;
 use crate::gh_shared::dates::utc_value;
 use crate::gh_shared::ensure_calls;
@@ -35,17 +41,53 @@ pub(in crate::gh_get_history_item) const CLOSING_REFERENCES_DOCUMENT: &str = clo
 /// reopen events (`last:100`, oldest first): when, by whom, why, and the
 /// commit or pull request that closed it.
 pub(in crate::gh_get_history_item) const CLOSING_FIRST_DOCUMENT: &str = closing_document!(
-    "timelineItems(itemTypes:[CLOSED_EVENT,REOPENED_EVENT],last:100){ totalCount nodes{ __typename ... on ClosedEvent{ createdAt stateReason actor{ login } closer{ __typename ... on Commit{ oid repository{ nameWithOwner } } ... on PullRequest{ number repository{ nameWithOwner } } } } ... on ReopenedEvent{ createdAt actor{ login } } } } "
+    "timelineItems(itemTypes:[CLOSED_EVENT,REOPENED_EVENT],last:100){ totalCount nodes{ __typename ... on ClosedEvent{ createdAt stateReason actor{ login __typename } closer{ __typename ... on Commit{ oid repository{ nameWithOwner } } ... on PullRequest{ number state mergedAt additions deletions changedFiles repository{ nameWithOwner } } } } ... on ReopenedEvent{ createdAt actor{ login __typename } } } } "
 );
 
-/// One linked pull request: its public `closedBy` row and whether its whole
-/// diff fits one patch read.
+/// One pull request: its public `closedBy` row and whether its whole diff
+/// fits one patch read.
 pub(super) struct ClosingPr {
     pub(super) row: Value,
     small: bool,
     /// The repository GitHub names the pull request in (`owner/repo`); a
     /// fix in another repository is named there on its row and its read.
     repository: Option<(String, String)>,
+}
+
+impl ClosingPr {
+    /// How a sentence names it: `#5 (merged 2026-01-03T00:00:00Z)`, by its
+    /// repository where that is not the issue's.
+    fn named(&self) -> String {
+        let repository = self
+            .repository
+            .as_ref()
+            .map_or_else(String::new, |(owner, repo)| format!("{owner}/{repo}"));
+        let state = match str_at(&self.row, "/mergedAt") {
+            Some(merged_at) => format!("merged {merged_at}"),
+            None => str_at(&self.row, "/state").unwrap_or_default().to_owned(),
+        };
+        format!("{repository}#{} ({state})", self.row["number"])
+    }
+
+    /// Whether it may hold the fix: it merged, or it still can on an issue
+    /// that is open. One closed without merging only declared a fix.
+    fn could_fix(&self, issue_closed: bool) -> bool {
+        match str_at(&self.row, "/state") {
+            Some("merged") => true,
+            Some("open") => !issue_closed,
+            _ => self.row.get("mergedAt").is_some(),
+        }
+    }
+
+    fn is(&self, other: &Self) -> bool {
+        self.row["number"] == other.row["number"] && self.repository == other.repository
+    }
+}
+
+/// What GitHub names as the closer of the issue's last close.
+enum Closer {
+    PullRequest(ClosingPr),
+    Commit(CommitCloser),
 }
 
 /// The commit whose push made the issue's last close: its `closedBy` row,
@@ -68,16 +110,18 @@ struct Withheld {
 }
 
 /// What one closing read returned: the linked pull requests (merged first),
-/// how many the first window lists, GitHub's total when more exist than
-/// that, the commit closer, each close and reopen, and what was withheld.
+/// how many were read, GitHub's total when more exist than that, the closer,
+/// each close and reopen, and what was withheld.
 pub(super) struct ClosingReferences {
-    pub(super) prs: Vec<ClosingPr>,
+    /// The linked pull requests; after [`Self::closers`], without the closer.
+    linked: Vec<ClosingPr>,
     pub(super) listed: usize,
-    /// GitHub linked pull requests, and none of them closed the issue, nor
-    /// did a known commit: the fix is not known from the links.
-    pub(super) unsettled: bool,
+    /// GitHub linked pull requests, and none of them is, or could be, the
+    /// fix, nor is a closer known: the fix is not known from the links.
+    unsettled: bool,
     pub(super) bounded_total: Option<u64>,
-    commit: Option<CommitCloser>,
+    /// The closer of the last close, kept while the issue is closed.
+    closer: Option<Closer>,
     /// Close and reopen transitions, oldest first.
     events: Vec<Value>,
     /// GitHub's count of the transitions, when more exist than were read.
@@ -86,63 +130,81 @@ pub(super) struct ClosingReferences {
 }
 
 impl ClosingReferences {
-    /// The linked pull requests `prs` alone: no commit closer, no events,
+    /// The linked pull requests `linked` alone: no closer, no events,
     /// nothing withheld.
-    fn linked(prs: Vec<ClosingPr>) -> Self {
+    fn linked(linked: Vec<ClosingPr>) -> Self {
         Self {
-            listed: prs.len(),
-            prs,
+            listed: linked.len(),
+            linked,
             unsettled: false,
             bounded_total: None,
-            commit: None,
+            closer: None,
             events: Vec::new(),
             events_total: None,
             withheld: Withheld::default(),
         }
     }
 
-    /// Only the closers: pull requests whose merge closed the issue, or
-    /// (while it is open) would close it: merged ones, and an open issue's
-    /// open ones; and the commit of the last close, while the issue is
-    /// closed. GitHub lists every pull request that declares a fix, so one
-    /// closed without merging, or one still open on an issue closed another
-    /// way, is a link, not a closer.
+    /// The closer told apart from the links: an open issue has none, and a
+    /// linked pull request that is the closer is stated as that alone.
     pub(super) fn closers(mut self, issue_closed: bool) -> Self {
-        let linked = !self.prs.is_empty();
-        self.prs.retain(|pr| match pr.row["state"].as_str() {
-            Some("merged") => true,
-            Some("open") => !issue_closed,
-            _ => pr.row.get("mergedAt").is_some(),
-        });
+        let held = !self.linked.is_empty();
         if !issue_closed {
-            self.commit = None;
+            self.closer = None;
         }
-        self.listed = self.prs.len();
-        self.unsettled = linked && self.prs.is_empty() && self.commit.is_none();
+        if let Some(Closer::PullRequest(closer)) = &self.closer {
+            self.linked.retain(|pr| !pr.is(closer));
+        }
+        self.unsettled = held
+            && self.closer.is_none()
+            && !self.linked.iter().any(|pr| pr.could_fix(issue_closed));
         self
     }
 
-    /// The closing pull requests a fix lead may follow: `None` when the
-    /// links settle nothing ([`Self::unsettled`]).
-    pub(super) fn settled(&self) -> Option<&[ClosingPr]> {
-        (!self.unsettled).then_some(self.prs.as_slice())
+    /// The pull request the fix lead reads: the closer, else the first
+    /// linked one that merged or, while the issue is open, still can.
+    fn fix(&self, issue_closed: bool) -> Option<&ClosingPr> {
+        match &self.closer {
+            Some(Closer::PullRequest(closer)) => Some(closer),
+            _ => self.linked.iter().find(|pr| pr.could_fix(issue_closed)),
+        }
     }
 
-    /// The `closedBy` rows: the closing pull requests, then the commit
-    /// whose push closed the issue.
+    /// The `closedBy` rows: the closer, when GitHub names one.
     pub(super) fn rows(&self) -> Vec<Value> {
-        self.prs
+        self.closer
             .iter()
-            .map(|pr| pr.row.clone())
-            .chain(self.commit.as_ref().map(|commit| commit.row.clone()))
+            .map(|closer| match closer {
+                Closer::PullRequest(pr) => pr.row.clone(),
+                Closer::Commit(commit) => commit.row.clone(),
+            })
             .collect()
     }
 
+    /// The linked pull requests that are not the closer, named with their
+    /// state: a reader takes a bare link for the fix.
+    pub(super) fn linked_note(&self, issue_closed: bool) -> Option<String> {
+        let linked = self.linked.iter().map(ClosingPr::named).collect::<Vec<_>>();
+        let told_apart = if issue_closed {
+            ", none named by GitHub as what closed this issue"
+        } else {
+            ""
+        };
+        (!linked.is_empty())
+            .then(|| format!("Linked pull requests{told_apart}: {}.", linked.join(", ")))
+    }
+
     /// Each close and reopen, oldest first, when the issue changed state
-    /// more than once: one close is stated by `closedAt`, `stateReason` and
-    /// `closedBy`.
+    /// more than once, or when its one close names no closer: the event then
+    /// holds who closed it. A close with a closer is stated by `closedAt`,
+    /// `stateReason` and `closedBy`.
     pub(super) fn state_events(&self) -> Option<Value> {
-        (self.events.len() > 1).then(|| Value::Array(self.events.clone()))
+        let told = match self.events.len() {
+            0 => true,
+            1 => self.closer.is_some(),
+            _ => false,
+        };
+        (!told).then(|| Value::Array(self.events.clone()))
     }
 
     /// The warnings for what GitHub withheld from the token; empty when the
@@ -151,21 +213,27 @@ impl ClosingReferences {
     pub(super) fn withheld_warnings(&self) -> Vec<String> {
         let mut warnings = Vec::new();
         let withheld = &self.withheld;
-        match withheld.pull_requests {
-            0 if withheld.references => warnings.push(
-                "GitHub withheld part of this issue's linked pull requests from this token (access or SAML): closedBy may omit a closer; the related search lists pull requests that name this issue.".to_owned(),
-            ),
-            0 => {}
-            1 => warnings.push(
-                "GitHub withheld 1 linked pull request from this token (access or SAML): closedBy omits it; the related search lists pull requests that name this issue.".to_owned(),
-            ),
-            count => warnings.push(format!(
-                "GitHub withheld {count} linked pull requests from this token (access or SAML): closedBy omits them; the related search lists pull requests that name this issue."
-            )),
+        let part = match withheld.pull_requests {
+            0 => withheld
+                .references
+                .then(|| "part of this issue's linked pull requests".to_owned()),
+            1 => Some("1 linked pull request".to_owned()),
+            count => Some(format!("{count} linked pull requests")),
+        };
+        if let Some(part) = part {
+            // A known closer is whole; without one, the close may be theirs.
+            let effect = if self.closer.is_some() {
+                "not named here"
+            } else {
+                "what closed it may be among them"
+            };
+            warnings.push(format!(
+                "GitHub withheld {part} from this token (access or SAML): {effect}; the related search lists pull requests that name this issue."
+            ));
         }
         if withheld.events {
             warnings.push(
-                "GitHub withheld some of this issue's close and reopen events from this token: stateEvents and a closing commit may be missing.".to_owned(),
+                "GitHub withheld some of this issue's close and reopen events from this token: stateEvents and closedBy may be missing.".to_owned(),
             );
         }
         warnings
@@ -184,11 +252,10 @@ impl ClosingReferences {
     }
 }
 
-/// The pull requests GitHub links as closing the issue, merged first:
-/// `{number, state, mergedAt?}`, with the commit of its last close and its
-/// close and reopen events, from one GraphQL request (and one more per
-/// further page of links); [`ClosingReferences::closers`] keeps the ones
-/// that closed it. `None` when GraphQL is unavailable or failed (the caller
+/// The closer of the issue's last close, its close and reopen events and
+/// the pull requests GitHub links to it, merged first, from one GraphQL
+/// request (and one more per further page of links);
+/// [`ClosingReferences::closers`] tells the closer from the links. `None` when GraphQL is unavailable or failed (the caller
 /// falls back to search); no rows when none are linked.
 pub(super) async fn closing_pull_requests(
     transport: &GitHubTransport,
@@ -237,9 +304,7 @@ pub(super) async fn closing_pull_requests(
             .and_then(Value::as_u64)
             .map_or(listed, |total| total.max(listed))
     });
-    closing.commit = events
-        .last()
-        .and_then(|last| commit_closer(last, owner, repo));
+    closing.closer = events.last().and_then(|last| closer(last, owner, repo));
     closing.events = events.iter().filter_map(state_event).collect();
     closing.events_total = timeline
         .and_then(|timeline| timeline.get("totalCount"))
@@ -291,11 +356,20 @@ async fn closing_answer(
     let timeline = take_object(&mut issue, "timelineItems");
     let mut references = take_object(&mut issue, "closedByPullRequestsReferences");
     if let Some(held) = references.as_mut() {
+        let mut seen = std::collections::HashSet::new();
         while held.pointer("/pageInfo/hasNextPage") == Some(&Value::Bool(true)) {
-            let Some(cursor) = held.pointer("/pageInfo/endCursor").cloned() else {
+            let Some(cursor) = held
+                .pointer("/pageInfo/endCursor")
+                .and_then(Value::as_str)
+                .filter(|cursor| !cursor.is_empty())
+                .map(str::to_owned)
+            else {
                 break;
             };
-            variables["after"] = cursor;
+            if !seen.insert(cursor.clone()) {
+                break;
+            }
+            variables["after"] = Value::String(cursor);
             let Some((mut page, more_errored)) =
                 page_of(transport, CLOSING_REFERENCES_DOCUMENT, &variables, context).await
             else {
@@ -305,6 +379,13 @@ async fn closing_answer(
             let Some(mut next) = take_object(&mut page, "closedByPullRequestsReferences") else {
                 break;
             };
+            if next
+                .pointer("/pageInfo/endCursor")
+                .and_then(Value::as_str)
+                .is_some_and(|end| seen.contains(end))
+            {
+                break;
+            }
             let nodes = next.get_mut("nodes").map(Value::take);
             if let (Some(list), Some(Value::Array(nodes))) =
                 (held.get_mut("nodes").and_then(Value::as_array_mut), nodes)
@@ -381,7 +462,7 @@ fn state_event(node: &Value) -> Option<Value> {
     let mut row = json!({
         "event": event,
         "at": utc_value(node.get("createdAt")),
-        "by": str_at(node, "/actor/login"),
+        "by": actor_login(node, "actor"),
         "stateReason": str_at(node, "/stateReason").map(str::to_ascii_lowercase),
         "commitSha": closer("Commit").and_then(|()| str_at(node, "/closer/oid")),
         "pullRequest": closer("PullRequest")
@@ -391,6 +472,22 @@ fn state_event(node: &Value) -> Option<Value> {
     });
     remove_nulls(&mut row);
     Some(row)
+}
+
+/// What made the close `event`: a pull request whose merge did, or the commit
+/// whose push did; `None` when a person (or an app) closed it by hand, or
+/// `event` is no close.
+fn closer(event: &Value, owner: &str, repo: &str) -> Option<Closer> {
+    if str_at(event, "/__typename") != Some("ClosedEvent") {
+        return None;
+    }
+    let named = event.get("closer")?;
+    if str_at(named, "/__typename") != Some("PullRequest") {
+        return commit_closer(event, owner, repo).map(Closer::Commit);
+    }
+    let mut pr = map_closing_pull_requests(std::slice::from_ref(named));
+    name_other_repositories(&mut pr, owner, repo);
+    pr.pop().map(Closer::PullRequest)
 }
 
 /// The commit whose push made the close `event`, as a `closedBy` row
@@ -417,7 +514,7 @@ fn commit_closer(event: &Value, owner: &str, repo: &str) -> Option<CommitCloser>
     Some(CommitCloser { row })
 }
 
-/// The linked pull requests as `closedBy` rows, merged first. A node whose
+/// Pull requests as `closedBy` rows, merged first. A node whose
 /// number is not a valid one (GitHub numbers start at 1), or one GitHub
 /// nulled, names no pull request: it yields no row and no lead.
 fn map_closing_pull_requests(nodes: &[Value]) -> Vec<ClosingPr> {
@@ -454,7 +551,7 @@ fn map_closing_pull_requests(nodes: &[Value]) -> Vec<ClosingPr> {
     prs
 }
 
-/// A closing pull request in another repository than the issue's is named
+/// A pull request in another repository than the issue's is named
 /// by its `owner`/`repo` on its row: a bare number would read as the
 /// issue's repository. One in the issue's repository (any case) keeps the
 /// row's number alone, and its read the issue's repository.
@@ -478,11 +575,13 @@ fn name_other_repositories(prs: &mut [ClosingPr], owner: &str, repo: &str) {
 }
 
 /// The fix leads of a closed or linked issue, ahead of its other leads: a
-/// related read opens the first closing (merged-first) pull request; with
-/// no closing information (`None`: GraphQL unavailable, or links that
-/// closed nothing) a closed issue offers the keyword search, as does a
+/// related read opens the closer, else the first linked pull request that
+/// may hold the fix ([`ClosingReferences::fix`]); with no closing
+/// information (`None`: GraphQL unavailable, or links that hold no fix) a
+/// closed issue offers the keyword search, as does a
 /// read whose closers GitHub withheld in part (the search finds the ones
-/// the token can read). A closing commit is its own lead: `closedBy`
+/// the token can read). The row needs that search where a closer may be
+/// missing from it. A closing commit is its own lead: `closedBy`
 /// states its `commitSha`.
 pub(super) fn attach_fix_leads(
     out: &mut Value,
@@ -490,18 +589,17 @@ pub(super) fn attach_fix_leads(
     closing: Option<&ClosingReferences>,
     closed: bool,
 ) {
-    let settled = closing.and_then(ClosingReferences::settled);
-    let withheld = closing
-        .is_some_and(|closing| closing.withheld.pull_requests > 0 || closing.withheld.references);
+    // A closer the read does not show: the row needs the search that lists it.
+    let unseen = closing
+        .is_none_or(|closing| closing.withheld.pull_requests > 0 || closing.withheld.references);
     let mut leads = Vec::new();
-    if let Some(pr) = settled.and_then(<[ClosingPr]>::first) {
+    if let Some(pr) = closing.and_then(|closing| closing.fix(closed)) {
         leads.extend(read_pull_request(query, pr));
     }
-    if (closed && settled.is_none()) || withheld {
-        // A withheld closer is one `closedBy` omits: the row needs the
-        // search that lists it.
+    let unsettled = closing.is_none_or(|closing| closing.unsettled);
+    if (closed && unsettled) || (unseen && closing.is_some()) {
         leads.extend(find_pull_request(query).map(|(name, call)| {
-            if withheld {
+            if unseen {
                 (
                     name,
                     octocode_runtime_base::response::result::required_call(call),
@@ -523,9 +621,8 @@ pub(super) fn attach_fix_leads(
     }
 }
 
-/// The read of a closing pull request. A small fix reads whole in one
-/// call: its patches are the evidence (`closedBy` already links it to the
-/// issue). A larger one names its files, beside its description, so the
+/// The read of a pull request. A small fix reads whole in one call: its
+/// patches are the evidence (the row already links it to the issue). A larger one names its files, beside its description, so the
 /// review can pick patches.
 fn read_pull_request(query: &HistoryItemRequest, pr: &ClosingPr) -> Option<(&'static str, Value)> {
     let (owner, repo) = pr.repository.as_ref().map_or_else(

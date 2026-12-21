@@ -283,13 +283,14 @@ pub(super) fn page_within(
     if local_fetch_query::unit(q) == ReadProgressUnit::Lines {
         return raw_line_page(content, q, budget, source);
     }
-    // A byte page of an oversized view line resumes line paging after it, in
-    // the raw lines a line page counts, never at the view line's own index.
+    // A direct byte page names physical view lines. Translate only at
+    // the handoff to line paging, skipping separators before mapping the
+    // next kept row to the raw selection.
     let mut page = view_page(content, q, budget, None, edges, Gaps::ByText);
     page.pagination.resume_line = page
         .pagination
         .resume_line
-        .map(|view_line| source.raw_offset(view_line));
+        .map(|line| source.raw_offset(rows_before(content, line, Gaps::ByText)));
     page
 }
 
@@ -339,7 +340,9 @@ fn raw_line_page(
         pagination.resume_line = pagination.resume_line.map(|line| source.raw_offset(line));
         return page;
     }
-    let end = page.view_lines.1.max(first);
+    // view_lines includes separators for rendering. Progress counts only
+    // the source rows that view_page_limited actually consumed.
+    let end = first + pagination.length;
     let next = source.raw_offset(end).max(offset);
     let has_more = end < lines.len();
     *pagination = Pagination {

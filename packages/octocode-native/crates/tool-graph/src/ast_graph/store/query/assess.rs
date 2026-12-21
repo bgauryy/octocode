@@ -247,6 +247,21 @@ impl Query<'_> {
             .check()
             .map_err(|message| GraphOutput::error(ErrorCode::Cancelled, message))?;
         let report = report.map_err(invalid)?;
+        // Detectors run over the whole snapshot; a sub-scope keeps the
+        // findings whose subject lies in it.
+        let scoped = g.scope_prefix.is_some();
+        let report_findings = if scoped {
+            std::borrow::Cow::Owned(
+                report
+                    .findings
+                    .iter()
+                    .filter(|finding| g.key_in_scope(&finding.subject))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            std::borrow::Cow::Borrowed(report.findings.as_slice())
+        };
         let min_tier = options.min_tier.unwrap_or(DEFAULT_MIN_TIER);
         let above = if entries.is_some() {
             None
@@ -270,9 +285,8 @@ impl Query<'_> {
         let keep = |f: &&super::super::detect::Finding| {
             options.min_score.is_none_or(|min| f.score >= min) && tier(f) >= min_tier
         };
-        let total_before = report.findings.len();
-        let findings = report
-            .findings
+        let total_before = report_findings.len();
+        let findings = report_findings
             .iter()
             .filter(keep)
             .map(|finding| super::super::detect::Finding {
@@ -281,42 +295,50 @@ impl Query<'_> {
             })
             .collect::<Vec<_>>();
         let mut extra = Map::new();
+        let mut warnings = Vec::new();
         let mut summary = report.summary.clone();
         if let Some(above) = &above
             && let Some(notes) = summary["notes"].as_array_mut()
         {
             notes.push(above.note.clone());
         }
+        if scoped {
+            let mut by_detector = BTreeMap::<&str, usize>::new();
+            for finding in report_findings.iter() {
+                *by_detector.entry(finding.detector).or_default() += 1;
+            }
+            summary["byDetector"] = json!(by_detector);
+            warnings.push(format!(
+                "Findings are limited to {}; summary.entrypoints, fileRoles and health describe the whole snapshot.",
+                self.options.path.as_deref().unwrap_or_default()
+            ));
+        }
         summary["minTier"] = json!(min_tier);
         let hidden = total_before - findings.len();
         summary["hiddenBelowTier"] = json!(hidden);
         let mut hidden_lead = None;
-        let mut warnings = Vec::new();
-        if hidden > 0
-            && let Some(notes) = summary["notes"].as_array_mut()
-        {
-            // byDetector counts before this filter, so its sum is not the
-            // page's pagination.total: say by how much and why.
+        if hidden > 0 {
             let filters = options.min_score.map_or_else(
                 || format!("minTier {min_tier}"),
                 |score| format!("minTier {min_tier} and minScore {score}"),
             );
             // The tier that lists every finding only `minTier` hides.
-            let reveal = report
-                .findings
+            let reveal = report_findings
                 .iter()
                 .filter(|f| options.min_score.is_none_or(|min| f.score >= min))
                 .map(tier)
                 .filter(|found| *found < min_tier)
                 .min();
-            // The call that lists them is named by what tells it apart, on
-            // every page that lists findings or none: a graphQuery call, a
-            // link the tool's contract promises, so it stays beside the rows.
-            if let Some(lowest) = reveal {
-                warnings.push(format!(
-                    "{filters} hid {hidden} findings; the related graphQuery call with minTier {lowest} lists them."
-                ));
-            }
+            // One sentence, on every page that lists findings or none. The
+            // call is named by what tells it apart: a graphQuery call, a link
+            // the tool's contract promises, so it stays beside the rows.
+            let recovery = reveal.map_or_else(
+                || String::from("lower them to list the rest"),
+                |lowest| format!("the related graphQuery call with minTier {lowest} lists them"),
+            );
+            warnings.push(format!(
+                "{filters} hid {hidden} findings that byDetector counts; {recovery}."
+            ));
             hidden_lead = reveal.map(|lowest| {
                 let mut call = Map::new();
                 super::paging::pin(&mut call, options, &g.id);
@@ -337,17 +359,6 @@ impl Query<'_> {
                 )
                 .build()
             });
-            let rest = if reveal.is_some() {
-                ""
-            } else {
-                " Lower them to list the rest."
-            };
-            notes.push(json!({
-                "filter": "minTier",
-                "explanation": format!(
-                    "{filters} hid {hidden} findings (hiddenBelowTier): byDetector counts them, so its sum is pagination.total plus hiddenBelowTier.{rest}"
-                ),
-            }));
         }
         let mut rows = findings
             .iter()
@@ -383,7 +394,7 @@ impl Query<'_> {
                 base,
                 &detectors,
                 entries,
-                &report.findings,
+                &report_findings,
                 &mut status,
             )?;
             extra.insert("baseline".into(), baseline);

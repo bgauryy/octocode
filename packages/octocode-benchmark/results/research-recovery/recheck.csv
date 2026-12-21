@@ -1,0 +1,5 @@
+model,question,judge,X,Y,X_quality,X_depth,X_supported,Y_quality,Y_depth,Y_supported,input,cached,output,wallMs
+Astra,Q25,Astra,MCP,gh,10,5,True,10,5,True,10021,5120,238,9248
+Astra,Q25,Sol,gh,MCP,10,5,True,10,5,True,10019,4864,332,10213
+Sol,Q25,Astra,gh,MCP,10,5,True,9,4,True,9860,5120,216,9140
+Sol,Q25,Sol,MCP,gh,7,3,False,10,5,True,9858,0,342,10252

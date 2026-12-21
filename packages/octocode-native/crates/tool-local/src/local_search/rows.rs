@@ -195,6 +195,17 @@ pub(super) fn merge_context_windows(
     context: SearchContext,
     hits: &[HitWindow],
 ) -> Vec<SearchMatch> {
+    context_rows(rows, context, hits, true)
+}
+
+/// Key paths address hits separately, even when they share context.
+/// Both forms assign each source line to the same hit.
+pub(super) fn context_rows(
+    rows: Vec<SearchMatch>,
+    context: SearchContext,
+    hits: &[HitWindow],
+    join: bool,
+) -> Vec<SearchMatch> {
     struct Block {
         head: SearchMatch,
         start: u32,
@@ -266,7 +277,7 @@ pub(super) fn merge_context_windows(
         };
         // A match spanning several lines stands alone: its window is its
         // own, numbered, its extent stated by its `endLine`.
-        if row.end_line.is_some() {
+        if !join || row.end_line.is_some() {
             let lines = lines.into_iter().map(str::to_owned).collect();
             let (line, span) = (row.line, (row.byte_offset, row.match_len));
             out.extend(open.take().map(flush));

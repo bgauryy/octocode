@@ -46,6 +46,13 @@ fn history_uses_the_shared_matcher_for_every_match_variant() {
                 "token",
             ),
             (
+                json_fixture(
+                    r#"{"matchString": ["https://github.com/o/r/pull/1"], "regexEngine": "literal"}"#,
+                ),
+                "PR-URL: https://github.com/o/r/pull/1",
+                "PR-URL: https://githubXcom/o/r/pull/1",
+            ),
+            (
                 json_fixture(r#"{"matchString": ["tok.n"], "regexEngine": "rust"}"#),
                 "token",
                 "tokn",

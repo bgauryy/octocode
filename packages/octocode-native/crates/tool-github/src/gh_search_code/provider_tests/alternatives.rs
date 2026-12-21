@@ -58,6 +58,83 @@ async fn each_alternative_is_one_search_with_every_keyword() {
     assert_eq!(searches, 2);
 }
 
+/// Two alternatives return the same first hit. Both second hits are in
+/// the provider answers already. Refill without another network request.
+#[tokio::test]
+async fn overlapping_alternatives_fill_from_already_fetched_results() {
+    let server = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/search/code"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "total_count": 2, "incomplete_results": false,
+            "items": [item("one.rs"), item("two.rs")]
+        })))
+        .expect(4)
+        .mount(&server)
+        .await;
+    let query = serde_json::from_value(json!({"owner":"a","repo":"b","matchIn":["path"],
+               "matchString":["x","y"],"limit":2}))
+    .expect("query");
+    for (provider, expected, more) in [
+        (one_shot_provider(&server), vec!["one.rs"], true),
+        (
+            super::repeat_reads::keeping_provider(&server),
+            vec!["one.rs", "two.rs"],
+            false,
+        ),
+    ] {
+        let out = execute(
+            &provider,
+            &query,
+            &default_context(),
+            &Passthrough,
+            &octocode_runtime_base::policy::discovery::is_sensitive_repository_file,
+        )
+        .await
+        .expect("merged page");
+        assert_eq!(paths_of(&out), expected, "{}", out.data);
+        assert_eq!(out.data["pagination"]["hasMore"], more);
+    }
+    server.verify().await;
+}
+
+/// The last provider slice holds only files already listed by the
+/// other alternative. A full reply can finish without an empty cursor.
+#[tokio::test]
+async fn overlapping_alternatives_end_on_the_last_distinct_file() {
+    let server = MockServer::builder().start().await;
+    for (term, paths) in [
+        ("alpha", ["one.rs", "two.rs"]),
+        ("beta", ["two.rs", "one.rs"]),
+    ] {
+        Mock::given(method("GET"))
+            .and(path("/api/v3/search/code"))
+            .and(query_param_contains("q", term))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "total_count": paths.len(), "incomplete_results": false,
+                "items": paths.map(item)
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let query = serde_json::from_value(json!({"owner":"a","repo":"b","matchIn":["path"],
+               "matchString":["alpha","beta"],"limit":2}))
+    .expect("query");
+    let out = execute(
+        &super::repeat_reads::keeping_provider(&server),
+        &query,
+        &default_context(),
+        &Passthrough,
+        &octocode_runtime_base::policy::discovery::is_sensitive_repository_file,
+    )
+    .await
+    .expect("merged page");
+    assert_eq!(paths_of(&out).len(), 2);
+    assert_eq!(out.data["pagination"]["hasMore"], false, "{}", out.data);
+    server.verify().await;
+}
+
 /// The excluded file appears on both sides of a refill. It contributes
 /// once to the filter disclosure and never advances the listed offset.
 #[tokio::test]

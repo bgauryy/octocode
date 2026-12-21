@@ -26,7 +26,7 @@ const chromeCandidates = [
 ];
 const skipChrome = !chromeCandidates.some(existsSync) && 'no Chrome installed';
 
-test('MCP instructions point to the discovery paths guide and embed WebMCP on the unified surface', async () => {
+test('MCP instructions name the webmcp op and point to the web-research guide, which holds the discovery paths and the WebMCP detail', async () => {
   const client = await connectStdio({
     command: process.execPath,
     args: [bin, '--mcp'],
@@ -54,23 +54,28 @@ test('MCP instructions point to the discovery paths guide and embed WebMCP on th
     ])
       assert.ok(guide.includes(path), `web-research guide missing: ${path}`);
     for (const expected of [
-      'topic: "web-research"',
-      '/.well-known/agent-card.json',
       'WebMCP (In-Browser Client Tools — W3C Draft)',
       'document.modelContext',
       'form[toolname][tooldescription]',
       'WebMCP.enable',
       'WebMCP.invokeTool',
+      'toolautosubmit',
+    ])
+      assert.ok(
+        guide.includes(expected),
+        `web-research guide missing: ${expected}`
+      );
+    for (const expected of [
+      'topic: "web-research"',
+      '/.well-known/agent-card.json',
       'op: "webmcp"',
       'readOnlyHint',
       'consequentialHint',
-      'toolautosubmit',
-    ]) {
+    ])
       assert.ok(
         instructions.includes(expected),
         `instructions missing: ${expected}`
       );
-    }
   } finally {
     await client.close();
   }

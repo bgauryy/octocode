@@ -251,6 +251,107 @@ test('orderTargetsForParallelism never queues two win32 targets back to back whi
   assert.deepEqual(orderTargetsForParallelism(['a', 'b']), ['a', 'b']);
 });
 
+test('a failed platform job never stops another: every platform reports, at most `jobs` at a time', async () => {
+  const { runPlatformJobs } = require('../scripts/build-native.cjs');
+  const { PLATFORMS } = require('../bin/platform.cjs');
+  const platforms = Object.keys(PLATFORMS);
+  const [failing, ...rest] = platforms;
+  for (const jobs of [1, 2, platforms.length + 1]) {
+    let active = 0;
+    let peak = 0;
+    const ran = [];
+    let clock = 0;
+    const results = await runPlatformJobs(
+      platforms,
+      jobs,
+      async platform => {
+        active++;
+        peak = Math.max(peak, active);
+        ran.push(platform);
+        // Yield, so the other workers run while this job is in flight.
+        await new Promise(resolve => setImmediate(resolve));
+        clock += 1000;
+        active--;
+        if (platform === failing) {
+          throw Object.assign(new Error(`[${platform}:check] cargo exited 101`), { firstError: 'error[E0425]: cannot find value `x` (src/a.rs:1:2)' });
+        }
+        if (platform === rest[0]) throw new Error(`[${platform}:check] could not start cargo-zigbuild`);
+      },
+      () => clock,
+    );
+    assert.deepEqual(ran.toSorted(), platforms.toSorted(), `jobs ${jobs}: every platform ran`);
+    assert.ok(peak <= jobs, `jobs ${jobs}: peak ${peak}`);
+    assert.deepEqual(results.map(result => result.platform), platforms, 'one result per platform, in the given order');
+    assert.equal(results[0].error, 'error[E0425]: cannot find value `x` (src/a.rs:1:2)', 'the first error line, not the exit message');
+    assert.equal(results[1].error, `[${rest[0]}:check] could not start cargo-zigbuild`, 'no error line: the message');
+    assert.deepEqual(results.filter(result => result.ok).map(result => result.platform), rest.slice(1));
+    for (const result of results) assert.ok(result.ms >= 0);
+  }
+});
+
+test('the platform summary lists every platform once and exits 1 only when one failed', () => {
+  const { platformSummary } = require('../scripts/build-native.cjs');
+  const ok = { platform: 'linux-x64-gnu', ok: true, ms: 30_100 };
+  const failed = { platform: 'win32-x64-msvc', ok: false, ms: 41_250, error: 'error[E0433]: failed to resolve (crates/x/src/y.rs:3:5)' };
+  const mixed = platformSummary([failed, ok], 42_000);
+  assert.equal(mixed.code, 1);
+  const lines = mixed.text.split('\n');
+  assert.match(lines[0], /^platform\s+result\s+seconds\s+first error$/);
+  assert.match(lines[1], /^win32-x64-msvc\s+failed\s+41\.3\s+error\[E0433\]: failed to resolve \(crates\/x\/src\/y\.rs:3:5\)$/);
+  assert.match(lines[2], /^linux-x64-gnu\s+ok\s+30\.1$/);
+  assert.equal(lines.at(-1), 'build-native: 1 of 2 platform(s) failed in 42.0s');
+  // The columns line up: every row's result starts where the header's does.
+  assert.equal(new Set(lines.slice(0, 3).map(line => line.search(/(result|ok|failed)\b/))).size, 1);
+  const green = platformSummary([ok], 30_100);
+  assert.equal(green.code, 0);
+  assert.equal(green.text.split('\n').at(-1), 'build-native: 1 platform(s) ok in 30.1s');
+});
+
+test('the first error line is the first error diagnostic of the output, with the location under it', () => {
+  const { firstErrorLine } = require('../scripts/build-native.cjs');
+  assert.equal(
+    firstErrorLine([
+      'warning: unused import: `std::io`',
+      '  --> crates/engine/src/a.rs:1:5',
+      '\u001b[1merror[E0425]\u001b[0m: cannot find function `getuid` in crate `libc`',
+      '  --> crates/engine/src/process.rs:12:5',
+      'error: could not compile `octocode-engine` (lib) due to 1 previous error',
+    ]),
+    'error[E0425]: cannot find function `getuid` in crate `libc` (crates/engine/src/process.rs:12:5)',
+  );
+  assert.equal(firstErrorLine(['Error: Failed to find zig', '', 'Caused by:']), 'Error: Failed to find zig');
+  assert.equal(firstErrorLine(['error: no such command: `xwin`']), 'error: no such command: `xwin`');
+  assert.equal(firstErrorLine(['warning: x', 'Finished `dev` profile']), null);
+});
+
+test('a cross job names what it lacks and how to install it before it takes a build slot', () => {
+  const { missingTools, hostsCommand } = require('../scripts/build-native.cjs');
+  const { PLATFORMS } = require('../bin/platform.cjs');
+  const options = { check: true };
+  const installedTriples = Object.values(PLATFORMS).map(({ triple }) => triple).join('\n');
+  const probeWith = (absent, triples = installedTriples) => (command, args) => {
+    const call = [command, ...args].join(' ');
+    if (call === 'rustup target list --installed') return { ok: true, stdout: `${triples}\n` };
+    return { ok: !absent.some(prefix => call.startsWith(prefix)), stdout: '' };
+  };
+  for (const platform of Object.keys(PLATFORMS)) {
+    const { command, args } = hostsCommand(platform, options, '/tmp/t');
+    const missing = missingTools(platform, options, probeWith(['cargo-zigbuild', 'cargo xwin']));
+    if (command === 'cargo-zigbuild') assert.deepEqual(missing, ['cargo-zigbuild is missing: cargo install --locked cargo-zigbuild'], platform);
+    else if (args[0] === 'xwin') assert.deepEqual(missing, ['cargo-xwin is missing: cargo install --locked cargo-xwin'], platform);
+    else assert.deepEqual(missing, [], platform);
+    if (command === 'cargo-zigbuild') {
+      // zig is probed through cargo-zigbuild, so it is named only once cargo-zigbuild answers.
+      assert.match(missingTools(platform, options, probeWith(['cargo-zigbuild zig']))[0], /^zig is missing: .*ziglang/);
+    }
+    const { triple } = PLATFORMS[platform];
+    assert.deepEqual(missingTools(platform, options, probeWith(['cargo-zigbuild', 'cargo xwin'], 'other-triple')).at(-1), `Rust target ${triple} is missing: rustup target add ${triple}`);
+    // Without rustup, Cargo's own error names a missing target.
+    const noRustup = (tool, toolArgs) => (tool === 'rustup' ? { ok: false, stdout: '' } : probeWith([])(tool, toolArgs));
+    assert.deepEqual(missingTools(platform, options, noRustup), [], platform);
+  }
+});
+
 test('only a staged release --all build drops its platform build dir; target/ itself never', () => {
   const { buildDirToDrop, targetDir } = require('../scripts/build-native.cjs');
   const all = { all: true, release: true, check: false };
@@ -298,6 +399,11 @@ test('release builds remap build paths and pin the macOS floor; dev and check bu
     );
     assert.equal(
       env.CFLAGS?.includes(`-ffile-prefix-map=${os.homedir()}=`) ?? false,
+      target.os !== 'win32',
+      platform
+    );
+    assert.equal(
+      env.CFLAGS?.includes('-fno-unwind-tables -fno-asynchronous-unwind-tables') ?? false,
       target.os !== 'win32',
       platform
     );

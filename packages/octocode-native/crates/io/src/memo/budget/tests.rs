@@ -249,3 +249,78 @@ fn into_pinned_shared_keeps_reserved_continuous_from_birth_and_try_pin_refuses_o
     sibling.clear();
     assert_eq!((BUDGET.used(), BUDGET.reserved()), (0, 0));
 }
+
+#[test]
+fn accounting_separates_retained_cache_from_reserved_credit() {
+    fn limit() -> usize {
+        100
+    }
+    static BUDGET: MemoryBudget = MemoryBudget::new(limit);
+    let idle = BUDGET.reserve_shared(30).expect("fits");
+    let reserved = BUDGET.reserve(20).expect("fits");
+    let accounting = BUDGET.accounting();
+    assert_eq!(accounting.limit_bytes, 100);
+    assert_eq!(accounting.pinned_or_reserved_bytes, 20);
+    assert_eq!(accounting.retained_cache_bytes, 30);
+    assert_eq!(
+        accounting.retained_cache_bytes + accounting.pinned_or_reserved_bytes,
+        BUDGET.used()
+    );
+
+    let owner = Arc::new(Charged::new(1_u8, idle));
+    let pin = SharedCharge::pin(&owner, |charged| charged.charge());
+    let pinned = BUDGET.accounting();
+    assert_eq!(
+        (pinned.retained_cache_bytes, pinned.pinned_or_reserved_bytes),
+        (0, 50)
+    );
+    drop(pin);
+    drop(reserved);
+    let back = BUDGET.accounting();
+    assert_eq!(
+        (back.retained_cache_bytes, back.pinned_or_reserved_bytes),
+        (30, 0)
+    );
+    drop(owner);
+    assert_eq!(BUDGET.used(), 0);
+}
+
+#[test]
+fn charged_arc_releases_exact_bytes_only_when_the_last_owner_drops() {
+    fn limit() -> usize {
+        100
+    }
+    static BUDGET: MemoryBudget = MemoryBudget::new(limit);
+    let charged = Arc::new(Charged::reserve(&BUDGET, 40, String::from("held")).expect("fits"));
+    assert_eq!(&**charged, "held");
+    assert_eq!(BUDGET.used(), 40);
+    let clone = Arc::clone(&charged);
+    drop(charged);
+    assert_eq!(BUDGET.used(), 40, "a clone still owns the credit");
+    std::thread::spawn(move || {
+        assert_eq!(clone.charge().bytes(), 40);
+        drop(clone);
+    })
+    .join()
+    .unwrap();
+    assert_eq!(BUDGET.used(), 0);
+}
+
+#[test]
+fn charged_arc_releases_when_a_holder_unwinds() {
+    fn limit() -> usize {
+        100
+    }
+    static BUDGET: MemoryBudget = MemoryBudget::new(limit);
+    let charged = Arc::new(Charged::reserve(&BUDGET, 25, ()).expect("fits"));
+    let clone = Arc::clone(&charged);
+    let result = std::thread::spawn(move || {
+        let _held = clone;
+        panic!("worker failed");
+    })
+    .join();
+    assert!(result.is_err());
+    assert_eq!(BUDGET.used(), 25, "the other owner keeps it");
+    drop(charged);
+    assert_eq!(BUDGET.used(), 0);
+}

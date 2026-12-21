@@ -4,6 +4,7 @@
 
 use super::bfs::Walk;
 use super::caller_names::FileFacts;
+use super::own_calls::OwnCalls;
 use super::public::public_edge;
 use super::{Expansion, HierarchyEdge};
 use crate::lsp_search::anchor::Position;
@@ -24,7 +25,7 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 
 /// Label for caller edges derived from verified importer references.
-const RECOVERED_FROM_REFERENCES: &str = "recoveredFromReferences";
+pub(super) const RECOVERED_FROM_REFERENCES: &str = "recoveredFromReferences";
 
 /// Call-hierarchy items prepared at verified importer call sites (TS/JS
 /// recovery); an item prepared there resolves in the importer's program.
@@ -94,6 +95,8 @@ pub(super) struct Recovered {
     pub(super) answered: HashSet<String>,
     /// Caller rows derived from the importers' references.
     pub(super) items: Vec<Value>,
+    /// The importers' uses that are no call.
+    pub(super) values: Vec<crate::lsp_search::through::Site>,
     /// Importer requests the server did not answer.
     pub(super) failures: RequestFailures,
 }
@@ -105,6 +108,7 @@ impl IncomingRecovery<'_, '_> {
     pub(super) async fn run<'p>(
         &self,
         client: &NativeLspClient,
+        source: &OwnCalls<'_>,
         sources: &mut SourceCache<'p>,
         cancel: &dyn CancellationCheck,
         walk: &mut Walk<'p>,
@@ -168,7 +172,7 @@ impl IncomingRecovery<'_, '_> {
                 } else {
                     &prepared
                 };
-                walk.reask_roots(client, roots, cancel).await
+                walk.reask_roots(source, roots, cancel).await
             })
             .await?;
             let covered = walk.answered_files();
@@ -182,6 +186,18 @@ impl IncomingRecovery<'_, '_> {
             .iter()
             .flat_map(|window| window.foreign().cloned())
             .collect::<HashSet<_>>();
+        // The anchor's direct sites belong to the first window. Before
+        // replacing its walk, retain their exact lines for the gap check:
+        // another use in the same file can still be missing.
+        if self.recovery.window.page > 1 {
+            self.scope.answer_lines(
+                true,
+                walk.first_level_sites().filter_map(|(uri, range)| {
+                    let site = crate::lsp_search::through::raw_site(uri, range)?;
+                    Some((site.path, site.line))
+                }),
+            );
+        }
         match self.recovery.proof {
             // A later importer page leaves out the anchor's answer (listed on
             // importer page 1): walk from this window's importer roots only.
@@ -228,21 +244,25 @@ impl IncomingRecovery<'_, '_> {
             // and the declaration from a header).
             SiteProof::AnchorReferences => self.roots.to_vec(),
         };
-        walk.add_roots(client, extra, foreign, cancel).await?;
+        walk.add_roots(source, extra, foreign, cancel).await?;
         // Reference-derived callers fill in only files the server's call
         // hierarchy did not answer for at level 1.
         let mut skip = walk.answered_files();
         skip.extend(answered.iter().cloned());
-        let derived =
+        let (derived, values) =
             callers_from_references(client, sources, cancel, &importers, &skip, &mut failures)
                 .await?;
+        let derived = derived
+            .into_iter()
+            .map(|(node, sites)| json!({"from": node, "fromRanges": sites}))
+            .collect();
         let mut items = Vec::new();
-        for (node, sites) in derived {
+        for mut call in source.own(&Value::Null, derived).await? {
             let edge = HierarchyEdge {
-                node,
+                node: call["from"].take(),
                 parent: None,
                 level: 1,
-                sites,
+                sites: crate::lsp_search::render::into_items(call["fromRanges"].take()),
             };
             let narrowed = file_facts.narrow(&edge, sources).await;
             let mut item = public_edge(Expansion::IncomingCalls, &edge, narrowed.as_ref());
@@ -253,6 +273,7 @@ impl IncomingRecovery<'_, '_> {
             importers,
             answered,
             items,
+            values,
             failures,
         }))
     }

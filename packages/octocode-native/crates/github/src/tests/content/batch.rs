@@ -20,32 +20,35 @@ fn oid(text: &str) -> String {
     hex::encode(digest.finalize())
 }
 
-/// GraphQL's view of one repository at [`COMMIT`]: each file's blob as
-/// GitHub answers it (`blobs`, which a test may alter) and each folder's tree.
+/// GraphQL's view of one repository at [`COMMIT`]: each file's tree entry
+/// (`mode`, `type`, `oid`) and blob `object` as GitHub answers `Commit.file`.
 #[derive(Clone, Default)]
 struct Answers {
-    /// Path → (git mode, blob answer).
-    files: BTreeMap<String, (u32, Value)>,
+    /// Path → (git mode, entry type, entry oid, blob answer).
+    files: BTreeMap<String, (u32, &'static str, String, Value)>,
     /// Aliases answered with an error naming them.
     failing: Vec<String>,
-    /// Folders whose object is no tree (answered `{}`).
-    not_trees: Vec<String>,
+    /// Symlinked parent directories: `Commit.file(path:)` through them answers `null`.
+    symlinked_dirs: Vec<String>,
 }
 
 impl Answers {
     fn file(mut self, path: &str, text: &str) -> Self {
+        let digest = oid(text);
         self.files.insert(
             path.to_owned(),
             (
                 0o100_644,
-                json!({"oid": oid(text), "byteSize": text.len(), "isBinary": false, "isTruncated": false, "text": text}),
+                "blob",
+                digest.clone(),
+                json!({"oid": digest, "byteSize": text.len(), "isBinary": false, "isTruncated": false, "text": text}),
             ),
         );
         self
     }
 
     fn altered(mut self, path: &str, change: impl FnOnce(&mut Value)) -> Self {
-        change(&mut self.files.get_mut(path).expect("file").1);
+        change(&mut self.files.get_mut(path).expect("file").3);
         self
     }
 
@@ -54,74 +57,32 @@ impl Answers {
         self
     }
 
-    fn entries(&self, dir: &str) -> Vec<Value> {
-        let mut entries: BTreeMap<String, Value> = BTreeMap::new();
-        for (path, (mode, blob)) in &self.files {
-            let relative = if dir.is_empty() {
-                Some(path.as_str())
-            } else {
-                path.strip_prefix(&format!("{dir}/"))
-            };
-            let Some(relative) = relative else { continue };
-            match relative.split_once('/') {
-                Some((name, _)) => entries.insert(
-                    name.to_owned(),
-                    json!({"name": name, "mode": 0o040_000, "type": "tree", "oid": "f".repeat(40)}),
-                ),
-                None => entries.insert(
-                    relative.to_owned(),
-                    json!({"name": relative, "mode": mode, "type": "blob", "oid": blob["oid"]}),
-                ),
-            };
-        }
-        entries.into_values().collect()
+    fn entry_kind(mut self, path: &str, kind: &'static str) -> Self {
+        self.files.get_mut(path).expect("file").1 = kind;
+        self
     }
 }
 
-impl Answers {
-    /// The answer of every alias whose expression names `commit`, under
-    /// `repository` (the alias `r{g}` its document reads it under).
-    fn answer(
-        &self,
-        commit: &str,
-        variables: &serde_json::Map<String, Value>,
-        errors: &mut Vec<Value>,
-        repository: &str,
-    ) -> serde_json::Map<String, Value> {
-        let mut objects = serde_json::Map::new();
-        for (alias, expression) in variables {
-            let Some(expression) = expression.as_str() else {
-                continue;
-            };
-            let file = alias.starts_with('f');
-            if !(file || alias.starts_with('d'))
-                || !(expression == commit || expression.starts_with(&format!("{commit}:")))
-            {
-                continue;
+/// The substring of `query` belonging to `r{group}: repository(...) { ... }`.
+fn repository_selection<'q>(query: &'q str, group: &str) -> Option<&'q str> {
+    let marker = format!("r{group}:");
+    let start = query.find(&marker)?;
+    let rest = &query[start..];
+    let open = rest.find('{')?;
+    let mut depth = 0usize;
+    for (offset, ch) in rest[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&rest[..=open + offset]);
+                }
             }
-            if self.failing.contains(alias) {
-                objects.insert(alias.clone(), Value::Null);
-                errors.push(json!({"message": "denied", "path": [repository, alias]}));
-                continue;
-            }
-            let at = expression
-                .strip_prefix(&format!("{commit}:"))
-                .unwrap_or_default();
-            let answer = if file {
-                self.files
-                    .get(at)
-                    .map_or(Value::Null, |(_, blob)| blob.clone())
-            } else if expression == commit {
-                json!({"tree": {"entries": self.entries("")}})
-            } else if self.not_trees.iter().any(|folder| folder == at) {
-                json!({})
-            } else {
-                json!({"entries": self.entries(at)})
-            };
-            objects.insert(alias.clone(), answer);
+            _ => {}
         }
-        objects
     }
+    None
 }
 
 /// GraphQL for several repositories: `(owner, commit, answers)` each, the
@@ -129,28 +90,40 @@ impl Answers {
 struct Repositories(Vec<(&'static str, &'static str, Answers)>);
 
 impl Answers {
-    /// The commit object a ref (`c{g}`) names: [`COMMIT`], each file and
-    /// folder read through it (`file(path:)`, the root the empty path). A
-    /// path the commit lacks is `null` and a typed error, as GitHub answers.
-    fn at_ref(
+    /// The commit object `c{g}` names: `commit_oid`, each file read through
+    /// `Commit.file(path:)` with `mode`, `type`, `oid`, and `object`.
+    fn commit_entries(
         &self,
+        commit_oid: &str,
+        selection: &str,
         variables: &serde_json::Map<String, Value>,
         errors: &mut Vec<Value>,
         repository: &str,
     ) -> Value {
         let group = repository.trim_start_matches('r');
         let mut commit = serde_json::Map::new();
-        commit.insert("oid".into(), json!(COMMIT));
+        commit.insert("oid".into(), json!(commit_oid));
         for (alias, at) in variables {
             let Some(at) = at.as_str() else { continue };
-            let object = if alias.starts_with('f') {
-                self.files.get(at).map(|(_, blob)| blob.clone())
-            } else if alias.starts_with('d') {
-                Some(json!({"entries": self.entries(at)}))
-            } else {
+            if !alias.starts_with('f') || !selection.contains(&format!(" {alias}: file(")) {
                 continue;
-            };
-            let Some(object) = object else {
+            }
+            if self.failing.contains(alias) {
+                commit.insert(alias.clone(), Value::Null);
+                errors.push(
+                    json!({"message": "denied", "path": [repository, format!("c{group}"), alias]}),
+                );
+                continue;
+            }
+            if self
+                .symlinked_dirs
+                .iter()
+                .any(|dir| at.starts_with(&format!("{dir}/")))
+            {
+                commit.insert(alias.clone(), Value::Null);
+                continue;
+            }
+            let Some((mode, kind, entry_oid, object)) = self.files.get(at) else {
                 commit.insert(alias.clone(), Value::Null);
                 errors.push(json!({
                     "type": "NOT_FOUND",
@@ -159,7 +132,15 @@ impl Answers {
                 }));
                 continue;
             };
-            commit.insert(alias.clone(), json!({ "object": object }));
+            commit.insert(
+                alias.clone(),
+                json!({
+                    "mode": mode,
+                    "type": kind,
+                    "oid": entry_oid,
+                    "object": object,
+                }),
+            );
         }
         Value::Object(commit)
     }
@@ -168,7 +149,16 @@ impl Answers {
 impl Respond for Repositories {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         let body: Value = serde_json::from_slice(&request.body).expect("graphql body");
+        let query = body["query"].as_str().expect("graphql query");
+        assert!(
+            !query.contains("entries"),
+            "batch document must not list folder trees: {query}"
+        );
         let variables = body["variables"].as_object().expect("variables");
+        assert!(
+            variables.keys().all(|k| !k.starts_with('d')),
+            "batch variables must not carry folder aliases: {variables:?}"
+        );
         let mut data = serde_json::Map::new();
         let mut errors = Vec::new();
         for (name, owner) in variables {
@@ -180,13 +170,22 @@ impl Respond for Repositories {
                 continue;
             };
             let alias = format!("r{group}");
-            if variables.contains_key(&format!("c{group}")) {
-                let commit = answers.at_ref(variables, &mut errors, &alias);
-                data.insert(alias, json!({ format!("c{group}"): commit }));
+            let Some(selection) = repository_selection(query, group) else {
                 continue;
-            }
-            let objects = answers.answer(commit, variables, &mut errors, &alias);
-            data.insert(alias, Value::Object(objects));
+            };
+            let expression = variables
+                .get(&format!("c{group}"))
+                .and_then(Value::as_str)
+                .expect("commit expression variable c{group}");
+            let resolved = if expression.len() == 40
+                && expression.bytes().all(|b| b.is_ascii_hexdigit())
+                && !expression.eq_ignore_ascii_case(commit)
+            {
+                Value::Null
+            } else {
+                answers.commit_entries(commit, selection, variables, &mut errors, &alias)
+            };
+            data.insert(alias, json!({ format!("c{group}"): resolved }));
         }
         ResponseTemplate::new(200).set_body_json(json!({"data": data, "errors": errors}))
     }
@@ -358,7 +357,7 @@ async fn a_file_the_answer_cannot_vouch_for_is_read_by_rest() {
     // GitHub's text with a character replaced: the same byteSize, other bytes.
     let lossy = "caf\u{fffd}\n";
     assert_eq!(lossy.len(), text.len());
-    let cases: [Case; 6] = [
+    let cases: [Case; 7] = [
         (
             "a lossy text of the same byteSize",
             Box::new(move |answers| {
@@ -383,6 +382,10 @@ async fn a_file_the_answer_cannot_vouch_for_is_read_by_rest() {
         (
             "a symlink entry",
             Box::new(|answers| answers.mode("src/x.rs", 0o120_000)),
+        ),
+        (
+            "a non-blob entry",
+            Box::new(|answers| answers.entry_kind("src/x.rs", "commit")),
         ),
         (
             "a blob that is not the tree's entry",
@@ -436,20 +439,32 @@ async fn a_file_the_answer_cannot_vouch_for_is_read_by_rest() {
 }
 
 #[tokio::test]
-async fn a_folder_that_is_no_tree_vouches_for_none_of_its_files() {
+async fn a_symlinked_parent_folder_answers_null_and_vouches_for_none_of_its_files() {
     let server = MockServer::start().await;
-    let mut answers = Answers::default().file("docs/a.md", "a\n");
-    // GraphQL resolves the folder to a blob (a link to a directory): no entries.
-    answers.not_trees.push("docs".to_owned());
+    let mut answers = Answers::default()
+        .file("docs/a.md", "a\n")
+        .file("bin/run.sh", "#!/bin/sh\n")
+        .mode("bin/run.sh", 0o100_755);
+    // `Commit.file(path:)` resolves through real directories only and answers
+    // `null` when any parent segment is a symlink.
+    answers.symlinked_dirs.push("docs".to_owned());
     mount(
         &server,
         answers,
-        GitRepository::new().file("docs/a.md", "a\n"),
+        GitRepository::new()
+            .file("docs/a.md", "a\n")
+            .file("bin/run.sh", "#!/bin/sh\n"),
     )
     .await;
     let (provider, _) = keeping_provider(&server).await;
     let context = context();
-    warm(&provider, &paths(&["docs/a.md"]), &context).await;
+    warm(&provider, &paths(&["docs/a.md", "bin/run.sh"]), &context).await;
+    // Executable regular file (0o100_755) is vouched for with zero REST reads.
+    assert_eq!(
+        read(&provider, "bin/run.sh", &context).await,
+        b"#!/bin/sh\n"
+    );
+    assert_eq!(rest_requests(&server).await, 0);
     assert_eq!(read(&provider, "docs/a.md", &context).await, b"a\n");
     assert!(rest_requests(&server).await > 0);
 }
@@ -522,7 +537,7 @@ async fn files_of_two_repositories_are_read_in_one_request() {
 /// should neither push the unique files into another chunk nor cause extra
 /// cache probes when already answered.
 #[tokio::test]
-async fn equivalent_pins_share_the_folder_and_file_aliases_before_chunking() {
+async fn equivalent_pins_share_the_commit_and_file_aliases_before_chunking() {
     let server = MockServer::start().await;
     let files: Vec<_> = (0..crate::FILES_PER_REQUEST)
         .map(|i| format!("src/file{i}.rs"))
@@ -554,7 +569,8 @@ async fn equivalent_pins_share_the_folder_and_file_aliases_before_chunking() {
     let requests = server.received_requests().await.expect("requests");
     let body: Value = serde_json::from_slice(&requests[0].body).expect("GraphQL");
     let variables = body["variables"].as_object().expect("variables");
-    assert_eq!(variables.keys().filter(|k| k.starts_with('d')).count(), 1);
+    assert_eq!(variables.keys().filter(|k| k.starts_with('d')).count(), 0);
+    assert_eq!(variables.keys().filter(|k| k.starts_with('c')).count(), 1);
     assert_eq!(
         variables.keys().filter(|k| k.starts_with('f')).count(),
         files.len()
@@ -593,8 +609,9 @@ async fn a_shared_pin_does_not_merge_repositories_or_case_distinct_paths() {
     assert_eq!(requests.len(), 1);
     let body: Value = serde_json::from_slice(&requests[0].body).expect("GraphQL");
     let variables = body["variables"].as_object().expect("variables");
+    assert_eq!(variables.keys().filter(|k| k.starts_with('d')).count(), 0);
     assert_eq!(
-        variables.keys().filter(|k| k.starts_with('d')).count(),
+        variables.keys().filter(|k| k.starts_with('c')).count(),
         groups.len()
     );
     assert_eq!(
@@ -633,9 +650,10 @@ async fn files_spanning_multiple_graphql_chunks_all_warm_and_read_with_zero_rest
 }
 
 /// A regular file whose bytes the answer cannot vouch for (cut past GitHub's
-/// text limit, or binary) is still typed by its folder's tree in that answer:
-/// its read asks REST for its bytes alone, never for a tree. A link entry is
-/// typed by no such proof, so its read checks the path by REST as before.
+/// text limit, or binary) is still typed by its `Commit.file` tree entry in
+/// that answer: its read asks REST for its bytes alone, never for a tree. A
+/// link entry is typed by no such proof, so its read checks the path by REST
+/// as before.
 #[tokio::test]
 async fn an_unvouched_regular_file_is_read_with_its_contents_request_alone() {
     let text = "x\n";
@@ -858,7 +876,7 @@ async fn a_read_ahead_speaks_for_its_files_at_the_commit_it_states_alone() {
     Mock::given(method("POST"))
         .and(path("/api/graphql"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "data": {"r0": {"c0": {"oid": COMMIT, "f0": null, "f1": null, "d0": null}}},
+            "data": {"r0": {"c0": {"oid": COMMIT, "f0": null, "f1": null}}},
             "errors": [{"message": "denied", "path": ["r0", "c0", "f0"]}],
         })))
         .mount(&failing)
@@ -868,16 +886,15 @@ async fn a_read_ahead_speaks_for_its_files_at_the_commit_it_states_alone() {
     assert!(!ahead.spoke_for(0, "src/a.rs", COMMIT), "{ahead:?}");
     assert!(ahead.spoke_for(0, "src/nope.rs", COMMIT), "{ahead:?}");
 
-    // A missing file says nothing where its folder was refused: whether the
-    // path is a link's was not answered.
+    // An error on the repository or commit itself leaves none of its files spoken for.
     let refused = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/api/graphql"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "data": {"r0": {"c0": {"oid": COMMIT, "f0": null, "f1": null, "d0": null}}},
+            "data": {"r0": {"c0": {"oid": COMMIT, "f0": null, "f1": null}}},
             "errors": [
                 {"type": "NOT_FOUND", "message": "absent", "path": ["r0", "c0", "f0"]},
-                {"type": "FORBIDDEN", "message": "denied", "path": ["r0", "c0", "d0"]},
+                {"type": "FORBIDDEN", "message": "denied", "path": ["r0", "c0"]},
             ],
         })))
         .mount(&refused)
@@ -920,4 +937,397 @@ async fn restricted_batch_cannot_seed_files_or_path_proofs() {
         assert_eq!(read(&provider, "a.rs", &context).await, b"direct");
         assert!(rest_requests(&server).await > 0);
     }
+}
+
+#[tokio::test]
+async fn low_graphql_quota_skips_optional_file_warm_when_remaining_cannot_cover_chunks() {
+    let server = MockServer::start().await;
+    let count = crate::FILES_PER_REQUEST + 1;
+    let mut answers = Answers::default();
+    let mut rest = GitRepository::new();
+    let mut names = Vec::with_capacity(count);
+    for idx in 0..count {
+        let path = format!("src/f{idx}.rs");
+        let text = format!("fn f{idx}() {{}}\n");
+        answers = answers.file(&path, &text);
+        rest = rest.file(&path, &text);
+        names.push(path);
+    }
+    let reset = (crate::tests::epoch_secs() + 3600).to_string();
+    let responses = Repositories(vec![("a", COMMIT, answers)]);
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(move |req: &Request| {
+            responses
+                .respond(req)
+                .insert_header("x-ratelimit-remaining", "2")
+                .insert_header("x-ratelimit-reset", reset.as_str())
+                .insert_header("x-ratelimit-resource", "graphql")
+        })
+        .mount(&server)
+        .await;
+    rest.mount(&server, "a", "b", COMMIT).await;
+    mount_head(&server).await;
+
+    let (provider, _) = keeping_provider(&server).await;
+    let context = context();
+
+    // Seed observed GraphQL remaining = 2 via a required GraphQL read.
+    provider
+        .transport
+        .execute_graphql("query($o0:String!,$n0:String!,$c0:String!){ r0: repository(owner:$o0,name:$n0){ c0: object(expression:$c0){ ... on Commit { oid } } } }", json!({"o0": "a", "n0": "b", "c0": COMMIT}), &context)
+        .await
+        .expect("seed quota");
+    assert_eq!(graphql_requests(&server).await, 1);
+
+    // 2 chunks planned (`FILES_PER_REQUEST + 1` files) with remaining = 2:
+    // both commit warm and ref warm skip GraphQL instead of spending all remaining quota.
+    warm(&provider, &names, &context).await;
+    let ahead = warm_at_head(&provider, &names, &context).await;
+    assert!(ahead.unanswered.is_empty(), "{ahead:?}");
+    assert_eq!(
+        graphql_requests(&server).await,
+        1,
+        "2-chunk warm skipped when remaining == 2"
+    );
+    assert_eq!(
+        read(&provider, "src/f0.rs", &context).await,
+        b"fn f0() {}\n"
+    );
+    assert!(rest_requests(&server).await > 0, "file served by REST");
+
+    // A 1-chunk warm (`src/f1.rs` alone) IS covered by remaining = 2 (`2 > 1`).
+    let before_rest = rest_requests(&server).await;
+    warm(&provider, &paths(&["src/f1.rs"]), &context).await;
+    assert_eq!(graphql_requests(&server).await, 2);
+    assert_eq!(
+        read(&provider, "src/f1.rs", &context).await,
+        b"fn f1() {}\n"
+    );
+    assert_eq!(rest_requests(&server).await, before_rest);
+}
+
+#[tokio::test]
+async fn nullable_or_omitted_blob_flags_never_vouch_for_bytes_while_preserving_valid_link_proof() {
+    let text = "fn ok() {}\n";
+    let unknown_flag_cases: [Case; 4] = [
+        (
+            "isBinary null",
+            Box::new(|answers| answers.altered("src/x.rs", |blob| blob["isBinary"] = Value::Null)),
+        ),
+        (
+            "isTruncated null",
+            Box::new(|answers| {
+                answers.altered("src/x.rs", |blob| blob["isTruncated"] = Value::Null)
+            }),
+        ),
+        (
+            "isBinary omitted",
+            Box::new(|answers| {
+                answers.altered("src/x.rs", |blob| {
+                    blob.as_object_mut().expect("blob").remove("isBinary");
+                })
+            }),
+        ),
+        (
+            "isTruncated omitted",
+            Box::new(|answers| {
+                answers.altered("src/x.rs", |blob| {
+                    blob.as_object_mut().expect("blob").remove("isTruncated");
+                })
+            }),
+        ),
+    ];
+    for (case, alter) in unknown_flag_cases {
+        let server = MockServer::start().await;
+        mount(
+            &server,
+            alter(Answers::default().file("src/x.rs", text)),
+            GitRepository::new().file("src/x.rs", text),
+        )
+        .await;
+        let (provider, _) = keeping_provider(&server).await;
+        let context = context();
+        warm(&provider, &paths(&["src/x.rs"]), &context).await;
+        assert_eq!(
+            read(&provider, "src/x.rs", &context).await,
+            text.as_bytes(),
+            "{case}"
+        );
+        let rest = server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|request| request.url.path() != "/api/graphql")
+            .map(|request| request.url.path().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rest.len(),
+            1,
+            "{case}: bytes must come from REST while link proof skips tree reads ({rest:?})"
+        );
+        assert!(rest[0].contains("/contents/"), "{case}: {rest:?}");
+    }
+
+    // A missing, empty, or oid-mismatched Blob object keeps neither body nor link proof.
+    let invalid_blob_cases: [Case; 3] = [
+        (
+            "mismatched blob oid with null isBinary",
+            Box::new(|answers| {
+                answers.altered("src/x.rs", |blob| {
+                    blob["isBinary"] = Value::Null;
+                    blob["oid"] = json!("e".repeat(40));
+                })
+            }),
+        ),
+        (
+            "null blob object",
+            Box::new(|answers| answers.altered("src/x.rs", |blob| *blob = Value::Null)),
+        ),
+        (
+            "non-Blob empty object",
+            Box::new(|answers| answers.altered("src/x.rs", |blob| *blob = json!({}))),
+        ),
+    ];
+    for (case, alter) in invalid_blob_cases {
+        let server = MockServer::start().await;
+        mount(
+            &server,
+            alter(Answers::default().file("src/x.rs", text)),
+            GitRepository::new().file("src/x.rs", text),
+        )
+        .await;
+        let (provider, held) = keeping_provider(&server).await;
+        warm(&provider, &paths(&["src/x.rs"]), &context()).await;
+        assert!(
+            held.answers.lock().unwrap().is_empty(),
+            "{case}: must keep neither body nor link proof"
+        );
+    }
+}
+
+#[tokio::test]
+async fn graphql_error_paths_attribute_to_file_or_group_and_only_top_level_or_unknown_aliases_drop_chunk()
+ {
+    const OTHER: &str = "89abcdef0123456789abcdef0123456789abcdef";
+    async fn setup_with_error(
+        err_path: Value,
+    ) -> (
+        MockServer,
+        GitHubProvider,
+        std::sync::Arc<super::links::Held>,
+    ) {
+        let server = MockServer::start().await;
+        let responses = Repositories(vec![
+            (
+                "a",
+                COMMIT,
+                Answers::default()
+                    .file("src/x.rs", "x\n")
+                    .file("src/y.rs", "y\n"),
+            ),
+            ("c", OTHER, Answers::default().file("src/z.rs", "z\n")),
+        ]);
+        Mock::given(method("POST"))
+            .and(path("/api/graphql"))
+            .respond_with(move |req: &Request| {
+                let req_json: Value = serde_json::from_slice(&req.body).expect("body");
+                let query = req_json["query"].as_str().expect("query");
+                let vars = req_json["variables"].as_object().expect("vars");
+                let mut errors = vec![json!({"message": "injected", "path": err_path})];
+                let mut map = serde_json::Map::new();
+                for (g, (_, commit_sha, ans)) in responses.0.iter().enumerate() {
+                    let repo_key = format!("r{g}");
+                    let sel = repository_selection(query, &g.to_string()).expect("sel");
+                    let commit_val =
+                        ans.commit_entries(commit_sha, sel, vars, &mut errors, &repo_key);
+                    let mut repo_obj = serde_json::Map::new();
+                    repo_obj.insert(format!("c{g}"), commit_val);
+                    map.insert(repo_key, Value::Object(repo_obj));
+                }
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "data": Value::Object(map),
+                    "errors": errors,
+                }))
+            })
+            .mount(&server)
+            .await;
+        GitRepository::new()
+            .file("src/x.rs", "x\n")
+            .file("src/y.rs", "y\n")
+            .mount(&server, "a", "b", COMMIT)
+            .await;
+        GitRepository::new()
+            .file("src/z.rs", "z\n")
+            .mount(&server, "c", "d", OTHER)
+            .await;
+        let (provider, held) = keeping_provider(&server).await;
+        let (ab_paths, cd_paths) = (paths(&["src/x.rs", "src/y.rs"]), paths(&["src/z.rs"]));
+        let groups = [
+            crate::FilesAtCommit {
+                owner: "a",
+                repo: "b",
+                commit: COMMIT,
+                paths: &ab_paths,
+            },
+            crate::FilesAtCommit {
+                owner: "c",
+                repo: "d",
+                commit: OTHER,
+                paths: &cd_paths,
+            },
+        ];
+        provider.warm_files_at_commits(&groups, &context()).await;
+        (server, provider, held)
+    }
+    async fn read_z(provider: &GitHubProvider, context: &RequestContext) -> Vec<u8> {
+        let req = ContentRequest {
+            owner: "c".into(),
+            repo: "d".into(),
+            path: "src/z.rs".into(),
+            reference: Some(OTHER.into()),
+        };
+        provider
+            .get_file_bytes(&req, context)
+            .await
+            .expect("read z")
+            .bytes
+            .to_vec()
+    }
+
+    // 1. Deeper or non-string segments inside f0 distrust only f0; f1 and r1 stay vouched for.
+    for err_path in [
+        json!(["r0", "c0", "f0", "object", "text"]),
+        json!(["r0", "c0", "f0", 0]),
+    ] {
+        let (server, provider, _) = setup_with_error(err_path.clone()).await;
+        let context = context();
+        assert_eq!(
+            read(&provider, "src/y.rs", &context).await,
+            b"y\n",
+            "{err_path}"
+        );
+        assert_eq!(read_z(&provider, &context).await, b"z\n", "{err_path}");
+        assert_eq!(
+            rest_requests(&server).await,
+            0,
+            "{err_path}: f1 and r1 stay vouched for"
+        );
+        assert_eq!(
+            read(&provider, "src/x.rs", &context).await,
+            b"x\n",
+            "{err_path}"
+        );
+        assert!(
+            rest_requests(&server).await > 0,
+            "{err_path}: f0 falls back to REST"
+        );
+    }
+
+    // 2. Group-level errors under r0/c0 not naming a file alias distrust r0 only; r1 stays vouched for.
+    for err_path in [
+        json!(["r0", "c0", "oid"]),
+        json!(["r0", "c0", 0]),
+        json!(["r0", "name"]),
+    ] {
+        let (server, provider, _) = setup_with_error(err_path.clone()).await;
+        let context = context();
+        assert_eq!(read_z(&provider, &context).await, b"z\n", "{err_path}");
+        assert_eq!(
+            rest_requests(&server).await,
+            0,
+            "{err_path}: r1 must stay vouched for when r0 fails"
+        );
+        assert_eq!(
+            read(&provider, "src/x.rs", &context).await,
+            b"x\n",
+            "{err_path}"
+        );
+        assert!(
+            rest_requests(&server).await > 0,
+            "{err_path}: r0 must fall back to REST"
+        );
+    }
+
+    // 3. Top-level errors (no path) or aliases not in the document distrust the whole chunk.
+    for err_path in [
+        json!([]),
+        json!(["r99"]),
+        json!(["rateLimit"]),
+        json!(["r0", "c99"]),
+        json!(["r0", "f0"]),
+        json!(["r0", "c0", "f99"]),
+        json!(["r0", "c0", "f2"]),
+        json!(["r0", "c0", "c0"]),
+        json!(["r0", "c0", "r0"]),
+    ] {
+        let (_server, _provider, held) = setup_with_error(err_path.clone()).await;
+        assert!(
+            held.answers.lock().unwrap().is_empty(),
+            "{err_path}: whole chunk must be distrusted"
+        );
+    }
+
+    // 4. At refs, a deeper NOT_FOUND (`path.len() != 3`, e.g. `["r0", "c0", "f0", "object"]`)
+    // is NOT treated as a missing-file answer: f0 is left unspoken-for while sibling files
+    // and other groups stay spoken for.
+    let ref_server = MockServer::start().await;
+    let responses = Repositories(vec![
+        (
+            "a",
+            COMMIT,
+            Answers::default()
+                .file("src/x.rs", "x\n")
+                .file("src/y.rs", "y\n"),
+        ),
+        ("c", OTHER, Answers::default().file("src/z.rs", "z\n")),
+    ]);
+    Mock::given(method("POST"))
+        .and(path("/api/graphql"))
+        .respond_with(move |req: &Request| {
+            let req_json: Value = serde_json::from_slice(&req.body).expect("body");
+            let query = req_json["query"].as_str().expect("query");
+            let vars = req_json["variables"].as_object().expect("vars");
+            let mut errors = vec![json!({
+                "type": "NOT_FOUND",
+                "message": "deeper object missing",
+                "path": ["r0", "c0", "f0", "object"],
+            })];
+            let mut map = serde_json::Map::new();
+            for (g, (_, commit_sha, ans)) in responses.0.iter().enumerate() {
+                let repo_key = format!("r{g}");
+                let sel = repository_selection(query, &g.to_string()).expect("sel");
+                let commit_val = ans.commit_entries(commit_sha, sel, vars, &mut errors, &repo_key);
+                let mut repo_obj = serde_json::Map::new();
+                repo_obj.insert(format!("c{g}"), commit_val);
+                map.insert(repo_key, Value::Object(repo_obj));
+            }
+            ResponseTemplate::new(200).set_body_json(json!({
+                "data": Value::Object(map),
+                "errors": errors,
+            }))
+        })
+        .mount(&ref_server)
+        .await;
+    let (provider, _) = keeping_provider(&ref_server).await;
+    let (ab_paths, cd_paths) = (paths(&["src/x.rs", "src/y.rs"]), paths(&["src/z.rs"]));
+    let ref_groups = [
+        crate::FilesAtRef {
+            owner: "a",
+            repo: "b",
+            reference: None,
+            paths: &ab_paths,
+        },
+        crate::FilesAtRef {
+            owner: "c",
+            repo: "d",
+            reference: None,
+            paths: &cd_paths,
+        },
+    ];
+    let ahead = provider.warm_files_at_refs(&ref_groups, &context()).await;
+    assert!(!ahead.spoke_for(0, "src/x.rs", COMMIT), "{ahead:?}");
+    assert!(ahead.spoke_for(0, "src/y.rs", COMMIT), "{ahead:?}");
+    assert!(ahead.spoke_for(1, "src/z.rs", OTHER), "{ahead:?}");
 }

@@ -1,6 +1,7 @@
 //! Scope fingerprints, their invalidation proof, and file stamp comparison.
 use super::*;
-use rustc_hash::FxHashSet;
+
+type FastHashSet<T> = std::collections::HashSet<T, foldhash::fast::FixedState>;
 
 #[cfg(test)]
 use octocode_engine::digest::stamped_sha256 as source_digest;
@@ -67,7 +68,7 @@ impl FingerprintScope<'_> {
         &self,
         observed: SystemTime,
         stopped: &(dyn Fn() -> bool + Sync),
-    ) -> Option<(String, Arc<FxHashSet<PathBuf>>)> {
+    ) -> Option<(String, Arc<FastHashSet<PathBuf>>)> {
         let (found, workspace) = obtain_settled_or_walked(self, observed, stopped)?;
         Some(
             workspace
@@ -93,7 +94,7 @@ fn fingerprint_key(scope: &FingerprintScope<'_>) -> String {
     .join("\u{1}")
 }
 
-type WorkspaceProjection = (String, Arc<FxHashSet<PathBuf>>);
+type WorkspaceProjection = (String, Arc<FastHashSet<PathBuf>>);
 
 fn obtain_settled_or_walked(
     scope: &FingerprintScope<'_>,
@@ -163,12 +164,12 @@ fn derive_workspace_projection(
     root: &Path,
     include: &[String],
     entries: &BTreeMap<String, String>,
-) -> (String, Arc<FxHashSet<PathBuf>>) {
+) -> (String, Arc<FastHashSet<PathBuf>>) {
     let extensions = include
         .iter()
         .filter_map(|glob| glob.strip_prefix("*."))
         .collect::<Vec<_>>();
-    let mut covered = FxHashSet::default();
+    let mut covered = FastHashSet::default();
     let mut hasher = octocode_engine::digest::HashWriter::default();
     let mut first_line = true;
 
@@ -210,7 +211,7 @@ struct SettledFingerprint {
     fingerprint: Fingerprint,
     /// Folded workspace symbol-cache projection when `server_root` is `None`
     /// and `cargo_caches_unloaded` is `false`.
-    workspace: Option<(String, Arc<FxHashSet<PathBuf>>)>,
+    workspace: Option<(String, Arc<FastHashSet<PathBuf>>)>,
 }
 
 /// Kept fingerprints, by scope root, server root and family globs, against

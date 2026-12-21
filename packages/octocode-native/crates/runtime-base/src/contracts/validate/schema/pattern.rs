@@ -1,9 +1,11 @@
+mod ecma;
+
 use super::super::ValidationIssue;
-use regress::Regex;
+use regex::Regex;
 use serde_json::Value;
 
 /// Compiled schema patterns, keyed by source and weighed in [`octocode_engine::memory::MEMORY`].
-/// The ECMAScript engine matches generated wire types; cache hits reuse the compiled pattern.
+/// Translated ECMAScript `/u` patterns run on the linear-time automaton engine; cache hits reuse the compiled pattern.
 static PATTERNS: octocode_io::memo::Memo<String, Result<std::sync::Arc<Regex>, String>> =
     octocode_io::memo::Memo::new(&octocode_engine::memory::MEMORY);
 
@@ -16,7 +18,8 @@ pub(super) fn compiled_pattern(pattern: &str) -> Result<std::sync::Arc<Regex>, S
     if let Some(hit) = PATTERNS.get(pattern) {
         return (*hit.value).clone();
     }
-    let compiled = Regex::with_flags(pattern, "u")
+    let translated = ecma::to_rust_regex(pattern);
+    let compiled = Regex::new(&translated)
         .map(std::sync::Arc::new)
         .map_err(|error| error.to_string());
     let weight = pattern.len().saturating_mul(8).saturating_add(256);
@@ -27,7 +30,7 @@ pub(super) fn compiled_pattern(pattern: &str) -> Result<std::sync::Arc<Regex>, S
 /// Whether `text` matches the schema `pattern`, read as validation reads
 /// it; a pattern that does not compile matches nothing.
 pub(crate) fn pattern_matches(pattern: &str, text: &str) -> bool {
-    compiled_pattern(pattern).is_ok_and(|regex| regex.find(text).is_some())
+    compiled_pattern(pattern).is_ok_and(|regex| regex.is_match(text))
 }
 
 /// The longest pattern an error quotes as the expected form.
@@ -53,10 +56,10 @@ const REPOSITORY_PATH_RULE: &str =
 /// from what it does, since the pattern itself is too long to say so.
 fn is_repository_path(pattern: &str) -> bool {
     compiled_pattern(pattern).is_ok_and(|compiled| {
-        compiled.find("a/b").is_some()
+        compiled.is_match("a/b")
             && ["/a", "../a", "a/../b", "a/./b", "a\\b"]
                 .iter()
-                .all(|path| compiled.find(path).is_none())
+                .all(|path| !compiled.is_match(path))
     })
 }
 

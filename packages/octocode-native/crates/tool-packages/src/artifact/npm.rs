@@ -200,6 +200,7 @@ async fn exact(
             }
         }
     }
+    artifact.verification_url = verification_url(&artifact, registry, &encoded, &version, row);
     artifact.version = Some(version);
     Ok(ArtifactProviderPage {
         registry: Some(trim_registry(&registry.base)),
@@ -245,6 +246,47 @@ async fn manifest_spec(
     ))
 }
 
+/// Cite only the public record that supplied the resolved ref. Never echo a
+/// registry-supplied URL, which can contain a signed query or a private path.
+fn verification_url(
+    artifact: &ArtifactItem,
+    registry: &ResolvedNpmRegistry,
+    encoded: &str,
+    version: &str,
+    row: &serde_json::Map<String, Value>,
+) -> Option<String> {
+    let reference = artifact.source_ref.as_deref()?;
+    if registry.base != ResolvedNpmRegistry::npmjs().base {
+        return None;
+    }
+    if artifact.source_tag {
+        let (owner, repo) = github_slug(artifact.repository.as_deref()?)?;
+        let tag = artifact.release_tag.as_deref()?;
+        // A raw tag ref can name another tag object. Resolve the qualified
+        // ref to the commit in one read for both annotated and lightweight tags.
+        return Some(format!(
+            "https://api.github.com/repos/{}/{}/commits/{}",
+            encode_component(&owner),
+            encode_component(&repo),
+            encode_component(&format!("refs/tags/{tag}"))
+        ));
+    }
+    semver::Version::parse(version).ok()?;
+    let version = encode_component(version);
+    if artifact.source_attested {
+        let path = format!("-/npm/v1/attestations/{encoded}@{version}");
+        let expected = registry_url(&registry.base, &path).ok()?;
+        let supplied = row.get("dist")?.pointer("/attestations/url")?.as_str()?;
+        return (supplied.replace("%2f", "%2F") == expected.as_str()).then(|| expected.into());
+    }
+    if commit_sha(row.get("gitHead")).as_deref() != Some(reference) {
+        return None;
+    }
+    registry_url(&registry.base, &format!("{encoded}/{version}"))
+        .ok()
+        .map(Into::into)
+}
+
 /// A version manifest's row and its version, before the release ref is
 /// checked: the manifest must name the requested package.
 fn manifest_row(
@@ -277,15 +319,9 @@ fn manifest_row(
         Some(Value::Object(value)) => {
             // The registry's own `directory` is stated: a link's page never
             // replaces it, and an absent one never erases what the link gave.
-            artifact.repository_directory = string(value.get("directory")).map(|value| {
-                value
-                    .trim_start_matches("./")
-                    .trim_start_matches('/')
-                    .to_owned()
-            });
-            artifact.repository_directory = artifact
-                .repository_directory
-                .take()
+            // Keep an absolute prefix visible so it cannot become a relative source read.
+            artifact.repository_directory = string(value.get("directory"))
+                .map(|value| value.trim_start_matches("./").to_owned())
                 .filter(|directory| !directory.is_empty());
             if let Some(link) = value.get("url").and_then(Value::as_str) {
                 artifact.set_source_link(link);
@@ -293,6 +329,15 @@ fn manifest_row(
         }
         _ => {}
     }
+    artifact.npm_bins = match row.get("bin") {
+        Some(Value::String(path)) => vec![path.clone()],
+        Some(Value::Object(commands)) => commands
+            .values()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    };
     release_facts(&mut artifact, row);
     Ok((artifact, version))
 }

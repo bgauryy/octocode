@@ -2,6 +2,8 @@
 // Runs one test command with every temp file under <repo>/.octocode/tmp/t/<pkg>-<pid>,
 // never the OS temp dir. When <repo> is too deep for Unix domain sockets (sockaddr_un),
 // TMPDIR/TMP/TEMP point to a short <home>/.octocode/tmp/t/<hash>-<pid> symlink into that root.
+// A process the run leaves working in the root (its cwd or a Unix socket there) gets SETTLE_MS
+// to exit by itself; one still there after it is stopped and named on stderr.
 // Usage, from a package directory: node ../../scripts/test-tmp.mjs <command> [args...]
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -23,6 +25,9 @@ export const SOCKET_PATH_MAX = socketPathMax();
 
 const NAME_LENGTH = 8;
 const GRACE_MS = 2000;
+// A process the run started may still be on its way out when the command ends: Chrome's crash
+// handler often leaves ~6 s after its browser. One still inside the root after this was left over.
+const SETTLE_MS = 10_000;
 const FORWARDED = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 
 /** Bytes needed under TMPDIR for nested per-user/browser sockets plus trailing NUL. */
@@ -76,14 +81,39 @@ export function resolveTemp(
   return { root, exposed: root, problem: directProblem };
 }
 
-const alive = pid => {
+// ESRCH means no such process; EPERM means it exists under another user, so it is alive.
+export const alive = pid => {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return error?.code !== 'ESRCH';
   }
 };
+
+/** Removes `<name>-<pid>` roots under `parent` whose pid is not alive (a SIGKILLed wrapper's leftovers). */
+export function sweepDead(parent, isAlive = alive) {
+  let entries;
+  try {
+    entries = fs.readdirSync(parent);
+  } catch {
+    return [];
+  }
+  const swept = [];
+  for (const entry of entries) {
+    const match = /^.+-(\d+)$/.exec(entry);
+    const pid = match ? Number(match[1]) : 0;
+    if (!Number.isSafeInteger(pid) || pid <= 0 || isAlive(pid)) continue;
+    const dir = path.join(parent, entry);
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+      swept.push(entry);
+    } catch (error) {
+      console.error(`test-tmp: stale ${dir} was not removed: ${error.message}`);
+    }
+  }
+  return swept;
+}
 
 function canonicalPrefixes(dirs) {
   const prefixes = new Set();
@@ -103,9 +133,8 @@ function canonicalPrefixes(dirs) {
   return [...prefixes];
 }
 
-function stopProcessesInside(dirs) {
-  if (process.platform === 'win32' || !fs.existsSync(dirs[0])) return 0;
-  const prefixes = canonicalPrefixes(dirs);
+/** Processes other than this one whose working directory or a Unix socket lies in `prefixes`. */
+function processesInside(prefixes) {
   const inside = target =>
     prefixes.some(dir => target === dir || target.startsWith(dir + path.sep));
   const listed = spawnSync('lsof', ['-U', '-d', 'cwd', '-F', 'pn'], {
@@ -124,21 +153,63 @@ function stopProcessesInside(dirs) {
     )
       pids.add(pid);
   }
-  const signal = (target, sig) => {
-    try {
-      process.kill(target, sig);
-    } catch {
-      // already exited
-    }
-  };
-  const targets = [...pids];
-  targets.forEach(target => signal(target, 'SIGTERM'));
+  return [...pids];
+}
+
+const signalPid = (target, sig) => {
+  try {
+    process.kill(target, sig);
+  } catch {
+    // already exited
+  }
+};
+
+/** Waits up to `ms` for every pid in `targets` to exit. */
+function waitForExit(targets, ms) {
   const pause = new Int32Array(new SharedArrayBuffer(4));
-  const deadline = Date.now() + GRACE_MS;
+  const deadline = Date.now() + ms;
   while (Date.now() < deadline && targets.some(alive))
     Atomics.wait(pause, 0, 0, 50);
-  targets.filter(alive).forEach(target => signal(target, 'SIGKILL'));
-  return targets.length;
+}
+
+/**
+ * Stops what the run left working in `dirs`; returns `<pid> <command>` for each. A process already
+ * on its way out (a browser's crash handler after its browser) gets SETTLE_MS to exit by itself
+ * first: only what is still inside after that was left over.
+ */
+function stopProcessesInside(dirs) {
+  if (process.platform === 'win32' || !fs.existsSync(dirs[0])) return [];
+  const prefixes = canonicalPrefixes(dirs);
+  const found = processesInside(prefixes);
+  if (found.length === 0) return [];
+  waitForExit(found, SETTLE_MS);
+  // Read the command lines before any signal; a process ps no longer lists has exited by itself.
+  const targets = commandLines(processesInside(prefixes));
+  for (const pid of targets.keys()) signalPid(pid, 'SIGTERM');
+  waitForExit([...targets.keys()], GRACE_MS);
+  for (const pid of targets.keys()) if (alive(pid)) signalPid(pid, 'SIGKILL');
+  return [...targets].map(([pid, command]) => `${pid} ${command}`);
+}
+
+/** The command line of each pid in `pids` that is still running, by pid. */
+function commandLines(pids) {
+  const commands = new Map();
+  if (pids.length === 0) return commands;
+  const listed = spawnSync(
+    'ps',
+    ['-ww', '-o', 'pid=', '-o', 'command=', '-p', pids.join(',')],
+    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }
+  );
+  // Without ps every pid still counts: it is stopped, only its command is unknown.
+  if (listed.error)
+    return new Map(
+      pids.map(pid => [pid, `(command unknown: ${listed.error.message})`])
+    );
+  for (const line of (listed.stdout ?? '').split('\n')) {
+    const match = /^\s*(\d+)\s+(.*)$/.exec(line);
+    if (match) commands.set(Number(match[1]), match[2]);
+  }
+  return commands;
 }
 
 function unlock(dir) {
@@ -150,9 +221,12 @@ function unlock(dir) {
 function removeRoot(root, exposed) {
   const dirs = root === exposed ? [root] : [root, exposed];
   const stopped = stopProcessesInside(dirs);
-  if (stopped > 0)
+  if (stopped.length > 0)
     console.error(
-      `test-tmp: stopped ${stopped} process(es) the run left in ${root}`
+      [
+        `test-tmp: stopped ${stopped.length} leftover process(es) the run left in ${root}:`,
+        ...stopped.map(entry => `test-tmp:   ${entry}`),
+      ].join('\n')
     );
   if (exposed !== root) fs.rmSync(exposed, { recursive: true, force: true });
   try {
@@ -195,6 +269,7 @@ function main(argv) {
     process.exit(2);
   }
   fs.mkdirSync(path.dirname(root), { recursive: true, mode: 0o700 });
+  sweepDead(path.dirname(root));
   fs.rmSync(root, { recursive: true, force: true });
   fs.mkdirSync(root, { mode: 0o700 });
   fs.writeFileSync(path.join(root, 'package.json'), '{}\n');

@@ -87,6 +87,21 @@ impl GitHubProvider {
         // A batch reading its rows' files ahead keeps what this read finds.
         if let Some(memo) = context.ref_memo() {
             memo.files_warmed().await?;
+            let spec = self.contents_spec(request, &resolved_ref)?;
+            if let Some(page) = self.transport.snapshot_page(&spec, context) {
+                context.budget.check()?;
+                let (bytes, raw_response_bytes, blob) =
+                    self.page_bytes(request, &page, context, owner).await?;
+                return Ok(Ok((
+                    ContentResponse {
+                        bytes,
+                        raw_response_bytes,
+                        blob,
+                        resolved_ref,
+                    },
+                    None,
+                )));
+            }
         }
         let (at, target, unlisted) = match self
             .resolve_links(request, &resolved_ref, context, links)

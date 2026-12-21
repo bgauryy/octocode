@@ -339,7 +339,7 @@ fn slash_names_match_paths_below_the_root_with_braces_and_never_cross_a_slash_wi
 /// A glob given as an extension is refused with the field that takes it.
 #[test]
 fn a_glob_extension_is_refused() {
-    let error = NameFilter::new(Path::new("."), &[], &["fs_*".to_owned()], None)
+    let error = NameFilter::new(Path::new("."), &[], &["fs_*".to_owned()], None, None)
         .err()
         .expect("refused");
     assert!(error.to_string().contains("pass it as include"), "{error}");
@@ -348,6 +348,7 @@ fn a_glob_extension_is_refused() {
             Path::new("."),
             &[],
             &["rs".to_owned(), ".ts".to_owned()],
+            None,
             None
         )
         .is_ok()
@@ -357,7 +358,7 @@ fn a_glob_extension_is_refused() {
 /// A regex that does not compile is refused naming the field that holds it.
 #[test]
 fn an_invalid_name_regex_names_its_field() {
-    let error = NameFilter::new(Path::new("."), &[], &[], Some("(unclosed"))
+    let error = NameFilter::new(Path::new("."), &[], &[], Some("(unclosed"), None)
         .err()
         .expect("refused");
     assert!(

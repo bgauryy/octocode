@@ -100,7 +100,10 @@ function quotePlus(value: string): string {
   return encodeURIComponent(value).replace(/[!'()*]/g, character => `%${character.charCodeAt(0).toString(16).toUpperCase()}`).replaceAll('%20', '+');
 }
 
+interface OpenCodeResponse { status: number; content: Buffer; html: boolean }
+
 class OpenCode {
+  private apiV2 = false;
   private readonly host: string;
   private readonly port: number;
   private readonly headers: Record<string, string> = {};
@@ -124,7 +127,7 @@ class OpenCode {
     }
   }
 
-  request(method: string, path: string, body?: unknown): Promise<{ status: number; content: Buffer }> {
+  request(method: string, path: string, body?: unknown): Promise<OpenCodeResponse> {
     const data = body === undefined ? undefined : encode(body);
     const headers: Record<string, string | number> = { ...this.headers };
     if (data) {
@@ -135,7 +138,7 @@ class OpenCode {
       const chunks: Buffer[] = [];
       let size = 0;
       let finished = false;
-      const finish = (error: Error | null, value?: { status: number; content: Buffer }): void => {
+      const finish = (error: Error | null, value?: OpenCodeResponse): void => {
         if (finished) return;
         finished = true;
         clearTimeout(timer);
@@ -155,7 +158,10 @@ class OpenCode {
           if (size > HTTP_LIMIT) return finish(new ValidationError('OpenCode response exceeds 1 MiB'));
           chunks.push(chunk);
         });
-        response.on('end', () => finish(null, { status: response.statusCode ?? 0, content: Buffer.concat(chunks) }));
+        response.on('end', () => finish(null, {
+          status: response.statusCode ?? 0, content: Buffer.concat(chunks),
+          html: response.headers['content-type']?.split(';')[0]?.trim().toLowerCase() === 'text/html',
+        }));
         response.on('error', error => finish(error));
         response.on('close', () => finish(new Error('OpenCode connection closed before the response completed')));
       });
@@ -170,15 +176,29 @@ class OpenCode {
     });
   }
 
-  async get(path: string): Promise<unknown> {
-    const { status, content } = await this.request('GET', path);
+  private async get(path: string): Promise<unknown> {
+    const { status, content, html } = await this.request('GET', path);
     if (status !== 200) throw new Error(`OpenCode preflight returned HTTP ${status}; no message submitted`);
+    // The v2 server serves its web app on the v1 session route. Discover
+    // the protocol only during read-only preflight, never by retrying a POST.
+    if (html && path === `/session/${this.session}`) {
+      const session = await this.get(`/api/session/${this.session}`);
+      this.apiV2 = true;
+      return session;
+    }
     return parseJsonBytes(content);
   }
 
   async idle(): Promise<boolean> {
-    const session = object(await this.get(`/session/${this.session}`), 'OpenCode session');
-    if (session.id !== this.session || typeof session.directory !== 'string' || !session.directory || realpath(session.directory, true) !== this.workspace) throw new ValidationError('OpenCode session/workspace mismatch; no message submitted');
+    const response = object(await this.get(`${this.apiV2 ? '/api' : ''}/session/${this.session}`), 'OpenCode session');
+    const session = this.apiV2 ? object(response.data, 'OpenCode session data') : response;
+    const directory = this.apiV2 ? objectOrEmpty(session.location).directory : session.directory;
+    if (session.id !== this.session || typeof directory !== 'string' || !directory || realpath(directory, true) !== this.workspace) throw new ValidationError('OpenCode session/workspace mismatch; no message submitted');
+    if (this.apiV2) {
+      const { data } = object(await this.get('/api/session/active'), 'OpenCode active sessions');
+      if (!isObject(data)) throw new ValidationError('Invalid OpenCode active sessions; no message submitted');
+      return !Object.hasOwn(data, this.session);
+    }
     const statuses = await this.get('/session/status');
     if (!isObject(statuses)) throw new ValidationError('Invalid OpenCode status map; no message submitted');
     // An absent entry means idle; a present entry that is not an object is a malformed map, not idle.
@@ -190,6 +210,16 @@ class OpenCode {
   }
 
   async submit(content: string, action: boolean): Promise<void> {
+    if (this.apiV2) {
+      const response = await this.request('POST', `/api/session/${this.session}/prompt`, { text: content, resume: action });
+      if (response.status !== 200) throw new Error(`OpenCode submission returned HTTP ${response.status}; inspect before retrying`);
+      const message = objectOrEmpty(object(parseJsonBytes(response.content), 'OpenCode receipt').data);
+      if (message.sessionID !== this.session || message.type !== 'user' || typeof message.id !== 'string' ||
+          !message.id.startsWith('msg_') || objectOrEmpty(message.payload).text !== content) {
+        throw new ValidationError('OpenCode receipt did not match submitted message/session; inspect before retrying');
+      }
+      return;
+    }
     const { status, content: body } = await this.request('POST', `/session/${this.session}/${action ? 'prompt_async' : 'message'}`, { noReply: !action, parts: [{ type: 'text', text: content }] });
     if (status !== (action ? 204 : 200)) throw new Error(`OpenCode submission returned HTTP ${status}; inspect before retrying`);
     if (!action) {

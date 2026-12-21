@@ -333,12 +333,46 @@ pub(crate) fn search_root(
         .validate(local_search_query::path(query))
         .map_err(|error| {
             let requested = local_search_query::path(query);
-            octocode_tools_shared::clone_scope::sparse_miss::outside_checkout(
+            let mut error = octocode_tools_shared::clone_scope::sparse_miss::outside_checkout(
                 ToolError::root_policy(error, requested, paths),
                 requested,
                 paths,
-            )
+            );
+            if error.code == ErrorCode::NotFound
+                && let Some(call) = glob_search(query, paths)
+            {
+                error.calls = Some(Box::new(serde_json::json!({"glob":call})));
+            }
+            error
         })
+}
+
+/// Split at the first missing component so existing names such as
+/// `[slug]` stay literal. A matching directory selects its descendants.
+fn glob_search(query: &LocalSearchQuery, paths: &PathPolicy) -> Option<serde_json::Value> {
+    use octocode_engine::search::glob;
+    use std::path::Path;
+    if !local_search_query::include(query).is_empty() {
+        return None;
+    }
+    let requested = Path::new(local_search_query::path(query));
+    let (parent, root) = requested.ancestors().skip(1).find_map(|parent| {
+        let root = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        paths.validate(root).ok().map(|p| (parent, p.canonical))
+    })?;
+    let suffix = requested.strip_prefix(parent).ok()?;
+    if !root.is_dir() || !suffix.iter().next()?.to_str()?.contains(glob::GLOB_META) {
+        return None;
+    }
+    let pattern = suffix.to_str()?.replace(std::path::MAIN_SEPARATOR, "/");
+    let include = [format!("/{pattern}"), format!("/{pattern}/**")];
+    glob::compile(&root, &include, &[]).ok()?;
+    super::super::leads::restart_lead(query, serde_json::json!({"path":root,"include":include}))
+        .ok()
 }
 
 /// A scan and the digests of its matched files when it was stored.
@@ -467,13 +501,19 @@ pub(crate) fn scan_in(
             ),
         );
         let max_recorder_weight = octocode_engine::memory::MEMORY.limit();
-        let recorder = Arc::new(super::super::walked::Recorder::new(
-            Arc::clone(&walk),
-            paths.clone(),
-            std::path::PathBuf::from(&options.path),
-            ignore_rules && replayed_snapshot.is_none(),
-            max_recorder_weight,
-        ));
+        let recorder = Arc::new(
+            super::super::walked::Recorder::new(
+                Arc::clone(&walk),
+                paths.clone(),
+                std::path::PathBuf::from(&options.path),
+                ignore_rules && replayed_snapshot.is_none(),
+                max_recorder_weight,
+            )
+            .with_file_globs(
+                options.include.as_deref().unwrap_or_default(),
+                options.exclude.as_deref().unwrap_or_default(),
+            ),
+        );
         let windowed = search_window(
             options,
             recorder.clone(),

@@ -5,8 +5,7 @@
  *
  * `cargo test` runs a selection's binaries one after another, and each waits for its
  * slowest tests while its other threads idle: on 2026-11-18 the unit run kept 3.1 of
- * its 6 threads busy (910 CPU s in 296 s; packages/octocode-benchmark/campaigns/
- * 20.2.0-2026-11-16-round3/velocity/velocity-ab.tsv). Started together under one
+ * its 6 threads busy (910 CPU s in 296 s). Started together under one
  * thread budget, the slowest first, the run lasts about as long as its slowest binary.
  *
  * A binary runs as cargo runs it: from its package's directory, with the package's

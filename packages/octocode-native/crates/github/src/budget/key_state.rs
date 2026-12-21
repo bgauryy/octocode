@@ -125,6 +125,13 @@ impl Block {
                 .is_none_or(|_| super::waits_out_spent(&self.resource))
     }
 
+    #[cfg_attr(
+        octocode_clippy_ratchet,
+        expect(
+            clippy::disallowed_methods,
+            reason = "Dynamic delta from GitHub's own reset/retry timestamp (`until_ms - now_ms`), not a fixed duration"
+        )
+    )]
     pub(crate) fn wait(&self, now_ms: u64) -> Duration {
         Duration::from_millis(self.until_ms.saturating_sub(now_ms))
     }

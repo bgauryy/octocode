@@ -2,6 +2,7 @@ pub(crate) mod declaration;
 pub mod file_types;
 pub mod fs_query;
 pub mod glob;
+pub mod path_regex;
 pub mod pattern_reach;
 pub mod pcre2_ranges;
 pub use declaration::{declared_name, declares_name, tells_name};

@@ -64,9 +64,11 @@ use octocode_engine::graph::{
     GraphFactEdge, GraphFactExport, GraphFactsDocument, GraphModifier, GraphRange,
 };
 
+pub(in crate::signatures) mod arity;
 pub(super) mod call_sites;
 mod callers;
 mod dialect;
+mod hot_facts;
 mod local_binding;
 mod module_facts;
 pub(crate) mod nesting;
@@ -75,7 +77,13 @@ mod symbols;
 mod validity;
 mod walk;
 
-use dialect::{is_oxc_dialect, on_oxc_worker, source_type_for, with_js_program};
+#[cfg(test)]
+use dialect::with_js_program;
+pub(crate) use dialect::{OxcAttempt, OxcFailure};
+use dialect::{
+    first_diagnostic, is_oxc_dialect, on_oxc_worker, on_oxc_worker_attempt, source_type_for,
+    with_js_program_attempt,
+};
 pub(crate) use local_binding::local_binding_scope;
 use outline::{declared_types_of, mark_member_exports, module_outline};
 use validity::assess_recovery;
@@ -106,6 +114,13 @@ struct DocumentSymbol {
     /// The modifiers its header writes.
     #[serde(skip)]
     modifiers: Vec<GraphModifier>,
+    /// The parameter counts its list writes (graph facts only).
+    #[serde(skip)]
+    arity: Option<octocode_engine::graph::GraphArity>,
+    /// A function written without a body: an overload signature or an
+    /// ambient declaration.
+    #[serde(skip)]
+    bodiless: bool,
     /// The types its `extends`/`implements` clauses name.
     #[serde(skip)]
     bases: Vec<Base>,
@@ -180,19 +195,17 @@ pub(crate) fn extract_graph_facts_with_metadata(
 
 /// The native JS/TS graph facts of `content` and its SHA-256 `digest`, read
 /// as `parser`'s dialect.
+#[cfg(test)]
 pub(crate) fn extract_graph_facts_as(
     content: &str,
     digest: &str,
     file_path: &str,
     parser: Option<&str>,
 ) -> Option<super::GraphFactsExtraction> {
-    let dialect = parser.map(str::to_owned);
-    let digest = digest.to_owned();
-    on_oxc_worker(content, file_path, parser, move |content, file_path| {
-        extract_graph_facts_with_metadata_inner((content, &digest), file_path, dialect.as_deref())
-    })
+    try_extract_graph_facts_as(content, digest, file_path, parser).ok()
 }
 
+#[cfg(test)]
 fn extract_graph_facts_with_metadata_inner(
     (content, digest): (&str, &str),
     file_path: &str,
@@ -200,6 +213,26 @@ fn extract_graph_facts_with_metadata_inner(
 ) -> Option<super::GraphFactsExtraction> {
     with_js_program::<true, _>(content, file_path, parser, |ext, parser_ret| {
         graph_facts_of(ext, parser_ret, (content, digest), file_path, true)
+    })
+}
+
+/// Extract Oxc graph facts for `content` (`digest`) as `parser`'s dialect,
+/// carrying Oxc's first failure diagnostic so a Tree-sitter fallback never re-parses with Oxc.
+pub(crate) fn try_extract_graph_facts_as(
+    content: &str,
+    digest: &str,
+    file_path: &str,
+    parser: Option<&str>,
+) -> OxcAttempt<super::GraphFactsExtraction> {
+    let dialect = parser.map(str::to_owned);
+    let digest = digest.to_owned();
+    on_oxc_worker_attempt(content, file_path, parser, move |content, file_path| {
+        with_js_program_attempt::<true, _>(
+            content,
+            file_path,
+            dialect.as_deref(),
+            |ext, parser_ret| graph_facts_of(ext, parser_ret, (content, &digest), file_path, true),
+        )
     })
 }
 
@@ -277,6 +310,22 @@ fn graph_facts_of(
         if let Some(load) = common_js_exports
             .whole_call
             .and_then(|call| proven_loads.get(&call))
+            .map(|index| &common_js[*index])
+        {
+            exports.push(GraphFactExport {
+                id: format!("export:*:{}", load.line),
+                name: "*".to_owned(),
+                line: load.line,
+                export_kind: "value".to_owned(),
+                local_name: None,
+                source: load.specifier.clone(),
+            });
+        }
+        // `module.exports = { ...require('./a') }` star re-exports each load.
+        for load in common_js_exports
+            .star_calls
+            .iter()
+            .filter_map(|call| proven_loads.get(call))
             .map(|index| &common_js[*index])
         {
             exports.push(GraphFactExport {
@@ -403,26 +452,33 @@ fn link_calls(
 /// outline of a large file otherwise pays for a full semantic pass and a
 /// multi-megabyte facts document it never reads. Reads `content`, whose
 /// SHA-256 is `digest`, as `parser`'s dialect.
+#[cfg(test)]
 pub(crate) fn extract_declarations_as(
     content: &str,
     digest: &str,
     file_path: &str,
     parser: Option<&str>,
 ) -> Option<GraphFactsDocument> {
-    let dialect = parser.map(str::to_owned);
-    let digest = digest.to_owned();
-    on_oxc_worker(content, file_path, parser, move |content, file_path| {
-        extract_declarations_inner((content, &digest), file_path, dialect.as_deref())
-    })
+    try_extract_declarations_as(content, digest, file_path, parser).ok()
 }
 
-fn extract_declarations_inner(
-    (content, digest): (&str, &str),
+/// Extract Oxc declarations for `content` (`digest`) as `parser`'s dialect,
+/// carrying Oxc's first failure diagnostic so a Tree-sitter fallback never re-parses with Oxc.
+pub(crate) fn try_extract_declarations_as(
+    content: &str,
+    digest: &str,
     file_path: &str,
     parser: Option<&str>,
-) -> Option<GraphFactsDocument> {
-    with_js_program::<false, _>(content, file_path, parser, |ext, parser_ret| {
-        declarations_of(ext, parser_ret, (content, digest), file_path)
+) -> OxcAttempt<GraphFactsDocument> {
+    let dialect = parser.map(str::to_owned);
+    let digest = digest.to_owned();
+    on_oxc_worker_attempt(content, file_path, parser, move |content, file_path| {
+        with_js_program_attempt::<false, _>(
+            content,
+            file_path,
+            dialect.as_deref(),
+            |ext, parser_ret| declarations_of(ext, parser_ret, (content, &digest), file_path),
+        )
     })
 }
 
@@ -491,19 +547,11 @@ pub(super) fn parse_failure(
                 return Some((too_deep.reason(), too_deep.line));
             }
             with_thread_allocator(|allocator| {
+                #[cfg(test)]
+                dialect::record_oxc_parse(content);
                 let source_type = source_type_for(&dialect, file_path, content);
-                let errors = Parser::new(allocator, content, source_type)
-                    .parse()
-                    .diagnostics;
-                let error = errors.first()?;
-                let line = error
-                    .labels
-                    .first()
-                    .and_then(|label| content.get(..usize::try_from(label.offset()).ok()?))
-                    .map(|before| {
-                        octocode_engine::num::saturating_u32(before.matches('\n').count()) + 1
-                    });
-                Some((error.message.to_string(), line))
+                let parser_ret = Parser::new(allocator, content, source_type).parse();
+                first_diagnostic(content, &parser_ret)
             })
         },
     )

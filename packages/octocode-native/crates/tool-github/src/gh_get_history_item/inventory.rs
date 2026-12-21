@@ -1,11 +1,10 @@
-//! Changed-file inventory: compact rows, directory summaries, the review
-//! pick, and the pull-request file page.
+//! Changed-file inventory: compact rows, directory summaries, and the pull-request file page.
 use super::axis::Axis;
 use super::filter::*;
-use super::patch::page::{shape_patch_page, shape_patch_page_reserving};
+use super::patch::page::shape_patch_page;
 use super::text::needle;
 use super::util::{str_at, string};
-use super::window::{WindowState, auto_page, patch_room};
+use super::window::{WindowState, auto_page};
 use super::{DEFAULT_PAGE_SIZE, HistoryItemRequest};
 use crate::gh_get_history_item::gh_get_history_item_query;
 use octocode_github::MAX_PER_PAGE;
@@ -13,14 +12,12 @@ use octocode_runtime_base::response::result::remove_nulls;
 use serde_json::{Map, Value, json};
 
 mod missing_patch;
-mod review;
 mod shaped;
 
 use missing_patch::inventory_patch_flag;
 pub(super) use missing_patch::{
     WITHHELD, has_patch_text, missing_patch_reason, patch_gap, source_readable_without_patch,
 };
-pub(super) use review::review_selection;
 pub(super) use shaped::ShapedFiles;
 
 /// Largest patch-free inventory page allowed by private `pageSize` state:
@@ -224,7 +221,10 @@ const HUNKS: &str = "hunks";
 /// patch's hunk headers (`@@ -a,b +c,d @@ context`), in patch order, so a
 /// reader picks the patch to read without reading every patch. A file GitHub
 /// sent without a patch keeps its one line and says why.
-pub(super) fn hunk_inventory(files: &[Value]) -> (Vec<Value>, bool) {
+fn hunk_inventory(
+    files: &[Value],
+    matcher: Option<&super::matcher::Matcher>,
+) -> (Vec<Value>, bool) {
     let mut partial = false;
     let rows = files
         .iter()
@@ -233,12 +233,20 @@ pub(super) fn hunk_inventory(files: &[Value]) -> (Vec<Value>, bool) {
             if let Some(reason) = patch_gap(file) {
                 row["patchUnavailable"] = json!(reason);
             }
+            let patch = str_at(file, "/patch").unwrap_or_default();
+            let headers = if let Some(matcher) = matcher {
+                let (headers, unmapped) = super::patch::hunks::matching_headers(patch, matcher);
+                if unmapped && row.get("patchUnavailable").is_none() {
+                    row["patchUnavailable"] = json!(missing_patch::UNVERIFIED);
+                }
+                headers
+            } else {
+                patch
+                    .lines()
+                    .filter(|line| line.starts_with("@@"))
+                    .collect()
+            };
             partial |= str_at(&row, "/patchUnavailable").is_some_and(|r| r != WITHHELD);
-            let headers = str_at(file, "/patch")
-                .into_iter()
-                .flat_map(str::lines)
-                .filter(|line| line.starts_with("@@"))
-                .collect::<Vec<_>>();
             if !headers.is_empty() {
                 row[HUNKS] = json!(headers);
             }
@@ -259,7 +267,7 @@ pub(super) fn file_inventory(
         .sections()
         .has(crate::gh_get_history_item::sections::Section::Hunks)
     {
-        let (rows, partial) = hunk_inventory(files);
+        let (rows, partial) = hunk_inventory(files, query.matcher.as_deref());
         if partial {
             octocode_runtime_base::response::paging::mark_partial(
                 out,
@@ -280,6 +288,11 @@ pub(super) fn metadata_row(file: &Value) -> Value {
     inventory_patch_flag(&mut row, file);
     remove_nulls(&mut row);
     row
+}
+
+/// The change inventory for a pull request's entire patch stream.
+pub(super) fn patch_summary(files: &[Value]) -> Vec<Value> {
+    group_by_directory(files, summary_row)
 }
 
 /// One patch-page summary row of a provider file: the inventory row with
@@ -391,19 +404,17 @@ pub(super) fn shape_pr_files(
     // refuses a read of it, and it leaves the row whole.
     let leads_unsearched = unsearched
         .iter()
-        .filter(|(reason, ..)| *reason != WITHHELD)
-        .map(|(_, path, removed)| (path.clone(), *removed))
+        .flat_map(|file| file.searches.iter().cloned())
         .collect::<Vec<_>>();
     let unsearched = unsearched
         .into_iter()
-        .map(|(reason, path, _)| format!("!{reason} {path}"))
+        .map(|file| file.notice)
         .collect::<Vec<_>>();
     let match_dropped = (needle.is_some()
         && !gh_get_history_item_query::later_page(query)
         && dropped > 0
         && kept > 0)
         .then_some((dropped, in_scope));
-    let review = review_selection(&slice, patch_room(query));
     if !patches {
         let rows = file_inventory(row, &slice, query);
         if !rows.is_empty() {
@@ -411,7 +422,6 @@ pub(super) fn shape_pr_files(
         }
         pagination.insert(Axis::Files.key().into(), page);
         return ShapedFiles {
-            review,
             recovery: if query.sections().has(super::sections::Section::Hunks) {
                 slice
             } else {
@@ -423,30 +433,17 @@ pub(super) fn shape_pr_files(
             clipped: Vec::new(),
         };
     }
-    // A patch read that does not fit one response lists its page's files
-    // first (status, change counts, hunks), then the patches in file order.
-    // Avoid scanning every hunk to build a discarded summary on a
-    // complete response. Drop the tentative window before repacking it.
-    let mut patches = shape_patch_page(&slice, query);
-    let summary = (patches.cursor.is_some()
-        && gh_get_history_item_query::char_offset(query).is_none())
-    .then(|| group_by_directory(&slice, summary_row))
-    .filter(|rows| !rows.is_empty());
-    if let Some(summary) = &summary
-        && let Some(reserve) = octocode_engine::json_size::utf16_units(summary)
-        && reserve > 0
-    {
-        drop(patches);
-        patches = shape_patch_page_reserving(&slice, query, reserve);
-    }
-    let patches = patches.compact();
+    let patches = shape_patch_page(&slice, query).compact();
     let mut shaped = patches.rows;
-    // Beside the summary, a file row states its patch only: the summary row
-    // for its path already holds its change (status letter and counts).
-    if patches.cursor.is_some() && summary.is_some() {
+    // The first window lists changes and renames for the entire file page,
+    // including files whose patches start only on a later window. The
+    // private patch cursor continues that same inventory at the same head.
+    let continued = gh_get_history_item_query::char_offset(query).is_some_and(|offset| offset > 0);
+    if patches.summary.is_some() || continued {
         for file in &mut shaped {
             if let Some(file) = file.as_object_mut() {
-                file.remove("change");
+                file.shift_remove("change");
+                file.shift_remove("previousPath");
             }
         }
     }
@@ -461,9 +458,7 @@ pub(super) fn shape_pr_files(
         .into_iter()
         .filter(|file| str_at(file, "/filename").is_some_and(|path| gaps.contains(path)))
         .collect();
-    if let Some(summary) = summary
-        && patches.cursor.is_some()
-    {
+    if let Some(summary) = patches.summary {
         row["fileSummary"] = Value::Array(summary);
     }
     if !shaped.is_empty() {
@@ -473,14 +468,12 @@ pub(super) fn shape_pr_files(
     // at the stream cursor, the window over the page's patch stream. The
     // window is stated whenever it is not the whole stream, so a file row
     // never repeats it.
-    let windowed = patches.cursor.is_some()
-        || gh_get_history_item_query::char_offset(query).is_some_and(|offset| offset > 0);
-    if windowed {
+    if patches.cursor.is_some() || continued {
         pagination.insert(Axis::Patches.key().into(), patches.stream.to_value());
     }
     pagination.insert(Axis::Files.key().into(), page);
     ShapedFiles {
-        review,
+        // Patch reads never offer a second selection of patches.
         recovery,
         unsearched,
         leads_unsearched,
@@ -570,7 +563,7 @@ mod grouping_tests {
                 "additions":1,"deletions":1,"patch":"@@ -2 +2 @@\n-old\n+new"});
             let files = std::slice::from_ref(&file);
             let rows = compact_inventory(files);
-            let (hunks, _) = hunk_inventory(files);
+            let (hunks, _) = hunk_inventory(files, None);
             let summary = group_by_directory(files, summary_row);
             for view in [&rows, &hunks, &summary] {
                 assert_eq!(view[0]["path"], name, "{view:?}");
@@ -587,7 +580,7 @@ mod grouping_tests {
         ];
         for view in [
             compact_inventory(&files),
-            hunk_inventory(&files).0,
+            hunk_inventory(&files, None).0,
             group_by_directory(&files, summary_row),
         ] {
             let rows = &view[0]["long-directory/"];

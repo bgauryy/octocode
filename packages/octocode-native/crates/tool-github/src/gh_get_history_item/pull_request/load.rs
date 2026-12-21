@@ -144,6 +144,9 @@ pub(super) async fn load_inline(
         plan.number.as_str(),
         "comments",
     ];
+    // Both selectors need thread membership across provider batches:
+    // a root's reply can arrive on a later page or under a renamed path.
+    let whole_threads = plan.humans || gh_get_history_item_query::review_path(query).is_some();
     load_collection(
         source,
         true,
@@ -154,15 +157,11 @@ pub(super) async fn load_inline(
             max_batches: MAX_COLLECTION_BATCHES,
             page: gh_get_history_item_query::page(query).unwrap_or(1),
             page_size: gh_get_history_item_query::collection_page_size(query),
-            filtered: plan.filters_discussion(),
+            filtered: whole_threads || plan.needle.is_some(),
             provider_total,
             prefetched: None,
         },
-        // Under `bots:false` a person's reply keeps the bot entries of its
-        // thread, and a reply lies in any batch after them: no entry covers
-        // the page until the list ends, so the whole list is read and
-        // shaping keeps the same entries on every page.
-        |entry| !plan.humans && plan.keeps(entry),
+        |entry| !whole_threads && plan.keeps(entry),
         context,
     )
     .await

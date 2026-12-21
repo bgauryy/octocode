@@ -339,7 +339,9 @@ fn own_topology(
     );
     let tables = format::SnapshotReader::open(graph, sha256, cancel)
         .and_then(|mut reader| {
-            let tables = reader.topology_tables(cancel)?;
+            let tables = reader
+                .topology_tables(cancel)
+                .map_err(|error| error.to_string())?;
             reader.check_lookup(&tables, cancel)?;
             Ok(tables)
         })

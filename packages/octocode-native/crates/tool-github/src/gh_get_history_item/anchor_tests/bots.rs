@@ -267,3 +267,5 @@ async fn a_reply_in_a_later_batch_keeps_its_bot_thread_on_every_page() {
     }
     assert_eq!(walked, kept, "each kept entry once, in order");
 }
+
+mod review_path;

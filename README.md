@@ -13,79 +13,13 @@
 
 Octocode helps you answer questions about code and show where the answer came from. Trace a caller to its source line, find the pull request behind a change, or check whether an advisory affects the version in your lockfile. Use the same tools in your coding agent over MCP or from the terminal.
 
-[Benchmarks](#benchmarks-v20-vs-v19-vs-gh-cli) · [Install](#install) · [Tools](#tools) · [Workflows](#how-an-agent-uses-octocode) · [Configuration](#configuration) · [Skills](#skills)
+[Benchmark](#benchmark) · [Install](#install) · [Tools](#tools) · [Workflows](#how-an-agent-uses-octocode) · [Configuration](#configuration) · [Skills](#skills)
 
-## Benchmarks: v20 vs v19 vs `gh` CLI
+## Benchmark
 
-[**Benchmark summary**](docs/v19-v20-tool-efficiency.md) · [One-page PDF](docs/octocode-v19-v20.pdf) · [Source tables](docs/benchmark-sources.md)
+[Run the 20 GitHub investigations](packages/octocode-benchmark/README.md) · [Read the paired results](packages/octocode-benchmark/results/README.md)
 
-v20 answers about as well as v19 (the last published version) and the `gh` CLI. It costs less than v19. Against `gh`, the
-cost went both ways: lower on 2026-12-10, higher on 2026-12-12, when the same model spent far less on thinking.
-
-**Latest, 2026-12-12: 30 GitHub questions, one pass at high effort**
-
-| | **v20** (`github` preset) | v19 | `gh` CLI |
-|---|---:|---:|---:|
-| Answer quality (0–10), judged together | 9.60 | 9.60 | **9.73** |
-| v20 again, after that day's fixes | **9.70** | | |
-| Questions with a false statement | **0** (2 before the fixes) | **0** | 2 |
-| Cost | $2.18 | $3.30 | **$1.91** |
-| Tool calls | **138** | 169 | 204 |
-| Seconds per question | **25** | 33 | 28 |
-
-One pass shows a direction, not a settled ratio.
-[Per question and by token class](packages/octocode-benchmark/results/rounds/20.4.0-2026-12-12/GITHUB-30.md) ·
-[10 questions at the host's default effort, and why the two days differ](packages/octocode-benchmark/results/rounds/20.4.0-2026-12-12/COMPARISON.md)
-
-**2026-12-10: the full set.** Every arm got the same questions on the same Claude Code host and model, and a blind judge
-graded each answer in both orders. Costs of the two days are not comparable with each other.
-
-| 30 GitHub questions | **v20** (`github` preset) | v19 | `gh` CLI |
-|---|---:|---:|---:|
-| Answer quality (0–10) | **9.67** | 9.55 | 9.68 |
-| Answers scored 10 | 20 | 18 | 21 |
-| Wrong facts | **0** | 1 | 0 |
-| Cost | **$3.53** | $6.11 | $3.73 |
-| Tool calls (failed) | **167 (0)** | 239 (4) | 327 (11) |
-| Model calls | **142** | 188 | 173 |
-| Median tool time per call | **3.67 s** | 5.73 s | 7.73 s |
-| Session time, total | **973 s** | 1,421 s | 1,267 s |
-
-The quality rows come from the round that judged all three together. In its own round against `gh`, the `github`
-preset scored 9.67 to `gh`'s 9.77, and all 30 tied.
-
-**Answer quality, all questions** (mean score · answers scored 10 · wrong facts):
-
-| | v20 | v19 | `gh` CLI |
-|---|---|---|---|
-| 34 GitHub questions and workflows, all three judged together | **9.71** · 24 of 34 · 0 | 9.60 · 22 of 34 · 1 | 9.69 · 24 of 34 · 0 |
-| 68 questions: GitHub, local code and workflows | **9.85** · 59 of 68 · 0 | 9.79 · 54 of 68 · 0 | — |
-
-No arm won a single question: a win needs both judging orders to agree by at least 2 points.
-
-- **Local code, 30 questions, v20 vs v19:**
-  - quality 10.00 vs 9.87;
-  - cost $1.69 vs $5.99;
-  - failed tool calls 0 vs 53;
-  - median tool call 0.19 s vs 4.76 s.
-- **Tokens:** `gh` counts fewer total tokens (2.95M vs 3.49M), because the host re-reads its one-tool definition on every model call. Those re-reads bill at $0.10 per million, so v20 still cost less that day.
-- **A second run** against the same `gh` answers confirmed it: 0.95× the cost, 0.84× the model calls, 0.52× the tool calls.
-
-**Execution, v20 vs v19** (whole process tree, same machine):
-
-| | v19 | v20 |
-|---|---:|---:|
-| Startup to tool list | 599 ms | **106 ms** |
-| Memory at rest | 80 MB | **27 MB** |
-| Processes / threads at rest | 1 / 20 | 2 / 14 |
-| `localSearch` call, first / repeat | 739 / 573 ms | **21 / 12 ms** |
-| `lspSearch` references, first call | 1.6 s, 737 MB, 5 processes | **0.6 s, 206 MB, 3 processes** |
-
-[Latest round](packages/octocode-benchmark/results/rounds/20.4.0-2026-12-12/COMPARISON.md) ·
-[full comparison](packages/octocode-benchmark/results/rounds/20.4.0-2026-12-10/COMPARISON.md) ·
-[execution benchmark](packages/octocode-benchmark/results/rounds/20.4.0-2026-12-10/EXECUTION.md) ·
-[localSearch vs rg](packages/octocode-benchmark/results/rounds/20.4.0-2026-12-10/LOCALSEARCH-VS-RG.md) ·
-[how it was measured](packages/octocode-benchmark/README.md)
+Compare agents answering the same questions with direct gh CLI and Octocode MCP. Independent judges assess correctness and evidence. The report separates model cache reads, fresh input, output and elapsed time.
 
 ## Install
 
@@ -94,7 +28,7 @@ The Rust binary runs both the MCP server and the CLI. Use `npx -y @octocodeai/oc
 ### Connect your agent over MCP
 
 1. Add Octocode to your client: run `npx -y @octocodeai/octocode-mcp install --enable-local true` and choose a client, or name one, as in `npx -y @octocodeai/octocode-mcp install --ide cursor --enable-local true`. Without `--enable-local true`, the server lists only the GitHub and package tools. To pick a whole tool set instead, add `--preset full` (every tool), `--preset local` (local tools only) or `--preset github` (GitHub tools only). [Tool presets](docs/CONFIGURATION.md#tool-presets)
-2. Sign in to GitHub: `npx -y @octocodeai/octocode-mcp auth login`. Without a token, GitHub tools run anonymously, with no code search or private repositories. [Sign-in steps](docs/AUTHENTICATION.md#oauth-device-login) · [Other ways to add a token](docs/CONFIGURATION.md#github-token-for-mcp)
+2. Sign in to GitHub: `npx -y @octocodeai/octocode-mcp auth login`. Without a token, the GitHub tools read public repositories only, at 60 requests an hour, and code search is refused. [What needs a token](docs/AUTHENTICATION.md#what-needs-a-token) · [Sign-in steps](docs/AUTHENTICATION.md#oauth-device-login) · [Other ways to add a token](docs/CONFIGURATION.md#github-token-for-mcp)
 3. Restart the client. In a project with a README, ask "Use Octocode to read the first line of README.md." The answer quotes that line.
 
 ### Run the CLI
@@ -105,13 +39,13 @@ From a project with a README, run this command. The output includes the README's
 npx -y @octocodeai/octocode-mcp localFetch '{"queries":[{"path":"README.md","ranges":[{"startLine":1,"endLine":1}]}]}'
 ```
 
-Run `npx -y @octocodeai/octocode-mcp --help` for every command. GitHub code search and private repositories need a sign-in: `npx -y @octocodeai/octocode-mcp auth login`; `npx -y @octocodeai/octocode-mcp auth status` shows the account in use. [GitHub authentication](docs/AUTHENTICATION.md)
+Run `npx -y @octocodeai/octocode-mcp --help` for every command. To sign in to GitHub, run `npx -y @octocodeai/octocode-mcp auth login`; `npx -y @octocodeai/octocode-mcp auth status` shows the account in use. [What needs a token](docs/AUTHENTICATION.md#what-needs-a-token)
 
 ### One-click installs
 
 The IDE buttons (Cursor, VS Code, VS Code Insiders, Windsurf, Kiro) add the local tools with the GitHub and package tools: their server entry sets `OCTOCODE_ENABLE_LOCAL=true`. Goose and LM Studio are chat apps that open no project, so their buttons add the GitHub and package tools only; to add the local tools there, run `npx -y @octocodeai/octocode-mcp config set local.enabled true`. After any button, sign in with `npx -y @octocodeai/octocode-mcp auth login` and restart the client.
 
-[<img src="https://cursor.com/deeplink/mcp-install-dark.svg" alt="Install in Cursor" height="20">](https://cursor.com/en/install-mcp?name=octocode&config=eyJjb21tYW5kIjoibnB4IiwidHlwZSI6InN0ZGlvIiwiYXJncyI6WyIteSIsIm9jdG9jb2RlLW1jcEBsYXRlc3QiXSwiZW52Ijp7Ik9DVE9DT0RFX0VOQUJMRV9MT0NBTCI6InRydWUifX0=) [<img src="https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=flat-square&logo=visualstudiocode&logoColor=white" alt="Install in VS Code">](https://insiders.vscode.dev/redirect/mcp/install?name=octocode&config=%7B%22command%22%3A%22npx%22%2C%22type%22%3A%22stdio%22%2C%22args%22%3A%5B%22-y%22%2C%22%40octocodeai%2Foctocode-mcp%40latest%22%5D%2C%22env%22%3A%7B%22OCTOCODE_ENABLE_LOCAL%22%3A%22true%22%7D%7D)
+[<img src="https://cursor.com/deeplink/mcp-install-dark.svg" alt="Install in Cursor" height="20">](https://cursor.com/en/install-mcp?name=octocode&config=eyJjb21tYW5kIjoibnB4IiwidHlwZSI6InN0ZGlvIiwiYXJncyI6WyIteSIsIkBvY3RvY29kZWFpL29jdG9jb2RlLW1jcEBsYXRlc3QiXSwiZW52Ijp7Ik9DVE9DT0RFX0VOQUJMRV9MT0NBTCI6InRydWUifX0%3D) [<img src="https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=flat-square&logo=visualstudiocode&logoColor=white" alt="Install in VS Code">](https://insiders.vscode.dev/redirect/mcp/install?name=octocode&config=%7B%22command%22%3A%22npx%22%2C%22type%22%3A%22stdio%22%2C%22args%22%3A%5B%22-y%22%2C%22%40octocodeai%2Foctocode-mcp%40latest%22%5D%2C%22env%22%3A%7B%22OCTOCODE_ENABLE_LOCAL%22%3A%22true%22%7D%7D)
 
 <details>
 <summary>More one-click installs</summary>
@@ -119,8 +53,8 @@ The IDE buttons (Cursor, VS Code, VS Code Insiders, Windsurf, Kiro) add the loca
 [<img src="https://img.shields.io/badge/VS_Code_Insiders-Install_Server-24bfa5?style=flat-square&logo=visualstudiocode&logoColor=white" alt="Install in VS Code Insiders">](https://insiders.vscode.dev/redirect/mcp/install?name=octocode&config=%7B%22command%22%3A%22npx%22%2C%22type%22%3A%22stdio%22%2C%22args%22%3A%5B%22-y%22%2C%22%40octocodeai%2Foctocode-mcp%40latest%22%5D%2C%22env%22%3A%7B%22OCTOCODE_ENABLE_LOCAL%22%3A%22true%22%7D%7D&quality=insiders)
 [<img src="https://img.shields.io/badge/Windsurf-Install_Server-1a1a1a?style=flat-square&logoColor=white" alt="Install in Windsurf">](windsurf://mcp/install?name=octocode&config=%7B%22command%22%3A%22npx%22%2C%22type%22%3A%22stdio%22%2C%22args%22%3A%5B%22-y%22%2C%22%40octocodeai%2Foctocode-mcp%40latest%22%5D%2C%22env%22%3A%7B%22OCTOCODE_ENABLE_LOCAL%22%3A%22true%22%7D%7D)
 [<img src="https://kiro.dev/images/add-to-kiro.svg" alt="Install in Kiro" height="20">](https://kiro.dev/launch/mcp/add?name=octocode&config=%7B%22command%22%3A%22npx%22%2C%22type%22%3A%22stdio%22%2C%22args%22%3A%5B%22-y%22%2C%22%40octocodeai%2Foctocode-mcp%40latest%22%5D%2C%22env%22%3A%7B%22OCTOCODE_ENABLE_LOCAL%22%3A%22true%22%7D%7D)
-[<img src="https://goose-docs.ai/img/extension-install-dark.svg" alt="Install in Goose" height="20">](https://goose-docs.ai/extension?cmd=npx&arg=-y&arg=octocode-mcp%40latest&id=octocode&name=octocode&description=Evidence-first%20code%20research%20for%20AI%20agents)
-[<img src="https://files.lmstudio.ai/deeplink/mcp-install-light.svg" alt="Install in LM Studio" height="20">](https://lmstudio.ai/install-mcp?name=octocode&config=eyJjb21tYW5kIjoibnB4IiwidHlwZSI6InN0ZGlvIiwiYXJncyI6WyIteSIsIm9jdG9jb2RlLW1jcEBsYXRlc3QiXX0=)
+[<img src="https://goose-docs.ai/img/extension-install-dark.svg" alt="Install in Goose" height="20">](https://goose-docs.ai/extension?cmd=npx&arg=-y&arg=%40octocodeai%2Foctocode-mcp%40latest&id=octocode&name=octocode&description=Evidence-first%20code%20research%20for%20AI%20agents)
+[<img src="https://files.lmstudio.ai/deeplink/mcp-install-light.svg" alt="Install in LM Studio" height="20">](https://lmstudio.ai/install-mcp?name=octocode&config=eyJjb21tYW5kIjoibnB4IiwidHlwZSI6InN0ZGlvIiwiYXJncyI6WyIteSIsIkBvY3RvY29kZWFpL29jdG9jb2RlLW1jcEBsYXRlc3QiXX0%3D)
 
 </details>
 
@@ -151,6 +85,8 @@ Run `npx -y @octocodeai/octocode-mcp schema` to list the tools available in your
 | "Which change introduced this behavior in our dependency?" | Give `artifactSearch` the locked version. For GitHub source, browse the release ref with `ghStructure`, read the file at the returned commit with `ghGetFileContent`, then follow `ghSearchHistory` to the patch in `ghGetHistoryItem`. |
 | "Does this advisory affect the version we ship?" | Pass the package ecosystem, name and locked version to `securityCheck`. Check the advisory's affected range and any fixed version against the lockfile. |
 | "Which docs or screenshots explain retries?" | Give `clasify` a `localFetch` or `ghGetFileContent` source for a file or image, a URL for a web page, or a supported search query with a predicate. Follow `next.read` when offered to inspect the evidence. |
+
+The GitHub tools only read. To open a pull request, merge, file an issue or rerun CI, use the GitHub CLI. [Find with Octocode, act with `gh`](docs/OCTOCODE_TOOLS.md#find-with-octocode-act-with-gh)
 
 For repeated searches across a remote repository, run `ghCloneRepo` once and give its returned path to local tools. For a paged result, follow the returned `next` call to reach the remaining evidence. [Graph examples](docs/OCTOCODE_GRAPH.md) · [Classification examples and request budgets](docs/OCTOCODE_CLASIFY.md) · [Reading paged results](docs/TOOL_DATA_CONTRACT.md#executable-continuations)
 

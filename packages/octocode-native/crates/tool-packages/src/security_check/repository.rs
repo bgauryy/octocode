@@ -74,6 +74,17 @@ pub struct RepoFailure {
     pub why: String,
 }
 
+impl RepoFailure {
+    /// What GitHub did, as a sentence's own words: a refusal is an answer.
+    pub(super) fn fact(&self) -> &'static str {
+        match self.code {
+            ErrorCode::Authentication | ErrorCode::PermissionDenied => "GitHub refused the request",
+            ErrorCode::RateLimited => "GitHub's rate limit stopped the request",
+            _ => "GitHub did not answer",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum RepoRead {
     Found(RepoFacts),
@@ -258,8 +269,12 @@ impl RepositoryId {
         })
     }
 
+    pub(super) fn is_github(&self) -> bool {
+        self.host == GITHUB_HOST
+    }
+
     pub(super) fn on_github(&self) -> bool {
-        self.host == GITHUB_HOST && is_owner(&self.owner) && is_name(&self.name)
+        self.is_github() && is_owner(&self.owner) && is_name(&self.name)
     }
 }
 
@@ -339,7 +354,7 @@ pub(super) fn cautions(
             found.extend(caution(
                 contract,
                 "repositoryMissing",
-                format!("GitHub shows this credential no such repository, read {today}."),
+                format!("GitHub shows this call no such repository, read {today}."),
             ));
             return found;
         }
@@ -450,10 +465,10 @@ fn sentence(owner: &str, repo: &str, read: &RepoRead, fired: &[Value]) -> String
             }
         ),
         RepoRead::Missing => format!(
-            "{target}: GitHub has no such repository, or it is private and this credential cannot see it.{tail}"
+            "{target}: GitHub has no such repository, or it is private and this call cannot see it.{tail}"
         ),
-        RepoRead::Failed(_) => {
-            format!("{target}: GitHub did not answer, so nothing is known of it.")
+        RepoRead::Failed(failure) => {
+            format!("{target}: {}, so nothing is known of it.", failure.fact())
         }
     }
 }
@@ -627,6 +642,7 @@ pub(super) async fn run(
                 SecurityCheckView::Summary => rows,
                 SecurityCheckView::Details => listed.records,
             });
+            read_fixes(&mut data, owner, name, &listed.fixes_apart);
         }
         if let Some(stopped) = stopped {
             // Nothing read is a source that did not answer, not a partial one.
@@ -685,6 +701,27 @@ pub(super) async fn run(
     }
     octocode_runtime_base::response::result::finish_calls(&mut data);
     Ok(in_view(view, data))
+}
+
+/// Says which brief rows state no `fixedIn` though their records state fixes,
+/// each package its own, and leads to the reads that list every one: a row
+/// with no fix would otherwise read as one nobody fixed.
+fn read_fixes(data: &mut Value, owner: &str, name: &str, ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    let ids = ids.iter().map(String::as_str).collect::<Vec<_>>();
+    paging::push_warnings(
+        data,
+        [format!(
+            "{} of these advisories affect several packages with fixes of their own, so their rows state no fixedIn: related reads each one's fixes by package.",
+            ids.len()
+        )],
+    );
+    // The repository keeps its own advisory, which the global database may lack.
+    let mut fields = Map::new();
+    name_in(&mut fields, owner, name);
+    super::answer::advisory_reads(data, "readFixes", &ids, &fields, true);
 }
 
 /// The finished row as `view` states it.

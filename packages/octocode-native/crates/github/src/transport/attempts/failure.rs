@@ -97,6 +97,13 @@ impl Attempts<'_> {
                     sleep: Duration::ZERO,
                 })
             }
+            Failure::Server if self.spec.is_graphql() && matches!(status.as_u16(), 502 | 504) => {
+                // GitHub terminates a GraphQL query past its execution window
+                // with 502 or 504 and deducts extra points: the identical
+                // document times out again, while REST on this key can answer.
+                error.retryable = false;
+                None
+            }
             Failure::Server => {
                 *self.failed = Some(CircuitCause::Server);
                 let requested = provider_retry_after(headers);

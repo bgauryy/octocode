@@ -231,10 +231,11 @@ async fn a_refused_page_leaves_the_row_partial_with_the_reset_time_and_no_adviso
     )
     .await
     .expect("row");
-    // No advisory was read, so the source did not answer; a rate limit may clear.
+    // No advisory was read, so the source did not answer. The limit lasts until
+    // its reset, so a retry sent now fails again and none is offered.
     assert_eq!(data["sources"][0]["status"], "failed", "{data}");
     assert_eq!(data["sources"][0]["errorCode"], "rateLimited", "{data}");
-    assert_eq!(data["retryable"], true, "{data}");
+    assert!(data.get("retryable").is_none(), "{data}");
     // The entry says what was left unread; the reset time is the rate
     // limit's, said once for the response.
     assert_eq!(data["sources"][0]["why"], "Advisories not read.", "{data}");
@@ -828,6 +829,78 @@ fn patched_ranges_state_each_fix_once_as_a_version() {
     // record's own text on the `advisory` row.
     assert!(fixes("< 2.0.0", None).is_empty());
     assert_eq!(fixes(">1.9.9, 2.0.0", None), ["2.0.0"]);
+}
+
+/// An advisory of several packages whose fixes differ states no `fixedIn`, as
+/// one list would mix them, so a row without it must not read as "no fix": the
+/// summary says so and leads to the read that states every package's fix, and
+/// the details view lists the record whole. One whose record states no fix, and
+/// one of a single package, get no such read.
+#[tokio::test]
+async fn a_repository_row_says_where_the_fixes_of_several_packages_are() {
+    let advisory = |id: &str, entries: &[(&str, Option<&str>)]| -> RepositoryAdvisory {
+        let entries = entries
+            .iter()
+            .map(|(name, fixed)| {
+                json!({"package": {"ecosystem": "npm", "name": name},
+                    "vulnerable_version_range": "< 9", "patched_versions": fixed})
+            })
+            .collect::<Vec<_>>();
+        serde_json::from_value(json!({"ghsa_id": id, "summary": "s", "severity": "high",
+            "vulnerabilities": entries}))
+        .expect("advisory")
+    };
+    let (split, unfixed, single) = (
+        "GHSA-aaaa-aaaa-aaaa",
+        "GHSA-bbbb-bbbb-bbbb",
+        "GHSA-cccc-cccc-cccc",
+    );
+    let github = Double::repo(found()).page(
+        None,
+        vec![
+            advisory(
+                split,
+                &[("vite", Some("8.3.7")), ("vite-plus", Some("2.0.0"))],
+            ),
+            advisory(unfixed, &[("vite", None), ("vite-plus", None)]),
+            advisory(single, &[("vite", Some("6.4.6"))]),
+        ],
+        None,
+    );
+    for view in [
+        octocode_contract_types::SecurityCheckView::Summary,
+        octocode_contract_types::SecurityCheckView::Details,
+    ] {
+        let data = repository_row(view, &RouteHttp::new(), &github).await;
+        let row = crate::security_check::summary::advisory_rows(&data["advisories"])
+            .into_iter()
+            .find(|row| row["id"] == split)
+            .expect("listed");
+        assert!(row.get("fixedIn").is_none(), "{row}");
+        if view == octocode_contract_types::SecurityCheckView::Details {
+            // The whole record states each package's fix itself.
+            let row = row.to_string();
+            assert!(row.contains("8.3.7") && row.contains("2.0.0"), "{row}");
+            assert!(data.get("related").is_none(), "{data}");
+            continue;
+        }
+        assert!(data["warnings"].to_string().contains("fixedIn"), "{data}");
+        let reads = data["related"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .inspect(|call| crate::test_spelling::runs_as_sent("securityCheck", &call["input"]))
+            .flat_map(|call| {
+                call["input"]["queries"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .filter(|row| row["operation"] == "advisory")
+            .map(|row| row["id"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(reads, [json!(split)], "{data}");
+    }
 }
 
 /// A reference that is the API address of the row's own link (a global or a

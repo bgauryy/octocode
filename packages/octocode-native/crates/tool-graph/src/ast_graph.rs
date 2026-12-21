@@ -124,7 +124,19 @@ use octocode_tools_shared::import_resolution::{aliases, js_paths, paths};
 /// 52: a C# `using N;` or Scala wildcard import of a repository namespace
 /// depends on the files declaring the types of it the file uses
 /// (`namespace-use`).
-const ANALYSIS_VERSION: u32 = 53;
+/// 54: a bare name binds by the scopes around it, not to any declaration of
+/// its file: another class's member or another function's nested function no
+/// longer takes the call from the file's import.
+/// 55: a scan root inside a package path (`.../scala/cats`, `.../cute`,
+/// `.../com/acme`) still links the package's imports: Scala packages, C-family
+/// includes and Java wildcard imports match the root's tail; Scala explicit,
+/// selector and object-wildcard imports depend on the declaring file
+/// (`scala-import`).
+/// 56: a call no overload accepts is unresolved as `arity-mismatch`; C
+/// prototypes pair with their definition by arity; overload stubs collapse to
+/// the implementation; a lazy CommonJS require's binding links; reflective
+/// type literals link the named class; assembly calls link `.globl` labels.
+const ANALYSIS_VERSION: u32 = 56;
 
 /// graphBuild's and graphQuery's recovery for the shared response stages.
 pub struct Output;

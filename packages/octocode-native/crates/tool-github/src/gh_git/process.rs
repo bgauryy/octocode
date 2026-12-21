@@ -7,7 +7,7 @@ use askpass::AskPass;
 use octocode_contract_types::ErrorCode;
 use octocode_runtime_base::execution::cancel::CancellationCheck;
 use octocode_tools_shared::bounded_process::{
-    BoundedError, run_bounded_chunks, run_bounded_input, run_bounded_records,
+    BoundedError, ReadError, run_bounded_chunks, run_bounded_input, run_bounded_records,
 };
 #[cfg(test)]
 use redaction::basic_credential;
@@ -387,7 +387,7 @@ impl SystemGit {
                 timeout,
                 self.max_output,
                 control.cancellation,
-                &mut |line| record(line).map_err(|error| error.message),
+                &mut |line| record(line).map_err(|error| ReadError::from(error.message)),
             ),
             Sink::Chunks(chunk) => run_bounded_chunks(
                 command,
@@ -395,7 +395,7 @@ impl SystemGit {
                 timeout,
                 request.stdin,
                 control.cancellation,
-                &mut |bytes| chunk(bytes).map_err(|error| error.message),
+                &mut |bytes| chunk(bytes).map_err(|error| ReadError::from(error.message)),
             ),
             Sink::Collect => run_bounded_input(
                 command,

@@ -7,13 +7,13 @@ use octocode_test_support::json_fixture;
 fn missing_repository_names_the_repository_with_a_recovery_hint() {
     let error = repository_not_found(&query());
     assert_eq!(error.code, ErrorCode::NotFound);
-    // The message names the repository and the token's access, as on every
+    // The message names the repository and the call's access, as on every
     // GitHub read.
     assert_eq!(
         error.message,
         crate::gh_shared::repository_not_found_message("fixture-owner", "fixture-repo")
     );
-    assert!(error.message.contains("token"), "{}", error.message);
+    assert!(error.message.contains("private"), "{}", error.message);
     // The shared leads: a search for the name and the owner's listing,
     // with the shared hint that labels the name search's rows.
     assert_eq!(

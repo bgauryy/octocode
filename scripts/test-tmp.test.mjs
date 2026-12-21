@@ -14,6 +14,7 @@ import {
   SOCKET_PATH_MAX,
   resolveTemp,
   rootFor,
+  sweepDead,
   socketProblem,
   socketReserve,
 } from './test-tmp.mjs';
@@ -161,7 +162,7 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
 }
 
 test(
-  'processes the run left working in the root are stopped before it goes',
+  'processes the run left working in the root are stopped and named before it goes',
   { skip: !posix },
   async t => {
     const cwd = packageDir(t);
@@ -182,7 +183,34 @@ onSocket.stdout.once('data', () => { onSocket.stdout.destroy(); console.log(JSON
       pids.filter(alive).forEach(pid => process.kill(pid, 'SIGKILL'))
     );
     assert.deepEqual(pids.filter(alive), []);
-    assert.match(run.stderr, /stopped 2 process/);
+    assert.match(run.stderr, /stopped 2 leftover process\(es\)/);
+    for (const pid of pids)
+      assert.match(
+        run.stderr,
+        new RegExp(`test-tmp: +${pid} ${RegExp.escape(process.execPath)} -e `),
+        `stopped process ${pid} is named with its command`
+      );
+    assert.equal(fs.existsSync(rootFor(REPO, cwd, run.pid)), false);
+  }
+);
+
+test(
+  'a process still on its way out when the run ends exits by itself and is neither stopped nor named',
+  { skip: !posix },
+  t => {
+    const cwd = packageDir(t);
+    const leaving = `
+const { spawn } = require('node:child_process'), os = require('node:os');
+const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 300)'], { cwd: os.tmpdir(), detached: true, stdio: 'ignore' });
+child.unref();
+console.log(child.pid);
+`;
+    const run = runWrapper(cwd, nodeEval(leaving));
+    assert.equal(run.status, 0, run.stderr);
+    const pid = Number(run.stdout);
+    t.after(() => alive(pid) && process.kill(pid, 'SIGKILL'));
+    assert.equal(alive(pid), false);
+    assert.doesNotMatch(run.stderr, /stopped/);
     assert.equal(fs.existsSync(rootFor(REPO, cwd, run.pid)), false);
   }
 );
@@ -258,3 +286,23 @@ test(
     assert.equal(fs.existsSync(path.join(deep, '.octocode')), false);
   }
 );
+
+test('startup sweep removes roots of dead pids and keeps live ones and other names', t => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'test-tmp-sweep-'));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const dead = 2 ** 22 + 12345;
+  const names = {
+    dead: `probe-${dead}`,
+    self: `probe-${process.pid}`,
+    parent: `probe-${process.ppid}`,
+    zero: 'probe-0',
+    plain: 'notes',
+  };
+  for (const name of Object.values(names))
+    fs.mkdirSync(path.join(parent, name));
+  const swept = sweepDead(parent, pid => pid !== dead);
+  assert.deepEqual(swept, [names.dead]);
+  assert.equal(fs.existsSync(path.join(parent, names.dead)), false);
+  for (const key of ['self', 'parent', 'zero', 'plain'])
+    assert.equal(fs.existsSync(path.join(parent, names[key])), true, key);
+});

@@ -20,6 +20,7 @@ mod preview;
 pub use preview::preview;
 mod record;
 pub mod repository;
+mod repository_name;
 mod scorecard;
 mod source;
 mod summary;
@@ -217,7 +218,8 @@ fn named<'a, T: std::ops::Deref<Target = String>>(
 }
 
 /// A URL names a package and runs as one, a GitHub repository, commit or
-/// advisory and runs as that; one that names none ends the row here, having sent nothing.
+/// advisory, or another site's advisory, and runs as that; one that names none
+/// ends the row here, having sent nothing.
 async fn from_url(
     text: &str,
     view: SecurityCheckView,
@@ -235,6 +237,9 @@ async fn from_url(
         }
         Some(Err(why)) => return Err(ArtifactError::new(ErrorCode::InvalidInput, why.reason)),
         None => {}
+    }
+    if let Some(id) = url_source::advisory_id(text) {
+        return advisory(&id, None, view, net).await;
     }
     let found = url_source::parse(text)
         .map_err(|why| ArtifactError::new(ErrorCode::InvalidInput, why.reason))?;

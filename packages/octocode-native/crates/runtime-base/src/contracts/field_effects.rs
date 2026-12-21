@@ -17,11 +17,32 @@ static INDEX: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("field-effect-coverage.json")).unwrap_or_default()
 });
 
+/// The effects that keep a part of the rows a source holds.
+const FILTERING: [&str; 2] = ["filter", "matcher"];
+
 /// Whether the top-level `field` of `tool`'s rows can change which rows come
 /// back. A field the index does not hold counts as one that can: what is not
-/// known to be safe to leave out is never left out.
+/// known to be safe to leave out is never left out. This is the question for a
+/// call that runs without the field; for an example that may name another
+/// source but never drop a condition, ask [`filters`].
 pub(crate) fn narrows(tool: ToolId, field: &str) -> bool {
     can_narrow(&INDEX["tools"][tool.as_str()]["fields"][field])
+}
+
+/// Whether the top-level `field` of `tool`'s rows keeps only some of the rows
+/// its source holds (`nameRegex`, `modifiedAt`): without it the same source
+/// answers with all of them. Narrower than [`narrows`], which is also true of a
+/// field that says what to read (`version`, `symbolName`: without it the call
+/// reads its default or another thing) and of a field the index does not hold;
+/// here both are `false`.
+pub(crate) fn filters(tool: ToolId, field: &str) -> bool {
+    INDEX["tools"][tool.as_str()]["fields"][field]
+        .as_array()
+        .is_some_and(|effects| {
+            effects
+                .iter()
+                .any(|effect| FILTERING.iter().any(|filtering| effect == filtering))
+        })
 }
 
 /// Whether all the top-level `field` of `tool`'s rows does is pick which

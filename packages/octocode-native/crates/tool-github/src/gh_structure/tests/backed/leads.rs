@@ -148,6 +148,86 @@ async fn a_depth_bounded_materialize_names_its_unwritten_folders() {
     assert!(out.data.get("warnings").is_none(), "{}", out.data);
 }
 
+/// Mounts a commit whose tree holds `ok.md`/`src/lib.rs` shallow and, below
+/// the listing's depth, `.github/security.md` and `src/deep/more.rs`.
+async fn depth_bounded_markdown_tree(server: &MockServer, sha: &str) {
+    mount_json(
+        server,
+        format!("/api/v3/repos/a/b/commits/{sha}"),
+        200,
+        json!({"sha":sha}),
+    )
+    .await;
+    mount_json(
+        server,
+        "/api/v3/repos/a/b/contents/ok.md",
+        200,
+        json!({"type":"file","encoding":"base64","content":STANDARD.encode("# ok")}),
+    )
+    .await;
+    for below in [".github/security.md", "src/deep/more.rs"] {
+        octocode_test_support::mock_http::list_in_trees(server, "a", "b", below).await;
+    }
+}
+
+/// An `include` that drops folders still leaves the folders it can reach
+/// unwritten below `maxDepth`: the checkout is partial, not complete.
+#[tokio::test]
+async fn an_include_filtered_materialize_still_names_reachable_unwritten_folders() {
+    let server = MockServer::builder().start().await;
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    depth_bounded_markdown_tree(&server, sha).await;
+    let home = octocode_runtime_base::test_support::Fixture::new();
+    let out = run_at(
+        &server,
+        json!({"operation":"tree","owner":"a","repo":"b","ref":sha,
+               "materialize":true,"maxDepth":1,"include":["**/*.md"]}),
+        &home.0,
+    )
+    .await
+    .expect("include-filtered materialize");
+    let skipped = out.data["location"]["skipped"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(skipped.contains(&json!(".github/")), "{}", out.data);
+    assert!(out.data["next"]["expandDepth"].is_object(), "{}", out.data);
+    assert!(
+        out.data["partialReasons"]
+            .as_array()
+            .is_some_and(|reasons| reasons.contains(&json!("materializeDepth"))),
+        "{}",
+        out.data
+    );
+    assert_ne!(
+        out.data["location"]["coverage"]["state"],
+        json!("complete"),
+        "{}",
+        out.data
+    );
+}
+
+/// An `include` that cannot reach below a folder leaves it out of the
+/// unwritten folders.
+#[tokio::test]
+async fn an_include_that_cannot_reach_a_folder_does_not_mark_it_unwritten() {
+    let server = MockServer::builder().start().await;
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    depth_bounded_markdown_tree(&server, sha).await;
+    let home = octocode_runtime_base::test_support::Fixture::new();
+    let out = run_at(
+        &server,
+        json!({"operation":"tree","owner":"a","repo":"b","ref":sha,
+               "materialize":true,"maxDepth":1,"include":["src/**"]}),
+        &home.0,
+    )
+    .await
+    .expect("src-only materialize");
+    // `src/` is reachable and unwritten; `.github/` is out of the globs' reach.
+    assert!(out.data["next"]["expandDepth"].is_object(), "{}", out.data);
+    assert!(!out.data.to_string().contains(".github"), "{}", out.data);
+}
+
 /// One call writes the whole selection: every level, every listing page, past
 /// what the former per-page caps stopped at, and the listing's own pages stay
 /// reachable without writing anything again.

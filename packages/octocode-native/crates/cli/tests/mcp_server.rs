@@ -52,12 +52,33 @@ fn serves_the_2025_era_over_stdio() {
     let names = tool_names(&list);
     assert!(names.contains(&"localSearch"), "{names:?}");
     assert!(!names.contains(&"run"), "only canonical tools are listed");
-    // initialize serves core's composition for exactly the tools it lists; the
-    // fixture keeps nothing on disk, so no route that needs a kept checkout.
+    // The brief shares the enabled names and safety rules. Full guidance
+    // respects storage and tool gates even when read separately.
+    assert!(names.iter().all(|name| instructions.contains(name)));
+    let presentation =
+        octocode_runtime_base::contracts::cli_presentation().expect("embedded presentation");
     assert_eq!(
-        instructions,
+        Some(instructions),
+        octocode_runtime_base::contracts::compose_discovery(presentation, &names).as_deref()
+    );
+    let uri = "octocode://research/instructions";
+    let resources = server.request("resources/list", json!({}));
+    assert_eq!(
+        resources["result"]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["uri"] == uri)
+            .count(),
+        1
+    );
+    let guide = server.request("resources/read", json!({"uri": uri}));
+    let full = guide["result"]["contents"][0]["text"].as_str().unwrap();
+    assert!(instructions.len() < full.len());
+    assert_eq!(
+        full,
         octocode_runtime_base::contracts::compose_for_storage(
-            octocode_runtime_base::contracts::cli_presentation().expect("embedded presentation"),
+            presentation,
             |name| names.contains(&name),
             false,
         )

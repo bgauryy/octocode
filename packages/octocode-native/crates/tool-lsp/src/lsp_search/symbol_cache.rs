@@ -291,7 +291,7 @@ pub(super) fn received(answer: Arc<Value>, capped_at: Option<(usize, &str)>) {
 /// A key and, for workspace symbols, the files its fingerprint covers.
 struct Keyed {
     key: Key,
-    covered: Option<Arc<rustc_hash::FxHashSet<PathBuf>>>,
+    covered: Option<Arc<std::collections::HashSet<PathBuf, foldhash::fast::FixedState>>>,
 }
 
 /// The store's part in one `documentSymbols` or `workspaceSymbol` request:
