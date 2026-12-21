@@ -1,0 +1,348 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1104" width="1600" height="1104" role="img" aria-labelledby="title desc">
+  <title id="title">Octocode v20.4.0 Benchmark — Single Rust Binary vs gh CLI vs Octocode v19.1.0</title>
+  <desc id="desc">30-turn persistent GitHub research benchmark with 120 blind reviews comparing gh CLI, Octocode v19.1.0, and Octocode v20.4.0 across context size, uncached tokens, payload bytes, speed, tool calls, errors, startup surface, live memory, CPU, and blind research quality.</desc>
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#090d16" />
+      <stop offset="50%" stop-color="#0d1422" />
+      <stop offset="100%" stop-color="#090d16" />
+    </linearGradient>
+    <radialGradient id="topGlow" cx="50%" cy="5%" r="48%">
+      <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.16" />
+      <stop offset="55%" stop-color="#10b981" stop-opacity="0.05" />
+      <stop offset="100%" stop-color="#090d16" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="titleGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#a5f3fc" />
+      <stop offset="50%" stop-color="#67e8f9" />
+      <stop offset="100%" stop-color="#6ee7b7" />
+    </linearGradient>
+    <linearGradient id="ruleGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.15" />
+      <stop offset="50%" stop-color="#34d399" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#22d3ee" stop-opacity="0.15" />
+    </linearGradient>
+    <linearGradient id="ghBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4e6f9d" />
+      <stop offset="100%" stop-color="#6c92c4" />
+    </linearGradient>
+    <linearGradient id="v19Bar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#c27824" />
+      <stop offset="100%" stop-color="#e39638" />
+    </linearGradient>
+    <linearGradient id="v20Bar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2fbf71" />
+      <stop offset="100%" stop-color="#57e389" />
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1e293b" stroke-width="0.6" stroke-opacity="0.38" />
+    </pattern>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="1600" height="1104" rx="18" fill="url(#bgGrad)" />
+  <rect width="1600" height="1104" rx="18" fill="url(#grid)" />
+  <rect width="1600" height="1104" rx="18" fill="url(#topGlow)" />
+  <rect x="1" y="1" width="1598" height="1102" rx="17" fill="none" stroke="#1e293b" stroke-width="1.5" />
+
+  <!-- Header -->
+  <text x="800" y="54" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="38" font-weight="800" fill="url(#titleGrad)" letter-spacing="0.4">Octocode v20.4.0 Benchmark</text>
+  <text x="800" y="81" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="500" fill="#94a3b8">Single Rust Binary vs gh CLI vs Octocode v19.1.0 (30-Turn Persistent Research · 120 Blind Reviews)</text>
+  <rect x="330" y="95" width="940" height="3" rx="1.5" fill="url(#ruleGrad)" />
+
+  <!-- 4 Top KPI Cards -->
+  <g transform="translate(52, 116)" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+    <!-- Card 1 -->
+    <rect x="0" y="0" width="356" height="96" rx="10" fill="#111927" fill-opacity="0.92" stroke="#243247" stroke-width="1.2" />
+    <rect x="16" y="18" width="3" height="15" rx="1.5" fill="#57e389" />
+    <text x="26" y="30" font-size="13.5" font-weight="600" fill="#94a3b8">Uncached Input &amp; Context (627.9k)</text>
+    <text x="18" y="64" font-size="21" font-weight="700" fill="#67e8f9">-32.6% vs v19 | -16.0% vs gh</text>
+    <text x="18" y="83" font-size="12" font-weight="500" fill="#64748b">15.25M total context (-16.5% v19 | -19.4% gh)</text>
+
+    <!-- Card 2 -->
+    <g transform="translate(378, 0)">
+      <rect x="0" y="0" width="356" height="96" rx="10" fill="#111927" fill-opacity="0.92" stroke="#243247" stroke-width="1.2" />
+      <rect x="16" y="18" width="3" height="15" rx="1.5" fill="#57e389" />
+      <text x="26" y="30" font-size="13.5" font-weight="600" fill="#94a3b8">Speed, Calls &amp; Errors (39.6m · 133c)</text>
+      <text x="18" y="64" font-size="20.5" font-weight="700" fill="#67e8f9">-27.6% Time | 1.50% Err Rate</text>
+      <text x="18" y="83" font-size="12" font-weight="500" fill="#64748b">0/30 failed turns · 2/133 errs · -44.4% payload</text>
+    </g>
+
+    <!-- Card 3 -->
+    <g transform="translate(756, 0)">
+      <rect x="0" y="0" width="356" height="96" rx="10" fill="#111927" fill-opacity="0.92" stroke="#243247" stroke-width="1.2" />
+      <rect x="16" y="18" width="3" height="15" rx="1.5" fill="#57e389" />
+      <text x="26" y="30" font-size="13.5" font-weight="600" fill="#94a3b8">Live Memory, Surface &amp; CPU</text>
+      <text x="18" y="64" font-size="20.5" font-weight="700" fill="#67e8f9">11–33.5 MB RSS | 32×–60× CPU</text>
+      <text x="18" y="83" font-size="12" font-weight="500" fill="#64748b">4,700-tok default startup (-74.5% vs 18,414 v19)</text>
+    </g>
+
+    <!-- Card 4 -->
+    <g transform="translate(1134, 0)">
+      <rect x="0" y="0" width="362" height="96" rx="10" fill="#111927" fill-opacity="0.92" stroke="#243247" stroke-width="1.2" />
+      <rect x="16" y="18" width="3" height="15" rx="1.5" fill="#57e389" />
+      <text x="26" y="30" font-size="13.5" font-weight="600" fill="#94a3b8">Research Quality (120 Blind Reviews)</text>
+      <text x="18" y="64" font-size="20.5" font-weight="700" fill="#67e8f9">9.87/10 Qual | 4.92/5 Depth</text>
+      <text x="18" y="83" font-size="12" font-weight="500" fill="#64748b">9–2 wins vs v19 (4.5×) · 4–3 wins vs gh · 28/30 sup</text>
+    </g>
+  </g>
+
+  <!-- Legend -->
+  <g transform="translate(56, 238)" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600">
+    <text x="0" y="12" fill="#94a3b8" letter-spacing="0.6">COMPARED DEVELOPER TOOLS:</text>
+    <circle cx="222" cy="8" r="6" fill="url(#ghBar)" />
+    <text x="235" y="12" fill="#e2e8f0">gh CLI (bash)</text>
+    <text x="333" y="12" fill="#475569">|</text>
+    <circle cx="354" cy="8" r="6" fill="url(#v19Bar)" />
+    <text x="367" y="12" fill="#e2e8f0">v19.1.0 (Node + YAML)</text>
+    <text x="526" y="12" fill="#475569">|</text>
+    <circle cx="547" cy="8" r="6" fill="url(#v20Bar)" />
+    <text x="560" y="12" fill="#e2e8f0">v20.4.0 (Rust + JSON)</text>
+    <text x="716" y="12" fill="#475569">|</text>
+    <text x="732" y="12" fill="#94a3b8" font-weight="500">Host: octocode --mode rpc · gemini-4-carbon:low · 30Q persistent</text>
+  </g>
+
+  <!-- Left Panel: Efficiency, Speed, Calls & Errors (330px bar track: x=64..394, 300px open label lane to x=694) -->
+  <g transform="translate(52, 268)" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+    <rect x="0" y="0" width="736" height="760" rx="12" fill="#0f1724" fill-opacity="0.94" stroke="#243247" stroke-width="1.2" />
+    <rect x="0" y="0" width="736" height="44" rx="12" fill="#152236" />
+    <rect x="0" y="32" width="736" height="12" fill="#152236" />
+    <line x1="0" y1="44" x2="736" y2="44" stroke="#243247" stroke-width="1" />
+    <text x="22" y="28" font-size="15" font-weight="700" fill="#7dd3fc" letter-spacing="0.6">EFFICIENCY, SPEED, CALLS &amp; ERRORS (LOWER IS BETTER)</text>
+
+    <!-- Metric L1: Total Context Sent (max 18.91M -> 330px) -->
+    <g transform="translate(22, 66)">
+      <text x="0" y="13" font-size="12.5" font-weight="700" fill="#cbd5e1" letter-spacing="0.4">TOTAL CONTEXT SENT (30 TURNS)</text>
+      <text x="0" y="36" font-size="13" fill="#94a3b8">gh CLI</text>
+      <rect x="64" y="23" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="23" width="330" height="17" rx="4" fill="url(#ghBar)" />
+      <text x="694" y="36" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">18.91M tok</text>
+
+      <text x="0" y="60" font-size="13" fill="#94a3b8">v19.1.0</text>
+      <rect x="64" y="47" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="47" width="318" height="17" rx="4" fill="url(#v19Bar)" />
+      <text x="694" y="60" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">18.25M tok</text>
+
+      <text x="0" y="84" font-size="13" font-weight="600" fill="#cbd5e1">v20.4.0</text>
+      <rect x="64" y="71" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="71" width="266" height="17" rx="4" fill="url(#v20Bar)" />
+      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">15.25M <tspan fill="#57e389">(-16.5% v19 | -19.4% gh)</tspan></text>
+    </g>
+
+    <!-- Metric L2: Uncached Input (max 931.2k -> 330px) -->
+    <g transform="translate(22, 180)">
+      <text x="0" y="13" font-size="12.5" font-weight="700" fill="#cbd5e1" letter-spacing="0.4">UNCACHED INPUT TOKENS (BILLED FRESH)</text>
+      <text x="0" y="36" font-size="13" fill="#94a3b8">gh CLI</text>
+      <rect x="64" y="23" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="23" width="265" height="17" rx="4" fill="url(#ghBar)" />
+      <text x="694" y="36" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">747.4k tok</text>
+
+      <text x="0" y="60" font-size="13" fill="#94a3b8">v19.1.0</text>
+      <rect x="64" y="47" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="47" width="330" height="17" rx="4" fill="url(#v19Bar)" />
+      <text x="694" y="60" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">931.2k tok</text>
+
+      <text x="0" y="84" font-size="13" font-weight="600" fill="#cbd5e1">v20.4.0</text>
+      <rect x="64" y="71" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="71" width="223" height="17" rx="4" fill="url(#v20Bar)" />
+      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">627.9k <tspan fill="#57e389">(-32.6% v19 | -16.0% gh)</tspan></text>
+    </g>
+
+    <!-- Metric L3: Returned Tool Payload (max 1405.9 kB -> 330px) -->
+    <g transform="translate(22, 294)">
+      <text x="0" y="13" font-size="12.5" font-weight="700" fill="#cbd5e1" letter-spacing="0.4">IN-CONTEXT TOOL PAYLOAD</text>
+      <text x="0" y="36" font-size="13" fill="#94a3b8">gh CLI</text>
+      <rect x="64" y="23" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="23" width="214" height="17" rx="4" fill="url(#ghBar)" />
+      <text x="694" y="36" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">910.1 kB</text>
+
+      <text x="0" y="60" font-size="13" fill="#94a3b8">v19.1.0</text>
+      <rect x="64" y="47" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="47" width="330" height="17" rx="4" fill="url(#v19Bar)" />
+      <text x="694" y="60" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">1,405.9 kB</text>
+
+      <text x="0" y="84" font-size="13" font-weight="600" fill="#cbd5e1">v20.4.0</text>
+      <rect x="64" y="71" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="71" width="183" height="17" rx="4" fill="url(#v20Bar)" />
+      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">781.4 kB <tspan fill="#57e389">(-44.4% v19 | -14.1% gh)</tspan></text>
+    </g>
+
+    <!-- Metric L4: Speed / 30-Turn Wall Time + Median/P95 (max 3285.3s -> 330px) -->
+    <g transform="translate(22, 408)">
+      <text x="0" y="13" font-size="12.5" font-weight="700" fill="#cbd5e1" letter-spacing="0.4">SPEED: 30-TURN WALL TIME (MEDIAN / P95)</text>
+      <text x="0" y="36" font-size="13" fill="#94a3b8">gh CLI</text>
+      <rect x="64" y="23" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="23" width="260" height="17" rx="4" fill="url(#ghBar)" />
+      <text x="694" y="36" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">43.1m (66.2s / 240.0s)</text>
+
+      <text x="0" y="60" font-size="13" fill="#94a3b8">v19.1.0</text>
+      <rect x="64" y="47" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="47" width="330" height="17" rx="4" fill="url(#v19Bar)" />
+      <text x="694" y="60" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">54.8m (80.4s / 303.4s)</text>
+
+      <text x="0" y="84" font-size="13" font-weight="600" fill="#cbd5e1">v20.4.0</text>
+      <rect x="64" y="71" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="71" width="239" height="17" rx="4" fill="url(#v20Bar)" />
+      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">39.6m (64.9s / 206.8s) <tspan fill="#57e389">-27.6% v19</tspan></text>
+    </g>
+
+    <!-- Metric L5: Tool Calls & Model Requests (max 160 calls -> 330px) -->
+    <g transform="translate(22, 522)">
+      <text x="0" y="13" font-size="12.5" font-weight="700" fill="#cbd5e1" letter-spacing="0.4">TOOL CALLS &amp; MODEL REQUESTS (SUB-QUERIES)</text>
+      <text x="0" y="36" font-size="13" fill="#94a3b8">gh CLI</text>
+      <rect x="64" y="23" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="23" width="245" height="17" rx="4" fill="url(#ghBar)" />
+      <text x="694" y="36" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">119 calls · 149 req (255 cmds)</text>
+
+      <text x="0" y="60" font-size="13" fill="#94a3b8">v19.1.0</text>
+      <rect x="64" y="47" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="47" width="330" height="17" rx="4" fill="url(#v19Bar)" />
+      <text x="694" y="60" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">160 calls · 152 req (343 queries)</text>
+
+      <text x="0" y="84" font-size="13" font-weight="600" fill="#cbd5e1">v20.4.0</text>
+      <rect x="64" y="71" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="71" width="274" height="17" rx="4" fill="url(#v20Bar)" />
+      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">133 calls · 143 req <tspan fill="#57e389">(-27c / -9r vs v19)</tspan></text>
+    </g>
+
+    <!-- Metric L6: Failures, Genuine Tool Errors & >19KB Spills (max 3 errs -> 330px) -->
+    <g transform="translate(22, 636)">
+      <text x="0" y="13" font-size="12.5" font-weight="700" fill="#cbd5e1" letter-spacing="0.4">TOOL ERRORS &amp; FAILURES (0/30 FAILED TURNS ALL ARMS)</text>
+      <text x="0" y="36" font-size="13" fill="#94a3b8">gh CLI</text>
+      <rect x="64" y="23" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="23" width="220" height="17" rx="4" fill="url(#ghBar)" />
+      <text x="694" y="36" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">2 / 119 (1.68%) · 0 spills</text>
+
+      <text x="0" y="60" font-size="13" fill="#94a3b8">v19.1.0</text>
+      <rect x="64" y="47" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="47" width="330" height="17" rx="4" fill="url(#v19Bar)" />
+      <text x="694" y="60" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">3 / 160 (1.88%) · 41 spills</text>
+
+      <text x="0" y="84" font-size="13" font-weight="600" fill="#cbd5e1">v20.4.0</text>
+      <rect x="64" y="71" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="71" width="220" height="17" rx="4" fill="url(#v20Bar)" />
+      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">2 / 133 (1.50%) <tspan fill="#57e389">· 5 spills (6.8× fewer)</tspan></text>
+    </g>
+  </g>
+
+  <!-- Right Panel: Research Quality & Depth + Engine Surface/Memory/CPU -->
+  <g transform="translate(812, 268)" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+    <rect x="0" y="0" width="736" height="760" rx="12" fill="#0f1724" fill-opacity="0.94" stroke="#243247" stroke-width="1.2" />
+    <rect x="0" y="0" width="736" height="44" rx="12" fill="#152236" />
+    <rect x="0" y="32" width="736" height="12" fill="#152236" />
+    <line x1="0" y1="44" x2="736" y2="44" stroke="#243247" stroke-width="1" />
+    <text x="22" y="28" font-size="15" font-weight="700" fill="#7dd3fc" letter-spacing="0.6">RESEARCH QUALITY &amp; DEPTH (120 BLIND VERDICTS · HIGHER IS BETTER)</text>
+
+    <!-- Metric R1: Blind Quality (/10 -> 330px) -->
+    <g transform="translate(22, 66)">
+      <text x="0" y="13" font-size="12.5" font-weight="700" fill="#cbd5e1" letter-spacing="0.4">BLIND QUALITY (/ 10)</text>
+      <text x="0" y="36" font-size="13" fill="#94a3b8">gh CLI</text>
+      <rect x="64" y="23" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="23" width="326" height="17" rx="4" fill="url(#ghBar)" />
+      <text x="694" y="36" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">9.88 / 10</text>
+
+      <text x="0" y="60" font-size="13" fill="#94a3b8">v19.1.0</text>
+      <rect x="64" y="47" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="47" width="324" height="17" rx="4" fill="url(#v19Bar)" />
+      <text x="694" y="60" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">9.83 / 10</text>
+
+      <text x="0" y="84" font-size="13" font-weight="600" fill="#cbd5e1">v20.4.0</text>
+      <rect x="64" y="71" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="71" width="326" height="17" rx="4" fill="url(#v20Bar)" />
+      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">9.87 / 10 <tspan fill="#57e389">(+0.04 vs v19 · parity gh)</tspan></text>
+    </g>
+
+    <!-- Metric R2: Blind Depth (/5 -> 330px) -->
+    <g transform="translate(22, 180)">
+      <text x="0" y="13" font-size="12.5" font-weight="700" fill="#cbd5e1" letter-spacing="0.4">BLIND EVIDENCE DEPTH (/ 5)</text>
+      <text x="0" y="36" font-size="13" fill="#94a3b8">gh CLI</text>
+      <rect x="64" y="23" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="23" width="325" height="17" rx="4" fill="url(#ghBar)" />
+      <text x="694" y="36" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">4.92 / 5.00</text>
+
+      <text x="0" y="60" font-size="13" fill="#94a3b8">v19.1.0</text>
+      <rect x="64" y="47" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="47" width="312" height="17" rx="4" fill="url(#v19Bar)" />
+      <text x="694" y="60" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">4.73 / 5.00</text>
+
+      <text x="0" y="84" font-size="13" font-weight="600" fill="#cbd5e1">v20.4.0</text>
+      <rect x="64" y="71" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="71" width="325" height="17" rx="4" fill="url(#v20Bar)" />
+      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">4.92 gh | 4.83 v19 <tspan fill="#57e389">(+0.11 vs v19)</tspan></text>
+    </g>
+
+    <!-- Metric R3: Unanimous Claim Support (/30 -> 330px) -->
+    <g transform="translate(22, 294)">
+      <text x="0" y="13" font-size="12.5" font-weight="700" fill="#cbd5e1" letter-spacing="0.4">UNANIMOUS CLAIM SUPPORT (/ 30)</text>
+      <text x="0" y="36" font-size="13" fill="#94a3b8">gh CLI</text>
+      <rect x="64" y="23" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="23" width="308" height="17" rx="4" fill="url(#ghBar)" />
+      <text x="694" y="36" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">28 / 30</text>
+
+      <text x="0" y="60" font-size="13" fill="#94a3b8">v19.1.0</text>
+      <rect x="64" y="47" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="47" width="286" height="17" rx="4" fill="url(#v19Bar)" />
+      <text x="694" y="60" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">26 / 30</text>
+
+      <text x="0" y="84" font-size="13" font-weight="600" fill="#cbd5e1">v20.4.0</text>
+      <rect x="64" y="71" width="330" height="17" rx="4" fill="#1a2436" />
+      <rect x="64" y="71" width="308" height="17" rx="4" fill="url(#v20Bar)" />
+      <text x="694" y="84" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">28/30 gh | 27/30 v19 <tspan fill="#57e389">(+1 vs v19)</tspan></text>
+    </g>
+
+    <!-- Metric R4: Unanimous Blind Wins (max 9 wins -> 297px) -->
+    <g transform="translate(22, 408)">
+      <text x="0" y="13" font-size="12.5" font-weight="700" fill="#cbd5e1" letter-spacing="0.4">UNANIMOUS BLIND WINS (HEAD-TO-HEAD)</text>
+      <text x="0" y="39" font-size="12.5" fill="#94a3b8">v20 vs v19</text>
+      <rect x="68" y="23" width="326" height="13" rx="3.5" fill="#1a2436" />
+      <rect x="68" y="23" width="297" height="13" rx="3.5" fill="url(#v20Bar)" />
+      <rect x="68" y="39" width="326" height="13" rx="3.5" fill="#1a2436" />
+      <rect x="68" y="39" width="66" height="13" rx="3.5" fill="url(#v19Bar)" />
+      <text x="694" y="42" text-anchor="end" font-size="13" font-weight="700" fill="#f8fafc">9 – 2 wins <tspan fill="#57e389">(4.5× · 13 ties, 6 splits)</tspan></text>
+
+      <text x="0" y="76" font-size="12.5" fill="#94a3b8">v20 vs gh</text>
+      <rect x="68" y="60" width="326" height="13" rx="3.5" fill="#1a2436" />
+      <rect x="68" y="60" width="132" height="13" rx="3.5" fill="url(#v20Bar)" />
+      <rect x="68" y="76" width="326" height="13" rx="3.5" fill="#1a2436" />
+      <rect x="68" y="76" width="99" height="13" rx="3.5" fill="url(#ghBar)" />
+      <text x="694" y="79" text-anchor="end" font-size="13" font-weight="700" fill="#f8fafc">4 – 3 wins <tspan fill="#57e389">(+1 net · 14 ties, 9 splits)</tspan></text>
+    </g>
+
+    <!-- Sub-divider: Engine Surface, Memory & CPU (Lower is better) -->
+    <line x1="20" y1="510" x2="716" y2="510" stroke="#243247" stroke-width="1" />
+
+    <!-- Metric R5: Default Startup MCP Surface & Live Session RSS -->
+    <g transform="translate(22, 526)">
+      <text x="0" y="13" font-size="12.5" font-weight="700" fill="#7dd3fc" letter-spacing="0.4">ENGINE SURFACE &amp; LIVE SESSION RSS (LOWER IS BETTER)</text>
+      <text x="0" y="39" font-size="13" fill="#94a3b8">v19.1.0</text>
+      <rect x="64" y="26" width="330" height="18" rx="4" fill="#1a2436" />
+      <rect x="64" y="26" width="330" height="18" rx="4" fill="url(#v19Bar)" />
+      <text x="694" y="40" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">18,414 tok · 140.1 MB RSS</text>
+
+      <text x="0" y="69" font-size="13" font-weight="600" fill="#cbd5e1">v20.4.0</text>
+      <rect x="64" y="56" width="330" height="18" rx="4" fill="#1a2436" />
+      <rect x="64" y="56" width="84" height="18" rx="4" fill="url(#v20Bar)" />
+      <text x="694" y="70" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">4,700 tok · 11–33.5 MB <tspan fill="#57e389">(-74.5% | 4–12×)</tspan></text>
+    </g>
+
+    <!-- Metric R6: Per-Call Peak RSS & CPU -->
+    <g transform="translate(22, 636)">
+      <text x="0" y="13" font-size="12.5" font-weight="700" fill="#7dd3fc" letter-spacing="0.4">PER-CALL PEAK RSS &amp; CPU (ghGetFileContent · LOWER IS BETTER)</text>
+      <text x="0" y="39" font-size="13" fill="#94a3b8">v19.1.0</text>
+      <rect x="64" y="26" width="330" height="18" rx="4" fill="#1a2436" />
+      <rect x="64" y="26" width="330" height="18" rx="4" fill="url(#v19Bar)" />
+      <text x="694" y="40" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">98 MB peak · 2,088M instr</text>
+
+      <text x="0" y="69" font-size="13" font-weight="600" fill="#cbd5e1">v20.4.0</text>
+      <rect x="64" y="56" width="330" height="18" rx="4" fill="#1a2436" />
+      <rect x="64" y="56" width="91" height="18" rx="4" fill="url(#v20Bar)" />
+      <text x="694" y="70" text-anchor="end" font-size="12.5" font-weight="700" fill="#f8fafc">27 MB · 40M instr <tspan fill="#57e389">(3.6× RAM | 52× CPU)</tspan></text>
+    </g>
+  </g>
+
+  <!-- Footer Pill -->
+  <g transform="translate(360, 1046)" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+    <rect x="0" y="0" width="880" height="36" rx="18" fill="#111927" stroke="#243247" stroke-width="1.2" />
+    <text x="440" y="23" text-anchor="middle" font-size="13.5" font-weight="600" fill="#94a3b8">@octocodeai/octocode-mcp@20.4.0 · 4,700-tok Startup (-74.5% vs v19) · 0/30 Failed Turns · 16 Tools Verified · 0 E2E Failures</text>
+  </g>
+</svg>

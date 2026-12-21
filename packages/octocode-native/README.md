@@ -114,6 +114,23 @@ machine-wide build slot, then stages it atomically. Run any other cargo command
 through `node packages/octocode-native/scripts/build-slot.cjs -- cargo …`
 ([Rust builds](../../skills-dev/octocode-dev/docs/RUST_BUILDS.md)).
 
+### Verify release tarballs (SHA256SUMS)
+
+`node scripts/pack-release.cjs --out release-packages` packs one tarball per
+`PLATFORMS` entry plus the `octocode-mcp` launcher, and writes
+[`release-packages/SHA256SUMS`](release-packages/SHA256SUMS): one SHA-256 line
+per tarball, in `sha256sum -c` format. Check the tarballs before installing or
+publishing them:
+
+```sh
+cd packages/octocode-native/release-packages
+shasum -a 256 -c SHA256SUMS     # macOS; on Linux: sha256sum -c SHA256SUMS
+```
+
+`node scripts/smoke-release.mjs --packages release-packages` runs the same
+check first, also fails on a tarball the file does not list, then runs each
+binary this machine can start ([publishing](docs/PUBLISHING.md)).
+
 ## Architecture
 
 Twenty-one internal crates (`publish = false`, one workspace version). The last column
